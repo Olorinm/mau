@@ -366,20 +366,37 @@ it("renews a busy shared environment, retries automatic sleep and wakes on the n
     profile.idlePauseSeconds = 600;
     const { scout, scoutPath } = await shared(f);
     const manager = f.mau.environments as any;
-    const pause = vi.spyOn(f.provider, "pause").mockRejectedValueOnce(Object.assign(new Error("gateway conflict"), { code: "environment_busy" }));
+    const busy = Object.assign(new Error("gateway conflict"), { code: "environment_busy" });
+    const pause = vi.spyOn(f.provider, "pause").mockRejectedValueOnce(busy).mockRejectedValueOnce(busy);
     const renewal = vi.spyOn(f.provider, "setTimeout");
     manager.activity.set(f.agent.id, Date.now() - 601_000);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(await f.settled()).toMatchObject({ state: "ready" });
-    expect(pause).toHaveBeenCalledTimes(1);
+    expect(pause).toHaveBeenCalledTimes(2);
     expect(renewal).toHaveBeenCalledWith([...f.cloud.keys()][0], profile.lifetimeSeconds);
     await vi.advanceTimersByTimeAsync(30_000);
     expect((await f.settled()).state).toBe("sleeping");
     expect((await f.api(scoutPath)).data.state).toBe("sleeping");
-    expect(pause).toHaveBeenCalledTimes(2);
+    expect(pause).toHaveBeenCalledTimes(3);
     await work(f, scout.id, "after-busy", "wake up");
     expect(await finished(f, scout.id, "after-busy")).toMatchObject({ status: "completed" });
     expect((await f.settled()).state).toBe("ready");
+  } finally {
+    for (const close of cleanup.splice(0).reverse()) await close();
+    vi.useRealTimers();
+  }
+});
+
+it("lets an overlapping read finish before reconnecting workers during idle sleep", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const f = await mauFixture(cleanup, { profile: { idlePauseSeconds: 600 } });
+    await shared(f);
+    const pause = vi.spyOn(f.provider, "pause").mockRejectedValueOnce(Object.assign(new Error("guest response pending"), { code: "environment_busy" }));
+    (f.mau.environments as any).activity.set(f.agent.id, Date.now() - 601_000);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect((await f.settled()).state).toBe("sleeping");
+    expect(pause).toHaveBeenCalledTimes(2);
   } finally {
     for (const close of cleanup.splice(0).reverse()) await close();
     vi.useRealTimers();
