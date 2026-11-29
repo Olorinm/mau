@@ -39,7 +39,7 @@ function Interaction({ call, claimId, api, active, onAnswered, controls }: {
   const pending = active && call.status === "pending" && Date.parse(call.deadlineAt) > Date.now();
   return <div className="mau-interaction" data-call-id={call.id}>
     <AgentInteraction requestId={call.id} request={request} disabled={!pending}
-      {...(zh ? { labels: { expired: "请求已结束", details: "请求详情", schema: "表单结构", native: "原生请求", json: "JSON 回答", completed: "已完成此步骤", submit: "提交回答", decline: "拒绝", cancel: "取消请求", objectRequired: "请填写 JSON 对象" } } : {})}
+      {...(zh ? { labels: { expired: "请求已结束", details: "请求详情", schema: "表单结构", native: "原生请求", json: "JSON 回答", completed: "已完成此步骤", submit: "提交回答", decline: "拒绝", cancel: "取消请求", invalidForm: "请检查标出的字段", objectRequired: "请填写 JSON 对象" } } : {})}
       onReply={async (answer: HostInteractionAnswer) => {
         try { await sendAnswer(api, controls, claimId, call.id, request, answer as InteractionAnswer); }
         finally { await onAnswered(); }
@@ -84,11 +84,16 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
   useEffect(() => blockBuildReload(!!active || pending), [active, pending]);
   const status = data?.detail.run.status ?? (terminal ? task.status === "canceled" ? "cancelled" : task.status : undefined);
   // A finished task already has its delivered reply, so it never shows a loading state.
-  const label = uncertain && !data ? zh ? "执行结果待确认" : "Execution outcome uncertain"
+  const errorCode = data?.detail.run.outcome?.error;
+  const login = errorCode === "native_login_required:opencode"
+    ? (zh ? "需要登录 OpenCode。在伙伴所在机器的终端运行 opencode auth login；云端由环境管理员操作。登录完成后重新发送。" : "In the partner’s runtime terminal, run opencode auth login, then resend.")
+    : errorCode === "native_login_required:kimi" ? (zh ? "需要登录 Kimi。在伙伴所在机器的终端启动 kimi，输入 /login；云端由环境管理员操作。登录完成后重新发送。" : "In the partner’s runtime terminal, start kimi and enter /login, then resend.") : undefined;
+  const label = login ?? (uncertain && !data ? zh ? "执行结果待确认" : "Execution outcome uncertain"
     : !canRead && !terminal ? waiting ?? (zh ? "正在执行" : "Running")
     : !data && !terminal ? query.error ? zh ? "执行详情暂不可用" : "Execution details unavailable" : zh ? "正在读取执行过程…" : "Loading execution…"
     : active ? pending ? zh ? "等待你的回应" : "Waiting for your response" : task.cancelRequested ? zh ? "正在停止…" : "Stopping…" : zh ? "正在执行" : "Running"
-    : status === "completed" ? zh ? "已完成" : "Completed" : status === "cancelled" ? zh ? "已取消" : "Cancelled" : zh ? "执行未完成" : "Execution failed";
+    : data?.detail.run.outcome?.error === "model_refusal" ? zh ? "模型拒绝了这次请求" : "Model refused the request"
+    : status === "completed" ? zh ? "已完成" : "Completed" : status === "cancelled" ? zh ? "已取消" : "Cancelled" : zh ? "执行未完成" : "Execution failed");
   // Older runs without Router's copy need the partner awake; expanding the row wakes it.
   const sleeping = !data && terminal && query.error instanceof ApiError && query.error.code === "environment_not_ready";
   // Until a finished run's process arrives, hold its place with the same collapsed row.
@@ -117,6 +122,14 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     }
   }, [opened, sleeping, wakeRun]);
   const failure = sleeping ? null : query.error ?? cancel.error ?? wake.error;
+  const diagnosticLabels: Record<string, string> = zh
+    ? { mcp: "MCP 工具", plugin: "插件", auth: "登录或凭据", runtime: "内核运行" }
+    : { mcp: "MCP tools", plugin: "Plugin", auth: "Login or credentials", runtime: "Runtime" };
+  const diagnostics = new Set(data?.view.events.flatMap(event => {
+    const info = (event as { notification?: { method?: string; params?: { category?: string } } }).notification;
+    const code = info?.params?.category;
+    return info?.method === "host/diagnostic" && code && Object.hasOwn(diagnosticLabels, code) ? [code] : [];
+  }));
   const answer = active ? data?.view.text : data?.detail.run.answer || data?.view.text;
   const interactions = calls.map(call => ({call, request: describeInteraction({method: call.name, params: call.input} as NativeRequest)}));
   // A refused call of a product tool says why in words; the partners tool always does, whatever its code.
@@ -154,6 +167,7 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
       onResolveApproval={reply} onResolveQuestion={reply} onInsertPrompt={onInsertPrompt} />
     {uncertain && !data ? <p className="mau-muted">{zh ? "不会自动重试。" : "It will not be retried automatically."}</p> : null}
     {/* Shortened values are marked where they appear in the process; only lost steps get a notice. */}
+    {[...diagnostics].map(code => <p key={code} className="mau-muted">{zh ? "内核报告警告或错误：" : "Kernel warning or error: "}{diagnosticLabels[code]}</p>)}
     {data?.truncated ? <p className="mau-muted">{zh ? "部分执行过程未能保留。" : "Part of the execution process was not retained."}</p> : null}
     {interactions.filter(({request}) => request.kind !== "approval" && request.kind !== "questions").map(({call}) =>
       <Interaction key={call.id} call={call} claimId={claimId} api={api} active={active} onAnswered={() => query.refetch()} controls={controls} />)}

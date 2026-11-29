@@ -86,8 +86,6 @@ export interface ConnectorAccountState {
   scopes: string[];
   /** Why it expired or needs setup, e.g. `refresh_token_expired`, `application_not_provided`. */
   reason?: string;
-  /** Authorized user's display name (Feishu). */
-  name?: string;
   authorizationUrl?: string;
   expiresAt?: string;
 }
@@ -170,6 +168,7 @@ export function mauApi(token: string) {
     /** The partner's fixed instructions (read-only): its environment profile's, or its own text in a shared environment. */
     agentInstructions: (id: string) => request<{ text: string }>(mau + agent(id) + "/instructions", { token }),
     /** The models and efforts the partner's kernel offers and its runtime allows, with the owner's choice. */
+    nativeCommands: (id: string) => request<{ commands: Array<{ name: string; description: string }> }>(mau + agent(id) + "/native/commands", { token }),
     modelSettings: (id: string) => request<ModelSettings>(mau + agent(id) + "/model-settings", { token, timeoutMs: 45_000 }),
     /** `null` returns a choice to the runtime's default. */
     selectModelSettings: (id: string, change: { model?: string; effort?: string }) =>

@@ -109,9 +109,9 @@ it("lists the authorized account and keeps a pending consent link across reloads
     authorizationUrl: "https://accounts.feishu.cn/oauth/v1/device/verify?user_code=ABCD", expiresAt: "2030-01-01T00:00:00.000Z" });
   expect(listed.map((a: any) => a.id)).not.toContain("bob-drive");
   // A connected Feishu account shows the user's name; the link is never listed once connected.
-  u.state.accounts["alice-feishu"] = { authorized: true, verified: true, userName: "Alice\u0007", accountName: "Alice", authorizationUrl: "https://accounts.feishu.cn/x" };
+  u.state.accounts["alice-feishu"] = { status: "connected", accountName: "Alice\u0007", authorizationUrl: "https://accounts.feishu.cn/x" };
   const connected = (await f.api("/connector-accounts")).data.data.find((a: any) => a.id === "alice-feishu");
-  expect(connected).toMatchObject({ state: "connected", name: "Alice", account: { name: "Alice" } });
+  expect(connected).toMatchObject({ state: "connected", account: { name: "Alice" } });
   expect(connected.authorizationUrl).toBeUndefined();
   // A pending link outside the consent allow-list is dropped without failing the list.
   u.state.accounts["alice-feishu"] = { status: "authorization_pending", authorizationUrl: "https://evil.example/verify", expiresAt: "2030-01-01T00:00:00.000Z" };
