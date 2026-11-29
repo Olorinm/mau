@@ -10,7 +10,7 @@ import { DurableStore } from "./store.js";
 import { privateFile } from "./files.js";
 import { prepareSsh, type SshConnection } from "./ssh.js";
 import type { SandboxFiles } from "./browser-relay.js";
-import { PARTNER_KERNELS, modelServices } from "./kernels.js";
+import { PARTNER_KERNELS, MODEL_SERVICES } from "./kernels.js";
 
 const key = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/);
 const remotePath = z
@@ -159,19 +159,17 @@ const profileHash = (p: Profile) =>
   );
 /** Every kernel of a profile with its runtime, the main one first. */
 const runtimes = (p: Profile) => [{ runtimeId: p.runtimeId, kernel: p.kernel }, ...p.otherKernels.map(({ kernel, runtimeId }) => ({ runtimeId, kernel: kernel as string }))];
-/** Select model endpoints for multi-kernel profiles, Antigravity, or operator-managed model keys. */
+/** Every profile can reach the same model services. Credentials and account bindings belong to the profile. */
 const admitted = (p: Profile, managed?: GatewayCredentials) => {
-  const services = p.kernel === "agy" || p.otherKernels.length || p.deepseekCredentialFile || p.anthropicCredentialFile
-    ? modelServices(runtimes(p).map(({ kernel }) => kernel))
-    : undefined;
   const accounts = modelAccounts(p);
   const codex = managed?.codex, gemini = managed?.gemini, anthropic = managed?.anthropic, deepseek = managed?.deepseek, github = managed?.github;
-  return services || accounts || codex || gemini || anthropic || deepseek || github
-    ? { ...(services ? { modelServices: services } : {}), ...(accounts ? { modelAccounts: accounts } : {}),
-      ...(codex || gemini || anthropic || deepseek || github ? { modelCredentials: { ...(codex ? { openai: codex.credentialId } : {}),
-        ...(gemini ? { google: gemini.credentialId } : {}), ...(anthropic ? { anthropic } : {}), ...(deepseek ? { deepseek } : {}), ...(github ? { github } : {}) } } : {}),
-      ...(codex ? { codexAuthUsers: codex.users } : {}) }
-    : undefined;
+  return {
+    modelServices: [...MODEL_SERVICES],
+    ...(accounts ? { modelAccounts: accounts } : {}),
+    ...(codex || gemini || anthropic || deepseek || github ? { modelCredentials: { ...(codex ? { openai: codex.credentialId } : {}),
+      ...(gemini ? { google: gemini.credentialId } : {}), ...(anthropic ? { anthropic } : {}), ...(deepseek ? { deepseek } : {}), ...(github ? { github } : {}) } } : {}),
+    ...(codex ? { codexAuthUsers: codex.users } : {}),
+  };
 };
 /** What the provider is asked to create for one operation of a profile. */
 const creation = (p: Profile, operationId: string, managed?: GatewayCredentials) => ({ template: p.template, timeoutSeconds: p.lifetimeSeconds, onTimeout: p.onTimeout,
@@ -1212,10 +1210,10 @@ export class EnvironmentManager {
     this.save(record);
     const managed = await syncGatewayCredentials(provider, profile);
     const selection = admitted(profile, managed);
-    const resumeOptions = record.managedProfileKeys && !selection?.modelCredentials
+    const resumeOptions = record.managedProfileKeys && !selection.modelCredentials
       ? { ...selection, modelCredentials: {} } : selection;
     if (
-      (await provider.resume(id, profile.lifetimeSeconds, ...(resumeOptions ? [resumeOptions] : []))).state !== "running"
+      (await provider.resume(id, profile.lifetimeSeconds, resumeOptions)).state !== "running"
     )
       throw new WorkError("environment_resume_pending", 409);
     record.managedProfileKeys = Boolean(managed.github || managed.deepseek || managed.anthropic);
