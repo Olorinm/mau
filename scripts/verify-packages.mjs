@@ -19,6 +19,8 @@ try {
       encoding: "utf8",
     }),
   )[0];
+  if (packed.files.some(file => (file.mode & 0o444) !== 0o444))
+    throw new Error("The product archive contains files that consumers cannot read.");
   execFileSync(
     "npm",
     [

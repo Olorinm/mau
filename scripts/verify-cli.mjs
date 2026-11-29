@@ -51,6 +51,7 @@ const failure = async (run) => {
 try {
   const [archive] = JSON.parse(execFileSync(process.execPath,
     [fileURLToPath(new URL("scripts/pack-cli.mjs", root)), "--pack-destination", temporary], { encoding: "utf8" }));
+  assert.ok(archive.files.every(file => (file.mode & 0o444) === 0o444), "CLI archive files must be readable by consumers");
   const modules = (await Promise.all(["cli", "deploy"].map(async directory =>
     (await readdir(new URL(`src/${directory}/`, root))).map(file => `dist/${directory}/` + file.replace(/\.ts$/, ".js"))))).flat();
   assert.ok(modules.includes("dist/cli/client.js") && modules.includes("dist/cli/local.js") && modules.includes("dist/deploy/doctor.js"));
