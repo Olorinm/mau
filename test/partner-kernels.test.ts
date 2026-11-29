@@ -1,3 +1,4 @@
+import { MODEL_SERVICES } from "../src/kernels.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -219,7 +220,7 @@ it("an environment with one kernel is set up, bound and offered exactly as befor
   expect(JSON.stringify(next.body.tools)).toBe(JSON.stringify(first.turn.body.tools));
 }, 90_000);
 
-it("sets up an environment with one kernel through the same provider requests and sandbox operations as before", async () => {
+it("sets up an environment with one kernel with the shared model services and the existing sandbox bootstrap", async () => {
   // Recorded on the release before a profile could offer other kernels, for this profile: the requests that create
   // and resume the environment member for member, every command and every file written to the sandbox, in order,
   // and what Router is given for the partner and for one that shares with it.
@@ -242,12 +243,11 @@ it("sets up an environment with one kernel through the same provider requests an
     ["exec", "chmod", "--", "600", `${directory}/host.json.upload`, `${directory}/token.upload`],
     ["exec", "mv", "--", `${directory}/host.json.upload`, `${directory}/host.json`], ["exec", "mv", "--", `${directory}/token.upload`, `${directory}/token`],
     ["write", `${directory}/ready.json.upload`, ""], ["exec", "mv", "--", `${directory}/ready.json.upload`, `${directory}/ready.json`]]);
-  // A paused environment is resumed with its id and lifetime, and nothing else.
+  // Resume supplies the same model services as create.
   expect((await f.api(f.path + "/pause", {})).status).toBe(202); expect((await f.settled()).state).toBe("paused");
   expect((await f.api(f.path + "/resume", {})).status).toBe(202); expect((await f.settled()).state).toBe("ready");
-  expect(requests).toStrictEqual([["create", { template: "tools", timeoutSeconds: 3600, onTimeout: "kill", metadata: { "mau-operation": operationId } }],
-    ["resume", [...f.cloud.keys()][0], 3600]]);
-  expect(JSON.stringify(requests[0]![1])).toBe(`{"template":"tools","timeoutSeconds":3600,"onTimeout":"kill","metadata":{"mau-operation":"${operationId}"}}`);
+  expect(requests).toStrictEqual([["create", { template: "tools", timeoutSeconds: 3600, onTimeout: "kill", metadata: { "mau-operation": operationId }, modelServices: MODEL_SERVICES }],
+    ["resume", [...f.cloud.keys()][0], 3600, { modelServices: MODEL_SERVICES }]]);
   const scout = (await f.api("/agents", { name: "scout", shareWith: f.agent.id, duty: "Watches the inbox" })).data.agent;
   const channels = (agentId: string) => readFileSync(join(f.mau.router.connections.agentDirectory(agentId), "channels.json"), "utf8");
   expect(channels(f.agent.id)).toBe(JSON.stringify({ agents: [{ agentId: f.agent.id, connections: [], host: { runtimeId: "personal", instanceName: "channel-host",
@@ -264,28 +264,28 @@ it("names the model endpoints of a profile that offers other kernels to the prov
     f.provider.create = async (input) => { requests.push({ call: "create", modelServices: (input as { modelServices?: unknown }).modelServices }); return create(input); };
     f.provider.resume = async (id, seconds, options) => { requests.push({ call: "resume", modelServices: options?.modelServices }); return resume(id, seconds, options); };
   };
-  // One kernel names none (the test above pins its requests whole): the provider's default decides.
+  // Single- and multi-kernel profiles use the same network policy.
   const single = await mauFixture(cleanup); observe(single);
   expect((await single.api(single.path, { profileId: "cloud" })).status).toBe(202);
   expect((await single.settled()).state).toBe("ready");
-  expect(requests).toEqual([{ call: "create", modelServices: undefined }]);
+  expect(requests).toEqual([{ call: "create", modelServices: MODEL_SERVICES }]);
   requests.length = 0;
   const credentials = join(single.directory, "claude-settings.json");
   privateFile(credentials, { env: { EXAMPLE_MODEL_KEY: "fixture-not-a-credential" } });
-  // Other kernels: the services of all the profile's kernels, the main one's included.
+  // Additional kernels bring their own files.
   const f = await mauFixture(cleanup, { runtimes: { claude }, profile: { files: [{ source: join(single.directory, "profile.json"), destination: "/home/user/.codex/auth.json" }],
     otherKernels: [{ kernel: "claude", runtimeId: "claude", files: [{ source: credentials, destination: "/home/user/.claude/settings.json" }] }] } });
   observe(f);
   expect((await f.api(f.path, { profileId: "cloud" })).status).toBe(202);
   expect((await f.settled()).state).toBe("ready");
-  expect(requests).toEqual([{ call: "create", modelServices: ["openai", "anthropic"] }]);
+  expect(requests).toEqual([{ call: "create", modelServices: MODEL_SERVICES }]);
   const files = [...f.cloud.values()][0]!.files;
   expect(Buffer.from(files.get("/home/user/.claude/settings.json") as Uint8Array).toString()).toBe(readFileSync(credentials, "utf8"));
   expect(files.has("/home/user/.codex/auth.json")).toBe(true);
   // A resume names them again, so an environment created before a kernel was offered gets its endpoints at its next start.
   expect((await f.api(f.path + "/pause", {})).status).toBe(202); expect((await f.settled()).state).toBe("paused");
   expect((await f.api(f.path + "/resume", {})).status).toBe(202); expect((await f.settled()).state).toBe("ready");
-  expect(requests.at(-1)).toEqual({ call: "resume", modelServices: ["openai", "anthropic"] });
+  expect(requests.at(-1)).toEqual({ call: "resume", modelServices: MODEL_SERVICES });
 }, 60_000);
 
 it("offers Antigravity beside Codex: its Google model service, its owner's model list, and a partner on the agy runtime", async () => {
@@ -330,7 +330,7 @@ it("offers Antigravity beside Codex: its Google model service, its owner's model
   expect((await f.api(f.path + "/resume", {})).status).toBe(202);
   expect((await f.settled()).state).toBe("ready");
   // The profile gives Antigravity no Gemini API key, so it is signed in with a Google account.
-  expect(requests.at(-1)).toEqual(["openai", "google-account"]);
+  expect(requests.at(-1)).toEqual(MODEL_SERVICES);
 }, 90_000);
 
 it("holds an environment to the ChatGPT account of its Codex sign-in file on create and resume, with an override and an opt-out", async () => {
@@ -354,12 +354,12 @@ it("holds an environment to the ChatGPT account of its Codex sign-in file on cre
     return structuredClone(requests);
   };
   const files = [{ source: "codex-auth.json", destination: "/home/user/.codex/auth.json" }];
-  expect(await run({ files })).toEqual([{ call: "create", options: { modelAccounts: { openai: ["account-1"] } } }, { call: "resume", options: { modelAccounts: { openai: ["account-1"] } } }]);
-  expect(await run({ files, modelAccounts: { openai: ["account-2", "account-3"] } })).toEqual([{ call: "create", options: { modelAccounts: { openai: ["account-2", "account-3"] } } },
-    { call: "resume", options: { modelAccounts: { openai: ["account-2", "account-3"] } } }]);
-  expect(await run({ files, modelAccounts: false })).toEqual([{ call: "create", options: {} }, { call: "resume", options: undefined }]);
+  expect(await run({ files })).toEqual([{ call: "create", options: { modelServices: MODEL_SERVICES, modelAccounts: { openai: ["account-1"] } } }, { call: "resume", options: { modelServices: MODEL_SERVICES, modelAccounts: { openai: ["account-1"] } } }]);
+  expect(await run({ files, modelAccounts: { openai: ["account-2", "account-3"] } })).toEqual([{ call: "create", options: { modelServices: MODEL_SERVICES, modelAccounts: { openai: ["account-2", "account-3"] } } },
+    { call: "resume", options: { modelServices: MODEL_SERVICES, modelAccounts: { openai: ["account-2", "account-3"] } } }]);
+  expect(await run({ files, modelAccounts: false })).toEqual([{ call: "create", options: { modelServices: MODEL_SERVICES } }, { call: "resume", options: { modelServices: MODEL_SERVICES } }]);
   // A sign-in file with an API key names no account: the requests are what they were.
-  expect(await run({ files }, { OPENAI_API_KEY: "fixture-not-a-key" })).toEqual([{ call: "create", options: {} }, { call: "resume", options: undefined }]);
+  expect(await run({ files }, { OPENAI_API_KEY: "fixture-not-a-key" })).toEqual([{ call: "create", options: { modelServices: MODEL_SERVICES } }, { call: "resume", options: { modelServices: MODEL_SERVICES } }]);
 }, 120_000);
 
 it("refuses a profile whose kernels do not match its Host configuration or repeat", async () => {

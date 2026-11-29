@@ -1,22 +1,15 @@
 import { expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { PARTNER_KERNELS, modelServices, shellRelay } from "../src/kernels.js";
+import { PARTNER_KERNELS, MODEL_SERVICES, shellRelay } from "../src/kernels.js";
 import { connectedAppsSchema } from "../src/connected-apps.js";
 import { connectorAccountsSchema } from "../src/connector-accounts.js";
 import { environmentOptionsSchema } from "../src/environments.js";
 import { readModelOptions } from "../src/model-settings.js";
 
 // What Mau knows about each kernel a profile may offer beside its main one.
-it("offers codex, claude, agy and dsh as other kernels, each with its model service", () => {
+it("lists the supported partner kernels and the common gateway services", () => {
   expect(PARTNER_KERNELS).toEqual(["codex", "claude", "agy", "dsh"]);
-  expect(modelServices(["claude", "dsh"])).toEqual(["anthropic", "deepseek"]);
-  expect(modelServices(["codex"])).toEqual(["openai"]);
-  expect(modelServices(["codex", "claude"])).toEqual(["openai", "anthropic"]);
-  expect(modelServices(["codex", "agy"])).toEqual(["openai", "google"]);
-  expect(modelServices(["agy", "codex", "claude", "agy"])).toEqual(["google", "openai", "anthropic"]);
-  // A kernel that is not known here leaves the provider's default in place.
-  expect(modelServices(["codex", "hermes"])).toBeUndefined();
-  expect(modelServices(["agy", "constructor"])).toBeUndefined();
+  expect(MODEL_SERVICES).toEqual(["openai", "anthropic", "google", "deepseek", "google-account"]);
 });
 
 it("uses Codex command receipts on the default Host", () => {
@@ -24,13 +17,19 @@ it("uses Codex command receipts on the default Host", () => {
   for (const kernel of ["claude", "agy", "hermes", "constructor", undefined]) expect(shellRelay(kernel), String(kernel)).toBe(false);
 });
 
-it("takes an endpoint for the Claude key that is https without a query, and only beside a key file", () => {
-  const options = (extra: object) => ({ configFile: "providers.json", profiles: [{ id: "cloud", label: "Cloud", owners: ["alice"], provider: "cloud", template: "base",
-    kernel: "claude", runtimeId: "lead", hostConfigFile: "host.json", ...extra }] });
-  for (const anthropicBaseUrl of ["https://relay.example.test", "https://relay.example.test/api"])
-    expect(environmentOptionsSchema.parse(options({ anthropicCredentialFile: "key", anthropicBaseUrl })).profiles[0]).toMatchObject({ anthropicBaseUrl });
-  for (const anthropicBaseUrl of ["http://relay.example.test", "relay.example.test", "https://relay.example.test?x=1", "https://relay.example.test/#a", "https://relay example.test", "", "https://" + "a".repeat(512)])
-    expect(() => environmentOptionsSchema.parse(options({ anthropicCredentialFile: "key", anthropicBaseUrl })), anthropicBaseUrl).toThrow();
+it("loads Claude relay endpoints in the gateway's canonical form and rejects unsupported endpoints", () => {
+  const options = (anthropicBaseUrl: string) => ({ configFile: "providers.json", profiles: [{ id: "cloud", label: "Cloud", owners: ["alice"], provider: "cloud", template: "base",
+    kernel: "claude", runtimeId: "lead", hostConfigFile: "host.json", anthropicCredentialFile: "key", anthropicBaseUrl }] });
+  for (const endpoint of ["https://relay.example.test", "https://relay.example.test/api/v2", "https://notgithub.com", "https://relay.xn--p1ai"]) {
+    for (const suffix of ["", "/", "///"])
+      expect(environmentOptionsSchema.parse(options(endpoint + suffix)).profiles[0]?.anthropicBaseUrl).toBe(endpoint);
+  }
+  for (const endpoint of ["http://relay.example.test", "relay.example.test", "https://relay.example.test?", "https://relay.example.test/#a",
+    "https://relay example.test", "https://RELAY.example.test", "https://relay.example.test:443", "https://relay.example.test:8443",
+    "https://user:password@relay.example.test", "https://127.0.0.1", "https://[::1]", "https://localhost", "https://api.anthropic.com",
+    "https://api.deepseek.com/anthropic", "https://github.com", "https://relay.googleapis.com", "https://relay.example.test/a/../b",
+    "https://relay.example.test/a//b", "https://relay.example.test/a%2Fb", "", "https://relay.example.test/" + "a".repeat(512)])
+    expect(environmentOptionsSchema.safeParse(options(endpoint)).success, endpoint).toBe(false);
 });
 
 it("accepts agy among a profile's other kernels and refuses a kernel that is not offered this way", () => {

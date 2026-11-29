@@ -1,3 +1,4 @@
+import { MODEL_SERVICES } from "../src/kernels.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -560,7 +561,7 @@ it("hands the Gemini API key of an Antigravity kernel to the gateway and leaves 
   await f.api(f.path, { profileId: "cloud" }); expect((await f.settled()).state).toBe("ready");
   // Stored under the key file's ID, the surrounding whitespace of the file removed, replacing what was there.
   expect(stored).toEqual([{ id, input: { service: "google", mode: "api_key", apiKey: "AIza-fixture-owner-key" }, options: undefined }]);
-  expect(created[0]).toMatchObject({ modelServices: ["openai", "google"], modelCredentials: { google: id } });
+  expect(created[0]).toMatchObject({ modelServices: MODEL_SERVICES, modelCredentials: { google: id } });
   expect(created[0]).not.toHaveProperty("codexAuthUsers");
   expect(created[0]).not.toHaveProperty("modelAccounts");
   // The file the runtime's command reads holds a placeholder; the kernel's other files arrive as they are.
@@ -576,7 +577,7 @@ it("hands the Gemini API key of an Antigravity kernel to the gateway and leaves 
   await f.api(f.path + "/resume", {}); expect((await f.settled()).state).toBe("ready");
   expect(stored).toHaveLength(2);
   expect(stored[1]).toEqual({ id, input: { service: "google", mode: "api_key", apiKey: "AIza-fixture-rotated-key" }, options: undefined });
-  expect(resumed[0]).toMatchObject({ modelServices: ["openai", "google"], modelCredentials: { google: id } });
+  expect(resumed[0]).toMatchObject({ modelServices: MODEL_SERVICES, modelCredentials: { google: id } });
   expect(resumed[0]).not.toHaveProperty("codexAuthUsers");
   expect(text(guest().get("/home/user/.gemini/api-key"))).toBe("gateway-managed\n");
   expect([...guest().values()].some(value => /AIza-fixture-(owner|rotated)-key/.test(text(value)!))).toBe(false);
@@ -597,7 +598,7 @@ it("holds a Codex sign-in and a Gemini API key of one profile side by side", asy
   await f.api(f.path, { profileId: "cloud" }); expect((await f.settled()).state).toBe("ready");
   // Each under its own service and ID; only the sign-in, which the gateway renews, is kept when it is already there.
   expect(stored.map(({ id, input, options }) => [id, (input as { service: string }).service, options])).toEqual([[codexId, "openai", { ifAbsent: true }], [id, "google", undefined]]);
-  expect(created[0]).toMatchObject({ modelServices: ["openai", "google"], modelAccounts: { openai: ["acct-owner-1"] },
+  expect(created[0]).toMatchObject({ modelServices: MODEL_SERVICES, modelAccounts: { openai: ["acct-owner-1"] },
     modelCredentials: { openai: codexId, google: id }, codexAuthUsers: ["user"] });
   expect(guest().has("/home/user/.codex/auth.json")).toBe(false);
   expect(text(guest().get("/home/user/.gemini/api-key"))).toBe("gateway-managed\n");
@@ -607,7 +608,7 @@ it("uploads the Gemini API key file as it is when the provider holds no credenti
   const { f, keyFile, created, resumed, text, guest } = await agyFixture();
   expect(f.provider.putModelCredential).toBeUndefined();
   await f.api(f.path, { profileId: "cloud" }); expect((await f.settled()).state).toBe("ready");
-  expect(created[0]).toMatchObject({ modelServices: ["openai", "google"] });
+  expect(created[0]).toMatchObject({ modelServices: MODEL_SERVICES });
   expect(created[0]).not.toHaveProperty("modelCredentials");
   expect(text(guest().get("/home/user/.gemini/api-key"))).toBe(readFileSync(keyFile, "utf8"));
   await f.api(f.path + "/pause", {}); expect((await f.settled()).state).toBe("paused");
@@ -643,7 +644,7 @@ it("provisions and rotates an operator-held DeepSeek key without uploading it to
   writeFileSync(keyFile, "fixture-deepseek-first\n");
   const stored = holding(f), create = vi.spyOn(f.provider, "create"), resume = vi.spyOn(f.provider, "resume");
   const id = "deepseek-" + createHash("sha256").update(keyFile).digest("hex");
-  const selection = { modelServices: ["openai", "deepseek"], modelCredentials: { deepseek: id } };
+  const selection = { modelServices: MODEL_SERVICES, modelCredentials: { deepseek: id } };
   await f.api(f.path, { profileId: "cloud" });
   expect((await f.settled()).state).toBe("ready");
   expect(create.mock.calls[0]?.[0]).toMatchObject(selection);
@@ -677,6 +678,27 @@ it("rejects a DeepSeek profile whose provider cannot hold its key or whose files
   }
 }, 60_000);
 
+it.each([
+  "/home/user/.gemini/antigravity-cli/antigravity-oauth-token",
+  "/home/user/.gemini/api-key",
+])("allows both Google services on create and resume with a single agy runtime using %s", async destination => {
+  const f = await mauFixture(cleanup, {
+    profile: { kernel: "agy", files: [{ source: "agy-credential", destination }] },
+    runtime: { kernel: "agy" }, hostConfigRuntimes: [{ id: "personal", kernel: "agy", cwd: "/home/user/workspace" }],
+  });
+  writeFileSync(join(f.directory, "agy-credential"), "fixture\n", { mode: 0o600 });
+  holding(f);
+  const create = vi.spyOn(f.provider, "create"), resume = vi.spyOn(f.provider, "resume");
+  await f.api(f.path, { profileId: "cloud" });
+  expect((await f.settled()).state).toBe("ready");
+  expect(create.mock.calls[0]?.[0].modelServices).toEqual(MODEL_SERVICES);
+  await f.api(f.path + "/pause", {});
+  expect((await f.settled()).state).toBe("paused");
+  await f.api(f.path + "/resume", {});
+  expect((await f.settled()).state).toBe("ready");
+  expect(resume.mock.calls[0]?.[2]?.modelServices).toEqual(MODEL_SERVICES);
+}, 60_000);
+
 it("asks for the Google account's endpoints when Antigravity has a sign-in file and no API key", async () => {
   const f = await mauFixture(cleanup, { runtimes: { agy: { kernel: "agy" } }, profile: { otherKernels: [{ kernel: "agy", runtimeId: "agy" }] } });
   const signIn = join(f.directory, "agy-sign-in");
@@ -685,25 +707,26 @@ it("asks for the Google account's endpoints when Antigravity has a sign-in file 
   const stored = holding(f), create = vi.spyOn(f.provider, "create"), resume = vi.spyOn(f.provider, "resume");
   await f.api(f.path, { profileId: "cloud" }); expect((await f.settled()).state).toBe("ready");
   // The sign-in is the kernel's own: the gateway holds nothing for it and the file arrives as it is.
-  expect(create.mock.calls[0]?.[0]).toMatchObject({ modelServices: ["openai", "google-account"] });
+  expect(create.mock.calls[0]?.[0]).toMatchObject({ modelServices: MODEL_SERVICES });
   expect(create.mock.calls[0]?.[0].modelCredentials ?? {}).not.toHaveProperty("google");
   expect(stored.map(entry => (entry.input as { service: string }).service)).not.toContain("google");
   expect(Buffer.from([...f.cloud.values()][0]!.files.get("/home/user/.gemini/antigravity-cli/antigravity-oauth-token")!).toString()).toBe("sign-in-fixture\n");
   await f.api(f.path + "/pause", {}); expect((await f.settled()).state).toBe("paused");
   await f.api(f.path + "/resume", {}); expect((await f.settled()).state).toBe("ready");
-  expect(resume.mock.calls[0]?.[2]).toMatchObject({ modelServices: ["openai", "google-account"] });
+  expect(resume.mock.calls[0]?.[2]).toMatchObject({ modelServices: MODEL_SERVICES });
 }, 60_000);
 
 it("stores a Claude key for the operator's own endpoint with that endpoint, as another credential than the official one", async () => {
-  const f = await mauFixture(cleanup, { runtimes: { claude: { kernel: "claude" } }, profile: { otherKernels: [{ kernel: "claude", runtimeId: "claude" }] } });
-  const profile = f.mau.environments.options.profiles[0]!, key = join(f.directory, "claude-key"), endpoint = "https://relay.example.test/api";
+  const endpoint = "https://relay.example.test/api";
+  const f = await mauFixture(cleanup, { runtimes: { claude: { kernel: "claude" } },
+    profile: { otherKernels: [{ kernel: "claude", runtimeId: "claude" }], anthropicCredentialFile: "claude-key", anthropicBaseUrl: endpoint + "/" } });
+  const profile = f.mau.environments.options.profiles[0]!, key = join(f.directory, "claude-key");
   writeFileSync(key, "only-at-the-endpoint\n", { mode: 0o600 });
-  profile.anthropicCredentialFile = key; profile.anthropicBaseUrl = endpoint;
   const stored = holding(f), create = vi.spyOn(f.provider, "create"), resume = vi.spyOn(f.provider, "resume");
   const digest = (text: string) => "anthropic-" + createHash("sha256").update(text).digest("hex");
   await f.api(f.path, { profileId: "cloud" }); expect((await f.settled()).state).toBe("ready");
   expect(stored).toContainEqual({ id: digest(key + "\n" + endpoint), input: { service: "anthropic", mode: "api_key", apiKey: "only-at-the-endpoint", baseUrl: endpoint }, options: undefined });
-  expect(create.mock.calls[0]?.[0]).toMatchObject({ modelServices: ["openai", "anthropic"], modelCredentials: { anthropic: digest(key + "\n" + endpoint) } });
+  expect(create.mock.calls[0]?.[0]).toMatchObject({ modelServices: MODEL_SERVICES, modelCredentials: { anthropic: digest(key + "\n" + endpoint) } });
   for (const bytes of [...f.cloud.values()][0]!.files.values()) expect(Buffer.from(bytes).toString()).not.toContain("only-at-the-endpoint");
   // Without the endpoint the same file is the official API's key, under its own ID.
   await f.api(f.path + "/pause", {}); expect((await f.settled()).state).toBe("paused");
@@ -723,7 +746,7 @@ it("holds GitHub and Claude credentials in the gateway and removes their selecti
   writeFileSync(anthropic, "only-at-anthropic\n", { mode: 0o600 });
   const stored = holding(f), create = vi.spyOn(f.provider, "create"), resume = vi.spyOn(f.provider, "resume");
   const id = (service: string, file: string) => service + "-" + createHash("sha256").update(file).digest("hex");
-  const selection = { modelServices: ["openai", "anthropic"], modelCredentials: { github: id("github", github), anthropic: id("anthropic", anthropic) } };
+  const selection = { modelServices: MODEL_SERVICES, modelCredentials: { github: id("github", github), anthropic: id("anthropic", anthropic) } };
   await f.api(f.path, { profileId: "cloud" });
   expect((await f.settled()).state).toBe("ready");
   expect(create.mock.calls[0]?.[0]).toMatchObject(selection);
