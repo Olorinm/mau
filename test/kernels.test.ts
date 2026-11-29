@@ -8,7 +8,7 @@ import { readModelOptions } from "../src/model-settings.js";
 
 // What Mau knows about each kernel a profile may offer beside its main one.
 it("lists the supported partner kernels and the common gateway services", () => {
-  expect(PARTNER_KERNELS).toEqual(["codex", "claude", "agy", "dsh"]);
+  expect(PARTNER_KERNELS).toEqual(["codex", "claude", "agy", "dsh", "pi", "opencode", "kimi", "hermes", "openclaw"]);
   expect(MODEL_SERVICES).toEqual(["openai", "anthropic", "google", "deepseek", "google-account"]);
 });
 
@@ -37,7 +37,7 @@ it("accepts agy among a profile's other kernels and refuses a kernel that is not
     kernel: "codex", runtimeId: "personal", hostConfigFile: "host.json", otherKernels }] });
   const parsed = environmentOptionsSchema.parse(profile([{ kernel: "claude", runtimeId: "claude" }, { kernel: "agy", runtimeId: "agy" }]));
   expect(parsed.profiles[0]!.otherKernels).toEqual([{ kernel: "claude", runtimeId: "claude", files: [] }, { kernel: "agy", runtimeId: "agy", files: [] }]);
-  for (const kernel of ["hermes", "kimi", "gemini", "AGY"]) expect(environmentOptionsSchema.safeParse(profile([{ kernel, runtimeId: "other" }])).success, kernel).toBe(false);
+  for (const kernel of ["gemini", "AGY", "unknown"]) expect(environmentOptionsSchema.safeParse(profile([{ kernel, runtimeId: "other" }])).success, kernel).toBe(false);
 });
 
 it("reads an agy runtime's choices from its owner's allowed list: the kernel reports no model catalog", () => {

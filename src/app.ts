@@ -204,7 +204,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     };
   });
   const assertOwned = (owner: string, agentId: string) => { router.service.owned(agentId, owner); };
-  const modelSettings = new ModelSettings(businessStore, sessions);
+  const modelSettings = new ModelSettings(businessStore, sessions, (agentId, kernel) => environments.modelMenu(agentId, kernel));
   /** What a kernel of the environment an Agent runs in offers, whether or not a partner runs on it yet. */
   const kernelModels = (agentId: string, kernel: string) =>
     modelSettings.kernelView(environments.sharedFrom(agentId) ?? agentId, kernel, () => environments.discover(agentId, kernel));
