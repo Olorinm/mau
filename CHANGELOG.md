@@ -6,7 +6,7 @@ copied from it.
 
 ## [0.1.0-alpha.76] - 2026-11-29
 
-- Let an overlapping gateway request finish while partner workers are stopped during automatic sleep. A background poll waiting for its port now rechecks the environment before connecting. Pin Agent Kit alpha.22 for gateway request cleanup and diagnostics.
+- Let an overlapping gateway request finish while partner workers are stopped during automatic sleep. A background poll waiting for its port now rechecks the environment before connecting. Pin Agent Kit alpha.23 for gateway request cleanup, busy diagnostics and Codex model selection when account metadata is unavailable.
 
 ## [0.1.0-alpha.75] - 2026-11-29
 
