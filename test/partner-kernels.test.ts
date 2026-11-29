@@ -375,3 +375,19 @@ it("refuses a profile whose kernels do not match its Host configuration or repea
   await expect(mauFixture(cleanup, { profile: { otherKernels: [{ kernel: "claude", runtimeId: "personal" }] } })).rejects.toThrow("duplicate_environment_kernel");
   await expect(mauFixture(cleanup, { profile: { otherKernels: [{ kernel: "hermes", runtimeId: "hermes" }] } })).rejects.toThrow();
 }, 60_000);
+
+it("offers a configured Pi runtime with its provider-specific model IDs to a shared partner", async () => {
+  const f = await mauFixture(cleanup, {
+    profile: { otherKernels: [{ kernel: "pi", runtimeId: "pi" }] },
+    runtimes: { pi: { kernel: "pi" } },
+    host: (url) => url.pathname.endsWith("/runtimes/discover")
+      ? Response.json({ kernel: "pi", modelCatalog: ["one/shared", "two/shared"] })
+      : Response.json({}, { status: 404 }),
+  });
+  await f.api(f.path, { profileId: "cloud" });
+  expect((await f.settled()).state).toBe("ready");
+  const response = await f.api("/agents", { name: "pi-helper", shareWith: f.agent.id, kernel: "pi" });
+  expect(response.status).toBe(202);
+  expect((await f.api(`/agents/${response.data.agent.id}/model-settings`)).data)
+    .toMatchObject({ source: "live", models: [{ id: "one/shared" }, { id: "two/shared" }] });
+});
