@@ -1,15 +1,9 @@
 import { expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { PARTNER_KERNELS } from "../src/kernels.js";
 import { connectedAppsSchema } from "../src/connected-apps.js";
 import { connectorAccountsSchema } from "../src/connector-accounts.js";
 import { environmentOptionsSchema } from "../src/environments.js";
 import { readModelOptions } from "../src/model-settings.js";
-
-// What Mau knows about each kernel a profile may offer beside its main one.
-it("lists the supported partner kernels", () => {
-  expect(PARTNER_KERNELS).toEqual(["codex", "claude", "agy", "dsh", "pi", "opencode", "kimi", "hermes", "openclaw"]);
-});
 
 it("loads Claude relay endpoints in the gateway's canonical form and rejects unsupported endpoints", () => {
   const options = (anthropicBaseUrl: string) => ({ configFile: "providers.json", profiles: [{ id: "cloud", label: "Cloud", owners: ["alice"], provider: "cloud", template: "base",
@@ -26,12 +20,12 @@ it("loads Claude relay endpoints in the gateway's canonical form and rejects uns
     expect(environmentOptionsSchema.safeParse(options(endpoint)).success, endpoint).toBe(false);
 });
 
-it("accepts agy among a profile's other kernels and refuses a kernel that is not offered this way", () => {
+it("accepts additional kernel IDs from a Host profile", () => {
   const profile = (otherKernels: unknown) => ({ configFile: "providers.json", profiles: [{ id: "cloud", label: "Cloud", owners: ["alice"], provider: "cloud", template: "base",
     kernel: "codex", runtimeId: "personal", hostConfigFile: "host.json", otherKernels }] });
   const parsed = environmentOptionsSchema.parse(profile([{ kernel: "claude", runtimeId: "claude" }, { kernel: "agy", runtimeId: "agy" }]));
   expect(parsed.profiles[0]!.otherKernels).toEqual([{ kernel: "claude", runtimeId: "claude", files: [] }, { kernel: "agy", runtimeId: "agy", files: [] }]);
-  for (const kernel of ["gemini", "AGY", "unknown"]) expect(environmentOptionsSchema.safeParse(profile([{ kernel, runtimeId: "other" }])).success, kernel).toBe(false);
+  expect(environmentOptionsSchema.safeParse(profile([{ kernel: "custom", runtimeId: "other" }])).success).toBe(true);
 });
 
 it("reads an agy runtime's choices from what Antigravity's session offers: each model with its own levels", () => {

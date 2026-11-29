@@ -122,6 +122,7 @@ export const mauApiReference: ApiRoute[] = [
   route("POST", agent + "/memory/history/import", "Record one page of a work session's history so that it can be searched.", apiInput.historyImport, "manage"),
 
   route("POST", agent + "/native/discover", "Ask the partner's runtime to describe itself: kernel, models and settings.", apiInput.empty, "manage"),
+  route("GET", agent + "/native/commands", "List native slash commands for the partner’s current owner conversation."),
   route("GET", agent + "/native/skills", "The skills of the partner's kernel."),
   route("POST", agent + "/native/skills", "Enable or disable one skill of the partner's kernel.", apiInput.skillState, "manage"),
   route("GET", agent + "/native/memory", "The state of the kernel's own memory feature."),

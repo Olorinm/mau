@@ -52,7 +52,6 @@ interface AccountState {
   /** Why the account is expired or needs setup, e.g. `refresh_token_expired`, `application_not_provided`. */
   reason?: string;
   /** The authorized user's display name (Feishu), shown to that owner only. */
-  name?: string;
   /** The authorized account (Gmail address, Feishu user), shown to that owner only. */
   account?: { email?: string; name?: string };
   authorizationUrl?: string;
@@ -156,19 +155,17 @@ export class ConnectorAccounts {
     const parsed = z.record(z.string(), z.unknown()).safeParse(raw);
     if (!parsed.success) throw new RouterError("connector_service_unavailable", 502);
     const account = parsed.data, status = account.status;
-    const connected = status === "connected" || (account.authorized === true && account.verified === true);
+    const connected = status === "connected";
     const state: AccountState["state"] = connected ? "connected"
       : ["authorization_required", "authorization_pending", "expired", "disconnected"].includes(String(status)) ? status as AccountState["state"]
       : typeof status === "string" && /configuration|client.*required|redirect.*required|account_management_unavailable/.test(status) ? "needs_setup" : "needs_attention";
     const result: AccountState = { state, verification: connected ? account.verification === "oauth" ? "oauth" : "provider" : "none",
-      scopes: z.array(z.string().max(256)).max(100).safeParse(account.scopes ?? account.scope).data ?? [] };
+      scopes: z.array(z.string().max(256)).max(100).safeParse(account.scopes).data ?? [] };
     const reason = z.string().regex(/^[a-z0-9_]{1,64}$/).safeParse(account.reason);
     if (reason.success && state !== "connected") result.reason = reason.data;
-    const name = z.string().min(1).max(200).safeParse(account.userName);
-    if (name.success && connected) result.name = name.data.replace(/[\x00-\x1f\x7f]/g, "");
     if (connected) {
       const email = z.email().max(254).safeParse(account.accountEmail);
-      const display = z.string().min(1).max(200).safeParse(account.accountName ?? account.userName);
+      const display = z.string().min(1).max(200).safeParse(account.accountName);
       if (email.success || display.success) result.account = { ...(email.success ? { email: email.data } : {}),
         ...(display.success ? { name: display.data.replace(/[\x00-\x1f\x7f]/g, "") } : {}) };
     }

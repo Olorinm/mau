@@ -61,6 +61,19 @@ test("native questions cannot skip required IDs; secret fields are password inpu
   assert.doesNotMatch(html, />Skip</);
   assert.match(html, /Cancel request/);
 });
+test("native scalar forms show typed fields and preserve complex schemas in the JSON editor", () => {
+  const render = (properties) => renderToStaticMarkup(h(AgentInteraction, {
+    requestId: "form", onReply() {},
+    request: { kind: "form", title: "Choose a size", native: {},
+      schema: { type: "object", properties, required: ["size"] } },
+  }));
+  const fields = render({ size: { type: "integer", title: "Count" }, style: { type: "string", enum: ["short", "long"] } });
+  assert.match(fields, /Count/);
+  assert.match(fields, /type="number"/);
+  assert.match(fields, /<option value="long">long<\/option>/);
+  assert.doesNotMatch(fields, /<textarea/);
+  assert.match(render({ size: { type: "array", items: { type: "integer" } } }), /<textarea/);
+});
 test("events retain native objects, ignore replayed sequences and reject cross-run mixing", () => {
   const native = {
     type: "native.notification",
