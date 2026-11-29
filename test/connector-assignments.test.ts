@@ -22,7 +22,7 @@ async function product(edgeIdentity?: Record<string, unknown>, employee = false)
   const directory = temporary(), authority = await generateSigningKey("authority");
   privateFile(join(directory, "authority.json"), authority.privateJwk);
   const server = createServer((_req, res) => res.setHeader("Content-Type", "application/json").end(JSON.stringify({ connections: [
-    { id: "alice-gmail", kind: "google", owner: alice, label: "Gmail", account: { status: "connected", verification: "oauth" } },
+    { id: "alice-gmail", kind: "google", owner: alice, label: "Gmail", ...(employee ? { usage: "owner_private" } : {}), account: { status: "connected", verification: "oauth" } },
     { id: "alice-browser", kind: "browser", owner: alice, label: "Browser", account: { status: "connected" } },
     { id: "bob-gmail", kind: "google", owner: bob, label: "Gmail", account: { status: "connected" } }] })));
   server.listen(0, "127.0.0.1"); await new Promise<void>(r => server.once("listening", r));
@@ -30,7 +30,7 @@ async function product(edgeIdentity?: Record<string, unknown>, employee = false)
   const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   const f = await mauFixture(cleanup, {}, { ...(edgeIdentity ? { edgeIdentity } : {}),
     connectorAccounts: { url, issuer: "fixture", audience: "fixture-connectors", authorityKeyFile: join(directory, "authority.json"), consentOrigins: ["https://accounts.example.test"] },
-    connectedApps: { ...(employee ? { authorization: "employee", ownerPrivateConnections: ["alice-gmail"] } : {}), url, issuer: "fixture", audience: "fixture-connectors", callerKeyFile: join(directory, "authority.json") } });
+    connectedApps: { url, issuer: "fixture", audience: "fixture-connectors", callerKeyFile: join(directory, "authority.json") } });
   const connectors = `/agents/${f.agent.id}/connectors`;
   const put = (path: string, connections: unknown, owner = "alice") => f.api(path, { connections }, owner, undefined, "PUT");
   return { f, connectors, put };
@@ -63,17 +63,17 @@ it("the owner sets which connections a partner can use; unknown ones and other o
   expect(await assigned()).toEqual({ "alice-gmail": [], "alice-browser": [] });
 });
 
-it("a partner in a shared environment inherits until it has an assignment of its own, and deleting a partner removes its assignment", async () => {
+it("a partner in a shared environment has only its own assignments, and deleting a partner removes its assignment", async () => {
   const { f, connectors, put } = await product();
   expect((await f.api(f.path, { profileId: "cloud" })).status).toBe(202);
   expect((await f.settled()).state).toBe("ready");
   await put(connectors, ["alice-gmail", "alice-browser"]);
   const scout = (await f.api("/agents", { name: "scout", shareWith: f.agent.id })).data.agent, own = `/agents/${scout.id}/connectors`;
-  expect((await f.api(own)).data).toEqual({ connections: ["alice-gmail", "alice-browser"], inheritedFrom: { id: f.agent.id, name: "helper" } });
+  expect((await f.api(own)).data).toEqual({ connections: [] });
   expect((await put(own, ["alice-browser"])).data).toEqual({ connections: ["alice-browser"] });
   expect((await put(connectors, ["alice-gmail"])).data).toEqual({ connections: ["alice-gmail"] });
   expect((await f.api(own)).data).toEqual({ connections: ["alice-browser"] });
-  expect((await put(own, [])).data).toEqual({ connections: ["alice-gmail"], inheritedFrom: { id: f.agent.id, name: "helper" } });
+  expect((await put(own, [])).data).toEqual({ connections: [] });
   await put(own, ["alice-browser"]);
   const stored = () => { const store = new DurableStore(join(f.directory, "business-tools.sqlite"), "example.test");
     try { return store.entries("connector_assignments").map(entry => entry.id); } finally { store.close(); } };
@@ -118,11 +118,11 @@ it("a running partner's Host uses a changed assignment at once; the tool itself 
   const tools = () => (started.at(-1).tools ?? []).map((tool: any) => tool.name);
   const ask = async (runId: string, id: string) => { pending = [{ id, runId, kind: "tool", name: "connected_apps", input: { action: "tools" }, status: "pending", deadlineAt: new Date(Date.now() + 60_000).toISOString() }]; await host.calls(runId); pending = []; return resolved.at(-1); };
   await start("before");
-  expect(tools()).toEqual([]);
+  expect(tools()).toEqual(["connected_apps"]);
   apps.assign("alice", "agent", ["alice-gmail"]);
-  // The conversation that began without the tool keeps its catalog; a new one has the tool.
+  // Existing and new conversations see the same tool.
   await start("before");
-  expect(tools()).toEqual([]);
+  expect(tools()).toEqual(["connected_apps"]);
   await start("after");
   expect(tools()).toEqual(["connected_apps"]);
   expect(await ask("run-3", "call-1")).toMatchObject({ status: "completed", tools: [{ name: "alice_gmail__list" }] });
@@ -133,7 +133,7 @@ it("a running partner's Host uses a changed assignment at once; the tool itself 
   expect(list).toHaveBeenCalledOnce();
 });
 
-it("requires explicit employee assignments in a shared sandbox and reserves personal connections for its owner", async () => {
+it("uses explicit assignments for every employee, including personal connections", async () => {
   const { f, connectors, put } = await product(undefined, true);
   expect((await f.api(f.path, { profileId: "cloud" })).status).toBe(202);
   expect((await f.settled()).state).toBe("ready");
@@ -145,7 +145,7 @@ it("requires explicit employee assignments in a shared sandbox and reserves pers
   expect(reviewer.agent.id).not.toBe(backend.agent.id);
   const own = `/agents/${backend.agent.id}/connectors`, review = `/agents/${reviewer.agent.id}/connectors`;
   expect((await f.api(own)).data).toEqual({ connections: [] });
-  expect((await put(own, ["alice-gmail"])).data.error).toBe("personal_connection_requires_environment_owner");
+  expect((await put(own, ["alice-gmail"])).data).toEqual({ connections: ["alice-gmail"] });
   expect((await put(own, ["alice-browser"])).data).toEqual({ connections: ["alice-browser"] });
   expect((await f.api(review)).data).toEqual({ connections: [] });
   expect((await put(review, ["alice-browser"])).data).toEqual({ connections: ["alice-browser"] });

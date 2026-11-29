@@ -10,7 +10,7 @@ import { DurableStore } from "./store.js";
 import { privateFile } from "./files.js";
 import { prepareSsh, type SshConnection } from "./ssh.js";
 import type { SandboxFiles } from "./browser-relay.js";
-import { PARTNER_KERNELS, MODEL_SERVICES } from "./kernels.js";
+import { PARTNER_KERNELS } from "./kernels.js";
 
 const key = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/);
 const remotePath = z
@@ -123,9 +123,10 @@ interface Binding {
   ref?: Ref;
   error?: string;
   updatedAt: string;
-  tokenPerOperation?: boolean;
   /** Clear the previous operator key selection when the profile removes its last key. */
   managedProfileKeys?: boolean;
+  /** A changed Host bundle has to be loaded by a new process before the binding can serve work. */
+  hostRestartPending?: boolean;
   previous?: Binding;
 }
 /** A partner that runs in another partner's environment instead of having its own; stored under its own Agent ID. */
@@ -141,6 +142,8 @@ interface SharedBinding {
 }
 const hash = (value: string | Uint8Array) =>
   createHash("sha256").update(value).digest("hex");
+const readyManifest = (config: string, token: string) =>
+  JSON.stringify({ version: 1, configSha256: hash(config), tokenSha256: hash(token) });
 const collection = "environments", shared = "shared_environments", duties = "agent_duties";
 /** One line of plain text saying what a partner is responsible for. */
 export const dutySchema = z.string().trim().min(1).max(200).regex(/^[^\p{Cc}\p{Zl}\p{Zp}]*$/u);
@@ -164,7 +167,6 @@ const admitted = (p: Profile, managed?: GatewayCredentials) => {
   const accounts = modelAccounts(p);
   const codex = managed?.codex, gemini = managed?.gemini, anthropic = managed?.anthropic, deepseek = managed?.deepseek, github = managed?.github;
   return {
-    modelServices: [...MODEL_SERVICES],
     ...(accounts ? { modelAccounts: accounts } : {}),
     ...(codex || gemini || anthropic || deepseek || github ? { modelCredentials: { ...(codex ? { openai: codex.credentialId } : {}),
       ...(gemini ? { google: gemini.credentialId } : {}), ...(anthropic ? { anthropic } : {}), ...(deepseek ? { deepseek } : {}), ...(github ? { github } : {}) } } : {}),
@@ -578,13 +580,22 @@ export class EnvironmentManager {
    * every Agent with an environment on that profile shares them; an Agent without an environment has none. A partner
    * in a shared environment has its own text: the profile's as it was when the partner was created, then its identity.
    */
+  turnInstructions(agentId: string, base: string) {
+    const agent = this.service.agent(agentId);
+    if (agent.description === undefined) return base;
+    const share = this.sharedBinding(agentId);
+    if (!share) return sharedInstructions(base, agent.name, agent.description ?? undefined);
+    const holder = this.binding(share.sharedFrom);
+    const profile = holder && this.profile(holder);
+    return sharedInstructions(profile?.instructions ?? "", agent.name, agent.description ?? undefined);
+  }
   instructions(owner: string, agentId: string) {
     const agent = this.service.owned(agentId, owner);
     if (this.sharedBinding(agentId))
-      return { text: this.configuration.configuration(agent)?.host?.instructions ?? "", shared: "none" as const };
+      return { text: this.turnInstructions(agentId, this.configuration.configuration(agent)?.host?.instructions ?? ""), shared: "none" as const };
     const record = this.binding(agentId);
     const profile = record ? this.options.profiles.find((p) => p.id === record.profileId) : undefined;
-    return { text: profile?.instructions ?? "", shared: "environment_profile" as const };
+    return { text: this.turnInstructions(agentId, profile?.instructions ?? ""), shared: "environment_profile" as const };
   }
   private view(record: Binding | undefined) {
     if (!record) return null;
@@ -617,6 +628,7 @@ export class EnvironmentManager {
       throw new WorkError("host_already_bound", 409);
     // Validate private local inputs before making a billable request.
     this.bundle(profile);
+    for (const file of privateFiles(profile)) readFileSync(file.source);
     const record: Binding = {
       agentId,
       operationId: randomUUID(),
@@ -625,7 +637,6 @@ export class EnvironmentManager {
       provider: profile.provider,
       phase: "creating",
       updatedAt: new Date().toISOString(),
-      tokenPerOperation: true,
     };
     const provider = await this.provider(record);
     this.assertOpen();
@@ -698,6 +709,7 @@ export class EnvironmentManager {
     const profile = this.profiles(owner).find(p => p.id === profileId);
     if (!profile) throw new WorkError("environment_profile_not_assigned", 403);
     this.bundle(profile);
+    for (const file of privateFiles(profile)) readFileSync(file.source);
     if (old.ref && (await (await this.provider(old)).info(old.ref.id)).state !== (old.phase === "deleted" ? "missing" : "paused"))
       throw new WorkError("environment_stop_unconfirmed", 409);
     this.assertOpen();
@@ -707,7 +719,7 @@ export class EnvironmentManager {
     this.assertUnshared(agentId);
     const record: Binding = {
       agentId, operationId: randomUUID(), profileId, profileHash: profileHash(profile), provider: profile.provider,
-      phase: "creating", updatedAt: new Date().toISOString(), tokenPerOperation: true, previous: old,
+      phase: "creating", updatedAt: new Date().toISOString(), previous: old,
     };
     this.save(record);
     this.launch(record, async () => {
@@ -753,18 +765,33 @@ export class EnvironmentManager {
     }, "retirement");
     return this.view(current);
   }
-  private bundle(profile: Profile) {
+  private bundle(profile: Profile, managed?: GatewayCredentials) {
     const content = readFileSync(profile.hostConfigFile, "utf8");
     const config = JSON.parse(content) as {
-      runtimes?: Array<{ id: string; kernel: string; cwd?: string }>;
+      interactionTimeoutMs?: number;
+      runtimes?: Array<{ id: string; kernel: string; cwd?: string; env?: Record<string, string>; model?: string; native?: Record<string, unknown> }>;
       stateDirectory?: string;
     };
     // Every kernel the profile offers is a runtime of this Host, and all of them work in the main one's directory.
     const [main, ...others] = runtimes(profile).map((offered) => config.runtimes?.find((r) => r.id === offered.runtimeId && r.kernel === offered.kernel));
     if (!main || others.some((runtime) => !runtime || runtime.cwd !== main.cwd))
       throw new WorkError("environment_runtime_profile_mismatch", 409);
-    for (const file of privateFiles(profile)) readFileSync(file.source);
-    return content;
+    for (const runtime of config.runtimes ?? []) {
+      if (runtime.kernel === "claude" && (managed?.anthropic || runtime.env?.ANTHROPIC_API_KEY === "gateway-managed")) {
+        const env = runtime.env ??= {};
+        delete env.ANTHROPIC_BASE_URL;
+        if (managed?.anthropic) {
+          env.ANTHROPIC_API_KEY = "gateway-managed";
+          if (profile.anthropicBaseUrl) env.ANTHROPIC_BASE_URL = profile.anthropicBaseUrl;
+        } else delete env.ANTHROPIC_API_KEY;
+      }
+      if (runtime.kernel === "dsh") {
+        if (managed?.deepseek) (runtime.env ??= {}).DEEPSEEK_API_KEY = "gateway-managed";
+        else if (runtime.env?.DEEPSEEK_API_KEY === "gateway-managed") delete runtime.env.DEEPSEEK_API_KEY;
+      }
+    }
+    config.interactionTimeoutMs ??= 600_000;
+    return JSON.stringify(config);
   }
   private launch(
     record: Binding,
@@ -826,11 +853,7 @@ export class EnvironmentManager {
     await this.exec(provider, id, ["chmod", "--", "600", destination]);
   }
   private token(record: Binding) {
-    if (record.tokenPerOperation) return join(this.directory, "agents", record.agentId, "environments", record.operationId, "environment-token");
-    return join(
-      join(this.directory, "agents", record.agentId),
-      "environment-token",
-    );
+    return join(this.directory, "agents", record.agentId, "environments", record.operationId, "environment-token");
   }
   private async bootstrap(
     owner: string,
@@ -844,7 +867,7 @@ export class EnvironmentManager {
     record.phase = "starting";
     delete record.error;
     this.save(record);
-    const config = this.bundle(profile),
+    const config = this.bundle(profile, managed),
       tokenFile = this.token(record);
     let token: string;
     try {
@@ -888,12 +911,7 @@ export class EnvironmentManager {
     await provider.writeFile(
       id,
       posix.join(dir, "ready.json.upload"),
-      JSON.stringify({
-        version: 1,
-        configSha256: hash(config),
-        tokenSha256: hash(token),
-        nativeModelRuntimes: runtimes(profile).map(runtime => runtime.runtimeId),
-      }),
+      readyManifest(config, token),
     );
     await this.exec(provider, id, [
       "mv",
@@ -1242,10 +1260,11 @@ export class EnvironmentManager {
     const selection = admitted(profile, managed);
     const resumeOptions = record.managedProfileKeys && !selection.modelCredentials
       ? { ...selection, modelCredentials: {} } : selection;
-    if (
-      (await provider.resume(id, profile.lifetimeSeconds, resumeOptions)).state !== "running"
-    )
-      throw new WorkError("environment_resume_pending", 409);
+    const resume = async () => {
+      if ((await provider.resume(id, profile.lifetimeSeconds, resumeOptions)).state !== "running")
+        throw new WorkError("environment_resume_pending", 409);
+    };
+    await resume();
     record.managedProfileKeys = Boolean(managed.github || managed.deepseek || managed.anthropic);
     const config = this.configuration.configuration(
       this.service.agent(agentId),
@@ -1257,7 +1276,25 @@ export class EnvironmentManager {
       // An environment made before the gateway held its Gemini key still has the key in its files: replace it.
       for (const destination of managed.gemini?.destinations ?? [])
         await this.privateUpload(provider, id, destination, GEMINI_KEY_PLACEHOLDER);
+      const desired = this.bundle(profile, managed);
+      const manifest = readyManifest(desired, readFileSync(this.token(record), "utf8"));
+      const configPath = posix.join(profile.directory, "host.json"), readyPath = posix.join(profile.directory, "ready.json");
+      const [installed, marker] = await Promise.all([provider.readFile(id, configPath), provider.readFile(id, readyPath)]);
+      if (record.hostRestartPending || !Buffer.from(installed).equals(Buffer.from(desired)) || !Buffer.from(marker).equals(Buffer.from(manifest))) {
+        const refresh = async () => {
+          // Persist the restart obligation first. A retry after either atomic file replacement must reload the process.
+          record.hostRestartPending = true;
+          this.save(record);
+          await provider.writeFile(id, configPath, desired);
+          await provider.writeFile(id, readyPath, manifest);
+          await provider.pause(id);
+          await resume();
+        };
+        if (state === "running") await this.withStoppedRuntimes(owner, agentId, refresh, async () => {});
+        else await refresh();
+      }
       await this.ready(record, profile);
+      delete record.hostRestartPending;
       record.phase = "ready";
       delete record.error;
       this.save(record);

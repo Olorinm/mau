@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { join } from "node:path";
+import { ConnectorCallerClient } from "../src/connector-client.js";
 import { ConnectorReadClient } from "@olorinm/agent-connectors/read-client";
 import { generateSigningKey } from "@olorinm/agent-connectors/issuer";
 import { privateFile } from "../src/files.js";
@@ -296,13 +297,14 @@ it("gives a partner's turn what the sending turn could use within the partner's 
   const trip = f.partner("trip"), plain = f.partner("plain");
   await f.until(async () => (await f.answers(f.agent.id)).length === 1, "first turn ended");
   // The sender has mail, calendar and the owner's personal Feishu; "trip" has calendar, Feishu and a browser of its own;
-  // "plain" has no assignment and so uses those of the partner whose environment it runs in.
-  await f.restart({ nativeWork: { partnerTools: true }, connectedApps: { url: "http://127.0.0.1:18100", issuer: "mau", audience: "connectors", callerKeyFile: "caller.json",
-    ownerPrivateConnections: ["alice-feishu"] } });
+  // "plain" has no assigned connections.
+  await f.restart({ nativeWork: { partnerTools: true }, connectedApps: { url: "http://127.0.0.1:18100", issuer: "mau", audience: "connectors", callerKeyFile: "caller.json" } });
   f.store(store => {
     store.set("connector_assignments", f.agent.id, { owner: alice, connections: ["alice-mail", "alice-calendar", "alice-feishu"] });
     store.set("connector_assignments", trip.id, { owner: alice, connections: ["alice-calendar", "alice-feishu", "trip-browser"] });
   });
+  vi.spyOn(ConnectorCallerClient.prototype, "connections").mockImplementation(async principal =>
+    principal.connections.map(id => ({ id, kind: id === "alice-feishu" ? "feishu" : "remote", ...(id === "alice-feishu" ? { usage: "owner_private" as const } : {}) })));
   const tools = vi.spyOn(ConnectorReadClient.prototype, "tools").mockResolvedValue([]);
   const call = vi.spyOn(ConnectorReadClient.prototype, "call").mockResolvedValue({ status: "completed", result: {} });
   const personal = { action: "call", name: "alice_feishu__docs_read", arguments: {} };
@@ -327,7 +329,7 @@ it("gives a partner's turn what the sending turn could use within the partner's 
   const records = Object.fromEntries(f.messages().map(message => [message.to.name, f.record(message.id)]));
   expect(records.trip).toMatchObject({ sender: { feishu: true, connections: ["alice-mail", "alice-calendar", "alice-feishu"], write: true },
     grants: { feishu: true, connections: ["alice-calendar", "alice-feishu"], write: true } });
-  expect(records.plain!.grants.connections).toEqual(["alice-mail", "alice-calendar", "alice-feishu"]);
+  expect(records.plain!.grants.connections).toEqual([]);
   for (const record of Object.values(records)) { expect(record!.sender).not.toHaveProperty("ownerPrivate"); expect(record!.grants).not.toHaveProperty("ownerPrivate"); }
   // The connection that acts as the owner's personal identity works in the turn the owner started and nowhere else:
   // not in a turn that handles a partner's message, and not in the turn that brings the results back.
@@ -335,25 +337,18 @@ it("gives a partner's turn what the sending turn could use within the partner's 
     message: "这个连接使用你的个人身份（例如飞书个人权限），只能在你与 Agent 的私聊中、由你发起的那一轮里使用，群聊、其他人的对话和伙伴之间的消息中不可用。",
     instruction: expect.stringContaining("the owner has to ask in that private conversation") };
   expect(seen.get("helper owner")![0]).toMatchObject({ status: "completed" });
-  for (const turn of ["trip message", "plain message", "helper results"]) {
-    expect(seen.get(turn)![0], turn).toMatchObject({ status: "completed", unavailableHere: [{ connection: "alice-feishu", reason: "connected_app_owner_private_only" }] });
-    expect(seen.get(turn)![1], turn).toEqual(refusal);
-  }
+  expect(seen.get("trip message")![0]).toMatchObject({ status: "completed", unavailableHere: [{ connection: "alice-feishu", reason: "connected_app_owner_private_only" }] });
+  expect(seen.get("trip message")![1]).toEqual(refusal);
+  expect(seen.get("plain message")![0]).toMatchObject({ error: "connected_app_not_granted" });
+  expect(seen.get("helper results")![1]).toEqual(refusal);
   expect(call.mock.calls.filter(([, name]) => name === "alice_feishu__docs_read").map(([principal]) => principal.agentId)).toEqual([f.agent.id]);
-  // The connector service is asked as the partner itself, for the granted connections without the personal one.
-  expect(tools).toHaveBeenCalledWith({ agentId: trip.id, owner: alice, connections: ["alice-calendar"] });
-  expect(tools).toHaveBeenCalledWith({ agentId: plain.id, owner: alice, connections: ["alice-mail", "alice-calendar"] });
-  expect(tools).toHaveBeenCalledWith({ agentId: f.agent.id, owner: alice, connections: ["alice-mail", "alice-calendar"] });
-  // A connection of its own that the sending turn did not have is not in the partner's token for this turn, so the
-  // connector service refuses its tools.
-  expect(call).toHaveBeenCalledWith({ agentId: trip.id, owner: alice, connections: ["alice-calendar"] }, "trip_browser__open", {});
+  expect(tools).toHaveBeenCalledWith({ agentId: trip.id, owner: alice, connections: ["alice-calendar", "trip-browser"] });
+  expect(tools.mock.calls.some(([principal]) => principal.agentId === plain.id)).toBe(false);
+  expect(call).toHaveBeenCalledWith({ agentId: trip.id, owner: alice, connections: ["alice-calendar", "trip-browser"] }, "trip_browser__open", {});
   // The turn that hands the results over acts within what both sending turns could use.
   const batch = f.store(store => store.entries<{ authorization: unknown; origin: unknown }>("partner_returns"))[0]!.value;
   expect(batch.authorization).toEqual({ feishu: true, connections: ["alice-mail", "alice-calendar", "alice-feishu"], write: true });
-  // The partner's own conversation with the owner is as before: a turn the owner starts there uses the personal connection.
   await f.say(trip.id, "Read my document");
   await f.until(() => seen.get("trip owner"), "trip's own owner turn");
-  expect(seen.get("trip owner")![0]).not.toHaveProperty("unavailableHere");
   expect(seen.get("trip owner")![1]).toMatchObject({ status: "completed" });
-  expect(call).toHaveBeenCalledWith({ agentId: trip.id, owner: alice, connections: ["alice-calendar", "alice-feishu", "trip-browser"] }, "alice_feishu__docs_read", {});
 }, 90_000);

@@ -27,17 +27,13 @@ import { ExternalPartners } from "./external-partners.js";
 import { closeRunApprovals } from "./connector-approvals.js";
 import { SessionHistory, historyQuery } from "./session-history.js";
 import { checkConnector } from "./connector-precheck.js";
-import { MemoryReviewCoordinator, type RestrictedMemoryReviewer } from "./memory-review.js";
 import { CompletedTurns } from "./completed-turns.js";
 import { NativeRelay } from "./native-relay.js";
 import { ModelSettings } from "./model-settings.js";
-import { OwnerPrivateConnections, ownerPrivateAdmission } from "./owner-private.js";
+import { privateConnections, ownerPrivateAdmission } from "./owner-private.js";
 import { chatChannelApplication } from "./feishu-entry.js";
 
 export type { AppDirectory, AppSummary } from "./apps.js";
-export { CodexRestrictedMemoryReviewer, codexReviewProfile, reviewProfileDigest } from "./restricted-memory-reviewer.js";
-export type { ReviewRuntimeBinding, ReviewToolBinding, CodexRestrictedReviewerDependencies } from "./restricted-memory-reviewer.js";
-export type { RestrictedMemoryReviewer } from "./memory-review.js";
 
 const optionsSchema = z.object({
   environments: environmentOptionsSchema,
@@ -46,8 +42,6 @@ const optionsSchema = z.object({
   connectedApps: connectedAppsSchema,
   nativeWork: z.object({ partnerTools: z.boolean().default(false),
     memory: z.object({ writeApproval: z.boolean().default(false) }).strict().default({ writeApproval: false }),
-    backgroundReview: z.object({ enabled: z.boolean().default(true), memoryInterval: z.number().int().min(0).max(1000000).default(10),
-      skillInterval: z.number().int().min(0).max(1000000).default(15) }).strict().prefault({}),
   }).strict().prefault({}),
   connectionsFile: z.string().min(1).optional(),
   /** Router's edge identity (agent-router ADR 0005 18.2), validated by Router. Same shape as AGENT_EDGE_IDENTITY_FILE's `edgeIdentity`.
@@ -78,7 +72,6 @@ export function startFailure(error: unknown) {
 export function createMau(config: ServiceConfig, optionsFile: string, dependencies: {
   router?: Omit<ServiceDependencies, "configure" | "authorizeOperator">;
   environments?: () => Promise<Environments>;
-  reviewer?: RestrictedMemoryReviewer;
   /** The owner's apps, from the deployment's app service. Without it the console is told there is none. */
   apps?: AppDirectory;
 } = {}, serving: { webRoot?: string } = {}) {
@@ -130,7 +123,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     hosts: {
       assertReady: (id, binding) => environments.assertReady(id, binding),
       wake: (id, binding) => environments.wake(id, binding),
-      host: (id, binding) => business.host(id, router.service.agent(id).owner, binding, environments.http(id, binding)),
+      host: (id, binding) => business.host(id, router.service.agent(id).owner, binding, environments.http(id, binding), base => environments.turnInstructions(id, base)),
       http: (id, binding) => environments.http(id, binding),
     },
   });
@@ -157,27 +150,24 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   router.service.guardDelete(agentId => environments.assertUnshared(agentId));
   business.setSandboxFiles((agentId, binding) => environments.files(agentId, binding));
   // Rule: owner-identity connections (Feishu personal authorization) only in the owner's private conversation.
-  const ownerPrivate = new OwnerPrivateConnections([...connectedApps.ownerPrivateConnections,
-    ...(connectorRuntime?.connections().filter(c => c.kind === "feishu").map(c => c.id) ?? [])],
-    connectorAccounts.configured ? () => connectorAccounts.usage() : undefined);
-  business.setOwnerPrivate({ connections: () => ownerPrivate.ids(),
+  business.setOwnerPrivate({ connections: (admission, assigned) => privateConnections(assigned, () =>
+    connectorAccounts.configured ? connectorAccounts.usage() : connectedApps.directory(admission.agentId, admission.owner)),
     admitted: async admission => ownerPrivateAdmission(admission, await router.service.runtime(admission.agentId).then(r => r.extension, () => undefined)) });
   const skills = new AgentSkills(connectedApps, connectorRuntime ? owner => connectorRuntime.connections(owner) : undefined,
-    undefined, connectorAccounts.configured ? async owner => (await connectorAccounts.list(owner)).data : undefined);
+    connectorAccounts.configured ? async owner => (await connectorAccounts.list(owner)).data : undefined);
   business.setSkills(async (agentId, owner, binding) => {
     const installation = environments.skillInstallation(agentId, binding);
     if (!installation || (!options.connectedApps && !installation.bundled)) return;
-    return skills.install(environments.kernel(agentId), environments.sharedFrom(agentId) ?? agentId, owner, binding,
+    return skills.install(environments.sharedFrom(agentId) ?? agentId, owner, binding,
       () => environments.files(agentId, binding), installation.revision);
   });
-  business.setGuides(agentId => skills.toolGuides(environments.kernel(agentId)));
   const sessions = async (owner: string, agentId: string) => {
     router.service.owned(agentId, owner);
     const value = (await router.service.runtime(agentId)).extension?.sessions;
     if (!value) throw new RouterError("host_sessions_unavailable", 409);
     return value;
   };
-  if (connectedApps.employeePermissions) business.setEmployeeDesk((agentId, owner, scheduled) => {
+  business.setEmployeeDesk((agentId, owner, scheduled) => {
     const lead = environments.sharedFrom(agentId);
     if (!lead && !scheduled) return undefined;
     const destination = lead ?? agentId;
@@ -264,20 +254,15 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     },
   };
   const proactive = new ProactiveWork(proactiveStore, proactivePort);
-  const reviews = new MemoryReviewCoordinator(businessStore, {
-    config: options.nativeWork.backgroundReview,
-    ...(dependencies.reviewer ? { reviewer: dependencies.reviewer } : {}),
-    sourceSessions: scope => sessions(scope.owner, scope.agentId),
-  });
   /** How full a session's context was after a run, read from the run's events at the partner's Host without waking it. */
   const contextAfter = async (agentId: string, runId: string) => {
     const binding = environments.readyBindings().find(item => item.agentId === agentId);
     return binding ? runContextTokens(new HttpAgentHost(environments.http(agentId, binding.operationId, false, { activity: false })), runId) : undefined;
   };
-  const completedTurns = new CompletedTurns(businessStore, history, reviews, sessions, options.nativeWork.partnerTools,
+  const completedTurns = new CompletedTurns(businessStore, history, sessions,
     async (owner, agentId, sessionId, runId) => partners.sessions.used(owner, agentId, sessionId, await contextAfter(agentId, runId).catch(() => undefined)));
   const nativeRelay = new NativeRelay(businessStore, {
-    partners: () => options.nativeWork.partnerTools ? environments.readyBindings().filter(b => b.kernel === "codex").flatMap(b => {
+    partners: () => options.nativeWork.partnerTools ? environments.readyBindings().filter(b => b.kernel === "codex" || b.kernel === "openclaw").flatMap(b => {
       try { return [{ agentId: b.agentId, owner: router.service.agent(b.agentId).owner, operationId: b.operationId, runtimeId: b.runtimeId }]; }
       catch { return []; }
     }) : [],
@@ -287,7 +272,6 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     touch: agentId => environments.touch(agentId),
     record: (owner, agentId, sessionId, source, text) => history.append(owner, agentId, sessionId, source, text),
   });
-  const reviewOrigin = (admission: import("./run-admission.js").RunAdmission) => reviews.list({ owner: admission.owner, agentId: admission.agentId }).find(job => job.id === admission.reference);
   const routerOf = (agentId: string) => router.service.runtime(agentId).then(r => r.extension, () => undefined);
   /** A partner's duty and kernel: recorded with its environment, or with it and its computer. */
   const duty = (agentId: string) => {
@@ -296,7 +280,6 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   };
   const kernel = (agentId: string) => externals.kernel(agentId) ?? environments.kernel(agentId);
   const partners = new Partners(businessStore, {
-    employeePermissions: connectedApps.employeePermissions,
     agents: owner => router.service.agents(owner),
     everyone: () => router.service.agents().map(agent => ({ id: agent.id, owner: agent.owner })),
     create: (owner, name) => router.service.create(owner, name),
@@ -316,6 +299,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     assertShareable: (owner, holder, kernel) => environments.assertShareable(owner, holder, kernel),
     share: (owner, agentId, holder, duty, kernel) => environments.beginShared(owner, agentId, holder, duty, kernel),
     models: (owner, agentId) => modelSettings.view(owner, agentId),
+    effortSetting: agentId => modelSettings.effortSetting(agentId),
     kernelModels: (owner, agentId, kernel) => { assertOwned(owner, agentId); return kernelModels(agentId, kernel); },
     // A partner whose own runtime was not read yet uses what was read of its kernel in its environment.
     defaultModel: agentId => {
@@ -336,21 +320,18 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   business.setAdmissionValidator(admission => {
     const partner = partners.allows(admission);
     if (partner !== undefined) return partner;
-    const review = reviewOrigin(admission);
-    return review ? admission.kind === "delegation" && ["submitting", "running"].includes(review.status) && !review.cancellationRequested
-      : proactive.allows(admission);
+    return proactive.allows(admission);
   });
   business.setPartnerTools((agentId, owner) => new NativePartnerTools(owner, agentId, partners,
     facts, proactive, options.nativeWork.partnerTools, { history,
       reminders: (admission, hostSessionId) => {
         const sessionId = completedTurns.publicSession(admission.owner, admission.agentId, hostSessionId);
-        return sessionId ? reviews.nudges({ owner: admission.owner, agentId: admission.agentId, sessionId }).prompt : "";
+        return sessionId ? completedTurns.memoryReminder(admission.owner, admission.agentId, sessionId) : "";
       },
-      isMemoryReview: admission => Boolean(reviewOrigin(admission)),
     }));
   business.onCompleted(turn => {
     partners.turnCompleted(turn.admission);
-    if (!reviewOrigin(turn.admission)) completedTurns.enqueue(turn);
+    completedTurns.enqueue(turn);
   });
   const app = express();
   app.disable("x-powered-by");
@@ -429,15 +410,6 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     res.json(history.importPage(res.locals.owner, String(req.params.id), input.sessionId, page));
   });
   product.get("/agents/:id/memory/pending", (req, res) => res.json({ data: facts.pending(res.locals.owner, String(req.params.id)) }));
-  product.get("/agents/:id/memory/reviews", (req, res) => {
-    const scope = { owner: res.locals.owner as string, agentId: String(req.params.id) }; assertOwned(scope.owner, scope.agentId);
-    res.json({ ...reviews.status(scope), data: reviews.list(scope) });
-  });
-  product.post("/agents/:id/memory/reviews/state", (req, res) => {
-    const { enabled } = apiInput.reviewState.parse(req.body);
-    const scope = { owner: res.locals.owner as string, agentId: String(req.params.id) }; assertOwned(scope.owner, scope.agentId);
-    if (enabled) reviews.resume(scope); else reviews.stop(scope); res.json(reviews.status(scope));
-  });
   product.post("/agents/:id/memory/pending/:pendingId/approve", (req, res) => {
     apiInput.empty.parse(req.body); res.json(facts.approve(res.locals.owner, String(req.params.id), String(req.params.pendingId)));
   });
@@ -470,12 +442,6 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     const { agentId } = apiInput.feishuApplication.parse(req.body);
     const owner = res.locals.owner as string, agent = router.service.owned(agentId, owner), id = String(req.params.id);
     if (!connectedApps.assigned(owner, id).includes(agentId)) throw new RouterError("connector_not_assigned_to_agent", 409);
-    // A partner using another partner's connections does not change the application behind them.
-    const sharedFrom = environments.sharedFrom(agentId);
-    if (sharedFrom && !connectedApps.configured(owner, id).includes(agentId)) {
-      const partner = router.service.agent(sharedFrom);
-      throw new RouterError("connector_assigned_through_partner", 409).with({ partner: { id: partner.id, name: partner.name } });
-    }
     const application = chatChannelApplication(router.connections.configuration(agent)?.connections, router.connections.agentDirectory(agentId));
     res.json(await connectorAccounts.provideApplication(owner, id, application));
   });
@@ -606,11 +572,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   product.put("/agents/:id/model-settings", async (req, res) => res.json(await modelSettings.select(res.locals.owner, String(req.params.id), req.body)));
   // What a partner can use of the owner's connector connections. Every call of `connected_apps` reads it, so a change
   // needs no restart; the tool itself is added to a conversation at its first turn (`business_session_catalog`).
-  const connectors = (owner: string, id: string) => {
-    const inherited = connectedApps.inheritedFrom(id, owner);
-    return { connections: connectedApps.connections(id, owner),
-      ...(inherited ? { inheritedFrom: { id: inherited, name: router.service.agent(inherited).name } } : {}) };
-  };
+  const connectors = (owner: string, id: string) => ({ connections: connectedApps.connections(id, owner) });
   product.get("/agents/:id/connectors", (req, res) => {
     const owner = res.locals.owner as string;
     res.json(connectors(owner, router.service.owned(String(req.params.id), owner).id));
@@ -619,10 +581,6 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     const { connections } = connectorAssignmentInput.parse(req.body), owner = res.locals.owner as string;
     const id = router.service.owned(String(req.params.id), owner).id, known = (await connectorAccounts.list(owner)).data.map(account => account.id);
     if (connections.some(connection => !known.includes(connection))) throw new RouterError("connector_not_found", 400);
-    if (connections.length && connectedApps.sharedEmployee(id)) {
-      const privateIds = await ownerPrivate.ids();
-      if (!privateIds || connections.some(connection => privateIds.has(connection))) throw new RouterError("personal_connection_requires_environment_owner", 403);
-    }
     connectedApps.assign(owner, id, connections);
     res.json(connectors(owner, id));
   });
@@ -668,11 +626,11 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
         ...(error instanceof MemoryError ? { details: error.details } : {}) });
   });
   const sshServers = new Set<() => void>();
-  return { app, router, environments, proactive, facts, reviews, partners, completedTurns, start: async () => { await connectorRuntime?.start(); await router.start(); proactive.start(); reviews.start(); completedTurns.start(); nativeRelay.start(); if (options.nativeWork.partnerTools) partners.start(); },
+  return { app, router, environments, proactive, facts, partners, completedTurns, start: async () => { await connectorRuntime?.start(); await router.start(); proactive.start(); completedTurns.start(); nativeRelay.start(); if (options.nativeWork.partnerTools) partners.start(); },
     // One upgrade listener: Router's ledger event socket (`/_agent-router/v1/web/socket`) first, then SSH, which
     // answers 404 for every other path.
     attach: (server: Server) => { sshServers.add(attachSsh(server, async req => (await authenticateRequest(req)).ownerId,
       (owner, agentId, keyId) => environments.connectSsh(owner, agentId, keyId),
       (req, socket, head) => router.upgrade(req, socket, head))); },
-    close: async () => { for (const close of sshServers) close(); await proactive.close(); await partners.close(); await completedTurns.close(); await nativeRelay.close(); await reviews.close(); await environments.close(); externals.close(); await router.close(); await connectorRuntime?.close(); proactiveStore.close(); businessStore.close(); } };
+    close: async () => { for (const close of sshServers) close(); await proactive.close(); await partners.close(); await completedTurns.close(); await nativeRelay.close(); await environments.close(); externals.close(); await router.close(); await connectorRuntime?.close(); proactiveStore.close(); businessStore.close(); } };
 }

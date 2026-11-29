@@ -1,15 +1,15 @@
 {
   "stateDirectory": "/home/user/.agent-host-service/state",
   "workspaceFiles": true,
+  "interactionTimeoutMs": 600000,
+  "sessionRelayTools": ["connected_apps"],
   "runtimes": [
     {"id": "personal", "kernel": "codex", "cwd": "/home/user/workspace"},
     {
       "id": "claude",
       "kernel": "claude",
-      "cwd": "/home/user/workspace",
-      "allowedSettings": {
-        "effort": {"values": ["low", "medium", "high"]}
-      }
+      "native": { "settings": { "modelSettings": { "claude-fable-5-2": { "effortLevel": "high" } } } },
+      "cwd": "/home/user/workspace"
     }
   ]
 }

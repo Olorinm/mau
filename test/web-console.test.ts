@@ -60,12 +60,10 @@ const profileState = (page: Page) => profileCard(page).locator(".agent-status-li
 it.skipIf(!built)(
   "opens from the Access session, provisions an agent, controls its environment, connects a channel and signs out",
   async () => {
-    // What the partner's kernel reports and its runtime owner allows callers to select.
+    // What the partner's kernel reports: its models, and the levels of each.
     const host = (url: URL) => url.pathname.endsWith("/runtimes/discover") ? Response.json({ id: "personal", kernel: "codex", model: "large",
-      allowedSettings: { model: { values: ["large", "small"] }, effort: { values: ["low", "high"] } },
-      native: { models: { data: [
-        { model: "large", displayName: "Large", supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }] },
-        { model: "small", displayName: "Small", supportedReasoningEfforts: [{ reasoningEffort: "low" }] }] } } })
+      effortSetting: "effort",
+      modelOptions: [{ id: "large", displayName: "Large", efforts: ["low", "high"] }, { id: "small", displayName: "Small", efforts: ["low"] }] })
       : Response.json({ error: "fixture_unknown_path" }, { status: 404 });
     const f = await mauFixture(cleanup, { webRoot, host });
     const home = await fetch(f.base + "/");
@@ -203,7 +201,7 @@ it.skipIf(!built)(
     const partners = (await (await fetch(f.base + "/_mau/v1/agents", { headers: f.edgeHeaders() })).json()).data as Array<{ agent: { id: string; name: string } }>;
     const writerId = partners.find((item) => item.agent.name === "writer")!.agent.id;
     const saved = async () => (await (await fetch(`${f.base}/_mau/v1/agents/${writerId}/model-settings`, { headers: f.edgeHeaders() })).json()).selection;
-    await see(profile.getByRole("combobox", { name: "模型", exact: true })).toContainText("默认 · Large");
+    await see(profile.getByRole("combobox", { name: "模型", exact: true })).toContainText("Large");
     await choose("思考强度", "高");
     await see(profile.getByRole("combobox", { name: "思考强度", exact: true })).toContainText("高");
     expect(await saved()).toEqual({ effort: "high" });
@@ -742,7 +740,7 @@ it.skipIf(!built)(
         runs.set(id, run);
         return Response.json(run);
       }
-      if (path.endsWith("/events")) return Response.json({ events: [], cursor: 0, hasMore: false, historyTruncated: false });
+      if (path.endsWith("/events")) return Response.json({ events: [], cursor: 0, hasMore: false, historyTruncated: false, liveGap: false });
       if (path.endsWith("/calls")) return Response.json({ calls: [] });
       const run = /\/runs\/(run-\d+)$/.exec(path)?.[1];
       if (run && runs.has(run)) return Response.json(runs.get(run));
@@ -1148,11 +1146,11 @@ it.skipIf(!built)("connects Gmail after consent, returns to its page, edits perm
   await see(settings.getByRole("button", { name: "Google 日历", exact: true })).toHaveCount(0);
   await see(settings.getByRole("heading", { name: "精选" })).toHaveCount(0);
   await see(settings.locator(".agent-status-line").first()).toBeVisible();
-  // A server without the policy API shows what it enforces, read-only.
+  // An unavailable policy is reported; the user can reload it.
   await settings.getByRole("button", { name: "Gmail", exact: true }).click();
   await see(settings.getByRole("heading", { name: "Gmail" })).toBeVisible();
   await see(page).toHaveURL(/#\/settings\/connectors\/gmail$/);
-  await see(settings.getByText("搜索邮件")).toBeVisible();
+  await see(settings.getByText("无法读取权限设置")).toBeVisible();
   await see(settings.getByRole("combobox")).toHaveCount(0);
   await see(settings.getByRole("button", { name: "重置为默认" })).toHaveCount(0);
   await settings.getByRole("button", { name: "所有连接器" }).click();
@@ -1366,7 +1364,7 @@ it.skipIf(!built)("browser connection: new sites open directly or always ask, an
   const settings = page.getByRole("dialog", { name: "设置" });
   await see(settings.getByRole("heading", { name: "浏览器" })).toBeVisible();
   // A server without site permissions shows no setting for them.
-  await see(settings.getByText("打开网页并读取内容")).toBeVisible();
+  await see(settings.getByText("无法读取权限设置")).toBeVisible();
   await see(settings.getByRole("combobox", { name: "新网站" })).toHaveCount(0);
   supported = true;
   await page.reload();

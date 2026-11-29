@@ -54,12 +54,13 @@ export const partnerCommands: Command[] = [
   { path: ["partner", "check"], args: "NAME", summary: "Check the partner's host and channel connections now.",
     run: async ({ args, client }) => client().post(agentPath(router, (await client().partner(args[0]!)).id) + "/check", {}, 120_000) },
   { path: ["partner", "model"], args: "NAME", summary: "The models and efforts the partner's kernel offers and your selection; --set changes the selection.",
-    options: { set: { type: "string", multiple: true, value: "KEY=VALUE", help: "KEY is model or effort; an empty VALUE returns it to the runtime's default." } },
+    options: { set: { type: "string", multiple: true, value: "KEY=VALUE", help: "Set model or effort to a value offered by the partner’s kernel." } },
     run: async ({ args, options, client }) => {
-      const change: Record<string, string | null> = {};
+      const change: Record<string, string> = {};
       for (const [key, value] of assignments(list(options.set), "invalid_setting")) {
         if (key !== "model" && key !== "effort") fail("unknown_setting", { setting: key, settings: ["model", "effort"] });
-        change[key] = value || null;
+        if (!value) fail("invalid_setting", { setting: key });
+        change[key] = value;
       }
       const path = agentPath(mau, (await client().partner(args[0]!)).id) + "/model-settings";
       return Object.keys(change).length ? client().put(path, change, 45_000) : client().get(path, 45_000);

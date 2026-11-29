@@ -282,7 +282,7 @@ it("generates a configuration the server starts on, with the owner mapped to the
   const config = join(f.directory, "config");
   const environment = Object.fromEntries(readFileSync(join(config, "mau.env"), "utf8").split("\n").filter((line) => /^[A-Z0-9_]+=/.test(line))
     .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1).replace(/^\/config\//, config + "/")]));
-  expect(environment).toMatchObject({ MATRIX_SERVER_NAME: "mau.example.com", AGENT_SERVICE_URL: "https://mau.example.com/_agent-router/v1", AGENT_BLOB_STORE: "r2", AGENT_R2_BUCKET: "mau-attachments" });
+  expect(environment).toMatchObject({ AGENT_SERVER_NAME: "mau.example.com", AGENT_SERVICE_URL: "https://mau.example.com/_agent-router/v1", AGENT_BLOB_STORE: "r2", AGENT_R2_BUCKET: "mau-attachments" });
   const options = JSON.parse(readFileSync(join(config, "mau.json"), "utf8"));
   expect(environmentOptionsSchema.parse(options.environments).profiles).toMatchObject([{ id: "codex", provider: "cloudflare", template: "node24", runtimeId: "personal",
     owners: ["@owner:mau.example.com"], onTimeout: "pause", lifetimeSeconds: 1800, idlePauseSeconds: 600 }]);

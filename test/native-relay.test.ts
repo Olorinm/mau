@@ -180,3 +180,14 @@ it("partners sharing one Host runtime each receive only the woken turns of their
   // A native thread still running keeps the environment awake, whichever partner it belongs to.
   expect(touch.mock.calls.map(([agentId]) => agentId)).toEqual(expect.arrayContaining(["helper", "scout"]));
 });
+
+it("delivers an OpenClaw background final once to its bound owner chat", async () => {
+  const f = fixture();
+  await f.relay.tick();
+  const event = { type: "session.notification", method: "chat", sessionId: "h-main", threadId: "native",
+    params: { runId: "scheduled", state: "final", message: { content: [{ type: "text", text: "后台已完成" }] } } };
+  f.push({ ...event, sessionId: "h-group" }, event, event);
+  await f.relay.tick(); await f.relay.tick();
+  expect(f.deliver.mock.calls).toEqual([[{ eventId: "wake-scheduled", targetSessionId: "c-main", text: "后台已完成" }]]);
+  expect(f.touch).not.toHaveBeenCalled();
+});

@@ -6,15 +6,16 @@ import { DurableStore } from "../src/store.js";
 const stores: DurableStore[] = [];
 afterEach(() => stores.splice(0).forEach(store => store.close()));
 
+/** What Agent Host's discovery returns for a runtime: the harness's own menu, with the levels it states for each model. */
 const codex = {
-  id: "personal", kernel: "codex", model: "large",
-  allowedSettings: { model: { values: ["large", "small", "unlisted"] }, effort: { values: ["low", "medium", "high"] } },
-  native: { models: { data: [
-    { id: "large", model: "large", displayName: "Large", description: "Careful work.", defaultReasoningEffort: "medium",
-      supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "medium" }, { reasoningEffort: "high" }, { reasoningEffort: "xhigh" }] },
-    { id: "small", model: "small", displayName: "Small", supportedReasoningEfforts: [{ reasoningEffort: "low" }] },
-    { id: "hidden", model: "hidden", displayName: "Not allowed by the owner" },
-  ], nextCursor: null } },
+  id: "personal", kernel: "codex", model: "large", effortSetting: "effort", modelCatalog: ["large", "small", "plain"],
+  modelOptions: [
+    { id: "large", displayName: "Large", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "medium" },
+    { id: "small", displayName: "Small", efforts: ["low"] },
+    // The harness states no levels for this model.
+    { id: "plain" },
+  ],
+  native: { models: { data: [{ id: "large", model: "large", displayName: "Large", description: "Careful work." }], nextCursor: null } },
 };
 
 function setup(discovered: unknown = codex) {
@@ -29,20 +30,16 @@ function setup(discovered: unknown = codex) {
   return { settings, state };
 }
 
-it("lists only models the owner allows, with the efforts each model supports and the owner allows", () => {
-  expect(readModelOptions(codex)).toEqual({ kernel: "codex", defaultModel: "large", efforts: ["low", "medium", "high"], models: [
-    { id: "large", label: "Large", description: "Careful work.", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+it("lists the models the kernel offers with the levels it states for each, and nothing a person listed", () => {
+  expect(readModelOptions(codex)).toEqual({ kernel: "codex", defaultModel: "large", effortSetting: "effort", efforts: ["low", "medium", "high", "xhigh"], models: [
+    { id: "large", label: "Large", description: "Careful work.", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "medium" },
     { id: "small", label: "Small", efforts: ["low"] },
-    // Allowed by the owner but not reported by the kernel: shown by its id, with every allowed effort.
-    { id: "unlisted", label: "unlisted", efforts: ["low", "medium", "high"] },
+    { id: "plain", label: "plain", efforts: [] },
   ] });
-  // The Claude SDK reports a flat list with its own field names.
-  expect(readModelOptions({ kernel: "claude", allowedSettings: { model: { values: ["opus"] }, effort: { values: ["high", "max"] } },
-    native: { models: [{ value: "opus", displayName: "Opus", supportedEffortLevels: ["low", "high", "max"] }] } }).models)
-    .toEqual([{ id: "opus", label: "Opus", efforts: ["high", "max"] }]);
-  // No list from the owner means nothing is selectable, whatever the kernel reports.
-  expect(readModelOptions({ kernel: "codex", native: codex.native })).toEqual({ kernel: "codex", models: [], efforts: [] });
-  expect(readModelOptions("unexpected")).toEqual({ models: [], efforts: [] });
+  // A list a person wrote is not a menu: without the harness's own, nothing is selectable.
+  expect(() => readModelOptions({ kernel: "codex", allowedSettings: { model: { values: ["large"] }, effort: { values: ["high"] } }, native: codex.native }))
+    .toThrow("model_settings_unavailable");
+  expect(() => readModelOptions("unexpected")).toThrow("model_settings_unavailable");
 });
 
 it("saves a valid choice through Router, refuses values outside the options and keeps the last reading while the environment sleeps", async () => {
@@ -50,7 +47,7 @@ it("saves a valid choice through Router, refuses values outside the options and 
   await expect(settings.view("bob", "agent")).rejects.toThrow("not_owned");
   expect(await settings.view("alice", "agent")).toMatchObject({ source: "live", selection: {}, defaultModel: "large" });
   await expect(settings.select("alice", "agent", { model: "hidden" })).rejects.toThrow("model_not_available");
-  await expect(settings.select("alice", "agent", { effort: "xhigh" })).rejects.toThrow("effort_not_available");
+  await expect(settings.select("alice", "agent", { effort: "ultra" })).rejects.toThrow("effort_not_available");
   await expect(settings.select("alice", "agent", { model: "small", effort: "high" })).rejects.toThrow("effort_not_available");
   await expect(settings.select("alice", "agent", { provider: "other" })).rejects.toThrow();
   expect(state.saved).toEqual({});
@@ -59,18 +56,20 @@ it("saves a valid choice through Router, refuses values outside the options and 
   expect(state.saved).toEqual({ serviceTier: "fast", model: "small", effort: "low" });
   // Sleeping: the saved reading still answers, and a choice can still be changed against it.
   state.running = false;
-  expect(await settings.view("alice", "agent")).toMatchObject({ source: "saved", selection: { model: "small", effort: "low" }, models: [{ id: "large" }, { id: "small" }, { id: "unlisted" }] });
-  expect((await settings.select("alice", "agent", { model: null, effort: "high" })).selection).toEqual({ effort: "high" });
-  expect(state.saved).toEqual({ serviceTier: "fast", effort: "high" });
+  expect(await settings.view("alice", "agent")).toMatchObject({ source: "saved", selection: { model: "small", effort: "low" }, models: [{ id: "large" }, { id: "small" }, { id: "plain" }] });
+  await expect(settings.select("alice", "agent", { model: null })).rejects.toThrow();
+  expect((await settings.select("alice", "agent", { model: "large", effort: "high" })).selection).toEqual({ model: "large", effort: "high" });
+  expect(state.saved).toEqual({ serviceTier: "fast", model: "large", effort: "high" });
+  expect((await settings.select("alice", "agent", { model: "small" })).selection).toEqual({ model: "small" });
+  expect(state.saved).toEqual({ serviceTier: "fast", model: "small" });
   settings.forget("agent");
   expect(await settings.view("alice", "agent")).toMatchObject({ source: "none", models: [], efforts: [] });
-  await expect(settings.select("alice", "agent", { effort: null })).rejects.toThrow("model_settings_unavailable");
+  await expect(settings.select("alice", "agent", { effort: "high" })).rejects.toThrow("model_settings_unavailable");
 });
 
-it("uses the native model catalog including new provider-qualified choices and honors an empty catalog", () => {
-  expect(readModelOptions({ ...codex, modelCatalog: ["hidden", "small"] }).models.map(m => m.id)).toEqual(["hidden", "small"]);
-  expect(readModelOptions({ ...codex, modelCatalog: [] }).models).toEqual([]);
-  expect(readModelOptions({ kernel: "pi", modelCatalog: ["one/shared", "two/shared"] }).models.map(m => m.id)).toEqual(["one/shared", "two/shared"]);
+it("keeps provider-qualified choices as the kernel names them and honors an empty menu", () => {
+  expect(readModelOptions({ ...codex, modelOptions: [] }).models).toEqual([]);
+  expect(readModelOptions({ kernel: "pi", modelOptions: [{ id: "one/shared" }, { id: "two/shared" }] }).models.map(m => m.id)).toEqual(["one/shared", "two/shared"]);
 });
 
 it("shares one runtime's native reading with a sleeping partner and discards it on environment replacement", async () => {
@@ -79,8 +78,58 @@ it("shares one runtime's native reading with a sleeping partner and discards it 
   const settings = new ModelSettings(store, async () => ({
     discover: async () => { throw new Error("sleeping"); }, defaultSettings: () => ({}),
   } as unknown as WorkSessions), () => ({ key: "holder:agy", binding, ready: false }));
-  await settings.kernelView("holder", "agy", async () => ({ kernel: "agy", modelCatalog: ["native-choice"] }));
+  await settings.kernelView("holder", "agy", async () => ({ kernel: "agy", modelOptions: [{ id: "native-choice" }] }));
   expect(await settings.view("alice", "partner")).toMatchObject({ source: "saved", models: [{ id: "native-choice" }] });
   binding = "replacement";
   expect(await settings.view("alice", "partner")).toMatchObject({ source: "none", models: [] });
+});
+
+/** A kernel that names its level setting in its own word. */
+const pi = {
+  id: "pi", kernel: "pi", effortSetting: "thinkingLevel", modelCatalog: ["one/thinker", "one/plain", "two/silent"],
+  modelOptions: [
+    { id: "one/thinker", displayName: "Thinker (one)", efforts: ["off", "low", "high", "max"], defaultEffort: "high" },
+    { id: "one/plain", displayName: "Plain (one)", efforts: ["off"] },
+    // The harness states nothing for this model.
+    { id: "two/silent" },
+  ],
+};
+
+it("reads each model's levels as the kernel states them, and saves a level under the kernel's own setting", async () => {
+  expect(readModelOptions(pi)).toEqual({ kernel: "pi", effortSetting: "thinkingLevel", efforts: ["off", "low", "high", "max"], models: [
+    { id: "one/thinker", label: "Thinker (one)", efforts: ["off", "low", "high", "max"], defaultEffort: "high" },
+    { id: "one/plain", label: "Plain (one)", efforts: ["off"] },
+    { id: "two/silent", label: "two/silent", efforts: [] },
+  ] });
+  const { settings, state } = setup(pi);
+  await expect(settings.select("alice", "agent", { model: "one/plain", effort: "max" })).rejects.toThrow("effort_not_available");
+  // A level saved before the Host named its setting is not left behind under the old name.
+  state.saved = { effort: "low", fastMode: "auto" };
+  expect((await settings.select("alice", "agent", { model: "one/thinker", effort: "max" })).selection).toEqual({ model: "one/thinker", effort: "max" });
+  expect(state.saved).toEqual({ fastMode: "auto", model: "one/thinker", thinkingLevel: "max" });
+  expect(await settings.view("alice", "agent")).toMatchObject({ selection: { model: "one/thinker", effort: "max" }, effortSetting: "thinkingLevel" });
+  expect(settings.effortSetting("agent")).toBe("thinkingLevel");
+  expect(settings.effortSetting("never-read")).toBe("effort");
+});
+
+it("clears a selection the kernel is seen to have dropped, and keeps it while the kernel cannot be asked", async () => {
+  const { settings, state } = setup(pi);
+  await settings.select("alice", "agent", { model: "one/thinker", effort: "max" });
+  // Asleep: nothing is known to have changed.
+  state.running = false;
+  expect(await settings.view("alice", "agent")).toMatchObject({ source: "saved", selection: { model: "one/thinker", effort: "max" } });
+  expect(state.saved).toEqual({ model: "one/thinker", thinkingLevel: "max" });
+  // The model keeps its place but no longer has the level.
+  state.running = true;
+  state.discovered = { ...pi, modelOptions: [{ id: "one/thinker", efforts: ["off", "low", "high"] }, pi.modelOptions[1]] };
+  const narrowed = await settings.view("alice", "agent");
+  expect(narrowed).toMatchObject({ source: "live", selection: { model: "one/thinker" }, cleared: { effort: "max" } });
+  expect(narrowed.selection.effort).toBeUndefined();
+  expect(state.saved).toEqual({ model: "one/thinker" });
+  // The model is gone: its level goes with it, and the partner uses the kernel's default.
+  state.saved = { model: "one/thinker", thinkingLevel: "low", fastMode: "auto" };
+  state.discovered = { ...pi, modelCatalog: ["one/plain"], modelOptions: [pi.modelOptions[1]] };
+  expect(await settings.view("alice", "agent")).toMatchObject({ selection: {}, cleared: { model: "one/thinker", effort: "low" } });
+  expect(state.saved).toEqual({ fastMode: "auto" });
+  expect((await settings.view("alice", "agent")).cleared).toBeUndefined();
 });

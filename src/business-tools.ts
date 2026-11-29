@@ -6,7 +6,7 @@ import { HttpAgentHost, RouterError, type HostPort, type ServiceHttp, type HostT
 import { FeishuBotReader, feishuBotReaderSchema } from "@olorinm/agent-connectors/feishu-bot-reader";
 import { CloudflareReadClient, cloudflareReadSchema } from "@olorinm/agent-connectors/cloudflare-read-client";
 import { DurableStore } from "./store.js";
-import { ConnectedApps, employeeAppDefinition, connectedAppDefinition, connectedAppInput, browserToolName, type ConnectedAppReader } from "./connected-apps.js";
+import { ConnectedApps, connectedAppDefinition, connectedAppInput, browserToolName, type ConnectedAppReader } from "./connected-apps.js";
 import { APPROVAL_PREFIX, ConnectorApprovals, type ApprovalDesk, type ApprovalPort } from "./connector-approvals.js";
 import { IMAGE_ITEMS, RelayError, SITE_CHOICES, agentCatalog, browserTool, finishBrowser, handoffCardInput, prepareBrowser, scrub, siteAnswer, siteCardInput, siteDenied,
   siteRequired, siteUnavailableHere, type Handoff, type SandboxFiles } from "./browser-relay.js";
@@ -26,9 +26,6 @@ const feishuDefinition = { name: "feishu_bot_read", timeoutMs: 90_000,
 type BotReader = Pick<FeishuBotReader, "read">;
 // Native tool catalogs are frozen per session, so older sessions still list removed tools.
 // Answer those calls at once instead of leaving them pending until Host's deadline.
-const removedTools = new Set(["business_data", "employee_memory", "work_sessions"]);
-const toolRemoved = { isError: true, error: "tool_removed",
-  instruction: "This tool no longer exists. This conversation still lists the tools it began with; the owner can start a new conversation to load the current ones." };
 const sameTool = (definition: Pick<HostTool, "name" | "namespace">, call: HostCall) =>
   definition.name === call.name && (definition.namespace ?? null) === (call.namespace ?? null);
 /** What the product grants a turn that a partner's message started, beyond its tool grants. */
@@ -93,32 +90,30 @@ export class BusinessTools {
   /** Owner-identity connections are admitted only in the owner's private conversation. */
   setOwnerPrivate(policy: OwnerPrivatePolicy) { this.ownerPrivate = policy; }
   private skills?: (agentId: string, owner: string, binding: string) => Promise<unknown>;
-  /** Connector guides and CLI commands are brought into the environment before a run starts. */
+  /** The connectors' skills and CLI commands are brought into the environment before a run starts. */
   setSkills(sync: (agentId: string, owner: string, binding: string) => Promise<unknown>) { this.skills = sync; }
-  private guides?: (agentId: string) => ((tools: string[]) => Record<string, unknown>) | undefined;
-  /** For an Agent whose kernel has no relay commands: the guides its `connected_apps` catalog carries, for the tools it lists. */
-  setGuides(guides: (agentId: string) => ((tools: string[]) => Record<string, unknown>) | undefined) { this.guides = guides; }
-  host(agentId: string, owner: string, binding: string, http: ServiceHttp): HostPort {
+  host(agentId: string, owner: string, binding: string, http: ServiceHttp, instructions?: (base: string) => string): HostPort {
     const entry = this.readers.get(agentId);
     const bot = entry?.owner === owner ? entry.reader : undefined, appReader = this.apps?.reader(agentId, owner);
     const partner = this.partnerTools?.(agentId, owner);
     const skills = this.skills, prepare = skills && (() => skills(agentId, owner, binding));
     if (!bot && !appReader && !partner) {
       const host = new SandboxHost(http);
+      host.currentInstructions = instructions;
       if (prepare) host.beforeStart = prepare;
       return host;
     }
-    const files = this.files, guides = appReader ? this.guides?.(agentId) : undefined;
+    const files = this.files;
     const host = new BusinessHost(http, bot, this.store, `${agentId}:${binding}`, appReader,
       { agentId, owner, validate: admission => this.admissionValidator?.(admission) ?? true }, partner, this.completed,
-      appReader ? { employeePermissions: this.apps!.employeePermissions, sharedEmployee: this.apps!.sharedEmployee(agentId),
+      appReader ? {
         ...(this.employeeDesk ? { employeeDesk: (scheduled: boolean) => this.employeeDesk!(agentId, owner, scheduled) } : {}),
         connections: () => this.apps!.connections(agentId, owner), browser: () => this.apps!.browser(agentId, owner),
         ...(this.approvals && this.apps!.writable ? { approvals: this.approvals } : {}),
         ...(this.sites ? { sites: this.sites } : {}),
         ...(this.ownerPrivate ? { ownerPrivate: this.ownerPrivate } : {}),
-        ...(guides ? { guides } : {}),
         ...(files ? { files: () => files(agentId, binding) } : {}) } : undefined);
+    host.currentInstructions = instructions;
     if (prepare) host.beforeStart = prepare;
     return host;
   }
@@ -140,8 +135,6 @@ interface SiteRequest {
 /** Product-side extras for connected apps: owner write approvals and the browser workspace relay. */
 interface ConnectedAppHosting {
   /** The connections the Agent can use now, and the browser ones among them: read on every use, as the owner can change them. */
-  employeePermissions?: boolean;
-  sharedEmployee?: boolean;
   employeeDesk?: (scheduled: boolean) => ApprovalDesk | undefined;
   connections(): string[];
   browser(): string[];
@@ -149,11 +142,8 @@ interface ConnectedAppHosting {
   sites?: SitePort;
   files?: () => Promise<SandboxFiles>;
   ownerPrivate?: OwnerPrivatePolicy;
-  /** The connector guides for the tools a catalog lists, when the Agent's kernel has none installed. */
-  guides?: (tools: string[]) => Record<string, unknown>;
 }
 const WAITING = Symbol("approval_waiting");
-class Removed extends Error {}
 const delivered = (admission: RunAdmission | undefined, toolOutput: unknown) => Boolean(toolOutput) || (admission !== undefined && admission.kind !== "owner");
 const HANDOFF_PREFIX = "mau-handoff:";
 const SITE_PREFIX = "mau-site:";
@@ -171,8 +161,12 @@ const approvalUnavailableHere = (refusal: Record<string, unknown>) => {
 const approvalRequired = z.object({ status: z.literal("approval_required"), operationId: z.string().min(1).max(64),
   expiresAt: z.string().optional() }).passthrough();
 class SandboxHost extends HttpAgentHost {
+  currentInstructions?: ((base: string) => string) | undefined;
   beforeStart?: () => Promise<unknown>;
   override async start(input: Parameters<HostPort["start"]>[0]) {
+    return this.submit({ ...input, instructions: this.currentInstructions?.(input.instructions) ?? input.instructions });
+  }
+  protected async submit(input: Parameters<HostPort["start"]>[0]) {
     await this.beforeStart?.().catch((error: unknown) => console.warn(JSON.stringify({ event: "agent_skills_sync_failed",
       error: error instanceof Error ? error.message : "unknown" })));
     return super.start(input);
@@ -212,17 +206,16 @@ export class BusinessHost extends SandboxHost {
         (admission.kind === "owner" && !admission.toolGrants || Boolean(partnerTurn) || Boolean(admission.toolGrants?.[kind]));
       const proposed = [...(granted("feishu") && this.bot ? [feishuDefinition] : []),
         // The employee's first session can predate an assignment. Register its stable tool and resolve access on each call.
-        ...(granted("connectedApps") && this.appReader && (this.apps?.employeePermissions || this.apps?.connections().length !== 0) ? [this.apps?.employeePermissions ? employeeAppDefinition : connectedAppDefinition] : []),
+        ...(granted("connectedApps") && this.appReader ? [connectedAppDefinition] : []),
         ...(admission && admission.kind !== "schedule" ? this.partner?.definitions ?? [] : [])];
       return this.store.get<typeof proposed>("business_session_catalog", sessionKey) ?? proposed;
     };
     const prepare = (added: ReturnType<typeof catalog>, told: Record<string, unknown>) => {
-      const priorInstructions = this.store.get<string>("business_session_instructions", sessionKey);
-      const snapshot = priorInstructions === undefined && admission ? this.partner?.context(admission, input.input, sessionKey) : undefined;
-      const memory = snapshot && typeof snapshot === "object" && "text" in snapshot && typeof snapshot.text === "string" ? snapshot.text : "";
-      // Frozen native instructions survive writes, restarts and forks. A scheduled
-      // turn in an existing conversation retains that conversation's original snapshot.
-      const instructions = priorInstructions ?? (memory ? `${request.instructions}\n\n${memory}` : request.instructions);
+      const previous = this.store.get<string>("business_session_memory", sessionKey);
+      const snapshot = previous === undefined && admission ? this.partner?.context(admission, input.input, sessionKey) : undefined;
+      const memory = previous ?? (snapshot && typeof snapshot === "object" && "text" in snapshot && typeof snapshot.text === "string" ? snapshot.text : "");
+      const duty = this.currentInstructions?.(request.instructions) ?? request.instructions;
+      const instructions = [duty, memory].filter(Boolean).join("\n\n");
       // Admission is consumed here; native model input cannot grant itself access.
       const scheduledMemory = admission?.kind === "schedule" ? this.partner?.scheduledContext?.(admission) : undefined;
       // Router labels delegated input with the product's former delegation tool. A partner's turn names the tool that
@@ -244,7 +237,7 @@ export class BusinessHost extends SandboxHost {
         // Router records the agent, conversation and source on the run; what the model reads is the per-turn context
         // itself: the roster, tells and notes it may act on.
         ...(Object.keys(told).length || memoryContext ? { context: { ...told, ...(memoryContext ? { scheduledMemory: memoryContext } : {}) } } : {}) };
-      return { hash, request: forwarded, sessionKey, added,
+      return { hash, request: forwarded, sessionKey, memory, added,
         ...(admission ? { admission } : {}) };
     };
     let selected = requestId ? this.store.get<ReturnType<typeof prepare>>("business_run_requests", requestId) : undefined;
@@ -259,8 +252,8 @@ export class BusinessHost extends SandboxHost {
         if (selected.hash !== hash) throw new RouterError("business_run_request_conflict", 409);
       }
     }
-    this.store.set("business_session_instructions", sessionKey, selected.request.instructions);
-    const run = await super.start(selected.request);
+    const run = await this.submit(selected.request);
+    this.store.insert("business_session_memory", sessionKey, selected.memory);
     this.store.set("business_session_catalog", sessionKey, selected.added);
     this.saveGrant(run.id, selected.admission);
     // Only an owner's turn has a human's input. Delivered input is a tool output, or text for a runtime that takes no tool output.
@@ -273,12 +266,12 @@ export class BusinessHost extends SandboxHost {
   override async findRun(runtimeId: string, requestKey: string) {
     const run = await super.findRun(runtimeId, requestKey);
     if (run) {
-      const pending = this.store.get<{ request: { sessionId: string; input: string; instructions: string; toolOutput?: unknown }; sessionKey: string; added: unknown; admission?: RunAdmission }>(
+      const pending = this.store.get<{ request: { sessionId: string; input: string; instructions: string; toolOutput?: unknown }; sessionKey: string; memory: string; added: unknown; admission?: RunAdmission }>(
         "business_run_requests", `${this.scope}:${runtimeId}:${requestKey}`);
       if (pending) {
         if (run.runtimeId !== runtimeId || run.sessionId !== pending.request.sessionId) throw new RouterError("business_run_scope_mismatch", 409);
         this.store.set("business_session_catalog", pending.sessionKey, pending.added);
-        this.store.set("business_session_instructions", pending.sessionKey, pending.request.instructions);
+        this.store.insert("business_session_memory", pending.sessionKey, pending.memory);
         this.store.set("business_turn_inputs", `${this.scope}:${run.id}`, { sessionKey: pending.sessionKey, sessionId: pending.request.sessionId,
           input: pending.request.toolOutput ? JSON.stringify(pending.request.toolOutput) : pending.request.input, inputRole: delivered(pending.admission, pending.request.toolOutput) ? "tool" : "user" });
         this.saveGrant(run.id, pending.admission);
@@ -314,8 +307,8 @@ export class BusinessHost extends SandboxHost {
       // child's next admitted run has narrower permissions than its parent.
       const catalog = this.store.get("business_session_catalog", `${this.scope}:${input.sessionId}`);
       if (catalog) this.store.set("business_session_catalog", `${this.scope}:${input.targetSessionId}`, catalog);
-      const instructions = this.store.get<string>("business_session_instructions", `${this.scope}:${input.sessionId}`);
-      if (instructions !== undefined) this.store.set("business_session_instructions", `${this.scope}:${input.targetSessionId}`, instructions);
+      const instructions = this.store.get<string>("business_session_memory", `${this.scope}:${input.sessionId}`);
+      if (instructions !== undefined) this.store.set("business_session_memory", `${this.scope}:${input.targetSessionId}`, instructions);
     }
     return result;
   }
@@ -329,8 +322,7 @@ export class BusinessHost extends SandboxHost {
     return this.principal ? validAdmission(value, this.principal.agentId, this.principal.owner, this.principal.validate) : undefined;
   }
   private ownsCall(call: HostCall) {
-    return (removedTools.has(call.name) && !call.namespace) ||
-      [feishuDefinition, connectedAppDefinition, ...(this.partner?.definitions ?? [])].some(tool => sameTool(tool, call));
+    return [feishuDefinition, connectedAppDefinition, ...(this.partner?.definitions ?? [])].some(tool => sameTool(tool, call));
   }
   override async calls(id: string): ReturnType<HostPort["calls"]> {
     // Synthetic IDs belong to Mau. A sandbox Host listing one could put its own text on Mau's approval.
@@ -345,7 +337,6 @@ export class BusinessHost extends SandboxHost {
           const grant = this.store.get<{ admission?: RunAdmission; count: number }>("business_runs", grantKey);
           let result: unknown, delivered: (() => void) | undefined;
           try {
-            if (removedTools.has(call.name) && !call.namespace) throw new Removed();
             const admission = this.admission(grant?.admission);
             if (!grant || !admission || call.runId !== id) throw new Error("business_tool_not_authorized");
             const productTool = this.partner?.definitions.some(d => sameTool(d, call));
@@ -386,10 +377,9 @@ export class BusinessHost extends SandboxHost {
           } catch (error) {
             const known = error instanceof Error && ["business_tool_not_authorized", "business_call_changed", "business_tool_budget_exhausted", "invalid_business_arguments", "feishu_write_requires_owner_approval", "proactive_owner_admission_required"].includes(error.message);
             // The model is told only that the tool is unavailable; the operator's log has the cause, never the tool's input.
-            if (!(error instanceof Removed) && !known) process.stderr.write(JSON.stringify({ event: "mau.tool_failed", runId: id, tool: call.name,
+            if (!known) process.stderr.write(JSON.stringify({ event: "mau.tool_failed", runId: id, tool: call.name,
               name: error instanceof Error ? error.name : typeof error, message: error instanceof Error ? error.message : String(error) }) + "\n");
-            result = error instanceof Removed ? toolRemoved
-              : { isError: true, error: known ? (error as Error).message
+            result = { isError: true, error: known ? (error as Error).message
                 : call.name === connectedAppDefinition.name ? "connected_app_unavailable" : this.partner?.definitions.some(d => d.name === call.name) ? "partner_tool_unavailable" : "feishu_read_unavailable" };
           }
           // A write awaiting the owner keeps its Host call pending; the approval card resolves it.
@@ -419,7 +409,7 @@ export class BusinessHost extends SandboxHost {
     return this.approvalDesk(admission, this.partner?.authority?.(admission));
   }
   private approvalDesk(admission: RunAdmission, partner: PartnerAuthority | undefined) {
-    return (this.apps?.employeePermissions ? this.apps.employeeDesk?.(admission.kind === "schedule") : undefined) ?? partner?.approvals;
+    return this.apps?.employeeDesk?.(admission.kind === "schedule") ?? partner?.approvals;
   }
   /** Test and shutdown hook: wait for decided approvals of a run to reach Host. */
   async settled(runId: string) {
@@ -445,12 +435,11 @@ export class BusinessHost extends SandboxHost {
     const apps = this.apps, partnerTurn = this.partner?.authority?.(admission);
     // A verified partner assignment uses the receiving employee's connections. Explicit schedule/review grants
     // continue to limit calls to the resources named when that work was created.
-    const granted = apps?.employeePermissions && partnerTurn ? undefined : admission.toolGrants?.connectedApps;
+    const granted = partnerTurn ? undefined : admission.toolGrants?.connectedApps;
     let connections = (apps?.connections() ?? []).filter(id => !granted || granted.connections.includes(id));
     let blocked: string[] = [];
-    const requiresPrivateConversation = !(apps?.employeePermissions && partnerTurn);
-    if (apps?.ownerPrivate && (apps.sharedEmployee || (requiresPrivateConversation && !(await apps.ownerPrivate.admitted(admission))))) {
-      const ids = await apps.ownerPrivate.connections();
+    if (apps?.ownerPrivate && !(await apps.ownerPrivate.admitted(admission))) {
+      const ids = await apps.ownerPrivate.connections(admission, connections);
       blocked = connections.filter(id => !ids || ids.has(id));
       connections = connections.filter(id => !blocked.includes(id));
     }
@@ -458,26 +447,23 @@ export class BusinessHost extends SandboxHost {
     const browser = (apps?.browser() ?? []).filter(id => connections.includes(id));
     // The owner can be asked in the owner's own turn, and for a partner turn that came from one. Schedules keep read-only tokens.
     const desk = this.approvalDesk(admission, partnerTurn);
-    const write = !!this.approvals && (admission.kind === "owner" || partnerTurn?.write === true ||
-      (apps?.employeePermissions === true && (Boolean(partnerTurn) || (admission.kind === "schedule" && !!desk))));
+    const write = !!this.approvals && (admission.kind === "owner" || !!partnerTurn || (admission.kind === "schedule" && !!desk));
     const options = write ? { write: true } : undefined;
     const read = (value: z.infer<typeof connectedAppInput>) => options ? this.appReader!(value, scope, options)
       : scope ? this.appReader!(value, scope) : this.appReader!(value);
-    const unavailable = blocked.map(connection => ({ connection, reason: apps?.sharedEmployee ? "connected_app_not_granted" : OWNER_PRIVATE_ONLY }));
+    const unavailable = blocked.map(connection => ({ connection, reason: OWNER_PRIVATE_ONLY }));
     if (input.action === "tools") {
       const catalog = blocked.length && !connections.length ? { status: "completed", tools: [] } : agentCatalog(await read(input), browser);
       if (!catalog || typeof catalog !== "object" || Array.isArray(catalog)) return catalog;
-      const listed = z.object({ status: z.literal("completed"), tools: z.array(z.object({ name: z.string() }).passthrough()) }).passthrough().safeParse(catalog);
-      return { ...catalog, ...(unavailable.length ? { unavailableHere: unavailable } : {}),
-        ...(listed.success ? apps?.guides?.(listed.data.tools.map(tool => tool.name)) : {}) };
+      return { ...catalog, ...(unavailable.length ? { unavailableHere: unavailable } : {}) };
     }
     const refused = blocked.find(id => input.name?.startsWith(`${id.replaceAll("-", "_")}__`));
-    if (refused) return apps?.sharedEmployee ? { status: "failed", error: "connected_app_not_granted", connection: refused } : ownerPrivateRefusal(refused);
+    if (refused) return ownerPrivateRefusal(refused);
     const found = input.name ? browserTool(input.name, browser) : undefined;
     // Site permissions given "for this task" belong to the conversation of an owner's own turn. Other turns cannot
     // ask the owner about a site and carry no task, so they reach always-allowed sites only.
     const mayAskSite = (admission.kind === "owner" && !partnerTurn) ||
-      (apps?.employeePermissions && (partnerTurn || (admission.kind === "schedule" && desk)));
+      (partnerTurn || (admission.kind === "schedule" && desk));
     const session = found && mayAskSite && apps?.sites
       ? this.store.get<{ sessionKey: string }>("business_turn_inputs", `${this.scope}:${call.runId}`)?.sessionKey : undefined;
     const task = session === undefined ? undefined : createHash("sha256").update(session).digest("hex");
@@ -500,7 +486,7 @@ export class BusinessHost extends SandboxHost {
       if (!task) return siteUnavailableHere(site.data.detail.site);
       // The record comes first: a card without one would be a question nobody reads the answer to.
       const id = `${this.scope}:${call.runId}:${call.id}`;
-      const deskId = apps?.employeePermissions && desk?.choice ? "site-" + createHash("sha256").update(id).digest("hex").slice(0, 40) : undefined;
+      const deskId = desk?.choice ? "site-" + createHash("sha256").update(id).digest("hex").slice(0, 40) : undefined;
       this.store.insert("browser_site_requests", id, { ...(deskId ? { desk: deskId } : {}), status: "open", runId: call.runId, callId: call.id, deadlineAt: call.deadlineAt,
         owner: admission.owner, agentId: admission.agentId, connections, connection: found!.connection, site: site.data.detail.site, command: site.data.detail.command, task,
         name: input.name!, arguments: args, ...(scope ? { scope } : {}), write } satisfies SiteRequest);

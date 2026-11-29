@@ -100,10 +100,6 @@
     "issuer": "https://router.example.test",
     "audience": "agent-connectors",
     "callerKeyFile": "private/connectors-caller.jwk.json",
-    "authorization": "employee",
-    "ownerPrivateConnections": [
-      "personal-gmail"
-    ],
     "browserConnections": [
       "team-browser"
     ]

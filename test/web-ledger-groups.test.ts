@@ -102,7 +102,7 @@ it.skipIf(!built)("creates a Router group, sends resolved mentions, shows addres
   // The fixture owns one Agent; the second one exists only in this console's agent list.
   await page.route("**/_mau/v1/agents", async (route) => {
     const response = await route.fetch(), data = await response.json();
-    const extra = { ...data.data[0], agent: { ...data.data[0].agent, id: writer.id, name: writer.name, matrixId: "@writer:example.test" } };
+    const extra = { ...data.data[0], agent: { ...data.data[0].agent, id: writer.id, name: writer.name, runtimeId: "@writer:example.test" } };
     return route.fulfill({ response, json: { data: [...data.data, extra] } });
   });
 

@@ -41,11 +41,9 @@ export const SESSION_SEARCH_DESCRIPTION = [
 const employeeAppGuide = "Each employee can use the connected apps the owner assigned to that employee. Mau applies the owner's allow, ask or deny setting for each operation. Approval requests for employees sharing a workspace go to its lead.";
 
 /** What a roster returns when asked for the guide: what the description does not say, for recruiting and reading what comes back. */
-export const partnerGuide = (employeePermissions = false) => [
+export const partnerGuide = () => [
   "Recruiting",
-  employeePermissions
-    ? "- The new partner shares your workspace files and has its own app assignments, conversation, memory and model settings."
-    : "- The new partner works in the same environment as you, with the same files and connected apps, and has its own conversation, memory and model settings.",
+  "- The new partner shares your workspace files and has its own app assignments, conversation, memory and model settings.",
   "- kernel, model, effort: leave them empty to use the same as you. Only the values under recruit are accepted. Keep your own model unless the owner asks otherwise; a lighter listed model or lower effort suits routine lookups, a stronger one planning and long documents.",
   "- Tell the owner the new partner's name; the owner can talk to it directly.",
   "",
@@ -56,11 +54,8 @@ export const partnerGuide = (employeePermissions = false) => [
   "- When a partner answers that something is missing, ask the owner, then send the answer to the same partner in a new message.",
   "",
   "Authorization",
-  ...(employeePermissions ? ["- " + employeeAppGuide, "- Personal connections can be assigned only to the partner that owns the environment."] : [
-    "- The partner may use what is assigned to it, within what the turn you send from was allowed to use.",
-    "- When a partner's connected-app write needs the owner's approval, the owner is asked in this conversation with a card that names the partner and the operation.",
-    "- Connected apps that act as the owner's personal identity work only in a turn the owner started by writing to that partner. When one is needed, tell the owner to ask that partner directly in its own conversation.",
-  ]),
+  "- " + employeeAppGuide,
+  "- Personal connections can be assigned only to the partner that owns the environment.",
 ].join("\n");
 
 /** What a roster says beside the kernels a recruit may choose other than the recruiter's own. */

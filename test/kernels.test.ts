@@ -1,20 +1,14 @@
 import { expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { PARTNER_KERNELS, MODEL_SERVICES, shellRelay } from "../src/kernels.js";
+import { PARTNER_KERNELS } from "../src/kernels.js";
 import { connectedAppsSchema } from "../src/connected-apps.js";
 import { connectorAccountsSchema } from "../src/connector-accounts.js";
 import { environmentOptionsSchema } from "../src/environments.js";
 import { readModelOptions } from "../src/model-settings.js";
 
 // What Mau knows about each kernel a profile may offer beside its main one.
-it("lists the supported partner kernels and the common gateway services", () => {
+it("lists the supported partner kernels", () => {
   expect(PARTNER_KERNELS).toEqual(["codex", "claude", "agy", "dsh", "pi", "opencode", "kimi", "hermes", "openclaw"]);
-  expect(MODEL_SERVICES).toEqual(["openai", "anthropic", "google", "deepseek", "google-account"]);
-});
-
-it("uses Codex command receipts on the default Host", () => {
-  expect(shellRelay("codex")).toBe(true);
-  for (const kernel of ["claude", "agy", "hermes", "constructor", undefined]) expect(shellRelay(kernel), String(kernel)).toBe(false);
 });
 
 it("loads Claude relay endpoints in the gateway's canonical form and rejects unsupported endpoints", () => {
@@ -40,14 +34,14 @@ it("accepts agy among a profile's other kernels and refuses a kernel that is not
   for (const kernel of ["gemini", "AGY", "unknown"]) expect(environmentOptionsSchema.safeParse(profile([{ kernel, runtimeId: "other" }])).success, kernel).toBe(false);
 });
 
-it("reads an agy runtime's choices from its owner's allowed list: the kernel reports no model catalog", () => {
-  // What Agent Host's discovery returns for an ACP runtime: negotiated capabilities, no `native.models`.
-  const discovered = { id: "agy", kernel: "agy", model: "gemini-4-neon",
-    allowedSettings: { model: { values: ["gemini-4-neon", "gemini-3.8-flash"] }, effort: { values: ["low", "medium", "high"] } },
+it("reads an agy runtime's choices from what Antigravity's session offers: each model with its own levels", () => {
+  // What Agent Host's discovery returns for an ACP runtime: negotiated capabilities, and the session's model and level options.
+  const discovered = { id: "agy", kernel: "agy", model: "gemini-4-neon", effortSetting: "effort", modelCatalog: ["gemini-4-neon", "gemini-3.8-flash"],
+    modelOptions: [{ id: "gemini-4-neon", displayName: "gemini-4-neon", efforts: ["low", "medium", "high", "xhigh"] }, { id: "gemini-3.8-flash", displayName: "gemini-3.8-flash", efforts: ["low", "medium", "high"] }],
     native: { loadSession: true, promptCapabilities: { image: true, audio: false, embeddedContext: true }, sessionCapabilities: { resume: {}, list: {} },
       initialization: { agentInfo: { name: "Antigravity ACP Server", version: "1.5.15" } } } };
-  expect(readModelOptions(discovered)).toEqual({ kernel: "agy", defaultModel: "gemini-4-neon", efforts: ["low", "medium", "high"],
-    models: [{ id: "gemini-4-neon", label: "gemini-4-neon", efforts: ["low", "medium", "high"] }, { id: "gemini-3.8-flash", label: "gemini-3.8-flash", efforts: ["low", "medium", "high"] }] });
+  expect(readModelOptions(discovered)).toEqual({ kernel: "agy", defaultModel: "gemini-4-neon", effortSetting: "effort", efforts: ["low", "medium", "high", "xhigh"],
+    models: [{ id: "gemini-4-neon", label: "gemini-4-neon", efforts: ["low", "medium", "high", "xhigh"] }, { id: "gemini-3.8-flash", label: "gemini-3.8-flash", efforts: ["low", "medium", "high"] }] });
 });
 
 it("the agy example runtime shares the main runtime's directory and never waits for an answer nobody can give", () => {
@@ -58,7 +52,7 @@ it("the agy example runtime shares the main runtime's directory and never waits 
   // The key comes from a file of the environment, never from this configuration.
   expect(agy.command).toBe("sh");
   expect(agy.args[0]).toBe("-c");
-  expect(agy.args[1]).toMatch(/GEMINI_API_KEY="\$\(cat [^ ]+\)" .*exec agy acp --dangerously-skip-permissions\b/);
+  expect(agy.args[1]).toMatch(/GEMINI_API_KEY="\$\(cat [^ ]+\)" .*exec agy acp --process-per-session --dangerously-skip-permissions\b/);
   // The path Mau recognises as the Gemini API key: the gateway's placeholder when it holds the key, else the key.
   expect(agy.args[1]).toContain('"$(cat /home/user/.gemini/api-key)"');
   expect(agy.env).toBeUndefined();
@@ -70,7 +64,7 @@ it("configures the four partners on three runtimes and opts into employee connec
   const example = (name: string) => JSON.parse(readFileSync(new URL(`../examples/${name}`, import.meta.url), "utf8"));
   const options = example("mau-four-partners.json");
   const profile = environmentOptionsSchema.parse(options.environments)!.profiles[0]!;
-  expect(connectedAppsSchema.parse(options.connectedApps)?.authorization).toBe("employee");
+  expect(connectedAppsSchema.parse(options.connectedApps)).toBeDefined();
   expect(connectorAccountsSchema.safeParse(options.connectorAccounts).success).toBe(true);
   const host = example(profile.hostConfigFile);
   expect(host.sessionRelayTools).toEqual(["connected_apps"]);
@@ -80,7 +74,7 @@ it("configures the four partners on three runtimes and opts into employee connec
   const [lead, implementation, advice] = host.runtimes;
   expect([lead.kernel, implementation.kernel, advice.kernel]).toEqual(["claude", "codex", "agy"]);
   expect(implementation.thread).toMatchObject({ sandbox: "workspace-write", approvalPolicy: "on-request" });
-  expect(advice.args[1]).toContain("agy acp --dangerously-skip-permissions");
+  expect(advice.args[1]).toContain("agy acp --process-per-session --dangerously-skip-permissions");
   expect(new Set(host.runtimes.map((r: { cwd: string }) => r.cwd)).size).toBe(1);
   expect(profile.files.slice(-3).map(file => file.destination)).toEqual([
     "/opt/agent-environment/mau-sandbox/SKILL.md", "/opt/agent-environment/official-skills.tgz", "/opt/agent-environment/start.sh",
