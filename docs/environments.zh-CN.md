@@ -10,7 +10,7 @@ Mau 负责产品开通、环境绑定、Host 初始化、续期、暂停恢复�
 
 将 [mau.json](../examples/mau.json) 与 [Host 配置](../examples/cloud/host-profile.json) 复制到仓库外，准备私有 providers.json 和密钥文件，调整相对路径。环境方案指定允许的 Router 账号、云模板、内核和 Host 配置。个人登录状态通过私有文件注入，不进入共享镜像。
 
-Mau 部署在 Cloudflare 上：一个 Worker 加一个容器，配置和状态放在 R2，见[部署说明](deployment.md)（英文）。`mau-server` 读取 Router 服务配置（`MATRIX_SERVER_NAME` 仅作为账号命名空间，`AGENT_SERVICE_URL`）、`MAU_CONFIG_FILE` 和 `MAU_STATE`；可选 `MAU_WEB_ROOT` 同域提供 [Web 控制台](web.zh-CN.md)。Mau 进程内组合 Router，且不使用 Matrix；同一状态目录和渠道只能有一个进程。
+Mau 部署在 Cloudflare 上：一个 Worker 加一个容器，配置和状态放在 R2，见[部署说明](deployment.md)（英文）。`mau-server` 读取 Router 服务配置（`AGENT_SERVER_NAME` 仅作为账号命名空间，`AGENT_SERVICE_URL`）、`MAU_CONFIG_FILE` 和 `MAU_STATE`；可选 `MAU_WEB_ROOT` 同域提供 [Web 控制台](web.zh-CN.md)。Mau 进程内组合 Router，且不使用 Matrix；同一状态目录和渠道只能有一个进程。
 
 ```sh
 cloudflared access login https://mau.example
@@ -55,7 +55,7 @@ mau env resume helper
 - 每项的 `files` 是该内核的私有文件（模型凭证），创建环境时和方案自己的 `files` 一起上传，权限 0600。凭证按内核注入，不按伙伴隔离：沙箱里所有伙伴以同一个用户运行，各内核、各伙伴都能读到其他内核的凭证文件；不能接受时请使用独占环境。凭证不进仓库，也不写进 Host 配置。
 - 所有方案在创建和恢复环境时都放行同一组模型接口，包括 OpenAI、Anthropic、DeepSeek、Gemini 和 Google 账号登录。只有伙伴使用某个 runtime 时才会启动对应内核；网络放行本身不会启动程序或提供凭证。
 - `modelAccounts` 把环境限定在自己的模型账号上。被诱导的 Agent 否则可以带着别人的登录凭证，把数据发到同一家模型服务的另一个账号里；设置后网关拒绝携带其他账号令牌的 ChatGPT 后端请求，也拒绝 `api.openai.com`。不写时，Mau 从方案的 Codex 登录文件（`files` 里目标路径以 `/.codex/auth.json` 结尾的那一项）读出 ChatGPT 账号（访问令牌里的账号，其次是 `tokens.account_id`），每次创建和恢复环境时一并发给云服务。写 `"modelAccounts": { "openai": ["<账号 ID>", …] }` 可自行指定（最多八个），写 `"modelAccounts": false` 则不发送。登录文件使用 API key 或读不出账号时不发送：这类环境需要 `api.openai.com`，限定账号后无法访问。网关在环境下次启动时生效，并保留最后一次收到的账号。已存在的环境在下次恢复时生效；想立即生效，暂停后再恢复。
-- `otherKernels` 不属于环境的身份标识：之后再加内核不会让已有绑定和会话失效，已有伙伴的 runtime 不变。Mau 不改写已存在环境里的文件：需要自己把 runtime 加进沙箱的 `host.json`（同时更新 `ready.json` 的哈希）、放好凭证，让方案的 Host 配置与之逐字节一致，并等 Host 重启；出口放行在环境下一次恢复时生效。
+- 方案新增内核时，已有伙伴保留各自的运行时和会话。每次恢复时，Mau 核对沙箱内的 `host.json` 和 `ready.json`。配置有变化时，Mau 更新两份文件并重启 Host，待新进程就绪才接收任务。增删 Claude 或 DeepSeek 的网关凭据、修改 Claude 中转地址，都在这次恢复时生效。给现有环境新增内核时，还需安装其可执行文件和原生登录文件。
 - 伙伴的内核在创建时选定（`shareWith` 旁的 `kernel`，或[招募](native-work.md#partners)时的 `kernel`），之后不能改；不填就用主内核。方案没有提供的内核返回 `environment_kernel_not_available` 和 `kernels`；Host 里没有或不可用的返回 `environment_kernel_not_ready`。`GET /_mau/v1/options` 列出方案的 `kernels`，Agent 概要里的 `kernel` 是它自己运行的内核。
 
 内核之间的差异留给内核自己：各自读自己的说明文件和技能目录（Codex 读 `AGENTS.md`，Claude 读 `CLAUDE.md`，可以在工作目录的 `CLAUDE.md` 里引用前者），各自的权限设置也在各自的 runtime 配置里。由伙伴消息发起的一轮无法询问所有者，所以默认每条命令都要确认的内核，需要在 runtime 配置里设成不需交互的权限模式才能在这种轮次里工作。不同内核的伙伴共享文件，不共享原生上下文，彼此只通过[消息](native-work.md#partners)交换信息。非 Codex 伙伴能用和不能用的能力见[英文说明](native-work.md#partners-on-another-kernel)。
@@ -97,7 +97,7 @@ Claude 使用官方 Anthropic API 时，方案中同样可设置 `anthropicCrede
 "hostConfigFile": "cloud/host-agy-partner.json"
 ```
 
-- **runtime 配置**见 [host-agy-partner.json](../examples/cloud/host-agy-partner.json)。Mau 从正在运行的 Antigravity 会话读取可选模型。`model` 可以指定默认值，`allowedSettings.effort` 配置可选的思考强度。
+- **runtime 配置**见 [host-agy-partner.json](../examples/cloud/host-agy-partner.json)。Mau 从正在运行的 Antigravity 会话读取可选模型，以及 Antigravity 为每个模型提供的思考强度。`model` 可以指定默认值。模型和思考强度都不需要手写；想收窄菜单时，在 runtime 上用 `limits` 写出允许的模型或强度。
 - **权限。**Antigravity 执行命令前会询问，这些请求会成为所有者对话里的审批卡。由伙伴消息发起的一轮无法询问，所以伙伴用的 runtime 要写 `"args": ["acp", "--dangerously-skip-permissions"]`。只设 `auto` 模式（`"config": {"mode": "auto"}`）不够：它自动放行编辑和安全命令，但调用 Mau 的每个工具（`partners`、`memory`、`connected_apps`）前仍会询问，这一轮会一直等到 Host 的超时。加上该参数后，约束伙伴的是沙箱和出口网关；Mau 自己的审批（例如连接器写操作）不受影响。
 - **命令。**模板里要有 `agy`，并在 Host 用户的 `PATH` 上（或用 `command` 指定路径）。Cloudflare 启动脚本按 Host 方案安装固定版本的 Linux CLI。
 - **凭证。**使用 Gemini API key。Antigravity 需要两样东西，缺一不可：`/home/user/.gemini/antigravity-cli/settings.json` 里的 `{"modelProvider": "gemini"}`（通过该项的 `files` 放入），以及 `agy` 进程环境里的 `GEMINI_API_KEY`。key 是凭证，不写进 Host 配置：通过 `files` 以 0600 文件放入，目标路径以 `/.gemini/api-key` 结尾，由 runtime 的 `command` 读取，示例就是这样做的。

@@ -101,7 +101,7 @@ it.skipIf(!existsSync(webRoot + "index.html"))("shows tool events and streamed t
     });
     if (path.endsWith("/events")) {
       const after = Number(url.searchParams.get("after") ?? 0);
-      return Response.json({ events: events.filter((item) => item.sequence > after), cursor: events.length, hasMore: false, historyTruncated: false });
+      return Response.json({ events: events.filter((item) => item.sequence > after), cursor: events.length, hasMore: false, historyTruncated: false, liveGap: false });
     }
     if (path.endsWith("/calls")) return Response.json({ calls });
     if (path.endsWith("/result")) {
@@ -294,9 +294,9 @@ it.skipIf(!existsSync(webRoot + "index.html"))("paints finished history once: no
     if (!url.pathname.endsWith("/events")) return route.fulfill({ json: { claimId: "paged-claim", runId,
       run: { id: runId, sessionId: "s", runtimeId: "r", status: "completed", answer: "分页的历史回复" }, calls: [] } });
     if (url.searchParams.get("after") === "0")
-      return route.fulfill({ json: { events: [{ sequence: 1, event: tool("one", "echo 第一页", "第一页") }], cursor: 1, hasMore: true, historyTruncated: false } });
+      return route.fulfill({ json: { events: [{ sequence: 1, event: tool("one", "echo 第一页", "第一页") }], cursor: 1, hasMore: true, historyTruncated: false, liveGap: false } });
     await new Promise(r => setTimeout(r, 600));
-    return route.fulfill({ json: { events: [{ sequence: 2, event: tool("two", "echo 第二页", "第二页") }], cursor: 2, hasMore: false, historyTruncated: false } });
+    return route.fulfill({ json: { events: [{ sequence: 2, event: tool("two", "echo 第二页", "第二页") }], cursor: 2, hasMore: false, historyTruncated: false, liveGap: false } });
   });
   await signIn(page, f.base);
   const surface = page.locator(".mau-run");

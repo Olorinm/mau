@@ -113,8 +113,7 @@ it("gives a partner on the owner's computer nothing of Mau's: no memory, skills,
   const agent = `/agents/${id}`;
   for (const [method, path, body] of [
     ["GET", "/memory"], ["POST", "/memory", { action: "add", content: "prefers tea" }], ["GET", "/memory/mutations"], ["POST", "/memory/mutations/seen", { through: 1 }],
-    ["POST", "/memory/search", { query: "tea" }], ["POST", "/memory/history/import", { sessionId: "s" }], ["GET", "/memory/pending"], ["GET", "/memory/reviews"],
-    ["POST", "/memory/reviews/state", { enabled: true }],
+    ["POST", "/memory/search", { query: "tea" }], ["POST", "/memory/history/import", { sessionId: "s" }], ["GET", "/memory/pending"],
     ["POST", "/native/discover", {}], ["GET", "/native/skills"], ["POST", "/native/skills", { path: "/skills/x", enabled: true }], ["GET", "/native/memory"],
     ["GET", "/work-sessions/s/memory"], ["POST", "/work-sessions/s/memory", { mode: "enabled" }],
     ["GET", "/connectors"], ["PUT", "/connectors", { connections: [] }], ["PUT", "/connectors", { connections: ["github"] }],
@@ -158,7 +157,7 @@ it("runs the owner's turn at the computer as text only, without Mau's Host, and 
   // Nothing of the turn went into Mau's history, memory or review records.
   await f.settle(300);
   f.store(store => {
-    for (const collection of ["employee_completed_turns", "employee_session_aliases", "business_session_instructions", "business_session_catalog", "business_turn_inputs", "business_runs", "partner_activity"])
+    for (const collection of ["employee_completed_turns", "employee_session_aliases", "business_session_memory", "business_session_catalog", "business_turn_inputs", "business_runs", "partner_activity"])
       expect(store.entries<unknown>(collection).filter(entry => entry.id.includes(id) || JSON.stringify(entry.value).includes(id)), collection).toEqual([]);
   });
   // The fixture's own partner still gets everything.

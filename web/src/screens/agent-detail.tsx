@@ -56,8 +56,6 @@ const channels = [
 const isChannel = (kind: string): kind is (typeof channels)[number] =>
   (channels as readonly string[]).includes(kind);
 type Tab = "status" | "channels" | "abilities" | "documents" | "config";
-/** The select's value for "use the runtime's own default"; no model or effort has this name. */
-const DEFAULT_CHOICE = "\u0000default";
 const effortNames: Record<string, string> = { none: "关闭", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高" };
 const effortLabel = (value: string, zh: boolean) => (zh ? effortNames[value] : undefined) ?? value;
 
@@ -183,7 +181,7 @@ export function AgentDetail(props: {
     onError: failed,
   });
   const selectModel = useMutation({
-    mutationFn: (change: { model?: string | null; effort?: string | null }) => mau.selectModelSettings(agent.id, change),
+    mutationFn: (change: { model?: string; effort?: string }) => mau.selectModelSettings(agent.id, change),
     onSuccess: (view) => queries.setQueryData(["model-settings", agent.id], view),
     onError: failed,
   });
@@ -191,25 +189,21 @@ export function AgentDetail(props: {
     mutationFn: () => router.check(agent.id),
     onError: failed,
   });
-  // Model and effort apply to the partner's following turns. Without a list from the runtime owner they are read-only.
+  // Model and effort apply to the partner's following turns. They are the kernel's own menu; without one they are read-only.
   const modelRows = () => {
     const view = models.data, modelTitle = zh ? "模型" : "Model", effortTitle = zh ? "思考强度" : "Reasoning effort";
     if (!view?.models.length) return <ListRow title={modelTitle} trailing={<span className="mau-profile-value">{view?.defaultModel ?? "—"}</span>} />;
     const chosen = view.models.find((option) => option.id === (view.selection.model ?? view.defaultModel));
     const efforts = chosen?.efforts ?? view.efforts, standard = zh ? "默认" : "Default";
-    const pick = (model: string | null) => {
-      const next = view.models.find((option) => option.id === (model ?? view.defaultModel))?.efforts ?? view.efforts;
-      // An effort the newly chosen model does not offer returns to that model's default.
-      selectModel.mutate({ model, ...(view.selection.effort && !next.includes(view.selection.effort) ? { effort: null } : {}) });
-    };
+    const pick = (model: string) => selectModel.mutate({ model });
     return <>
-      <ListRow title={modelTitle} trailing={<SelectMenu label={modelTitle} disabled={selectModel.isPending} value={view.selection.model ?? DEFAULT_CHOICE}
-        options={[{ value: DEFAULT_CHOICE, label: view.defaultModel ? `${standard} · ${view.models.find((option) => option.id === view.defaultModel)?.label ?? view.defaultModel}` : standard },
-          ...view.models.map((option) => ({ value: option.id, label: option.label }))]}
-        onChange={(value) => pick(value === DEFAULT_CHOICE ? null : value)} />} />
-      {efforts.length ? <ListRow title={effortTitle} trailing={<SelectMenu label={effortTitle} disabled={selectModel.isPending} value={view.selection.effort ?? DEFAULT_CHOICE}
-        options={[{ value: DEFAULT_CHOICE, label: standard }, ...efforts.map((value) => ({ value, label: effortLabel(value, zh) }))]}
-        onChange={(value) => selectModel.mutate({ effort: value === DEFAULT_CHOICE ? null : value })} />} /> : null}
+      <ListRow title={modelTitle} trailing={<SelectMenu label={modelTitle} disabled={selectModel.isPending} value={view.selection.model ?? null}
+        placeholder={view.defaultModel ? view.models.find(option => option.id === view.defaultModel)?.label ?? view.defaultModel : standard}
+        options={view.models.map(option => ({ value: option.id, label: option.label }))}
+        onChange={pick} />} />
+      {efforts.length ? <ListRow title={effortTitle} trailing={<SelectMenu label={effortTitle} disabled={selectModel.isPending} value={view.selection.effort ?? null} placeholder={standard}
+        options={efforts.map(value => ({ value, label: effortLabel(value, zh) }))}
+        onChange={value => selectModel.mutate({ effort: value })} />} /> : null}
     </>;
   };
   const profiles = options.data?.environments ?? [];
@@ -270,8 +264,7 @@ export function AgentDetail(props: {
     : <span className="mau-profile-value">{name}</span>;
   const others = (mutations.data ?? []).filter((mutation) => mutation.origin !== "owner");
   const recent = others.filter((mutation) => mutation.unseen || fresh.includes(mutation.id));
-  const source = (mutation: MemoryMutation) => mutation.origin === "review" ? t("memory.source.review")
-    : mutation.source?.partners.length ? t(`memory.source.${mutation.source.kind}`, { names: mutation.source.partners.map(({ name }) => name).join(t("list.separator")) })
+  const source = (mutation: MemoryMutation) => mutation.source?.partners.length ? t(`memory.source.${mutation.source.kind}`, { names: mutation.source.partners.map(({ name }) => name).join(t("list.separator")) })
     : t("memory.source.delegation");
   const mutationRow = (mutation: MemoryMutation) => <ListRow key={mutation.id} className="mau-memory-change" ariaLabel={source(mutation)}
     onClick={() => setExpanded(expanded === mutation.id ? undefined : mutation.id)}

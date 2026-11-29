@@ -65,14 +65,13 @@ export function scriptedHost() {
     // The fixture's own runtime; a Host does not know any other that was not described to it.
     if (path === "/v1/runtimes/discover" && JSON.parse(String(init?.body)).runtimeId !== "personal") return json({ error: "runtime_not_found" }, 404);
     if (path === "/v1/runtimes/discover") return json({ id: "personal", kernel: "codex", model: "large",
-      allowedSettings: { model: { values: ["large", "small"] }, effort: { values: ["low", "high"] } },
-      native: { models: { data: [{ model: "large", displayName: "Large", supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }] },
-        { model: "small", displayName: "Small", supportedReasoningEfforts: [{ reasoningEffort: "low" }] }] } } });
+      effortSetting: "effort", modelCatalog: ["large", "small"],
+      modelOptions: [{ id: "large", displayName: "Large", efforts: ["low", "high"] }, { id: "small", displayName: "Small", efforts: ["low"] }] });
     const match = /^\/v1\/runs\/(run-\d+)(?:\/(events|calls|cancel)|\/calls\/([^/]+)\/result)?$/.exec(path), run = match && runs.get(match[1]!);
     if (!match || !run) return json({ error: "fixture_unknown_path" }, 404);
     if (match[2] === "events") {
       const after = Number(url.searchParams.get("after") ?? 0);
-      return json({ events: run.events.map((event, index) => ({ sequence: index + 1, event })).filter(item => item.sequence > after), cursor: run.events.length, hasMore: false, historyTruncated: false });
+      return json({ events: run.events.map((event, index) => ({ sequence: index + 1, event })).filter(item => item.sequence > after), cursor: run.events.length, hasMore: false, historyTruncated: false, liveGap: false });
     }
     if (match[2] === "calls") return json({ calls: run.calls });
     if (match[2] === "cancel") { if (run.record.status === "running") Object.assign(run.record, { status: "cancelled" }); return json({}); }

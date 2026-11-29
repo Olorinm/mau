@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants, openSync, closeSync, readFileSync, readdirSync, writeFileSync, fsyncSync, fstatSync, lstatSync, mkdirSync, chmodSync, renameSync, unlinkSync, rmSync } from "node:fs";
+import { constants, openSync, closeSync, readFileSync, writeFileSync, fsyncSync, fstatSync, lstatSync, mkdirSync, chmodSync, renameSync, unlinkSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import { RouterError } from "@agent-router/server";
@@ -11,9 +11,7 @@ import { scanMemory } from "./memory-safety.js";
 export const MEMORY_LIMIT = 4000;
 export const MEMORY_FILE = "MEMORY.md";
 export const MEMORY_DELIMITER = "\n§\n";
-/** The user-profile file of the former two-file layout; its entries are merged into MEMORY.md once. */
-const LEGACY_PROFILE_FILE = "USER.md";
-type MemoryOrigin = "owner" | "delegation" | "review";
+type MemoryOrigin = "owner" | "delegation";
 const operationSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("add"), content: z.string().min(1).max(65536) }).strict(),
   z.object({ action: z.literal("replace"), old_text: z.string().min(1).max(65536), content: z.string().min(1).max(65536) }).strict(),
@@ -38,8 +36,7 @@ export interface MemorySnapshot { text: string; createdAt: string; revision: str
 export interface ScheduledMemoryContext extends MemorySnapshot { mode: "read_only"; }
 interface PendingWrite { id: string; owner: string; agentId: string; origin: MemoryOrigin; createdAt: string;
   status: "pending" | "approved" | "discarded"; beforeRevision: string; afterRevision: string; entries: string[]; operations: Operation[]; replaced: string[]; removed: string[];
-  /** Absent on proposals staged before changes were recorded; approving one of those is not listed. */
-  changes?: MemoryChange[]; }
+  changes: MemoryChange[]; }
 /** One entry as a change left it, enough to take that change back: `index` is where a removed entry stood. */
 export type MemoryChange = { action: "add"; text: string } | { action: "replace"; before: string; after: string } | { action: "remove"; text: string; index: number };
 /** Whose message the turn was handling when it changed the memory: a partner's message, or partners' results handed back. */
@@ -69,38 +66,6 @@ export class PartnerContext {
     options: { directory: string; writeApproval?: boolean }) {
     this.directory = resolve(options.directory); this.writeApproval = options.writeApproval ?? false;
     this.ensureDirectory(this.directory);
-    this.mergeLegacyProfiles();
-  }
-  /**
-   * One-time step from the two-file layout, repeated safely on every start: the entries of a partner's USER.md are
-   * appended to its MEMORY.md and USER.md is removed. Nothing is shortened or dropped: a document that ends up over
-   * its capacity is kept whole, is reported here and to the partner in its next session, and refuses additions until
-   * it is shortened. A USER.md that cannot be read stays where it is. Proposals staged for USER.md are discarded.
-   */
-  private mergeLegacyProfiles() {
-    const report = (event: string, fields: Record<string, unknown>) => console.warn(JSON.stringify({ event, ...fields }));
-    for (const name of readdirSync(this.directory)) {
-      const directory = join(this.directory, name);
-      try {
-        if (!lstatSync(directory).isDirectory()) continue;
-        this.store.transaction(() => {
-          let profile: FileState;
-          try { lstatSync(join(directory, LEGACY_PROFILE_FILE)); profile = this.loadFile(directory, LEGACY_PROFILE_FILE); }
-          catch (error) { if (missing(error)) return; throw error; }
-          const memory = this.loadFile(directory), added = profile.entries.filter(entry => !memory.entries.includes(entry));
-          const entries = [...memory.entries, ...added];
-          if (added.length) this.persistFile(directory, memory, entries);
-          unlinkSync(join(directory, LEGACY_PROFILE_FILE));
-          const merged = usage(entries);
-          report(merged.used > merged.limit ? "memory_merge_over_capacity" : "memory_merged", { partner: name, entries: added.length, usage: merged });
-        });
-      } catch (error) { report("memory_merge_skipped", { partner: name, error: error instanceof MemoryError ? error.message : "memory_merge_failed" }); }
-    }
-    for (const { id, value } of this.store.entries<PendingWrite & { target?: string }>("employee_memory_pending")) {
-      if (value.target !== "user" || value.status !== "pending") continue;
-      this.store.set("employee_memory_pending", id, { ...value, status: "discarded" });
-      report("memory_proposal_discarded", { pending: id });
-    }
   }
   /** Remove a deleted Agent's memory. */
   forget(owner: string, agentId: string) { rmSync(join(this.directory, scope(owner, agentId)), { recursive: true, force: true }); }
@@ -210,7 +175,7 @@ export class PartnerContext {
         this.checkCapacity(pending.entries);
         this.persist(owner, agentId, file, pending.entries);
         // Applied by the owner's approval, so it is the owner's change.
-        if (pending.changes) this.record(owner, agentId, "owner", pending.changes);
+        this.record(owner, agentId, "owner", pending.changes);
       }
       this.store.set("employee_memory_pending", id, { ...pending, status: "approved" });
       return { ...this.receipt(pending.entries, pending.replaced, pending.removed), pending_id: id };

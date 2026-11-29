@@ -7,7 +7,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { PROFILE, renderProduct } from "../deploy/render.js";
+import { configuredProfiles, needsCodexSignIn, renderProduct } from "../deploy/render.js";
 import { DeployError, Source, inspectCodexAuth } from "../deploy/source.js";
 import { Directory } from "../deploy/state.js";
 import { systemRuntime, type Runtime } from "../deploy/effects.js";
@@ -53,30 +53,31 @@ async function prepare(options: Invocation["options"], runtime: Runtime, note: I
 
   const path = resolve(text(options.dir) ?? localDirectory(env, home)), directory = new Directory(path), state = join(path, "state"), tokenFile = join(path, "token");
   const existing = directory.configFiles();
-  // The owner's Codex sign-in on this machine is the one partners use; a copy that is already there serves without it.
-  const given = text(options["codex-auth"]), from = given ?? join(home, ".codex", "auth.json"), signIn = existsSync(from) ? readFileSync(from) : undefined;
-  if (signIn ? !inspectCodexAuth(signIn).ok : given || !existing.has("cloud/codex-auth.json"))
+  const owner = `@owner:${LOCAL_SERVER}`;
+  const primary = configuredProfiles(existing.get("mau.json"))?.find(profile => profile.owners?.includes(owner));
+  const needsCodex = needsCodexSignIn(existing.get("mau.json"));
+  const given = text(options["codex-auth"]), from = given ?? join(home, ".codex", "auth.json"), signIn = needsCodex && existsSync(from) ? readFileSync(from) : undefined;
+  if (needsCodex && (signIn ? !inspectCodexAuth(signIn).ok : given || !existing.has("cloud/codex-auth.json")))
     throw signIn ? new DeployError("codex_auth_invalid", `${from}: ${inspectCodexAuth(signIn).detail}`, "codex login")
       : new DeployError("codex_sign_in_required", `${from} does not exist; partners use this sign-in for their model`, "codex login");
   // The proxy is kept in the profile, so a later start without the option goes on with it; an empty value removes it.
-  const stored = existing.has("mau.json") ? (JSON.parse(existing.get("mau.json")!.toString("utf8")) as { environments?: { profiles?: Array<{ id: string; env?: Record<string, string> }> } })
-    .environments?.profiles?.find((profile) => profile.id === PROFILE)?.env?.HTTPS_PROXY : undefined;
+  const stored = primary?.env?.HTTPS_PROXY as string | undefined;
   const asked = text(options["sandbox-proxy"]), proxy = asked === undefined ? stored : asked ? sandboxProxy(asked) : undefined;
   if (!await portFree(port)) throw new DeployError("port_in_use", `something already listens on ${HOST}:${port}`, "Stop it (another `mau local`?), or choose another port with --port.");
 
   const hostProxy = PROXY_VARIABLES.find((name) => env[name]);
   if (!proxy && hostProxy) note(`This machine uses a proxy (${hostProxy}) and partner environments were given none: if they cannot reach the internet, start with --sandbox-proxy URL.`);
   for (const made of [path, directory.config, state]) { mkdirSync(made, { recursive: true, mode: 0o700 }); chmodSync(made, 0o700); }
-  const owner = `@owner:${LOCAL_SERVER}`;
   const rendered = renderProduct(source, { owner, provider: { id: "local", kind: "docker" }, startHost: readFileSync(source.startHost), officialSkills: readFileSync(source.officialSkills),
-    ...(proxy ? { env: { ...Object.fromEntries(PROXY_VARIABLES.map((name) => [name, proxy])), NO_PROXY: "localhost,127.0.0.1,::1", no_proxy: "localhost,127.0.0.1,::1" } } : {}) }, existing);
+    env: { ...Object.fromEntries(Object.entries(primary?.env ?? {}).filter(([key]) => ![...PROXY_VARIABLES, "NO_PROXY", "no_proxy"].includes(key))),
+      ...(proxy ? { ...Object.fromEntries(PROXY_VARIABLES.map(name => [name, proxy])), NO_PROXY: "localhost,127.0.0.1,::1", no_proxy: "localhost,127.0.0.1,::1" } : {}) } }, existing);
   for (const [key, bytes] of [["mau.json", Buffer.from(JSON.stringify(rendered.mau, null, 2) + "\n")] as const, ...rendered.files, ...(signIn ? [["cloud/codex-auth.json", signIn] as const] : [])])
     if (!existing.get(key)?.equals(bytes)) privateFile(join(directory.config, ...key.split("/")), bytes);
   if (!existsSync(tokenFile)) privateFile(tokenFile, randomBytes(32).toString("base64url") + "\n");
   chmodSync(tokenFile, 0o600);
 
   const webRoot = source.path("web", "dist");
-  return { source, path, port, owner, tokenFile, proxy, url: `http://${HOST}:${port}`, config: join(directory.config, "mau.json"), state,
+  return { source, path, port, owner, tokenFile, proxy, profile: rendered.mau.environments.profiles.find((p: { owners?: string[] }) => p.owners?.includes(owner))?.id as string | undefined, url: `http://${HOST}:${port}`, config: join(directory.config, "mau.json"), state,
     webRoot: existsSync(join(webRoot, "index.html")) ? webRoot : undefined };
 }
 
@@ -91,7 +92,7 @@ async function local({ options, note, signal }: Invocation, runtime: Runtime = s
   const inherited = Object.fromEntries(Object.entries(runtime.env).filter(([name]) => !/^(?:AGENT|MAU|MATRIX)_/.test(name)));
   const server = spawn(process.execPath, [source.path("dist", "main.js")], { cwd: source.root, stdio: ["ignore", "pipe", "pipe"], env: { ...inherited,
     MAU_CONFIG_FILE: prepared.config, MAU_STATE: prepared.state, MAU_LOCAL_TOKEN_FILE: tokenFile, HOST, PORT: String(prepared.port),
-    MATRIX_SERVER_NAME: LOCAL_SERVER, AGENT_SERVICE_URL: `${url}/_agent-router/v1`, ...(prepared.webRoot ? { MAU_WEB_ROOT: prepared.webRoot } : {}) } });
+    AGENT_SERVER_NAME: LOCAL_SERVER, AGENT_SERVICE_URL: `${url}/_agent-router/v1`, ...(prepared.webRoot ? { MAU_WEB_ROOT: prepared.webRoot } : {}) } });
   let log = "";
   for (const stream of [server.stdout, server.stderr]) stream.on("data", (chunk: Buffer) => { log = (log + chunk).slice(-2000); process.stderr.write(chunk); });
   let over = false;
@@ -121,7 +122,7 @@ async function local({ options, note, signal }: Invocation, runtime: Runtime = s
     // The console takes the token from the fragment, which a browser never sends to a server.
     ...(prepared.webRoot ? { console: `${url}/#token=${token}` } : {}),
     ...(prepared.proxy ? { sandboxProxy: prepared.proxy } : {}),
-    next: [`mau partner create helper --profile ${PROFILE}`, 'mau chat send helper "hello"', "mau --help", "mau deploy --hostname HOSTNAME --owner-email EMAIL"],
+    next: [...(prepared.profile ? [`mau partner create helper --profile ${prepared.profile}`] : []), 'mau chat send helper "hello"', "mau --help", "mau deploy --hostname HOSTNAME --owner-email EMAIL"],
     stop: "Interrupt this command (Ctrl-C). Partner environments stay as they are: containers keep their files." }, null, 2) + "\n");
   const code = await exited;
   if (!signal.aborted) fail("local_server_exited", { exitCode: code, detail: log.trim().split("\n").slice(-5).join("\n") });

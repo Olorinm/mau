@@ -503,8 +503,8 @@ it.skipIf(!built)("a partner sharing an environment that offers several kernels 
   // The fixture's environment (helper, on codex) also offers claude; the Host does not have that runtime available at first.
   const claude: Record<string, unknown> = { kernel: "claude", model: "claude-main", capabilities: { features: { "input.nativeItems": { status: "unsupported" } } }, available: false };
   const f = await partnersFixture(cleanup, { webRoot, runtimes: { claude }, profile: { otherKernels: [{ kernel: "claude", runtimeId: "claude" }] } });
-  f.discovery("claude", { id: "claude", kernel: "claude", model: "claude-main", allowedSettings: { model: { values: ["claude-main", "claude-small"] }, effort: { values: ["low", "high"] } },
-    native: { models: [{ value: "claude-main", displayName: "Main", supportedEffortLevels: ["low", "high"] }, { value: "claude-small", displayName: "Small", supportedEffortLevels: ["low"] }] } });
+  f.discovery("claude", { id: "claude", kernel: "claude", model: "claude-main", effortSetting: "effort",
+    modelOptions: [{ id: "claude-main", displayName: "Main", efforts: ["low", "high"] }, { id: "claude-small", displayName: "Small", efforts: ["low"] }] });
   const { page, errors } = await browser(f);
   const posted: unknown[] = [];
   page.on("request", (request) => { if (request.method() === "POST" && request.url().endsWith("/_mau/v1/agents")) posted.push(request.postDataJSON()); });
@@ -538,15 +538,15 @@ it.skipIf(!built)("a partner sharing an environment that offers several kernels 
   await chip(page, writer.id).click();
   await profileTab(page, "配置");
   await see(row("内核").locator(".mau-profile-value")).toHaveText("claude");
-  await see(card.getByRole("combobox", { name: "模型", exact: true })).toContainText("默认 · Main");
+  await see(card.getByRole("combobox", { name: "模型", exact: true })).toContainText("Main");
   await card.getByRole("combobox", { name: "模型", exact: true }).click();
-  await see(page.getByRole("option")).toHaveText(["默认 · Main", "Main", "Small"]);
+  await see(page.getByRole("option")).toHaveText(["Main", "Small"]);
   await page.keyboard.press("Escape");
   await row("共用环境").getByRole("button", { name: "helper", exact: true }).click();
   await see(card.getByRole("heading", { name: "helper" })).toBeVisible();
   await profileTab(page, "配置");
   await see(row("内核").locator(".mau-profile-value")).toHaveText("codex");
-  await see(card.getByRole("combobox", { name: "模型", exact: true })).toContainText("默认 · Large");
+  await see(card.getByRole("combobox", { name: "模型", exact: true })).toContainText("Large");
   await page.keyboard.press("Escape");
   // The main kernel is not named in the request.
   await sharing("clerk");

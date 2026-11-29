@@ -173,8 +173,6 @@ function buildActivityItems(allParts: Array<ToolPart | SkillPart | ReasoningPart
   const usedResultIndexes = new Set<number>();
   const resultIndexByCallIndex = new Map<number, number>();
 
-  // Reserve every unambiguous native-ID match first. This prevents a legacy or
-  // partially persisted row from stealing the result of a concurrent call.
   parts.forEach((part, callIndex) => {
     if (part.type !== "tool" || part.phase !== "call" || !part.callId) return;
     const resultIndex = parts.findIndex(
@@ -190,23 +188,7 @@ function buildActivityItems(allParts: Array<ToolPart | SkillPart | ReasoningPart
     usedResultIndexes.add(resultIndex);
   });
 
-  // Compatibility for legacy and mid-rollout records: pair by tool FIFO only
-  // when at least one side lacks callId. Two conflicting native IDs stay apart.
-  parts.forEach((part, callIndex) => {
-    if (part.type !== "tool" || part.phase !== "call" || resultIndexByCallIndex.has(callIndex)) return;
-    const resultIndex = parts.findIndex(
-      (candidate, candidateIndex) =>
-        candidateIndex > callIndex &&
-        candidate.type === "tool" &&
-        candidate.phase === "result" &&
-        candidate.toolId === part.toolId &&
-        (!part.callId || !candidate.callId) &&
-        !usedResultIndexes.has(candidateIndex),
-    );
-    if (resultIndex < 0) return;
-    resultIndexByCallIndex.set(callIndex, resultIndex);
-    usedResultIndexes.add(resultIndex);
-  });
+
 
   parts.forEach((part, index) => {
     if (part.type === "skill") {

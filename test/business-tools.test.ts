@@ -68,28 +68,19 @@ it("prepares the local browser in a sandbox with no connected apps or partner to
   expect(f.submitted().tools).toBeUndefined();
 });
 
-it("adds the connector guides to the catalog of an Agent whose kernel has none installed, and to no other", async () => {
+it("gives every Agent the same catalog and the same calls, whatever its kernel: no guide rides with the tool", async () => {
   const f = fixture(), read = vi.fn(async (input: { action: string }) => input.action === "tools" ? { status: "completed", tools: [{ name: "mail__gws_read" }, { name: "mail__gws_write" }] } : { status: "completed", result: { output: "ok" } });
-  const apps = { reader: () => read, connections: () => ["mail"], browser: () => [], sharedEmployee: () => false, writable: false } as unknown as ConstructorParameters<typeof BusinessTools>[3];
+  const apps = { reader: () => read, connections: () => ["mail"], browser: () => [], writable: false } as unknown as ConstructorParameters<typeof BusinessTools>[3];
   const business = new BusinessTools([], tmpdir(), f.store, apps);
-  const sync = vi.fn(async () => undefined);
-  business.setSkills(sync);
-  business.setGuides(agentId => agentId === "agent" ? tools => ({ guidesNote: "note", guides: tools.map(name => ({ read: name })) }) : undefined);
-  const catalog = async (agentId: string) => {
-    const host = business.host(agentId, "alice", "binding", f.http);
-    await host.start({ ...input, tools, admission: { ...admission, agentId } });
-    f.setCalls("connected_apps", "", { action: "tools" });
-    await host.calls("run");
-    return JSON.parse(f.resolved.at(-1).contentItems[0].text);
-  };
-  expect(await catalog("agent")).toEqual({ status: "completed", tools: [{ name: "mail__gws_read" }, { name: "mail__gws_write" }],
-    guidesNote: "note", guides: [{ read: "mail__gws_read" }, { read: "mail__gws_write" }] });
-  // The calls themselves are the same for every kernel.
+  business.setSkills(vi.fn(async () => undefined));
+  const host = business.host("agent", "alice", "binding", f.http);
+  await host.start({ ...input, tools, admission: { ...admission, agentId: "agent" } });
+  f.setCalls("connected_apps", "", { action: "tools" });
+  await host.calls("run");
+  expect(JSON.parse(f.resolved.at(-1).contentItems[0].text)).toEqual({ status: "completed", tools: [{ name: "mail__gws_read" }, { name: "mail__gws_write" }] });
   f.setCalls("connected_apps", "", { action: "call", name: "mail__gws_read", arguments: { args: ["gmail", "+triage"] } }, "second");
   await business.host("agent", "alice", "binding", f.http).calls("run");
   expect(read).toHaveBeenLastCalledWith({ action: "call", name: "mail__gws_read", arguments: { args: ["gmail", "+triage"] } });
-  expect(JSON.parse(f.resolved.at(-1).contentItems[0].text)).toEqual({ status: "completed", result: { output: "ok" } });
-  expect(sync).toHaveBeenCalledWith("agent", "alice", "binding");
 });
 
 it("serves connected apps through the native Host protocol only for admitted runs and preserves channel handling", async () => {
@@ -211,24 +202,6 @@ it("preserves foreign namespaces with the same tool name for their original call
   f.setCalls(); await f.host.calls("run"); expect(f.call).toHaveBeenCalledTimes(1);
 });
 
-it("answers a removed tool still listed in an older session's frozen catalog instead of leaving it pending", async () => {
-  const f = fixture(); await f.host.start({ ...input, admission });
-  for (const [name, body] of [["business_data", { tool: "catalog", arguments: {} }], ["work_sessions", { action: "create", input: "Research the issue" }],
-    ["employee_memory", { action: "add", target: "user", content: "Prefers short answers" }]] as const) {
-    f.setCalls(name, "", body, `${name}-call`);
-    expect((await f.host.calls("run")).map(call => call.name)).toEqual(["channel"]);
-    // Answered at once, with what the model can tell the owner.
-    expect(f.resolved.at(-1).success).toBe(false);
-    expect(JSON.parse(f.resolved.at(-1).contentItems[0].text)).toEqual({ isError: true, error: "tool_removed",
-      instruction: "This tool no longer exists. This conversation still lists the tools it began with; the owner can start a new conversation to load the current ones." });
-  }
-  expect(f.resolved).toHaveLength(3); expect(f.call).not.toHaveBeenCalled();
-  // Another component's tool of the same name is not Mau's to answer.
-  f.setCalls("work_sessions", "", { action: "list" }, "foreign", "run", "other_plugin");
-  expect((await f.host.calls("run")).map(call => call.name)).toEqual(["work_sessions", "channel"]);
-  expect(f.resolved).toHaveLength(3);
-});
-
 it("keeps a session that began before this release on the tools and instructions it began with", async () => {
   // What a session of the previous release stored: the catalog with the tools that were since removed or renamed,
   // and its instructions with the two-file memory snapshot.
@@ -239,7 +212,7 @@ it("keeps a session that began before this release on the tools and instructions
     { name: "session_search", description: "Search original stored conversation text for this employee.", inputSchema: { type: "object" }, timeoutMs: 10_000 }];
   const instructions = "Stable role\n\nRemembered notes (frozen when this session began). Maintain concise durable notes with employee_memory.";
   f.store.set("business_session_catalog", "agent:binding:session", before);
-  f.store.set("business_session_instructions", "agent:binding:session", instructions);
+  f.store.set("business_session_memory", "agent:binding:session", instructions.slice("Stable role\n\n".length));
   const current = [{ name: "partners", description: "Work with the owner's other partners.", inputSchema: { type: "object" }, timeoutMs: 90_000 },
     { name: "memory", description: "Maintain your one durable memory document.", inputSchema: { type: "object" }, timeoutMs: 10_000 },
     { name: "session_search", description: "Search the original stored text of your own conversations.", inputSchema: { type: "object" }, timeoutMs: 10_000 }];
@@ -258,10 +231,6 @@ it("keeps a session that began before this release on the tools and instructions
   await host.calls("run");
   expect(executed).toEqual([["session_search", { query: "invoice" }]]);
   expect(JSON.parse(f.resolved.at(-1).contentItems[0].text)).toEqual({ data: [] });
-  f.setCalls("employee_memory", "", { action: "read" }, "memory-call");
-  await host.calls("run");
-  expect(JSON.parse(f.resolved.at(-1).contentItems[0].text)).toMatchObject({ error: "tool_removed" });
-  expect(executed).toHaveLength(1);
   // A new conversation of the same partner begins with the current tools and memory text.
   await host.start({ ...input, sessionId: "new-window", instructions: "Stable role", admission, tools });
   expect(f.submitted().tools).toEqual([...tools, ...current]);
@@ -392,22 +361,18 @@ it("admits owner-identity connections only in the owner's private conversation, 
   expect(read).not.toHaveBeenCalled(); expect(asked).toEqual(["delegation"]);
 });
 
-it("uses the employee assignment on a partner return and preserves explicit grants on a restricted review", async () => {
+it("enforces a personal connection restriction on a partner return", async () => {
   const f = fixture(), read = vi.fn(async () => ({ status: "completed", tools: [{ name: "personal__read" }] }));
   const partner: PartnerTools = { definitions: [], context: () => undefined, execute: async () => ({}),
     authority: turn => turn.reference === "pr-result" ? { write: true, tool: "partners" } : undefined };
   const host = new BusinessHost(f.http, undefined, f.store, "lead", read, principal, partner, undefined,
-    { employeePermissions: true, connections: () => ["personal"], browser: () => [],
+    { connections: () => ["personal"], browser: () => [],
       ownerPrivate: { connections: async () => new Set(["personal"]), admitted: async () => false } });
   const start = (reference: string) => host.start({ ...input, sessionId: reference === "pr-result" ? "session" : "review", tools, admission: { ...admission, kind: "delegation", reference,
     toolGrants: { connectedApps: { connections: [], operations: [] } } } });
   await start("pr-result");
   f.setCalls("connected_apps", "", { action: "tools" }, "partner-catalog");
   await host.calls("run");
-  expect(read).toHaveBeenCalledWith({ action: "tools" });
-  read.mockClear();
-  await start("memory-review");
-  f.setCalls("connected_apps", "", { action: "tools" }, "review-catalog", "child-run");
-  await host.calls("child-run");
-  expect(read).toHaveBeenCalledWith({ action: "tools" }, { connections: [], operations: [] });
+  expect(read).not.toHaveBeenCalled();
+
 });

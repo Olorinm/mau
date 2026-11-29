@@ -50,15 +50,10 @@ export const connectorCommands: Command[] = [
     run: ({ args, client }) => client().post(accountPath(args[0]!) + "/check", {}, 150_000) },
   { path: ["connector", "disconnect"], args: "ID", options: yes, summary: "Remove the connection's authorization; connecting again needs your consent.",
     run: ({ args, client }) => client().post(accountPath(args[0]!) + "/disconnect", {}, 150_000) },
-  { path: ["connector", "assign"], args: "ID NAME", summary: "Let the partner use the connection. A partner that used another partner's connections gets a list of its own.",
+  { path: ["connector", "assign"], args: "ID NAME", summary: "Let the partner use the connection.",
     run: ({ args, client }) => assign(client(), args[0]!, args[1]!, connections => [...new Set([...connections, args[0]!])]) },
   { path: ["connector", "unassign"], args: "ID NAME", summary: "Stop the partner from using the connection.",
-    run: async ({ args, client }) => {
-      const result = await assign(client(), args[0]!, args[1]!, connections => connections.filter(connection => connection !== args[0]));
-      // A partner in a shared environment that is left with no list of its own uses the other partner's again.
-      if (result.connections.includes(args[0])) fail("connector_inherited", { id: args[0], inheritedFrom: result.inheritedFrom });
-      return result;
-    } },
+    run: ({ args, client }) => assign(client(), args[0]!, args[1]!, connections => connections.filter(connection => connection !== args[0])) },
   { path: ["connector", "policy"], args: "ID", summary: "The connection's operations and your setting for each; --set changes settings, --reset returns all to their defaults.",
     options: { set: { type: "string", multiple: true, value: "OPERATION=allow|ask|deny", help: "Set one operation; OPERATION is an id from this command's output." },
       reset: { type: "boolean", help: "Return every operation to its default." } },

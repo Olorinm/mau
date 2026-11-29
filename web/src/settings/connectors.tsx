@@ -24,7 +24,6 @@ import type { Session } from "../api/session";
 import { errorMessage, failureMessage, useI18n } from "../i18n";
 import { LinkCode } from "../screens/link-code";
 import { AppMark, productFor, productIdFor, type Product, type ProductGroup } from "./app-marks";
-import { defaultPolicy, settingLabels } from "./permissions";
 import { openSettings, rememberSettingsReturn } from "./route";
 
 export const privacyPolicyUrl = "https://www.openmau.com/privacy.html";
@@ -324,6 +323,7 @@ function SiteAccessSections({ session, account }: { session: Session; account: C
   </>;
 }
 
+const settingLabels: Record<PolicySetting, [string, string]> = { allow: ["允许", "Allow"], ask: ["请求", "Ask"], deny: ["不允许", "Don't allow"] };
 const choices = (zh: boolean) => (["allow", "ask", "deny"] as const).map((value) => ({ value, label: settingLabels[value][zh ? 0 : 1] }));
 
 /** 读取权限 / 写入和删除权限 / 后台操作 with a 允许 · 请求 · 不允许 menu per operation. */
@@ -334,10 +334,7 @@ function PolicySections({ session, account, product }: { session: Session; accou
   const api = mauApi(session.token);
   const key = ["connector-policy", account.id];
   const policy = useQuery({ queryKey: key, queryFn: () => api.connectorPolicy(account.id), retry: false });
-  // A server without the policy API: show what it enforces, read-only.
-  const legacy = policy.error instanceof ApiError && (policy.error.status === 404 || policy.error.status === 405);
-  const data = policy.data ?? (legacy ? defaultPolicy(product.id) : null);
-  const editable = !!policy.data;
+  const data = policy.data;
   const [allowing, setAllowing] = useState<PolicyOperation>(), [resetting, setResetting] = useState(false);
   const failed = (error: unknown) => toast({ kind: "error", title: errorMessage(t, error instanceof ApiError ? error.code : "request_failed") });
   const update = useMutation({
@@ -362,7 +359,7 @@ function PolicySections({ session, account, product }: { session: Session; accou
       ? zh ? "暂时无法添加这项权限。" : "This permission cannot be added yet." : errorMessage(t, error instanceof ApiError ? error.code : "request_failed") }) });
 
   if (policy.isPending) return <p className="mau-settings-note" role="status">{zh ? "正在读取权限…" : "Loading permissions…"}</p>;
-  if (!data) return policy.isError && !legacy ? <SettingsSection>
+  if (!data) return policy.isError ? <SettingsSection>
     <ListRow muted title={zh ? "无法读取权限设置" : "Permissions could not be loaded"} trailing={<TextButton onClick={() => void policy.refetch()}>{zh ? "重新加载" : "Reload"}</TextButton>} />
   </SettingsSection> : null;
   const label = (operation: PolicyOperation) => zh ? operation.labelZh : operation.label;
@@ -373,8 +370,8 @@ function PolicySections({ session, account, product }: { session: Session; accou
   const row = (operation: PolicyOperation) => <ListRow key={operation.id} title={label(operation)} muted={!operation.available}
     subtitle={operation.available ? undefined : operation.unavailableReason === "scope_required" ? zh ? "需要获得更多访问权限" : "Needs more access" : zh ? "暂不支持" : "Not supported yet"}
     trailing={operation.available
-      ? <SelectMenu label={label(operation)} value={operation.setting} options={choices(zh)} readOnly={!editable} onChange={(setting) => change(operation, setting)} />
-      : operation.grantable && editable ? <TextButton disabled={grant.isPending} onClick={() => grant.mutate(operation)}>{zh ? "添加" : "Add"}</TextButton> : null} />;
+      ? <SelectMenu label={label(operation)} value={operation.setting} options={choices(zh)} onChange={(setting) => change(operation, setting)} />
+      : operation.grantable ? <TextButton disabled={grant.isPending} onClick={() => grant.mutate(operation)}>{zh ? "添加" : "Add"}</TextButton> : null} />;
   return <>
     {data.groups.map((group) => <SettingsSection key={group.id} title={zh ? group.labelZh : group.label}
       note={group.operations.some((operation) => operation.risk !== "read" && operation.available)
@@ -382,9 +379,9 @@ function PolicySections({ session, account, product }: { session: Session; accou
       {group.operations.map(row)}
     </SettingsSection>)}
     {data.background?.length ? <SettingsSection title={zh ? "后台操作" : "Background"}>{data.background.map(row)}</SettingsSection> : null}
-    {editable ? <div className="mau-settings-end">
+    <div className="mau-settings-end">
       <TextButton tone="danger" onClick={() => setResetting(true)}>{zh ? "重置为默认" : "Reset to defaults"}</TextButton>
-    </div> : null}
+    </div>
     <Modal open={!!allowing} onOpenChange={(open) => { if (!open) setAllowing(undefined); }} closeLabel={zh ? "关闭" : "Close"}
       title={allowing ? zh ? `允许「${label(allowing)}」？` : `Allow “${label(allowing)}”?` : ""}
       description={zh ? "以后伙伴执行此操作不会再询问你。" : "Your partners will no longer ask before doing this."}

@@ -75,7 +75,7 @@ export const partnersInput = z.object({
     "message: send text to a partner (to, text, intent; optionally session or title). wait: wait up to a minute for replies (optionally messageIds, timeoutSeconds). dismiss: archive a partner (name). " +
     "sessions: your own sessions, or with name the sessions you opened at that partner (optionally offset)."),
   name: z.string().max(48).optional().describe("recruit, dismiss: the partner's name. A new name has lowercase letters, digits and hyphens, and starts with a letter. sessions: a partner's name. Empty: your own sessions."),
-  duty: z.string().max(200).optional().describe("recruit: one line saying what the partner is responsible for. It cannot be changed later."),
+  duty: z.string().max(200).optional().describe("recruit: one line saying what the partner is responsible for. The owner can update it in the partner profile."),
   kernel: setting.optional().describe("recruit: a kernel listed by roster. Empty: yours."),
   model: setting.optional().describe("recruit: a model listed by roster. Empty: yours."),
   effort: setting.optional().describe("recruit: an effort listed by roster for the model. Empty: yours."),
@@ -152,7 +152,6 @@ type Conversations = Pick<NonNullable<ServiceExtension["communication"]>, "input
 
 /** Everything the partners feature needs from the rest of the product; nothing here comes from model arguments. */
 export interface PartnersPort {
-  employeePermissions?: boolean;
   agents(owner: string): Array<{ id: string; name: string; status: string }>;
   /** Every agent of every owner, for work that is not one owner's (`rotate`). */
   everyone?(): Array<{ id: string; owner: string }>;
@@ -183,6 +182,8 @@ export interface PartnersPort {
   kernelModels(owner: string, agentId: string, kernel: string): Promise<ModelSettingsView>;
   /** The model a partner's runtime uses when none is selected, as far as it was read. */
   defaultModel(agentId: string): string | undefined;
+  /** The name of the default setting that holds a partner's level, as its kernel's Host names it (`effort` when not given). */
+  effortSetting?(agentId: string): string;
   connections(owner: string, agentId: string): string[];
   /** Answer a card of the partner's own conversation with what the owner chose where the card was copied to. */
   answerCard(owner: string, agentId: string, cardId: string, answer: { key: string; by: string | null; surface: "web" | "channel"; choiceId: string }): Promise<unknown>;
@@ -391,7 +392,7 @@ export class Partners {
       const holder = this.port.environmentHolder(partner.id), recruit = recruits.get(partner.id);
       const dismissal = this.dismissed(partner.id);
       return { ...partner, ...(busy ? { status: "working" } : {}), kernel: this.port.kernel(partner.id) ?? null,
-        model: typeof settings.model === "string" ? settings.model : null, effort: typeof settings.effort === "string" ? settings.effort : null,
+        model: typeof settings.model === "string" ? settings.model : null, effort: this.level(partner.id, settings) ?? null,
         lastActivityAt: this.store.get<{ at: string }>(ACTIVITY, partner.id)?.at ?? null,
         waiting: { messages: waiting.filter(message => message.to.agentId === partner.id).length,
           approvals: approvals.filter(record => record.agentId === partner.id).length + cards.filter(card => card.agentId === partner.id).length },
@@ -419,7 +420,7 @@ export class Partners {
       ...(asked.size ? { ownerApprovalNote: OWNER_APPROVAL } : {}),
       ...(partners.some(partner => partner.external) ? { externalNote: EXTERNAL_PARTNERS } : {}),
       limits: { waitingMessages: WAITING_LIMIT },
-      ...(guide ? { recruit: await this.recruitChoices(owner, self.agentId), guide: partnerGuide(this.port.employeePermissions) } : {}),
+      ...(guide ? { recruit: await this.recruitChoices(owner, self.agentId), guide: partnerGuide() } : {}),
     };
   }
   /** The kernels, models and efforts a recruit of this partner may name. */
@@ -536,14 +537,20 @@ export class Partners {
     const inherited = inherits ? view.selection.effort : undefined, effort = input.effort ?? (inherited && efforts.includes(inherited) ? inherited : undefined);
     return { ...(kernel ? { kernel } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(input.effort === undefined && inherited && !effort ? { dropped: inherited } : {}) };
   }
+  /** A partner's level among its default settings, under the name its kernel's Host gives that setting. */
+  private level(agentId: string, settings: Record<string, unknown>) {
+    const value = settings[this.port.effortSetting?.(agentId) ?? "effort"];
+    return typeof value === "string" ? value : undefined;
+  }
   /** A new partner starts with the selection; a restored one keeps its own settings unless values were given. */
   private async applySelection(owner: string, agentId: string, selection: { model?: string; effort?: string }, restored: boolean) {
     try {
       const work = await this.port.sessions(owner, agentId);
-      const { model: priorModel, effort: priorEffort, ...rest } = work.defaultSettings();
+      const key = this.port.effortSetting?.(agentId) ?? "effort", prior = work.defaultSettings();
+      const { model: priorModel, effort: _effort, [key]: _level, ...rest } = prior, priorEffort = this.level(agentId, prior);
       const model = selection.model ?? (restored && typeof priorModel === "string" ? priorModel : undefined);
-      const effort = selection.effort ?? (restored && typeof priorEffort === "string" ? priorEffort : undefined);
-      if (model !== priorModel || effort !== priorEffort) work.setDefaultSettings({ ...rest, ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
+      const effort = selection.effort ?? (restored ? priorEffort : undefined);
+      if (model !== priorModel || effort !== priorEffort) work.setDefaultSettings({ ...rest, ...(model ? { model } : {}), ...(effort ? { [key]: effort } : {}) });
       return { ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
     } catch (error) {
       throw new PartnerError("partner_settings_not_applied", { reason: code(error, "settings_unavailable"),
@@ -921,7 +928,7 @@ export class Partners {
     const settings = work.defaultSettings(), grants = message.grants;
     const sentTo = { kernel: this.port.kernel(message.to.agentId) ?? null,
       model: typeof settings.model === "string" ? settings.model : this.port.defaultModel(message.to.agentId) ?? null,
-      effort: typeof settings.effort === "string" ? settings.effort : null };
+      effort: this.level(message.to.agentId, settings) ?? null };
     await work.submit({ eventId: message.id, sessionId,
       input: JSON.stringify(this.external(message.owner, message.to.agentId) ? externalIncoming(message, this.carried(message)) : incoming(message)), json: true,
       sender: { kind: "agent", id: message.from.agentId, name: message.from.name },

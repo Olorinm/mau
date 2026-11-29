@@ -11,7 +11,7 @@ channel authorization and delivery. Host owns native execution and sessions.
 [`mau deploy`](deployment.md#deploy-your-own) does all of this for a deployment on Cloudflare, and
 [`mau local`](local.md) for a service on your own machine. The steps below are what they do, for a setup made by hand.
 
-1. Put the service behind Cloudflare Access and add `edgeIdentity` to `mau.json` (see [web console](web.md#login-cloudflare-access)): it is the only owner login of a service others can reach, and Mau does not start without it. The one exception is [local mode](local.md): with `MAU_LOCAL_TOKEN_FILE` naming a private file, `mau-server` signs in the bearer of the token in it as `@owner:<MATRIX_SERVER_NAME>`, and starts only with `HOST` set to `127.0.0.1` or `::1` and no edge identity. Mau embeds Router and runs it without Matrix; run only one process on a state directory and its channels.
+1. Put the service behind Cloudflare Access and add `edgeIdentity` to `mau.json` (see [web console](web.md#login-cloudflare-access)): it is the only owner login of a service others can reach, and Mau does not start without it. The one exception is [local mode](local.md): with `MAU_LOCAL_TOKEN_FILE` naming a private file, `mau-server` signs in the bearer of the token in it as `@owner:<AGENT_SERVER_NAME>`, and starts only with `HOST` set to `127.0.0.1` or `::1` and no edge identity. Mau embeds Router and runs it without Matrix; run only one process on a state directory and its channels.
 2. Prepare an existing sandbox service and template using [Environment](https://github.com/Olorinm/agent-kit/tree/main/packages/environment). Mau allocates sandboxes, not clusters or networks.
 3. Install Host and the native kernel in the template. Start Host with `serve --ready-file ...`; preserve Host state, native sessions and workspace on durable paths.
 4. Copy [mau.json](../examples/mau.json) and [Host config](../examples/cloud/host-profile.json) outside the repository. Supply private Environment `providers.json` and API-key files. Paths resolve relative to `mau.json`; adjust them when moving files.
@@ -20,7 +20,7 @@ channel authorization and delivery. Host owns native execution and sessions.
 
 Mau is deployed on Cloudflare as a Worker with one container; [deployment](deployment.md) describes the
 image, where configuration and state live, and how a release reaches production. `mau-server` reads
-`MATRIX_SERVER_NAME` (the owner-ID namespace, such as `agents.example` in `@alice:agents.example`; no Matrix
+`AGENT_SERVER_NAME` (the owner-ID namespace, such as `agents.example` in `@alice:agents.example`; no Matrix
 server is used), `AGENT_SERVICE_URL`, `MAU_CONFIG_FILE`, `MAU_STATE`, optional `MAU_WEB_ROOT` for the
 [web console](web.md), and Router's options through `loadServiceConfig`. Only explicitly trusted proxy
 addresses belong in `AGENT_TRUST_PROXY`.
@@ -152,12 +152,11 @@ must be isolated.
   `api.openai.com`, which a held environment cannot reach. The gateway applies the accounts when
   the environment next starts and keeps the last ones it was given. An environment that already
   exists gets them at its next resume: pause and resume it to apply them at once.
-- `otherKernels` is not part of what identifies an existing environment. Offering a kernel later
-  does not invalidate bindings or sessions, and the partners that exist keep their runtime. Mau
-  does not rewrite the files of an environment that already exists: add the runtime to its
-  `host.json` (with the matching `ready.json` hash) and place the credentials there yourself, keep
-  the profile's Host configuration byte-identical to it, and let the Host restart. The model
-  endpoints follow at the environment's next resume.
+- Existing partners keep their runtime and session bindings when the profile gains another kernel.
+  On resume Mau compares the current per-kernel settings and readiness hashes with the guest files.
+  A changed configuration restarts the Host before Mau admits work. Adding or removing a managed
+  Claude or DeepSeek key, or changing the Claude relay URL, takes effect on that resume. For a
+  newly offered kernel, install its executable and any native sign-in files in the existing environment.
 - A partner's kernel is chosen when it is created (`kernel` beside `shareWith`, or `kernel` of a
   [recruit](native-work.md#partners)) and is fixed afterwards. Without one it runs on the main
   kernel. A kernel the profile does not offer is refused with `environment_kernel_not_available`
@@ -237,7 +236,10 @@ this configuration.
 "hostConfigFile": "cloud/host-agy-partner.json"
 ```
 
-- **Runtime.** See [host-agy-partner.json](../examples/cloud/host-agy-partner.json). Mau obtains the model menu from the running Antigravity session. The optional `model` sets the default. Use `allowedSettings.effort` for the thinking levels supported by the configured models.
+- **Runtime.** See [host-agy-partner.json](../examples/cloud/host-agy-partner.json). Mau obtains the model menu from
+  the running Antigravity session, and with each model the thinking levels Antigravity offers for it. The optional
+  `model` sets the default. Nothing lists models or levels by hand; `limits` on the runtime narrows the menu to the
+  ones a person names (see Agent Host's [settings](https://github.com/Olorinm/agent-kit/blob/main/packages/host/docs/common-api.md#settings-and-native-extensions)).
 - **Permissions.** Antigravity asks before commands, and those requests become approval cards in the
   owner's conversation. A turn a partner's message started cannot ask, so the partner's runtime needs
   `"args": ["acp", "--dangerously-skip-permissions"]`. Its `auto` mode (`"config": {"mode": "auto"}`)
@@ -338,9 +340,8 @@ Rules:
   Connections that act as the owner's personal identity keep their rule: they work only in the
   owner's private conversation with the partner making the call, and the application behind such a
   connection is still set up through the partner it is assigned to
-  (`connector_assigned_through_partner`). Connector guides and commands are files of the
-  environment and follow the assignment of the partner that has it; a partner on a kernel whose
-  shell does not relay them gets the guides with the `connected_apps` tool instead.
+  (`connector_assigned_through_partner`). Connector skills and commands are files of the
+  environment, the same for every kernel in it.
 - Every Codex partner in the environment reads the same native event stream. A native turn that
   Router did not start is delivered only to the owner's private conversation of the partner whose
   session ran it. This relay follows Codex runtimes only.

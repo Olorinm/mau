@@ -188,7 +188,7 @@ The **configuration bucket** is copied to `/config` as it is. A deployment made 
 | `backup.json` | Optional: configuration of the daily backup (below) |
 
 The owner's ID is `@owner:HOSTNAME`; the hostname is the namespace of every account and partner ID
-(`MATRIX_SERVER_NAME`; no Matrix server is used), so a deployment cannot move to another hostname.
+(`AGENT_SERVER_NAME`; no Matrix server is used), so a deployment cannot move to another hostname.
 
 The image sets `HOST`, `PORT`, `MAU_STATE=/state`, `AGENT_SERVICE_STATE=/state/router`,
 `MAU_CONFIG_FILE=/config/mau.json`, `MAU_WEB_ROOT` and the Google Workspace CLI path. Configuration is read at

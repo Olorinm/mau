@@ -30,6 +30,11 @@ for (const directory of ["./", "web/"]) {
   const lockFile = new URL(directory + "package-lock.json", root), lock = JSON.parse(await readFile(lockFile, "utf8"));
   for (const { name } of Object.values(components)) delete lock.packages[`node_modules/${name}`];
   await writeFile(lockFile, JSON.stringify(lock, null, 2) + "\n");
-  execFileSync("npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: new URL(directory, root), stdio: "inherit" });
+  const cwd = new URL(directory, root);
+  const lockArgs = ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"];
+  execFileSync("npm", lockArgs, { cwd, stdio: "inherit" });
+  // Replacing a file: archive can leave nested peers at their old positions on the first npm pass.
+  // Resolve the written tree before consumers run npm ci from a clean checkout.
+  execFileSync("npm", lockArgs, { cwd, stdio: "inherit" });
 }
 console.log(`Pinned ${repository} ${version} (${revision.slice(0, 12)}). Run node scripts/bootstrap.mjs to install it.`);

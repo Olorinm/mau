@@ -88,6 +88,23 @@ export class NativeRelay {
     }
   }
   private async observe(partner: NativeRelayPartner, event: Record<string, unknown>, replaying: boolean) {
+    if (event.type === "session.notification") {
+      if (event.method !== "chat" || typeof event.sessionId !== "string" || typeof event.threadId !== "string") return;
+      const final = z.object({ state: z.literal("final"), runId: z.string().min(1),
+        message: z.object({ text: z.string().optional(), content: z.union([z.string(), z.array(z.object({ type: z.string(), text: z.string().optional() }).passthrough())]).optional() }) }).safeParse(event.params);
+      if (!final.success) return;
+      const sessionId = this.port.publicSession(partner.owner, partner.agentId, event.sessionId);
+      if (!sessionId) return;
+      const work = await this.port.sessions(partner.owner, partner.agentId);
+      try { work.validateTarget(sessionId); } catch { return; }
+      const { content, text } = final.data.message;
+      const answer = text ?? (typeof content === "string" ? content : content?.filter(item => item.type === "text").map(item => item.text ?? "").join(""));
+      if (!answer?.trim()) return;
+      const id = JSON.stringify([partner.agentId, partner.operationId, event.threadId, final.data.runId]);
+      this.store.insert("native_relay_turns", id, { agentId: partner.agentId, owner: partner.owner, sessionId, threadId: event.threadId,
+        turnId: final.data.runId, text: answer, status: "queued", attempts: 0 } satisfies Turn);
+      return;
+    }
     if (event.type !== "notification") return;
     const params = z.record(z.string(), z.unknown()).catch({}).parse(event.params), live = this.state(partner.agentId);
     const threadId = typeof params.threadId === "string" ? params.threadId : undefined;
@@ -160,6 +177,7 @@ export class NativeRelay {
       const result = await host.events(runId, after, 500);
       for (const { event } of result.events) {
         if (event.type !== "native.notification") continue;
+        if (event.threadId === threadId && typeof event.turnId === "string" && event.turnId) turns.add(event.turnId);
         const notification = z.object({ method: z.string(), params: z.record(z.string(), z.unknown()).optional() }).passthrough().safeParse(event.notification);
         const params = notification.success ? notification.data.params : undefined;
         const id = z.object({ id: z.string() }).passthrough().safeParse(params?.turn);

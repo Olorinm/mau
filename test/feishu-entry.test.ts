@@ -8,7 +8,7 @@ import { TokenVerifier } from "@olorinm/agent-connectors";
 import { ConnectorAccounts } from "../src/connector-accounts.js";
 import { ConnectedApps } from "../src/connected-apps.js";
 import { chatChannelApplication } from "../src/feishu-entry.js";
-import { OwnerPrivateConnections, ownerPrivateAdmission, type RouterConversations } from "../src/owner-private.js";
+import { privateConnections, ownerPrivateAdmission, type RouterConversations } from "../src/owner-private.js";
 import { privateFile } from "../src/files.js";
 import { mauFixture, alice, bob } from "./fixtures/mau.js";
 
@@ -140,17 +140,14 @@ it("admits owner-identity connections only in the owner's private conversation",
   expect(await ownerPrivateAdmission({ ...owner, kind: "schedule", toolGrants: {} }, router)).toBe(true); // owner-created, read-only, owner-conversation targets
   expect(await ownerPrivateAdmission(owner, undefined)).toBe(false);
 });
-it("learns owner-private connections from the service, caches them and fails closed", async () => {
-  let calls = 0, fail = false;
-  const ids = new OwnerPrivateConnections(["configured"], async () => { calls++; if (fail) throw new Error("down"); return [{ id: "alice-feishu", usage: "owner_private" }, { id: "alice-gmail" }]; }, 0);
-  expect([...(await ids.ids())!].sort()).toEqual(["alice-feishu", "configured"]);
-  fail = true;
-  expect(await ids.ids()).toBeUndefined();
-  expect(calls).toBe(2);
-  expect([...(await new OwnerPrivateConnections(["x"]).ids())!]).toEqual(["x"]);
+it("uses the service's personal usage and treats missing assignments as private", async () => {
+  const assigned = ["missing", "alice-feishu", "alice-gmail"];
+  const ids = await privateConnections(assigned, async () => [{ id: "alice-feishu", usage: "owner_private" }, { id: "alice-gmail" }]);
+  expect([...ids!].sort()).toEqual(["alice-feishu", "missing"]);
+  expect(await privateConnections(assigned, async () => { throw new Error("down"); })).toBeUndefined();
 });
 
-it("a partner in a shared environment is assigned the connections of the partner that has it", async () => {
+it("a partner in a shared environment needs an explicit assignment", async () => {
   const { f } = await product();
   const reader = vi.spyOn(ConnectedApps.prototype, "reader");
   expect((await f.api(f.path, { profileId: "cloud" })).status).toBe(202);
@@ -161,9 +158,9 @@ it("a partner in a shared environment is assigned the connections of the partner
   expect(reader.mock.calls.at(-1)).toEqual([scout.id, alice]);
   expect(reader.mock.results.at(-1)!.value).toBeTypeOf("function");
   const assigned = async () => Object.fromEntries((await f.api("/connector-accounts")).data.data.map((account: any) => [account.id, account.assignedAgents ?? []]));
-  expect(await assigned()).toEqual({ "alice-feishu": [f.agent.id, scout.id], "alice-gmail": [] });
+  expect(await assigned()).toEqual({ "alice-feishu": [f.agent.id], "alice-gmail": [] });
   // Using the connection does not let it replace the application behind the owner's personal authorization.
-  expect(await f.api("/connector-accounts/alice-feishu/feishu-application", { agentId: scout.id })).toEqual({ status: 409, data: { error: "connector_assigned_through_partner", partner: { id: f.agent.id, name: "helper" } } });
+  expect(await f.api("/connector-accounts/alice-feishu/feishu-application", { agentId: scout.id })).toEqual({ status: 409, data: { error: "connector_not_assigned_to_agent" } });
   expect((await f.api("/connector-accounts/alice-gmail/feishu-application", { agentId: scout.id })).data.error).toBe("connector_not_assigned_to_agent");
   expect((await f.api("/connector-accounts/alice-feishu/feishu-application", { agentId: f.agent.id })).data.error).toBe("feishu_chat_not_connected");
   const removed = await fetch(`${f.base}/_mau/v1/agents/${scout.id}`, { method: "DELETE", headers: { authorization: "Bearer alice" } });

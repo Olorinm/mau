@@ -1,6 +1,7 @@
 {
   "stateDirectory": "/home/user/.agent-host-service/state",
   "workspaceFiles": true,
+  "interactionTimeoutMs": 600000,
   "runtimes": [{
     "id": "personal",
     "kernel": "codex",
