@@ -417,6 +417,36 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     apiInput.empty.parse(req.body); res.json(facts.discard(res.locals.owner, String(req.params.id), String(req.params.pendingId)));
   });
   product.post("/agents/:id/native/discover", async (req, res) => { apiInput.empty.parse(req.body); res.json(await (await sessions(res.locals.owner, String(req.params.id))).discover()); });
+  product.get("/agents/:id/native/commands", async (req, res) => {
+    const owner = res.locals.owner as string, id = String(req.params.id);
+    router.service.owned(id, owner);
+    const environment = environments.summary(owner, id);
+    if (environment && environment.state !== "ready") { res.json({ commands: [] }); return; }
+    const runtime = await routerOf(id);
+    let source: unknown;
+    if (runtime?.sessions && kernel(id) === "claude") {
+      const discovery = z.object({ native: z.object({ commands: z.unknown().optional() }).optional() }).parse(await runtime.sessions.discover());
+      source = discovery.native?.commands;
+    } else if (runtime?.sessions && runtime.communication && kernel(id) !== "codex") {
+      const ledger = runtime.communication.ledger;
+      const dm = ledger.sessions().find(row => row.kind === "owner_main" && !row.archived);
+      const context = dm && ledger.contextFor(dm.sessionKey);
+      if (context && runtime.sessions.list().some(row => row.sessionId === context)) {
+        const value = await runtime.sessions.native(context, { action: "commands" });
+        source = z.object({ commands: z.unknown().optional() }).parse(value).commands;
+      }
+    }
+    const commands = new Map<string, { name: string; description: string }>();
+    for (const item of Array.isArray(source) ? source : []) {
+      const raw = typeof item === "string" ? { name: item } : item;
+      if (!raw || typeof raw.name !== "string") continue;
+      const name = raw.name.replace(/^\//, "");
+      if (!/^[\p{L}\p{N}_:-]{1,128}$/u.test(name) || /^(new|clear)$/i.test(name)) continue;
+      const description = [raw.description, raw.argumentHint ?? raw.input?.hint].filter(v => typeof v === "string").join(" ").slice(0, 500);
+      commands.set(name, { name, description });
+    }
+    res.json({ commands: [...commands.values()] });
+  });
   product.get("/agents/:id/native/skills", async (req, res) => res.json(await (await sessions(res.locals.owner, String(req.params.id))).skills()));
   product.post("/agents/:id/native/skills", async (req, res) => {
     const { path, enabled } = apiInput.skillState.parse(req.body);

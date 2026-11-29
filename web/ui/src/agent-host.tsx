@@ -13,6 +13,7 @@ import { ChatProvider, useChatLabels } from "./provider.js";
 
 const defaultInteractionLabels = {
   expired: "Request is no longer active",
+  invalidForm: "Check the highlighted field.",
   details: "Request details",
   schema: "Requested schema",
   native: "Native request",
@@ -125,11 +126,71 @@ function InteractionContent(props: HostInteractionProps) {
         />
       </ActivityRow>
     );
+  if (request.kind === "form" && !props.renderNative) {
+    const fields = formFields(request.schema);
+    if (fields) return <StructuredForm {...props} fields={fields} />;
+  }
   return props.renderNative ? (
     props.renderNative(props)
   ) : (
     <NativeInteraction {...props} />
   );
+}
+interface FormField {
+  name: string; label: string; description?: string; type: "string" | "number" | "integer" | "boolean";
+  required: boolean; options?: Array<string | number | boolean>; initial?: string | number | boolean;
+}
+function formFields(raw: unknown): FormField[] | undefined {
+  if (!raw || typeof raw !== "object" || !("type" in raw) || raw.type !== "object" || !("properties" in raw)
+    || !raw.properties || typeof raw.properties !== "object" || Array.isArray(raw.properties)) return;
+  if (Object.keys(raw).some(key => !["type", "properties", "required", "title", "description", "additionalProperties", "$schema"].includes(key))
+    || "additionalProperties" in raw && typeof raw.additionalProperties !== "boolean") return;
+  const fields: FormField[] = [];
+  const required = "required" in raw && Array.isArray(raw.required) ? raw.required : [];
+  for (const [name, field] of Object.entries(raw.properties)) {
+    if (!field || !["string", "number", "integer", "boolean"].includes(field.type)) return;
+    if (Object.keys(field).some(k => !["type", "enum", "title", "description", "default"].includes(k))) return;
+    const expected = field.type === "integer" ? "number" : field.type;
+    if (field.enum && (!Array.isArray(field.enum) || !field.enum.length || field.enum.some((v: unknown) => typeof v !== expected || v === ""))) return;
+    if (field.default !== undefined && typeof field.default !== expected) return;
+    fields.push({ name, type: field.type, label: typeof field.title === "string" ? field.title : name,
+      description: typeof field.description === "string" ? field.description : undefined, required: required.includes(name), options: field.enum, initial: field.default });
+  }
+  if (required.some(name => !fields.some(field => field.name === name))) return;
+  return fields;
+}
+function StructuredForm({ fields, request, labels: overrides, onReply, disabled }: HostInteractionProps & { fields: FormField[] }) {
+  const labels = { ...defaultInteractionLabels, ...overrides };
+  const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(fields
+    .filter(field => field.initial !== undefined).map(field => [field.name, String(field.initial)])));
+  const form = useRef<HTMLFormElement>(null);
+  return <ActivityRow title={request.title} status="approval">
+    <form ref={form} onSubmit={event => event.preventDefault()}>
+      {fields.map(field => {
+        const value = values[field.name] ?? "";
+        const props = { value, disabled, required: field.required, onChange: (e: { target: { value: string } }) =>
+          setValues(previous => ({ ...previous, [field.name]: e.target.value })) };
+        const options = field.options ?? (field.type === "boolean" ? [true, false] : undefined);
+        return <label key={field.name}>{field.label}
+          {field.description && <small>{field.description}</small>}
+          {options ? <select {...props}><option value=""></option>{options.map(v =>
+            <option value={String(v)} key={String(v)}>{String(v)}</option>)}</select>
+            : <input {...props} type={field.type === "string" ? "text" : "number"} step={field.type === "integer" ? "1" : "any"} />}
+        </label>;
+      })}
+    </form>
+    <InteractionActions disabled={disabled} choices={[{ id: "accept", label: labels.submit },
+      { id: "decline", label: labels.decline }, { id: "cancel", label: labels.cancel }]} onChoose={action => {
+        if (action === "decline" || action === "cancel") return onReply({ action });
+        if (!form.current?.reportValidity()) throw new Error(labels.invalidForm);
+        const content = Object.fromEntries(fields.flatMap(field => {
+          const value = values[field.name];
+          if (value === undefined || value === "") return [];
+          return [[field.name, field.type === "string" ? value : field.type === "boolean" ? value === "true" : Number(value)]];
+        }));
+        return onReply({ action: "accept", content });
+      }} />
+  </ActivityRow>;
 }
 /** Explicit JSON fallback retains forms and unknown native replies without inventing fields. */
 function NativeInteraction({

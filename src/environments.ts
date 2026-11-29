@@ -10,7 +10,6 @@ import { DurableStore } from "./store.js";
 import { privateFile } from "./files.js";
 import { prepareSsh, type SshConnection } from "./ssh.js";
 import type { SandboxFiles } from "./browser-relay.js";
-import { PARTNER_KERNELS } from "./kernels.js";
 
 const key = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/);
 const remotePath = z
@@ -56,7 +55,7 @@ export const environmentOptionsSchema = z
              * Kernels a partner in this environment may run on beside `kernel`. Each is another runtime of the same
              * Host with the same working directory; `files` are that kernel's private files, its model credentials.
              */
-            otherKernels: z.array(z.object({ kernel: z.enum(PARTNER_KERNELS), runtimeId, files }).strict()).max(4).default([]),
+            otherKernels: z.array(z.object({ kernel: z.string().min(1).max(48), runtimeId, files }).strict()).max(4).default([]),
             hostConfigFile: z.string().min(1),
             /** Operator-local Anthropic API key for the model gateway. */
             anthropicCredentialFile: z.string().min(1).optional(),
