@@ -4,6 +4,12 @@ Notable changes to Mau, newest first. Each version has a GitHub Release with the
 archives. When releasing, add the new section here in the version-bump commit; the Release notes are
 copied from it.
 
+## [0.1.0-alpha.74] - 2026-11-29
+
+- Every environment requests the same reviewed OpenAI, Anthropic, Google and DeepSeek model endpoints on create and resume. This includes both Antigravity sign-in methods for single- and multi-kernel profiles. Credentials and account bindings stay specific to the environment.
+- Mau validates custom Claude relay addresses at startup and removes trailing slashes before registering a credential. An existing environment that used a trailing slash adopts the canonical credential on its next start after a pause.
+- Pin Agent Kit 0.11.0-alpha.20, including the shared gateway policy and the scoped npm metadata fix for fresh Host installs.
+
 ## [0.1.0-alpha.73] - 2026-11-29
 
 - A profile can send its Claude key to an Anthropic-compatible endpoint of the operator's own with `anthropicBaseUrl`. The gateway holds the key, the environment starts with `ANTHROPIC_BASE_URL` set, and the official API is closed to it.
