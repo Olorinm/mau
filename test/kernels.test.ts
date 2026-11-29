@@ -12,8 +12,8 @@ it("offers codex, claude, agy and dsh as other kernels, each with its model serv
   expect(modelServices(["claude", "dsh"])).toEqual(["anthropic", "deepseek"]);
   expect(modelServices(["codex"])).toEqual(["openai"]);
   expect(modelServices(["codex", "claude"])).toEqual(["openai", "anthropic"]);
-  expect(modelServices(["codex", "agy"])).toEqual(["openai", "google"]);
-  expect(modelServices(["agy", "codex", "claude", "agy"])).toEqual(["google", "openai", "anthropic"]);
+  expect(modelServices(["codex", "agy"])).toEqual(["openai", "google", "google-account"]);
+  expect(modelServices(["agy", "codex", "claude", "agy"])).toEqual(["google", "google-account", "openai", "anthropic"]);
   // A kernel that is not known here leaves the provider's default in place.
   expect(modelServices(["codex", "hermes"])).toBeUndefined();
   expect(modelServices(["agy", "constructor"])).toBeUndefined();

@@ -161,10 +161,8 @@ const profileHash = (p: Profile) =>
 const runtimes = (p: Profile) => [{ runtimeId: p.runtimeId, kernel: p.kernel }, ...p.otherKernels.map(({ kernel, runtimeId }) => ({ runtimeId, kernel: kernel as string }))];
 /** Select model endpoints for multi-kernel profiles, Antigravity, or operator-managed model keys. */
 const admitted = (p: Profile, managed?: GatewayCredentials) => {
-  // Antigravity reaches Gemini with the API key among the profile's files, or else as the Google account it is signed in as.
-  const account = !privateFiles(p).some(file => geminiKeyFile(file.destination));
   const services = p.kernel === "agy" || p.otherKernels.length || p.deepseekCredentialFile || p.anthropicCredentialFile
-    ? modelServices(runtimes(p).map(({ kernel }) => kernel))?.map(service => service === "google" && account ? "google-account" : service)
+    ? modelServices(runtimes(p).map(({ kernel }) => kernel))
     : undefined;
   const accounts = modelAccounts(p);
   const codex = managed?.codex, gemini = managed?.gemini, anthropic = managed?.anthropic, deepseek = managed?.deepseek, github = managed?.github;

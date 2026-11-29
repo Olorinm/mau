@@ -4,11 +4,11 @@
  */
 const kernels = {
   /** Codex reports the shell commands it runs to its Host, which is what a connector CLI in the shell relays through. */
-  codex: { modelService: "openai", shellRelay: true },
-  claude: { modelService: "anthropic", shellRelay: false },
-  /** Google Antigravity (`agy acp`), signed in with a Google account: Gemini through the Cloud Code backend. */
-  agy: { modelService: "google", shellRelay: false },
-  dsh: { modelService: "deepseek", shellRelay: false },
+  codex: { modelServices: ["openai"], shellRelay: true },
+  claude: { modelServices: ["anthropic"], shellRelay: false },
+  /** Antigravity supports both Gemini API keys and Google account sign-in. */
+  agy: { modelServices: ["google", "google-account"], shellRelay: false },
+  dsh: { modelServices: ["deepseek"], shellRelay: false },
 } as const;
 export type PartnerKernel = keyof typeof kernels;
 export const PARTNER_KERNELS = Object.keys(kernels) as [PartnerKernel, ...PartnerKernel[]];
@@ -22,5 +22,5 @@ export const shellRelay = (kernel: string | undefined) => known(kernel) && kerne
  * kernels is not known here: the provider's own default then stays in place.
  */
 export function modelServices(names: string[]): string[] | undefined {
-  return names.every(known) ? [...new Set(names.map(name => kernels[name].modelService))] : undefined;
+  return names.every(known) ? [...new Set(names.flatMap(name => kernels[name].modelServices))] : undefined;
 }
