@@ -9,8 +9,17 @@ import { ownerId, resources, sha256 } from "./state.js";
 type Json = Record<string, any>;
 const json = (value: unknown) => Buffer.from(JSON.stringify(value, null, 2) + "\n");
 
-/** The id of the one environment profile deploy and `mau local` maintain, and of a deployment's provider. */
-export const PROFILE = "codex", PROVIDER = "cloudflare";
+const PROVIDER = "cloudflare";
+/** Existing operator-selected profiles, or undefined before the first setup. */
+export function configuredProfiles(mauJson?: Uint8Array): Json[] | undefined {
+  if (!mauJson) return undefined;
+  return (JSON.parse(Buffer.from(mauJson).toString("utf8")) as Json).environments?.profiles;
+}
+export function needsCodexSignIn(mauJson?: Uint8Array) {
+  const profiles = configuredProfiles(mauJson);
+  return profiles === undefined || profiles.some(profile =>
+    [profile, ...(profile.otherKernels ?? [])].some(kernel => kernel.files?.some((file: Json) => file.source === "cloud/codex-auth.json")));
+}
 /** Where the Host archive is placed in a sandbox; its checksum manifest names this path. */
 const HOST_ARCHIVE = "/opt/agent-environment/agent-host.tgz";
 
@@ -54,13 +63,21 @@ export function renderProduct(source: Source, inputs: ProductInputs, existing: M
   const example = (path: string) => readFileSync(source.path("examples", path));
   const { edgeIdentity: _login, ...template } = JSON.parse(example("mau.json").toString("utf8")) as Json;
 
-  // The profile with this id is replaced as a whole; profiles an owner added under other ids stay.
+  // Seed the example on first setup; subsequent deploys use the configured kernels and their files.
   const mau = existing.has("mau.json") ? JSON.parse(Buffer.from(existing.get("mau.json")!).toString("utf8")) as Json
     : { ...template, environments: { ...template.environments, profiles: [] } };
   mau.environments = { ...mau.environments, configFile: template.environments.configFile };
-  const profile = { ...template.environments.profiles[0], id: PROFILE, provider: inputs.provider.id, owners: [inputs.owner], ...(inputs.env ? { env: inputs.env } : {}) };
-  const others = ((mau.environments.profiles ?? []) as Json[]).filter((item) => item.id !== PROFILE);
-  mau.environments.profiles = [profile, ...others];
+  const profiles = configuredProfiles(existing.get("mau.json"));
+  if (profiles === undefined) {
+    mau.environments.profiles = [{ ...template.environments.profiles[0], provider: inputs.provider.id, owners: [inputs.owner], ...(inputs.env && Object.keys(inputs.env).length ? { env: inputs.env } : {}) }];
+  } else {
+    mau.environments.profiles = profiles;
+    const primary = profiles.find(profile => profile.owners?.includes(inputs.owner));
+    if (primary && inputs.env !== undefined) {
+      if (Object.keys(inputs.env).length) primary.env = inputs.env;
+      else delete primary.env;
+    }
+  }
   mau.nativeWork = { ...template.nativeWork, ...mau.nativeWork };
 
   const providers = existing.has("providers.json") ? JSON.parse(Buffer.from(existing.get("providers.json")!).toString("utf8")) as { providers: Json[] } : { providers: [] };
@@ -89,7 +106,7 @@ export function renderConfig(source: Source, inputs: ConfigInputs, existing: Map
     owners: { ...mau.edgeIdentity?.owners, [inputs.ownerEmail]: owner } };
   return new Map<string, Buffer>([
     ["mau.env", setEnv(Buffer.from(existing.get("mau.env") ?? readFileSync(source.path("examples", "mau.env"))).toString("utf8"), {
-      MATRIX_SERVER_NAME: inputs.hostname, AGENT_SERVICE_URL: `https://${inputs.hostname}/_agent-router/v1`,
+      AGENT_SERVER_NAME: inputs.hostname, AGENT_SERVICE_URL: `https://${inputs.hostname}/_agent-router/v1`,
       AGENT_BLOB_STORE: "r2", AGENT_R2_ENDPOINT: r2Endpoint(inputs.accountId), AGENT_R2_BUCKET: names.buckets.attachments,
       AGENT_R2_ACCESS_KEY_ID_FILE: "/config/r2-access-key-id", AGENT_R2_SECRET_ACCESS_KEY_FILE: "/config/r2-secret-access-key",
     })],

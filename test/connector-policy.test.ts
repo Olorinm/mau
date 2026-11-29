@@ -144,7 +144,7 @@ it("adds scopes only for grantable operations, from the connector's own mapping"
 it("keeps the connected_apps tool definition unchanged, so policy changes never rotate sessions", () => {
   // Policy changes only what action=tools lists and how calls are admitted. Changing this definition changes every
   // session's tool fingerprint (Host and Mau's frozen session catalog) and needs a planned session rotation.
-  expect(createHash("sha256").update(JSON.stringify(connectedAppDefinition)).digest("hex")).toBe("12a948608cbdececcd87c910bcf8cc7dd2244658fdf32b7c732f7b7a81fc0595");
+  expect(createHash("sha256").update(JSON.stringify(connectedAppDefinition)).digest("hex")).toBe("2830d15ed8ab192dcd8ebba8f6a45ae00af7ce07afcae54bd578bb826f549ac8");
 });
 
 /**

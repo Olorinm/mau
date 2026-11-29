@@ -26,7 +26,6 @@ export const apiInput = {
   ruleRun: z.object({ requestId: z.string().min(1).max(160) }).strict(),
   memorySeen: z.object({ through: z.number().int().min(0) }).strict(),
   historyImport: z.object({ sessionId: z.string().min(1).max(160), cursor: z.string().max(10000).optional() }).strict(),
-  reviewState: z.object({ enabled: z.boolean() }).strict(),
   skillState: z.object({ path: z.string().min(1).max(4096), enabled: z.boolean() }).strict(),
   sessionMemoryMode: z.object({ mode: z.enum(["enabled", "disabled"]) }).strict(),
   feishuApplication: z.object({ agentId: z.uuid() }).strict(),
@@ -119,8 +118,6 @@ export const mauApiReference: ApiRoute[] = [
   route("GET", agent + "/memory/pending", "Memory changes that wait for the owner's approval."),
   route("POST", agent + "/memory/pending/:pendingId/approve", "Approve a waiting memory change.", apiInput.empty, "approve"),
   route("POST", agent + "/memory/pending/:pendingId/discard", "Discard a waiting memory change.", apiInput.empty, "approve"),
-  route("GET", agent + "/memory/reviews", "The background memory reviews of the partner and whether they are on."),
-  route("POST", agent + "/memory/reviews/state", "Turn the partner's background memory reviews on or off.", apiInput.reviewState, "manage"),
   route("POST", agent + "/memory/search", "Search the partner's recorded conversation history.", historyQuery, "manage"),
   route("POST", agent + "/memory/history/import", "Record one page of a work session's history so that it can be searched.", apiInput.historyImport, "manage"),
 

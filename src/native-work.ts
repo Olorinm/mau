@@ -21,7 +21,7 @@ export class NativePartnerTools implements PartnerTools {
   readonly definitions;
   constructor(private readonly owner: string, private readonly agentId: string, private readonly partners: Partners,
     private readonly facts: PartnerContext, private readonly proactive: ProactiveWork, private readonly enabled: boolean,
-    private readonly options: { history?: Pick<SessionHistory, "read" | "mentions" | "places">; isMemoryReview?: (admission: RunAdmission) => boolean;
+    private readonly options: { history?: Pick<SessionHistory, "read" | "mentions" | "places">;
       reminders?: (admission: RunAdmission, sessionId: string) => string } = {}) {
     this.definitions = enabled ? [
       // A wait of up to a minute has to end before the call's own deadline.
@@ -41,7 +41,7 @@ export class NativePartnerTools implements PartnerTools {
     return this.facts.scheduledContext(this.owner, this.agentId);
   }
   async turnContext(admission: RunAdmission, sessionId: string, tools: string[]) {
-    if (!this.mine(admission) || admission.kind === "schedule" || this.options.isMemoryReview?.(admission)) return {};
+    if (!this.mine(admission) || admission.kind === "schedule") return {};
     // A session that began with an earlier set of tools is not reminded of a tool, or shown a roster, it cannot act on.
     const reminder = admission.kind === "owner" && tools.includes("memory") ? this.options.reminders?.(admission, sessionId) : undefined;
     return { ...(reminder ? { memoryMaintenanceReminder: reminder } : {}), ...await this.partners.turnContext(admission, tools.includes("partners"), sessionId) };
@@ -51,15 +51,13 @@ export class NativePartnerTools implements PartnerTools {
   delivered(name: string, admission: RunAdmission, callId: string) { if (name === "partners" && this.mine(admission)) this.partners.delivered(admission, callId); }
   async execute(name: string, raw: unknown, admission: RunAdmission, callId: string): Promise<unknown> {
     if (!this.mine(admission) || admission.kind === "schedule") throw new Error("partner_tool_not_authorized");
-    const review = this.options.isMemoryReview?.(admission) ?? false;
-    if (review && name !== "memory") throw new Error("memory_review_tool_not_authorized");
     if (name === "partners") return this.partners.execute(admission, raw, callId);
     if (name === "memory") {
       try {
         const input = memoryInput.parse(raw);
         if (input.action === "read") return this.facts.read(this.owner, this.agentId);
-        return this.facts.mutate(this.owner, this.agentId, input, { origin: review ? "review" : admission.kind,
-          source: review ? undefined : this.partners.memorySource(admission) });
+        return this.facts.mutate(this.owner, this.agentId, input, { origin: admission.kind,
+          source: this.partners.memorySource(admission) });
       } catch (error) {
         if (error instanceof MemoryError) {
           let live: unknown; try { live = this.facts.read(this.owner, this.agentId).entries; } catch { /* Preserve the original fail-closed error. */ }

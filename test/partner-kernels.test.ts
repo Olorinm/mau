@@ -1,4 +1,3 @@
-import { MODEL_SERVICES } from "../src/kernels.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -21,9 +20,8 @@ afterEach(async () => {
 const sha256 = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const claude = { kernel: "claude", model: "claude-main", capabilities: { features: { "input.nativeItems": { status: "unsupported" } } } };
 const claudeDiscovery = { id: "claude", kernel: "claude", model: "claude-main",
-  allowedSettings: { model: { values: ["claude-main", "claude-small"] }, effort: { values: ["low", "high", "max"] } },
-  native: { models: [{ value: "claude-main", displayName: "Main", supportedEffortLevels: ["low", "high", "max"] },
-    { value: "claude-small", displayName: "Small", supportedEffortLevels: ["low"] }] } };
+  effortSetting: "effort", modelCatalog: ["claude-main", "claude-small"],
+  modelOptions: [{ id: "claude-main", displayName: "Main", efforts: ["low", "high", "max"] }, { id: "claude-small", displayName: "Small", efforts: ["low"] }] };
 const otherKernels = [{ kernel: "claude", runtimeId: "claude" }];
 /** The fixture's partner ("helper", on Codex) in an environment that also offers Claude. */
 async function mixed(options: Parameters<typeof partnersFixture>[1] = {}) {
@@ -180,10 +178,10 @@ it("an environment with one kernel is set up, bound and offered exactly as befor
   const f = await partnersFixture(cleanup), operationId = await operation(f);
   const instance = [...f.cloud.values()][0]!, directory = "/home/user/.agent-host-service";
   // The Host configuration reaches the sandbox byte for byte, with the hash the Host checks before it starts.
-  const config = readFileSync(f.hostConfigFile);
+  const config = Buffer.from(JSON.stringify({ ...JSON.parse(readFileSync(f.hostConfigFile, "utf8")), interactionTimeoutMs: 600000 }));
   expect(Buffer.from(instance.files.get(`${directory}/host.json`) as string).equals(config)).toBe(true);
   const token = instance.files.get(`${directory}/token`) as string;
-  expect(instance.files.get(`${directory}/ready.json`)).toBe(JSON.stringify({ version: 1, configSha256: sha256(config), tokenSha256: sha256(token), nativeModelRuntimes: ["personal"] }));
+  expect(instance.files.get(`${directory}/ready.json`)).toBe(JSON.stringify({ version: 1, configSha256: sha256(config), tokenSha256: sha256(token) }));
   expect([...instance.files.keys()].sort()).toEqual([`${directory}/host.json`, `${directory}/ready.json`, `${directory}/token`]);
   // What identifies the environment is computed from the same members as before: an existing binding stays valid.
   const journal = new DurableStore(join(f.directory, "mau", "environments.sqlite"), "example.test");
@@ -239,15 +237,14 @@ it("sets up an environment with one kernel with the shared model services and th
     ["exec", "mkdir", "-p", "--", directory], ["exec", "chmod", "--", "700", directory],
     ["exec", "mkdir", "-p", "--", "/home/user/.codex"], ["exec", "chmod", "--", "700", "/home/user/.codex"],
     ["write", "/home/user/.codex/auth.json", sha256(readFileSync(source))], ["exec", "chmod", "--", "600", "/home/user/.codex/auth.json"],
-    ["write", `${directory}/host.json.upload`, sha256(readFileSync(f.hostConfigFile))], ["write", `${directory}/token.upload`, ""],
+    ["write", `${directory}/host.json.upload`, sha256(JSON.stringify({ ...JSON.parse(readFileSync(f.hostConfigFile, "utf8")), interactionTimeoutMs: 600000 }))], ["write", `${directory}/token.upload`, ""],
     ["exec", "chmod", "--", "600", `${directory}/host.json.upload`, `${directory}/token.upload`],
     ["exec", "mv", "--", `${directory}/host.json.upload`, `${directory}/host.json`], ["exec", "mv", "--", `${directory}/token.upload`, `${directory}/token`],
     ["write", `${directory}/ready.json.upload`, ""], ["exec", "mv", "--", `${directory}/ready.json.upload`, `${directory}/ready.json`]]);
-  // Resume supplies the same model services as create.
   expect((await f.api(f.path + "/pause", {})).status).toBe(202); expect((await f.settled()).state).toBe("paused");
   expect((await f.api(f.path + "/resume", {})).status).toBe(202); expect((await f.settled()).state).toBe("ready");
-  expect(requests).toStrictEqual([["create", { template: "tools", timeoutSeconds: 3600, onTimeout: "kill", metadata: { "mau-operation": operationId }, modelServices: MODEL_SERVICES }],
-    ["resume", [...f.cloud.keys()][0], 3600, { modelServices: MODEL_SERVICES }]]);
+  expect(requests).toStrictEqual([["create", { template: "tools", timeoutSeconds: 3600, onTimeout: "kill", metadata: { "mau-operation": operationId } }],
+    ["resume", [...f.cloud.keys()][0], 3600, {}]]);
   const scout = (await f.api("/agents", { name: "scout", shareWith: f.agent.id, duty: "Watches the inbox" })).data.agent;
   const channels = (agentId: string) => readFileSync(join(f.mau.router.connections.agentDirectory(agentId), "channels.json"), "utf8");
   expect(channels(f.agent.id)).toBe(JSON.stringify({ agents: [{ agentId: f.agent.id, connections: [], host: { runtimeId: "personal", instanceName: "channel-host",
@@ -257,18 +254,18 @@ it("sets up an environment with one kernel with the shared model services and th
       "You are this partner. Where other instructions or files in this environment give a different name or role, this section applies to you." } }] }, null, 2) + "\n");
 }, 60_000);
 
-it("names the model endpoints of a profile that offers other kernels to the provider, and uploads each kernel's private files", async () => {
-  const requests: Array<{ call: string; modelServices: unknown }> = [];
+it("uploads the private files of each kernel in a multi-kernel profile", async () => {
+  const requests: Array<{ call: string }> = [];
   const observe = (f: Awaited<ReturnType<typeof mauFixture>>) => {
     const { create, resume } = f.provider;
-    f.provider.create = async (input) => { requests.push({ call: "create", modelServices: (input as { modelServices?: unknown }).modelServices }); return create(input); };
-    f.provider.resume = async (id, seconds, options) => { requests.push({ call: "resume", modelServices: options?.modelServices }); return resume(id, seconds, options); };
+    f.provider.create = async (input) => { requests.push({ call: "create" }); return create(input); };
+    f.provider.resume = async (id, seconds, options) => { requests.push({ call: "resume" }); return resume(id, seconds, options); };
   };
   // Single- and multi-kernel profiles use the same network policy.
   const single = await mauFixture(cleanup); observe(single);
   expect((await single.api(single.path, { profileId: "cloud" })).status).toBe(202);
   expect((await single.settled()).state).toBe("ready");
-  expect(requests).toEqual([{ call: "create", modelServices: MODEL_SERVICES }]);
+  expect(requests).toEqual([{ call: "create" }]);
   requests.length = 0;
   const credentials = join(single.directory, "claude-settings.json");
   privateFile(credentials, { env: { EXAMPLE_MODEL_KEY: "fixture-not-a-credential" } });
@@ -278,27 +275,28 @@ it("names the model endpoints of a profile that offers other kernels to the prov
   observe(f);
   expect((await f.api(f.path, { profileId: "cloud" })).status).toBe(202);
   expect((await f.settled()).state).toBe("ready");
-  expect(requests).toEqual([{ call: "create", modelServices: MODEL_SERVICES }]);
+  expect(requests).toEqual([{ call: "create" }]);
   const files = [...f.cloud.values()][0]!.files;
   expect(Buffer.from(files.get("/home/user/.claude/settings.json") as Uint8Array).toString()).toBe(readFileSync(credentials, "utf8"));
   expect(files.has("/home/user/.codex/auth.json")).toBe(true);
   // A resume names them again, so an environment created before a kernel was offered gets its endpoints at its next start.
   expect((await f.api(f.path + "/pause", {})).status).toBe(202); expect((await f.settled()).state).toBe("paused");
   expect((await f.api(f.path + "/resume", {})).status).toBe(202); expect((await f.settled()).state).toBe("ready");
-  expect(requests.at(-1)).toEqual({ call: "resume", modelServices: MODEL_SERVICES });
+  expect(requests.at(-1)).toEqual({ call: "resume" });
 }, 60_000);
 
 it("offers Antigravity beside Codex: its Google model service, its owner's model list, and a partner on the agy runtime", async () => {
   // What Agent Host describes for an agy runtime: an ACP kernel that takes no native tool output and reports no model catalog.
   const agy = { kernel: "agy", model: "gemini-4-neon", capabilities: { features: { "input.nativeItems": { status: "unsupported" } } } };
   const agyDiscovery = { id: "agy", kernel: "agy", model: "gemini-4-neon",
-    allowedSettings: { model: { values: ["gemini-4-neon", "gemini-3.8-flash"] }, effort: { values: ["low", "high"] } },
+    effortSetting: "effort", modelCatalog: ["gemini-4-neon", "gemini-3.8-flash"],
+    modelOptions: [{ id: "gemini-4-neon", efforts: ["low", "high"] }, { id: "gemini-3.8-flash", efforts: ["low", "high"] }],
     native: { loadSession: true, sessionCapabilities: { resume: {}, list: {} }, initialization: { agentInfo: { name: "Antigravity ACP Server", version: "1.5.15" } } } };
   const requests: unknown[] = [], seen: Record<string, any> = {};
   const f = await partnersFixture(cleanup, { runtimes: { agy }, profile: { otherKernels: [{ kernel: "agy", runtimeId: "agy" }] } });
   f.discovery("agy", agyDiscovery);
   const { resume } = f.provider;
-  f.provider.resume = async (id, seconds, options) => { requests.push(options?.modelServices); return resume(id, seconds, options); };
+  f.provider.resume = async (id, seconds, options) => { requests.push(options); return resume(id, seconds, options); };
   f.respond(async (turn: Turn) => {
     if (f.name(turn.agentId) === "gemini") return "Checked with Gemini.";
     if (turn.delivered?.results) return "Gemini checked it.";
@@ -324,13 +322,12 @@ it("offers Antigravity beside Codex: its Google model service, its owner's model
   expect((await f.api(`/agents/${partner.id}`)).data).toMatchObject({ kernel: "agy", host: { runtimeId: "agy" }, environment: { sharedFrom: f.agent.id } });
   expect((await f.api("/options")).data.environments).toEqual([{ id: "cloud", label: "Cloud", kernel: "codex", kernels: ["codex", "agy"] }]);
   await f.until(async () => (await f.answers(f.agent.id)).length === 2, "answer to the owner");
-  // The provider is told the model services of both kernels when the environment next starts.
   expect((await f.api(f.path + "/pause", {})).status).toBe(202);
   expect((await f.settled()).state).toBe("paused");
   expect((await f.api(f.path + "/resume", {})).status).toBe(202);
   expect((await f.settled()).state).toBe("ready");
   // The profile gives Antigravity no Gemini API key, so it is signed in with a Google account.
-  expect(requests.at(-1)).toEqual(MODEL_SERVICES);
+  expect(requests.at(-1)).toEqual({});
 }, 90_000);
 
 it("holds an environment to the ChatGPT account of its Codex sign-in file on create and resume, with an override and an opt-out", async () => {
@@ -346,7 +343,7 @@ it("holds an environment to the ChatGPT account of its Codex sign-in file on cre
     const f = await mauFixture(cleanup, { profile });
     privateFile(join(f.directory, "codex-auth.json"), auth);
     const { create, resume } = f.provider;
-    f.provider.create = async (input) => { const { modelServices, modelAccounts } = input as Record<string, unknown>; requests.push({ call: "create", options: { modelServices, modelAccounts } }); return create(input); };
+    f.provider.create = async (input) => { const { modelAccounts } = input as Record<string, unknown>; requests.push({ call: "create", options: { modelAccounts } }); return create(input); };
     f.provider.resume = async (id, seconds, options) => { requests.push({ call: "resume", options }); return resume(id, seconds, options); };
     expect((await f.api(f.path, { profileId: "cloud" })).status).toBe(202); expect((await f.settled()).state).toBe("ready");
     expect((await f.api(f.path + "/pause", {})).status).toBe(202); expect((await f.settled()).state).toBe("paused");
@@ -354,12 +351,12 @@ it("holds an environment to the ChatGPT account of its Codex sign-in file on cre
     return structuredClone(requests);
   };
   const files = [{ source: "codex-auth.json", destination: "/home/user/.codex/auth.json" }];
-  expect(await run({ files })).toEqual([{ call: "create", options: { modelServices: MODEL_SERVICES, modelAccounts: { openai: ["account-1"] } } }, { call: "resume", options: { modelServices: MODEL_SERVICES, modelAccounts: { openai: ["account-1"] } } }]);
-  expect(await run({ files, modelAccounts: { openai: ["account-2", "account-3"] } })).toEqual([{ call: "create", options: { modelServices: MODEL_SERVICES, modelAccounts: { openai: ["account-2", "account-3"] } } },
-    { call: "resume", options: { modelServices: MODEL_SERVICES, modelAccounts: { openai: ["account-2", "account-3"] } } }]);
-  expect(await run({ files, modelAccounts: false })).toEqual([{ call: "create", options: { modelServices: MODEL_SERVICES } }, { call: "resume", options: { modelServices: MODEL_SERVICES } }]);
+  expect(await run({ files })).toEqual([{ call: "create", options: { modelAccounts: { openai: ["account-1"] } } }, { call: "resume", options: { modelAccounts: { openai: ["account-1"] } } }]);
+  expect(await run({ files, modelAccounts: { openai: ["account-2", "account-3"] } })).toEqual([{ call: "create", options: { modelAccounts: { openai: ["account-2", "account-3"] } } },
+    { call: "resume", options: { modelAccounts: { openai: ["account-2", "account-3"] } } }]);
+  expect(await run({ files, modelAccounts: false })).toEqual([{ call: "create", options: {} }, { call: "resume", options: {} }]);
   // A sign-in file with an API key names no account: the requests are what they were.
-  expect(await run({ files }, { OPENAI_API_KEY: "fixture-not-a-key" })).toEqual([{ call: "create", options: { modelServices: MODEL_SERVICES } }, { call: "resume", options: { modelServices: MODEL_SERVICES } }]);
+  expect(await run({ files }, { OPENAI_API_KEY: "fixture-not-a-key" })).toEqual([{ call: "create", options: {} }, { call: "resume", options: {} }]);
 }, 120_000);
 
 it("refuses a profile whose kernels do not match its Host configuration or repeat", async () => {
@@ -381,7 +378,7 @@ it("offers a configured Pi runtime with its provider-specific model IDs to a sha
     profile: { otherKernels: [{ kernel: "pi", runtimeId: "pi" }] },
     runtimes: { pi: { kernel: "pi" } },
     host: (url) => url.pathname.endsWith("/runtimes/discover")
-      ? Response.json({ kernel: "pi", modelCatalog: ["one/shared", "two/shared"] })
+      ? Response.json({ kernel: "pi", effortSetting: "thinkingLevel", modelCatalog: ["one/shared", "two/shared"], modelOptions: [{ id: "one/shared", efforts: ["off", "high"] }, { id: "two/shared", efforts: ["off"] }] })
       : Response.json({}, { status: 404 }),
   });
   await f.api(f.path, { profileId: "cloud" });

@@ -39,10 +39,10 @@ function fakeHost() {
       const run = { id, sessionId: body.sessionId, runtimeId: body.runtimeId, status: "completed", answer: `answer to ${body.input}` };
       runs.set(id, run); return Response.json(run);
     }
-    if (path.endsWith("/events")) return Response.json({ events: [], cursor: 0, hasMore: false, historyTruncated: false });
+    if (path.endsWith("/events")) return Response.json({ events: [], cursor: 0, hasMore: false, historyTruncated: false, liveGap: false });
     if (path.endsWith("/calls")) return Response.json({ calls: [] });
     if (path.endsWith("/runtimes/discover")) return Response.json({ id: "personal", kernel: "codex", model: "large",
-      allowedSettings: { model: { values: ["large", "small"] }, effort: { values: ["low", "high"] } } });
+      effortSetting: "effort", modelOptions: [{ id: "large", efforts: ["low", "high"] }, { id: "small", efforts: ["low", "high"] }] });
     const run = /\/runs\/(run-\d+)$/.exec(path)?.[1];
     if (run && runs.has(run)) return Response.json(runs.get(run));
     return Response.json({ error: "fixture_unknown_path" }, { status: 404 });

@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { localHeaders, readSession } from "../cli/session.js";
 import { Cloudflare, r2Endpoint } from "./cloudflare.js";
 import { systemRuntime, type Runtime } from "./effects.js";
+import { needsCodexSignIn } from "./render.js";
 import { Bucket } from "./s3.js";
 import { DeployError, Source, inspectCodexAuth } from "./source.js";
 import { HOST_LINK_PATHS } from "./host-links.js";
@@ -68,7 +69,8 @@ export async function doctor(input: DoctorInput, runtime: Runtime = systemRuntim
       const loose = [path, local.tokenFile].filter((item) => (statSync(item).mode & 0o077) !== 0);
       return loose.length ? bad(`readable by others: ${loose.join(", ")}`, `chmod -R go-rwx ${path}`) : good(path);
     });
-    await check("codex-sign-in", () => codexSignIn(new Directory(path).read(join(path, "config", "cloud", "codex-auth.json")), "mau local"));
+    if (needsCodexSignIn(new Directory(path).read(join(path, "config", "mau.json"))))
+      await check("codex-sign-in", () => codexSignIn(new Directory(path).read(join(path, "config", "cloud", "codex-auth.json")), "mau local"));
   }
   if (!local) await check("wrangler", async () => {
     if (!checkout) return unknown("needs the source checkout");
@@ -117,7 +119,8 @@ export async function doctor(input: DoctorInput, runtime: Runtime = systemRuntim
       for (const [object, bytes] of files) if (await bucket.digest(object) !== sha256(bytes)) differing.push(object);
       return differing.length ? bad(`missing or different in ${names.buckets.config}: ${differing.join(", ")}`, again) : good(`${files.size} objects in ${names.buckets.config} match ${directory.config}`);
     });
-    await check("codex-sign-in", () => codexSignIn(directory.read(join(directory.config, "cloud", "codex-auth.json")), `${again} --codex-auth ~/.codex/auth.json`));
+    if (needsCodexSignIn(files.get("mau.json")))
+      await check("codex-sign-in", () => codexSignIn(directory.read(join(directory.config, "cloud", "codex-auth.json")), `${again} --codex-auth ~/.codex/auth.json`));
 
     await check("gateway", async () => {
       if (!deployment.gateway) return bad("the environment gateway was not deployed", again);

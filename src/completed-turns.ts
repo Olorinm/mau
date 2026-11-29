@@ -2,7 +2,6 @@ import type { WorkSessions } from "@agent-router/server";
 import type { CompletedPartnerTurn } from "./business-tools.js";
 import { DurableStore } from "./store.js";
 import { SessionHistory } from "./session-history.js";
-import { MemoryReviewCoordinator } from "./memory-review.js";
 
 type Record = CompletedPartnerTurn & { status: "queued" | "completed" };
 /** Durable bookkeeping queue: resolving public session identity never delays a foreground turn. */
@@ -10,8 +9,8 @@ export class CompletedTurns {
   private timer?: ReturnType<typeof setInterval>;
   private pending: Promise<void> | undefined;
   private closed = false;
-  constructor(private store: DurableStore, private history: SessionHistory, private reviews: MemoryReviewCoordinator,
-    private sessions: (owner: string, agentId: string) => Promise<WorkSessions>, private memoryEnabled: boolean,
+  constructor(private store: DurableStore, private history: SessionHistory,
+    private sessions: (owner: string, agentId: string) => Promise<WorkSessions>,
     /** A turn ended in a session: the product's count of what the session was used for. It never fails a turn's bookkeeping. */
     private used?: (owner: string, agentId: string, sessionId: string, runId: string) => Promise<void>) {}
   enqueue(turn: CompletedPartnerTurn) {
@@ -20,6 +19,10 @@ export class CompletedTurns {
   }
   publicSession(owner: string, agentId: string, hostSessionId: string) {
     return this.store.get<string>("employee_session_aliases", JSON.stringify([owner, agentId, hostSessionId]));
+  }
+  memoryReminder(owner: string, agentId: string, sessionId: string) {
+    const count = this.store.get<number>("memory_reminder_turns", JSON.stringify([owner, agentId, sessionId]));
+    return count && count % 10 === 0 ? "Keep lasting preferences, reusable facts and current responsibilities in memory when appropriate." : "";
   }
   start() { this.timer = setInterval(() => { void this.tick(); }, 1000); this.timer.unref(); void this.tick(); }
   async tick() {
@@ -38,9 +41,15 @@ export class CompletedTurns {
         this.history.append(owner, agentId, sessionId, `${turn.runId}:${turn.inputRole ?? "user"}`, turn.input);
         this.history.append(owner, agentId, sessionId, `${turn.runId}:assistant`, turn.answer);
         await this.used?.(owner, agentId, sessionId, turn.runId).catch(() => undefined);
-        if (this.memoryEnabled) this.reviews.completed({ owner, agentId, sessionId, runId: turn.runId,
-          origin: turn.admission.kind, status: "completed", memoryAvailable: true });
-        this.store.set("employee_completed_turns", id, { ...turn, status: "completed" });
+        this.store.transaction(() => {
+          if (this.store.get<Record>("employee_completed_turns", id)?.status !== "queued") return;
+          if (turn.admission.kind === "owner") {
+            const key = JSON.stringify([owner, agentId, sessionId]);
+            const count = this.store.get<number>("memory_reminder_turns", key) ?? 0;
+            this.store.set("memory_reminder_turns", key, count + 1);
+          }
+          this.store.set("employee_completed_turns", id, { ...turn, status: "completed" });
+        });
       } catch { /* Retain the durable queue for retry; never fail the owner turn. */ }
     }
   }

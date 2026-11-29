@@ -47,55 +47,39 @@ For a personal pilot, add the owner as a test user. Gmail authorizations in an E
 
 ### Connector CLIs in a shared employee workspace
 
-Set `connectedApps.authorization` to `employee` in Mau and `sessionRelayTools` to `["connected_apps"]` in the environment's Host profile. Assign each employee its own connections in settings. An empty assignment grants none, including when a partner shares the lead's sandbox. Assign personal connections to the lead. List personal Gmail connection IDs under `ownerPrivateConnections` if their connector does not report personal usage. The employee's current assignment applies to delegated work and to results received from coworkers. Scheduled work retains its configured source and operation scope. Restricted memory review keeps its separate grants.
+Set `sessionRelayTools` to `["connected_apps"]` in the environment's Host profile. Assign each employee its own connections in settings. An empty assignment grants none, including when a partner shares the lead's sandbox. Assign each connection to the employees who need it. Set `usage: "owner_private"` on a personal Gmail connection in the connector service configuration. The employee's current assignment applies to delegated work and to results received from coworkers. Scheduled work retains its configured source and operation scope.
 
 The same rules apply to a terminal command and a `connected_apps` call. The external connector checks its per-operation allow, ask or deny setting. Asks go to the employee's conversation with the owner. Shared employees send their asks to the environment owner's conversation. A denial ends the operation. Each terminal uses only a registered native session ID. Processes sharing a Unix user can read each other's IDs, so this mode is intended for mutually trusted employees.
 
 Use the official skill files installed by the shared cloud profile. The separate `mau-sandbox` skill describes workspace paths, approvals and browser routing. A successful `agent-browser open` selects the local Chromium for loopback pages and the assigned browser for external pages. Later commands follow the selection in that terminal session. Git and GitHub CLI use the environment's configured gateway credential.
 
-### Connector guides with the default run-based configuration
+### Connector CLIs and guides in the Agent's environment
 
-A connector's guide is written around its official CLI. How it reaches an Agent follows the Agent's kernel, and the
-tool stays the same for all of them: every call ends at `connected_apps`.
+A connector is used the way its official CLI is used in a terminal, on every kernel. When `runtimeConfigFile` is set,
+Mau brings an environment's connectors up to date before a run:
 
-When `runtimeConfigFile` is set, Mau brings the connectors of an Agent on Codex into its environment before a run (at
-most every ten minutes per environment). The commands below relay through what Codex reports to Agent Host about the
-shell command it is running, so they are installed by the runs of Codex partners and work only for them:
-
-- For every assigned connection whose connector ships a guide (`@olorinm/agent-connectors/guides`) and currently offers
-  the guide's CLI tools (`<connection>__gws_read`, `<connection>__cli_read`, `<connection>__agent_browser_read`), the guide is written as a Codex skill
-  under `/home/user/.codex/skills/<name>/SKILL.md`. Codex lists installed skills with their one-line description, so the
-  Agent knows the connector from the first turn.
-- The guide's command (`gws`, `lark-cli`) is installed in `/usr/local/bin` as a two-line script that runs Agent Host's
-  `agent-host-relay`. The Agent types the official CLI's commands; Agent Host relays them, bound to the running shell
-  command, through the run's `connected_apps` tool. Credentials stay in ConnectorService, writes keep their approval
-  cards, and scheduled runs stay read-only.
+- **Skills.** The connectors' official skills (`agent-browser`, `lark-*`, `gws-*`) are installed by the environment's
+  own installer into each kernel's skill directory, for the groups the environment's connections cover. A kernel lists
+  them as it lists any skill of its own. Mau writes no guide of its own, and the `connected_apps` catalog carries none.
+- **Commands.** `gws` and `lark-cli` are installed in `/usr/local/bin` as two-line scripts that run Agent Host's
+  `agent-host-relay`, when the connector service is configured. The
+  Agent types the official CLI's commands; Agent Host relays them through the run's `connected_apps` tool. Credentials
+  stay in ConnectorService, writes keep their approval cards, and scheduled runs stay read-only.
+- **Whose shell it is.** Agent Host finds the run a command belongs to. For Codex it is the shell command Codex reports
+  as running. For the other kernels it is the native session ID in the shell's environment, which Agent Host accepts
+  for the tools its profile lists under `sessionRelayTools`: set it to `["connected_apps"]`, as the example profiles
+  do. Processes sharing a Unix user can read each other's IDs, so an environment is one trust boundary.
 - For a browser connection the command is `agent-browser`: a small Node client Mau installs in `/usr/local/bin` that
   talks to the same Agent Host relay. It passes the agent-browser arguments and the shell's directory, retries
   `upload` on `agent_browser_write` (the owner approves the files and the current site), and prints the paths of saved
   files. Mau reads upload files from the workspace (below the working directory, at most 10 MB in total) and asks the
   browser for the current origin; screenshots, PDFs and downloads are saved under `browser_downloads/` in the working
   directory. Handoff stays a `connected_apps` operation (`handoff_start`), whose live view only the owner receives.
-- Partners [sharing an environment](environments.md#partners-sharing-an-environment) share these files: the
-  guides and commands installed are those of the partner that has the environment. A sharing partner without an
-  assignment of its own uses that partner's connections.
-- Files Mau installs carry an `Installed by Mau` marker; unassigned ones are removed. Files without the marker (an
-  owner's own skill or CLI) are never overwritten. Environments whose Agent Host predates the relay client get guides
-  but no commands.
-
-An Agent on another kernel (a Claude or Antigravity partner, in an environment of its own or in a Codex partner's) is not installed
-for: its runs write no skill and no command. It uses the `connected_apps` tool directly, and the tool brings the guides
-with it. The catalog (`action=tools`) of such an Agent carries, beside `tools`:
-
-- `guides`: for each connection whose CLI tools the catalog lists, `{ connection, command, read, write?, guide }`, where
-  `guide` is the same text a Codex skill has and `read` / `write` name the tools that run the command;
-- `guidesNote`: how to run a guide's command through the tool. The command's arguments, without its name, are
-  `arguments.args` of the tool named in `read`; a command the connector classifies as a write is refused there and
-  runs on the tool named in `write`, which asks the owner.
-
-Reads, approvals, the personal-identity rule and the browser's file relay (workspace paths for uploads, saved files
-under `browser_downloads/`) are the same as through the commands. In an environment that Codex partners also use, the
-commands exist in the shell; outside a Codex command they refuse to run and say so.
+- Partners [sharing an environment](environments.md#partners-sharing-an-environment) share these files. The
+  connector still decides for each caller by its own assignment.
+- Commands Mau installs carry an `Installed by Mau` marker and are removed when nobody in the environment has a
+  connection. A file without the marker (the owner's own CLI of the same name) is never overwritten. An environment
+  whose Agent Host has no relay client gets the commands once it has one.
 
 The Mau image includes the official Google Workspace CLI release (`/opt/gws/gws`, `AGENT_CONNECTORS_GWS_BINARY`), which
 ConnectorService runs for `gws_read`/`gws_write`. Agent Connectors installs the official agent-browser CLI and its native optional package for the target platform.
@@ -125,7 +109,7 @@ it is stored with Mau's other product records, changed through the API, and remo
 
 | Method | Path | Result |
 | --- | --- | --- |
-| GET | `/_mau/v1/agents/:id/connectors` | `{ "connections": [...] }`: what the partner can use. `inheritedFrom: { id, name }` when it has no assignment of its own and uses those of the partner whose environment it runs in |
+| GET | `/_mau/v1/agents/:id/connectors` | `{ "connections": [...] }`: what the partner can use. |
 | PUT | `/_mau/v1/agents/:id/connectors` | Body `{ "connections": [...] }` replaces the partner's own assignment; an empty list removes it. Returns the same as GET |
 
 Every id must be a connection of the signed-in owner; anything else is `400 connector_not_found`. Another owner's
@@ -251,8 +235,7 @@ that Agent (see [which partners can use a connection](#which-partners-can-use-a-
 
 ### Default run-based rule 1: personal access only in the owner's private conversation
 
-Connections the service lists with `usage: "owner_private"` (Feishu), plus `connectedApps.ownerPrivateConnections` and
-every `kind: "feishu"` connection of the composed runtime, are admitted by `connected_apps` only when the run is the
+Connections that the service reports with `usage: "owner_private"` can be used by an assigned employee in the
 owner's private conversation. The check is in Mau's `connected_apps` admission (`src/owner-private.ts`), from Router's
 own records, not from the Agent:
 

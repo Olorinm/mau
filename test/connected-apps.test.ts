@@ -54,12 +54,12 @@ it("uses the assignment the owner set last, without a new reader, and forgets a 
   apps.assign("alice", agentId, ["alice-browser"]);
   await reader({ action: "tools" });
   expect(list).toHaveBeenLastCalledWith({ agentId, owner: "alice", connections: ["alice-browser"] });
-  expect(apps.browser(agentId, "alice")).toEqual(["alice-browser"]); expect(apps.configured("alice", "alice-gmail")).toEqual([]);
+  expect(apps.browser(agentId, "alice")).toEqual(["alice-browser"]); expect(apps.assigned("alice", "alice-gmail")).toEqual([]);
   apps.assign("alice", agentId, []);
   expect(await reader({ action: "tools" })).toMatchObject({ error: "connected_app_not_granted" });
   expect(apps.connections(agentId, "alice")).toEqual([]); expect(apps.assigned("alice", "alice-browser")).toEqual([]);
 });
-it("a partner in a shared environment uses the connections of the partner that has it, under its own Agent ID", async () => {
+it("a partner in a shared environment uses only its own explicit assignments", async () => {
   const directory = mkdtempSync(join(tmpdir(), "mau-apps-")); cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
   const key = await generateSigningKey("caller"), holder = randomUUID(), sharer = randomUUID(), configured = randomUUID(), foreign = randomUUID();
   privateFile(join(directory, "caller.json"), key.privateJwk);
@@ -75,35 +75,27 @@ it("a partner in a shared environment uses the connections of the partner that h
   assign(apps);
   expect(apps.environmentAssignments(holder, "alice")).toEqual([
     { agentId: holder, connections: ["alice-gmail", "alice-browser", "alice-feishu"] },
-    { agentId: sharer, connections: ["alice-gmail", "alice-browser", "alice-feishu"] },
     { agentId: configured, connections: ["alice-gmail"] },
   ]);
   expect(apps.environmentAssignments(holder, "bob")).toEqual([]);
-  const employeeApps = new ConnectedApps({ ...options, authorization: "employee" }, directory, store, false, sharing);
-  employeeApps.assign("alice", foreign, ["outside"]);
-  expect(employeeApps.environmentAssignments(holder, "alice").map(a => a.agentId)).toEqual([holder, configured]);
-  expect(employeeApps.environmentAssignments(holder, "alice").flatMap(a => a.connections)).not.toContain("outside");
-  expect(apps.inheritedFrom(sharer, "alice")).toBe(holder);
-  expect(apps.inheritedFrom(configured, "alice")).toBeUndefined(); expect(apps.inheritedFrom(holder, "alice")).toBeUndefined();
-  expect(apps.inheritedFrom(foreign, "bob")).toBeUndefined();
-  expect(apps.connections(sharer, "alice")).toEqual(["alice-gmail", "alice-browser", "alice-feishu"]);
-  expect(apps.browser(sharer, "alice")).toEqual(["alice-browser"]);
-  // An assignment of its own is used as written, and another owner's partner gets nothing.
+  expect(apps.connections(sharer, "alice")).toEqual([]);
+  expect(await apps.reader(sharer, "alice")!({ action: "tools" })).toMatchObject({ error: "connected_app_not_granted" });
   expect(apps.connections(configured, "alice")).toEqual(["alice-gmail"]);
   expect(apps.connections(foreign, "bob")).toEqual([]);
   expect(apps.connections(randomUUID(), "alice")).toEqual([]);
-  expect(apps.assigned("alice", "alice-browser")).toEqual([holder, sharer]);
-  expect(apps.assigned("alice", "alice-gmail")).toEqual([holder, sharer, configured]);
-  expect(apps.configured("alice", "alice-browser")).toEqual([holder]);
+  expect(apps.assigned("alice", "alice-browser")).toEqual([holder]);
+  expect(apps.assigned("alice", "alice-gmail")).toEqual([holder, configured]);
+  expect(apps.assigned("alice", "alice-browser")).toEqual([holder]);
   expect(apps.assigned("bob", "alice-gmail")).toEqual([]);
   // The connector service sees the sharing partner itself, so its operations and approvals stay its own.
   const list = vi.spyOn(ConnectorReadClient.prototype, "tools").mockResolvedValue([]);
   const call = vi.spyOn(ConnectorReadClient.prototype, "call").mockResolvedValue({ status: "completed" });
+  apps.assign("alice", sharer, ["alice-gmail"]);
   await apps.reader(sharer, "alice")!({ action: "tools" });
-  expect(list).toHaveBeenCalledWith({ agentId: sharer, owner: "alice", connections: ["alice-gmail", "alice-browser", "alice-feishu"] });
+  expect(list).toHaveBeenCalledWith({ agentId: sharer, owner: "alice", connections: ["alice-gmail"] });
   await apps.reader(sharer, "alice")!({ action: "call", name: "alice_gmail__list" }, { connections: ["alice-gmail", "elsewhere"] });
   expect(call).toHaveBeenCalledWith({ agentId: sharer, owner: "alice", connections: ["alice-gmail"] }, "alice_gmail__list", {});
   // Without sharing, only the configured Agents have connections.
   const alone = new ConnectedApps(options, directory, store);
-  expect(alone.connections(sharer, "alice")).toEqual([]); expect(alone.assigned("alice", "alice-browser")).toEqual([holder]);
+  expect(alone.connections(sharer, "alice")).toEqual(["alice-gmail"]); expect(alone.assigned("alice", "alice-browser")).toEqual([holder]);
 });

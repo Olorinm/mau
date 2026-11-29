@@ -2,71 +2,75 @@ import { z } from "zod";
 import { RouterError, type WorkSessions } from "@agent-router/server";
 import type { DurableStore } from "./store.js";
 
-/** One model the partner's kernel offers and its runtime owner allows. */
+/** One model the partner's kernel offers, with the reasoning levels the kernel states for it, in the kernel's own words. */
 export interface ModelOption { id: string; label: string; description?: string; efforts: string[]; defaultEffort?: string }
 export interface ModelSettingsView {
   kernel?: string;
   /** The runtime's configured model, used when the owner selects none. */
   defaultModel?: string;
   models: ModelOption[];
-  /** Effort values the runtime owner allows; a model lists the ones it supports. */
+  /** Every level some model of the kernel has; a model lists its own. */
   efforts: string[];
+  /** The name the kernel's Host gives the setting that takes a level; `effort` when it names none. */
+  effortSetting?: string;
   selection: { model?: string; effort?: string };
+  /** A selection the kernel no longer offers, which was cleared: the partner uses the kernel's default instead. */
+  cleared?: { model?: string; effort?: string };
   /** `live`: read from the running kernel now. `saved`: the last reading, because the environment is not running. */
   source: "live" | "saved" | "none";
 }
-interface Reading { kernel?: string; defaultModel?: string; models: ModelOption[]; efforts: string[] }
+/** `effortSetting`: the name the kernel's Host gives the setting that takes a level (`effort` when it names none). */
+interface Reading { kernel?: string; defaultModel?: string; models: ModelOption[]; efforts: string[]; effortSetting?: string }
 
 interface Menu { key: string; binding: string; ready: boolean }
 interface SavedMenu { reading: Reading; at: number; binding?: string }
 
-const collection = "model_settings_readings", kernels = "model_settings_kernel_readings";
+const kernels = "model_settings_kernel_readings";
 /** How long what a kernel reported is used without asking it again, when no partner's own settings are read. */
 const KERNEL_READING_MS = 10 * 60_000;
 const text = z.string().min(1).max(200);
-const allowed = z.object({ values: z.array(z.unknown()) }).passthrough();
 const description = z.object({
   kernel: z.string().optional(), model: z.string().optional(),
-  allowedSettings: z.object({ model: allowed.optional(), effort: allowed.optional() }).passthrough().optional(),
-  // Host discovers selectable IDs from the native harness in the runtime's provider context.
-  modelCatalog: z.array(text).optional(),
+  // The harness's own menu, with the levels it states for each model, and the setting that takes one.
+  modelOptions: z.array(z.object({ id: text, displayName: z.string().optional(), efforts: z.array(z.string()).optional(), defaultEffort: z.string().optional() }).passthrough()),
+  effortSetting: z.string().min(1).max(64).optional(),
   native: z.object({ models: z.unknown().optional() }).passthrough().optional(),
 }).passthrough();
-/** Codex lists `{ model, displayName, supportedReasoningEfforts }`; the Claude SDK lists `{ value, displayName, supportedEffortLevels }`. */
+/** Codex's rows are `{ model, description }`, the Claude SDK's `{ value, description }`. */
 const catalogEntry = z.object({
-  id: z.string().optional(), model: z.string().optional(), value: z.string().optional(),
-  displayName: z.string().optional(), description: z.string().optional(),
-  supportedReasoningEfforts: z.array(z.object({ reasoningEffort: z.string() }).passthrough()).optional(),
-  supportedEffortLevels: z.array(z.string()).optional(), defaultReasoningEffort: z.string().optional(),
+  id: z.string().optional(), model: z.string().optional(), value: z.string().optional(), description: z.string().optional(),
 }).passthrough();
-export const modelSelectionInput = z.object({ model: text.nullable().optional(), effort: text.nullable().optional() }).strict();
+export const modelSelectionInput = z.object({ model: text.optional(), effort: text.optional() }).strict();
 const strings = (values: unknown[] | undefined) => (values ?? []).filter((value): value is string => typeof value === "string" && value.length > 0 && value.length <= 200);
-
-/** Read each model's label and effort options from the same discovery response as its ID. */
+const EFFORT = "effort";
+/** The setting of Router's default settings that holds a partner's level. */
+export const effortKey = (reading: { effortSetting?: string } | undefined) => reading?.effortSetting ?? EFFORT;
+/**
+ * A kernel's own menu as its Host read it (`modelOptions`): each model, and the levels the kernel states for that model.
+ * Nothing is taken from a list a person wrote. A model the kernel states no levels for has none to choose here, and
+ * what the kernel does without a choice is the kernel's. The native rows add what only they carry: a description.
+ */
 export function readModelOptions(discovered: unknown): Reading {
   const parsed = description.safeParse(discovered);
-  if (!parsed.success) return { models: [], efforts: [] };
-  const { kernel, model, modelCatalog, allowedSettings, native } = parsed.data;
+  if (!parsed.success) throw new RouterError("model_settings_unavailable", 409);
+  const { kernel, model, modelOptions, effortSetting, native } = parsed.data;
   const listed = native?.models && typeof native.models === "object" && !Array.isArray(native.models) ? (native.models as { data?: unknown }).data : native?.models;
-  const catalog = new Map<string, z.infer<typeof catalogEntry>>();
+  const described = new Map<string, string>();
   for (const item of Array.isArray(listed) ? listed : []) {
     const entry = catalogEntry.safeParse(item);
     const id = entry.success ? entry.data.model ?? entry.data.value ?? entry.data.id : undefined;
-    if (entry.success && id && !catalog.has(id)) catalog.set(id, entry.data);
+    if (entry.success && id && entry.data.description && !described.has(id)) described.set(id, entry.data.description.slice(0, 500));
   }
-  const efforts = strings(allowedSettings?.effort?.values);
-  // Older Hosts validate against their configured choices until upgraded. An empty native catalog is authoritative.
-  const models = (modelCatalog ?? strings(allowedSettings?.model?.values)).map((id): ModelOption => {
-    const entry = catalog.get(id);
-    const supported = entry?.supportedReasoningEfforts?.map(item => item.reasoningEffort) ?? entry?.supportedEffortLevels;
-    const usable = supported ? supported.filter(value => efforts.includes(value)) : efforts;
-    return { id, label: entry?.displayName ?? id, ...(entry?.description ? { description: entry.description.slice(0, 500) } : {}), efforts: usable,
-      ...(entry?.defaultReasoningEffort && usable.includes(entry.defaultReasoningEffort) ? { defaultEffort: entry.defaultReasoningEffort } : {}) };
+  const models = modelOptions.map((option): ModelOption => {
+    const efforts = strings(option.efforts), about = described.get(option.id);
+    return { id: option.id, label: option.displayName || option.id, ...(about ? { description: about } : {}), efforts,
+      ...(option.defaultEffort && efforts.includes(option.defaultEffort) ? { defaultEffort: option.defaultEffort } : {}) };
   });
-  return { ...(kernel ? { kernel } : {}), ...(model ? { defaultModel: model } : {}), models, efforts };
+  return { ...(kernel ? { kernel } : {}), ...(model ? { defaultModel: model } : {}), models,
+    efforts: [...new Set(models.flatMap(option => option.efforts))], ...(effortSetting ? { effortSetting } : {}) };
 }
 
-/** The owner's model and effort choice for one partner. Router stores it and sends it with every turn; Host enforces the allowed list. */
+/** The owner's model and level choice for one partner. Router stores it and sends it with every turn; Host checks it against the kernel's menu. */
 export class ModelSettings {
   constructor(private readonly store: DurableStore,
     private readonly sessions: (owner: string, agentId: string) => Promise<WorkSessions>,
@@ -83,30 +87,44 @@ export class ModelSettings {
     const menu = this.menu(agentId);
     try {
       reading = readModelOptions(await work.discover());
-      if (menu) this.store.set(kernels, menu.key, { reading, binding: menu.binding, at: Date.now() });
-      else this.store.set(collection, agentId, reading);
+      this.store.set(kernels, menu?.key ?? agentId, { reading, binding: menu?.binding, at: Date.now() });
     } catch {
-      reading = menu ? this.savedMenu(menu.key, menu.binding)?.reading : this.store.get<Reading>(collection, agentId);
+      reading = this.savedMenu(menu?.key ?? agentId, menu?.binding)?.reading;
       source = reading ? "saved" : "none";
     }
-    const saved = work.defaultSettings(), selection: ModelSettingsView["selection"] = {};
+    const key = effortKey(reading), saved = work.defaultSettings(), selection: ModelSettingsView["selection"] = {};
     if (typeof saved.model === "string") selection.model = saved.model;
-    if (typeof saved.effort === "string") selection.effort = saved.effort;
-    return { ...(reading ?? { models: [], efforts: [] }), selection, source };
+    if (typeof saved[key] === "string") selection.effort = saved[key];
+    // Router sends the selection with every turn and Host refuses one the kernel does not offer. A selection the
+    // kernel has just been seen to drop is cleared, so the partner works on with the kernel's default.
+    const cleared: NonNullable<ModelSettingsView["cleared"]> = {};
+    if (reading && source === "live") {
+      if (selection.model && !reading.models.some(option => option.id === selection.model)) { cleared.model = selection.model; delete selection.model; }
+      const offered = reading.models.find(option => option.id === (selection.model ?? reading!.defaultModel))?.efforts;
+      if (selection.effort && (cleared.model || (offered && !offered.includes(selection.effort)))) { cleared.effort = selection.effort; delete selection.effort; }
+      if (cleared.model || cleared.effort) this.write(work, key, selection);
+    }
+    return { ...(reading ?? { models: [], efforts: [] }), selection, ...(cleared.model || cleared.effort ? { cleared } : {}), source };
   }
 
-  /** `null` clears a choice. Other default settings the Router holds for the agent are kept. */
+  /** Keep the other default settings Router holds; the level goes under the name the kernel's Host gives it. */
+  private write(work: WorkSessions, key: string, selection: { model?: string; effort?: string }) {
+    const { model: _model, [EFFORT]: _effort, [key]: _level, ...rest } = work.defaultSettings();
+    work.setDefaultSettings({ ...rest, ...(selection.model ? { model: selection.model } : {}), ...(selection.effort ? { [key]: selection.effort } : {}) });
+  }
+
   async select(owner: string, agentId: string, input: unknown): Promise<ModelSettingsView> {
-    const change = modelSelectionInput.parse(input), current = await this.view(owner, agentId);
+    const change = modelSelectionInput.parse(input), { cleared: _cleared, ...current } = await this.view(owner, agentId);
     if (current.source === "none") throw new RouterError("model_settings_unavailable", 409);
-    const model = change.model === undefined ? current.selection.model : change.model ?? undefined;
-    const effort = change.effort === undefined ? current.selection.effort : change.effort ?? undefined;
+    const model = change.model ?? current.selection.model;
     if (model !== undefined && !current.models.some(option => option.id === model)) throw new RouterError("model_not_available", 400);
     const efforts = current.models.find(option => option.id === (model ?? current.defaultModel))?.efforts ?? current.efforts;
+    const keep = current.selection.effort;
+    const effort = change.effort ?? (keep && efforts.includes(keep) ? keep : undefined);
     if (effort !== undefined && !efforts.includes(effort)) throw new RouterError("effort_not_available", 400);
-    const work = await this.sessions(owner, agentId), { model: _model, effort: _effort, ...rest } = work.defaultSettings();
-    work.setDefaultSettings({ ...rest, ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
-    return { ...current, selection: { ...(model ? { model } : {}), ...(effort ? { effort } : {}) } };
+    const selection = { ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
+    this.write(await this.sessions(owner, agentId), effortKey(current), selection);
+    return { ...current, selection };
   }
 
   /**
@@ -130,12 +148,21 @@ export class ModelSettings {
   /** The runtime's own model as it was last read for the agent, without asking its Host. */
   defaultModel(agentId: string) {
     const menu = this.menu(agentId);
-    return (menu ? this.savedMenu(menu.key, menu.binding)?.reading : this.store.get<Reading>(collection, agentId))?.defaultModel;
+    return (this.savedMenu(menu?.key ?? agentId, menu?.binding)?.reading)?.defaultModel;
   }
   /** The same for a kernel of the environment `holder` has, as `kernelView` last read it. */
   kernelDefaultModel(holder: string, kernel: string) {
     return this.savedMenu(`${holder}:${kernel}`, this.menu(holder, kernel)?.binding)?.reading.defaultModel;
   }
 
-  forget(agentId: string) { this.store.delete(collection, agentId); }
+  /** The setting that holds the agent's level, as its kernel's Host last named it. */
+  effortSetting(agentId: string) {
+    const menu = this.menu(agentId);
+    return effortKey(this.savedMenu(menu?.key ?? agentId, menu?.binding)?.reading);
+  }
+
+  forget(agentId: string) {
+    for (const { id } of this.store.entries(kernels))
+      if (id === agentId || id.startsWith(agentId + ":")) this.store.delete(kernels, id);
+  }
 }

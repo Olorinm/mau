@@ -24,12 +24,12 @@ it("freezes memory in native instructions across writes, restart, fork and sched
     expect(requests[1].instructions).toBe("Stable role\n\nMEMORY: first");
     await host.nativeSessions({ runtimeId: "native", action: "fork", sessionId: "first", targetSessionId: "child" });
     await host.start({ ...input, sessionId: "child", instructions: "" });
-    expect(requests[2].instructions).toBe(requests[0].instructions);
+    expect(requests[2].instructions).toBe("MEMORY: first");
     await host.start({ ...input, sessionId: "second" });
     expect(requests[3].instructions).toContain("updated");
     const schedule = { ...owner, kind: "schedule" as const, toolGrants: {} };
     await host.start({ ...input, instructions: "", admission: schedule });
-    expect(requests[4].instructions).toBe(requests[0].instructions);
+    expect(requests[4].instructions).toBe("MEMORY: first");
     await host.start({ ...input, sessionId: "scheduled", instructions: "", admission: schedule });
     expect(requests[5].instructions).toBe("");
     expect(completions).toHaveLength(6);
@@ -47,7 +47,7 @@ it("initializes the memory snapshot independently of a saved tool catalog", asyn
       admission: { kind: "owner" as const, owner: "alice", agentId: "agent", reference: "request" } };
     await host.start(input);
     expect(body.instructions).toBe("Stable role\n\ncurrent memory");
-    expect(store.get("business_session_instructions", "agent:binding:session")).toBe(body.instructions);
+    expect(store.get("business_session_memory", "agent:binding:session")).toBe("current memory");
     memory = "later memory";
     await host.start(input);
     expect(body.instructions).toBe("Stable role\n\ncurrent memory");

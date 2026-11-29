@@ -1,6 +1,7 @@
 {
   "stateDirectory": "/home/user/.agent-host-service/state",
   "workspaceFiles": true,
+  "interactionTimeoutMs": 600000,
   "sessionRelayTools": [
     "connected_apps"
   ],
@@ -8,6 +9,7 @@
     {
       "id": "lead",
       "kernel": "claude",
+      "native": { "settings": { "modelSettings": { "claude-fable-5-2": { "effortLevel": "high" } } } },
       "cwd": "/home/user/workspace"
     },
     {
@@ -29,7 +31,7 @@
       "command": "sh",
       "args": [
         "-c",
-        "GEMINI_API_KEY=\"$(cat /home/user/.gemini/api-key)\" AGY_CLI_DISABLE_AUTO_UPDATE=true exec agy acp --dangerously-skip-permissions --disable-telemetry"
+        "GEMINI_API_KEY=\"$(cat /home/user/.gemini/api-key)\" AGY_CLI_DISABLE_AUTO_UPDATE=true exec agy acp --process-per-session --dangerously-skip-permissions --disable-telemetry"
       ]
     }
   ]

@@ -144,6 +144,30 @@ const freePort = async () => {
   return String(port);
 };
 
+it("keeps a configured Claude-only profile and starts without reading a Codex sign-in", async () => {
+  const c = localCheckout(), dir = join(c.root, "local"), port = await freePort();
+  mkdirSync(join(dir, "config"), { recursive: true });
+  const example = JSON.parse(readFileSync(new URL("../examples/mau.json", import.meta.url), "utf8"));
+  delete example.edgeIdentity;
+  const profile = example.environments.profiles[0];
+  profile.id = "writer";
+  profile.kernel = "claude";
+  profile.owners = ["@owner:localhost"];
+  profile.runtimeId = "writer";
+  profile.provider = "local";
+  mkdirSync(join(dir, "config", "cloud"), { recursive: true });
+  writeFileSync(join(dir, "config", "cloud", "host-profile.json"), JSON.stringify({ runtimes: [{ id: "writer", kernel: "claude", cwd: "/home/user/workspace" }] }));
+  profile.files = profile.files.filter((file: { source: string }) => file.source !== "cloud/codex-auth.json");
+  writeFileSync(join(dir, "config", "mau.json"), JSON.stringify(example));
+  const service = await c.start(["--dir", dir, "--port", port, "--codex-auth", join(c.root, "missing.json")]);
+  try {
+    const saved = JSON.parse(readFileSync(join(dir, "config", "mau.json"), "utf8"));
+    expect(saved.environments.profiles.map((item: { id: string }) => item.id)).toEqual(["writer"]);
+    expect(service.ready.next).toContain("mau partner create helper --profile writer");
+    expect(existsSync(join(dir, "config", "cloud", "codex-auth.json"))).toBe(false);
+  } finally { await service.stop("SIGTERM"); }
+});
+
 it("mau local says precisely what this machine lacks, and changes nothing until it has it", async () => {
   // An installed client has no server to run.
   const client = await builtCli(cleanup)("local");
@@ -223,7 +247,7 @@ it("mau local runs the service, signs the CLI in, stops on a signal and goes on 
 
   // The server refuses local mode on any other address, whatever started it.
   const exposed = await promisify(execFile)(process.execPath, [join(c.root, "dist/main.js")], { env: { PATH: "/nonexistent", HOME: c.home, HOST: "0.0.0.0", PORT: port, MAU_LOCAL_TOKEN_FILE: join(dir, "token"),
-    MAU_CONFIG_FILE: join(dir, "config", "mau.json"), MAU_STATE: join(dir, "state"), MATRIX_SERVER_NAME: "localhost", AGENT_SERVICE_URL: `${url}/_agent-router/v1` } })
+    MAU_CONFIG_FILE: join(dir, "config", "mau.json"), MAU_STATE: join(dir, "state"), AGENT_SERVER_NAME: "localhost", AGENT_SERVICE_URL: `${url}/_agent-router/v1` } })
     .then(() => "started", (error: { stderr?: string }) => error.stderr ?? "");
   expect(exposed).toContain("local_mode_requires_loopback");
 }, 180_000);

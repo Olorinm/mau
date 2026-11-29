@@ -102,7 +102,7 @@ it.skipIf(!built)("attaches, uploads with progress, sends and renders images inl
       const run = { id, sessionId: body.sessionId, runtimeId: body.runtimeId, status: "completed", answer: `收到-${runs.size + 1}` };
       runs.set(id, run); return Response.json(run);
     }
-    if (path.endsWith("/events")) return Response.json({ events: [], cursor: 0, hasMore: false, historyTruncated: false });
+    if (path.endsWith("/events")) return Response.json({ events: [], cursor: 0, hasMore: false, historyTruncated: false, liveGap: false });
     if (path.endsWith("/calls")) return Response.json({ calls: [] });
     const run = /\/runs\/(run-\d+)$/.exec(path)?.[1];
     if (run && runs.has(run)) return Response.json(runs.get(run));
@@ -202,7 +202,7 @@ it.skipIf(!built || !edgeRouter)("with an edge login uploads without a bearer an
       const run = { id, sessionId: body.sessionId, runtimeId: body.runtimeId, status: "completed", answer: `收到-${runs.size + 1}` };
       runs.set(id, run); return Response.json(run);
     }
-    if (path.endsWith("/events")) return Response.json({ events: [], cursor: 0, hasMore: false, historyTruncated: false });
+    if (path.endsWith("/events")) return Response.json({ events: [], cursor: 0, hasMore: false, historyTruncated: false, liveGap: false });
     if (path.endsWith("/calls")) return Response.json({ calls: [] });
     const run = /\/runs\/(run-\d+)$/.exec(path)?.[1];
     if (run && runs.has(run)) return Response.json(runs.get(run));
@@ -258,7 +258,7 @@ it.skipIf(!built)("while a reply runs, the send button stops it and text sent go
       runs.set(id, run); return Response.json(run);
     }
     if (path.endsWith("/runs/by-request")) return Response.json({ run: null });
-    if (path.endsWith("/events")) return Response.json({ events: [], cursor: 0, hasMore: false, historyTruncated: false });
+    if (path.endsWith("/events")) return Response.json({ events: [], cursor: 0, hasMore: false, historyTruncated: false, liveGap: false });
     if (path.endsWith("/calls")) return Response.json({ calls: [] });
     if (path.endsWith("/steer")) { steered.push(String(JSON.parse(String(init?.body)).input)); return Response.json({}); }
     const cancel = /\/runs\/(run-\d+)\/cancel$/.exec(path)?.[1];
@@ -322,7 +322,7 @@ it.skipIf(!built)("a running reply keeps one working line below its content and 
     if (path.endsWith("/runs/by-request")) return Response.json({ run: null });
     if (path.endsWith("/events")) {
       const after = Number(url.searchParams.get("after") ?? 0);
-      return Response.json({ events: events.filter((item) => item.sequence > after), cursor: events.length, hasMore: false, historyTruncated: false });
+      return Response.json({ events: events.filter((item) => item.sequence > after), cursor: events.length, hasMore: false, historyTruncated: false, liveGap: false });
     }
     if (path.endsWith("/calls")) return Response.json({ calls: [] });
     if (/\/runs\/run-1$/.test(path)) return Response.json(run);

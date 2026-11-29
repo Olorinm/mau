@@ -87,7 +87,7 @@ it("drives a Mau service behind its edge: partners, chat, memory, connectors and
   expect((await ok("partner", "restore", "scout")).dismissed).toBeNull();
   expect(await ok("partner", "model", "helper")).toMatchObject({ kernel: "codex", defaultModel: "large", selection: {}, source: "live" });
   expect((await ok("partner", "model", "helper", "--set", "model=small", "--set", "effort=low")).selection).toEqual({ model: "small", effort: "low" });
-  expect((await ok("partner", "model", "helper", "--set", "effort=")).selection).toEqual({ model: "small" });
+  expect((await mau("partner", "model", "helper", "--set", "effort=")).error).toMatchObject({ error: "invalid_setting" });
   expect((await mau("partner", "model", "helper", "--set", "speed=fast")).error).toEqual({ error: "unknown_setting", setting: "speed", settings: ["model", "effort"] });
 
   // Chat: sending waits for the partner's turn and prints its reply.
@@ -124,9 +124,9 @@ it("drives a Mau service behind its edge: partners, chat, memory, connectors and
   expect((await ok("connector", "list")).data.map((account: any) => [account.id, account.state])).toEqual([["alice-gmail", "connected"]]);
   expect(await ok("connector", "show", "alice-gmail")).toMatchObject({ id: "alice-gmail", kind: "google", state: "connected" });
   expect(await ok("connector", "assign", "alice-gmail", "helper")).toEqual({ connections: ["alice-gmail"] });
-  expect((await ok("connector", "show", "alice-gmail")).assignedAgents).toEqual([f.agent.id, mate.agent.id]);
-  // "mate" uses helper's connections; it cannot give up one it only inherits.
-  expect((await mau("connector", "unassign", "alice-gmail", "mate")).error).toEqual({ error: "connector_inherited", id: "alice-gmail", inheritedFrom: { id: f.agent.id, name: "helper" } });
+  expect((await ok("connector", "show", "alice-gmail")).assignedAgents).toEqual([f.agent.id]);
+  // An unassigned partner has an empty assignment.
+  expect(await ok("connector", "unassign", "alice-gmail", "mate")).toEqual({ connections: [] });
   expect(await ok("connector", "unassign", "alice-gmail", "helper")).toEqual({ connections: [] });
   expect((await mau("connector", "assign", "missing", "helper")).error).toEqual({ error: "connector_account_not_found", id: "missing" });
   expect((await mau("connector", "disconnect", "alice-gmail")).error).toMatchObject({ error: "confirm_with_yes", option: "--yes" });

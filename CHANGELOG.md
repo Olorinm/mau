@@ -4,6 +4,14 @@ Notable changes to Mau, newest first. Each version has a GitHub Release with the
 archives. When releasing, add the new section here in the version-bump commit; the Release notes are
 copied from it.
 
+## [0.1.0-alpha.77] - 2026-11-29
+
+- Pin Agent Kit alpha.25 for the nine native adapters. Model and effort choices come from the kernel. Running conversations finish their current turn and receive saved role changes on their next turn.
+- Use each partner's explicit connector assignments across the console, tools and account access. Personal-identity connections retain their owner-private scope.
+- Remove the background memory reviewer. Partners maintain their bounded memory in conversation, and owners keep access to chat history and saved accounts.
+- Refresh the Host configuration and readiness hashes on resume when the runtime settings change. Each affected runtime picks up its current gateway credential and relay address before serving work.
+- Relay supported native background notifications to their bound conversations. Cloud deployments configure the Router server name with `AGENT_SERVER_NAME`.
+
 ## [0.1.0-alpha.76] - 2026-11-29
 
 - Let an overlapping gateway request finish while partner workers are stopped during automatic sleep. A background poll waiting for its port now rechecks the environment before connecting. Pin Agent Kit alpha.23 for gateway request cleanup, busy diagnostics and Codex model selection when account metadata is unavailable.
