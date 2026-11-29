@@ -183,7 +183,7 @@ it("an environment with one kernel is set up, bound and offered exactly as befor
   const config = readFileSync(f.hostConfigFile);
   expect(Buffer.from(instance.files.get(`${directory}/host.json`) as string).equals(config)).toBe(true);
   const token = instance.files.get(`${directory}/token`) as string;
-  expect(instance.files.get(`${directory}/ready.json`)).toBe(JSON.stringify({ version: 1, configSha256: sha256(config), tokenSha256: sha256(token) }));
+  expect(instance.files.get(`${directory}/ready.json`)).toBe(JSON.stringify({ version: 1, configSha256: sha256(config), tokenSha256: sha256(token), nativeModelRuntimes: ["personal"] }));
   expect([...instance.files.keys()].sort()).toEqual([`${directory}/host.json`, `${directory}/ready.json`, `${directory}/token`]);
   // What identifies the environment is computed from the same members as before: an existing binding stays valid.
   const journal = new DurableStore(join(f.directory, "mau", "environments.sqlite"), "example.test");

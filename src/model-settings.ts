@@ -17,6 +17,9 @@ export interface ModelSettingsView {
 }
 interface Reading { kernel?: string; defaultModel?: string; models: ModelOption[]; efforts: string[] }
 
+interface Menu { key: string; binding: string; ready: boolean }
+interface SavedMenu { reading: Reading; at: number; binding?: string }
+
 const collection = "model_settings_readings", kernels = "model_settings_kernel_readings";
 /** How long what a kernel reported is used without asking it again, when no partner's own settings are read. */
 const KERNEL_READING_MS = 10 * 60_000;
@@ -25,7 +28,8 @@ const allowed = z.object({ values: z.array(z.unknown()) }).passthrough();
 const description = z.object({
   kernel: z.string().optional(), model: z.string().optional(),
   allowedSettings: z.object({ model: allowed.optional(), effort: allowed.optional() }).passthrough().optional(),
-  // A kernel that reports no model catalog (an ACP runtime such as agy) is read from the owner's allowed list alone.
+  // Host discovers selectable IDs from the native harness in the runtime's provider context.
+  modelCatalog: z.array(text).optional(),
   native: z.object({ models: z.unknown().optional() }).passthrough().optional(),
 }).passthrough();
 /** Codex lists `{ model, displayName, supportedReasoningEfforts }`; the Claude SDK lists `{ value, displayName, supportedEffortLevels }`. */
@@ -38,11 +42,11 @@ const catalogEntry = z.object({
 export const modelSelectionInput = z.object({ model: text.nullable().optional(), effort: text.nullable().optional() }).strict();
 const strings = (values: unknown[] | undefined) => (values ?? []).filter((value): value is string => typeof value === "string" && value.length > 0 && value.length <= 200);
 
-/** Only what the kernel reported and the owner's list allows; nothing is inferred from a model's name. */
+/** Read each model's label and effort options from the same discovery response as its ID. */
 export function readModelOptions(discovered: unknown): Reading {
   const parsed = description.safeParse(discovered);
   if (!parsed.success) return { models: [], efforts: [] };
-  const { kernel, model, allowedSettings, native } = parsed.data;
+  const { kernel, model, modelCatalog, allowedSettings, native } = parsed.data;
   const listed = native?.models && typeof native.models === "object" && !Array.isArray(native.models) ? (native.models as { data?: unknown }).data : native?.models;
   const catalog = new Map<string, z.infer<typeof catalogEntry>>();
   for (const item of Array.isArray(listed) ? listed : []) {
@@ -51,7 +55,8 @@ export function readModelOptions(discovered: unknown): Reading {
     if (entry.success && id && !catalog.has(id)) catalog.set(id, entry.data);
   }
   const efforts = strings(allowedSettings?.effort?.values);
-  const models = strings(allowedSettings?.model?.values).map((id): ModelOption => {
+  // Older Hosts validate against their configured choices until upgraded. An empty native catalog is authoritative.
+  const models = (modelCatalog ?? strings(allowedSettings?.model?.values)).map((id): ModelOption => {
     const entry = catalog.get(id);
     const supported = entry?.supportedReasoningEfforts?.map(item => item.reasoningEffort) ?? entry?.supportedEffortLevels;
     const usable = supported ? supported.filter(value => efforts.includes(value)) : efforts;
@@ -63,13 +68,27 @@ export function readModelOptions(discovered: unknown): Reading {
 
 /** The owner's model and effort choice for one partner. Router stores it and sends it with every turn; Host enforces the allowed list. */
 export class ModelSettings {
-  constructor(private readonly store: DurableStore, private readonly sessions: (owner: string, agentId: string) => Promise<WorkSessions>) {}
+  constructor(private readonly store: DurableStore,
+    private readonly sessions: (owner: string, agentId: string) => Promise<WorkSessions>,
+    private readonly menu: (agentId: string, kernel?: string) => Menu | undefined = () => undefined) {}
+
+  private savedMenu(key: string, binding?: string) {
+    const saved = this.store.get<SavedMenu>(kernels, key);
+    if (saved && saved.binding === binding) return saved;
+  }
 
   async view(owner: string, agentId: string): Promise<ModelSettingsView> {
     const work = await this.sessions(owner, agentId);
     let reading: Reading | undefined, source: ModelSettingsView["source"] = "live";
-    try { reading = readModelOptions(await work.discover()); this.store.set(collection, agentId, reading); }
-    catch { reading = this.store.get<Reading>(collection, agentId); source = reading ? "saved" : "none"; }
+    const menu = this.menu(agentId);
+    try {
+      reading = readModelOptions(await work.discover());
+      if (menu) this.store.set(kernels, menu.key, { reading, binding: menu.binding, at: Date.now() });
+      else this.store.set(collection, agentId, reading);
+    } catch {
+      reading = menu ? this.savedMenu(menu.key, menu.binding)?.reading : this.store.get<Reading>(collection, agentId);
+      source = reading ? "saved" : "none";
+    }
     const saved = work.defaultSettings(), selection: ModelSettingsView["selection"] = {};
     if (typeof saved.model === "string") selection.model = saved.model;
     if (typeof saved.effort === "string") selection.effort = saved.effort;
@@ -97,19 +116,26 @@ export class ModelSettings {
    * other product records when it is deleted.
    */
   async kernelView(holder: string, kernel: string, discover: () => Promise<unknown>): Promise<ModelSettingsView> {
-    const key = `${holder}:${kernel}`, prior = this.store.get<{ reading: Reading; at: number }>(kernels, key);
-    if (prior && Date.now() - prior.at < KERNEL_READING_MS) return { ...prior.reading, selection: {}, source: "live" };
+    const menu = this.menu(holder, kernel), key = menu?.key ?? `${holder}:${kernel}`;
+    const prior = this.savedMenu(key, menu?.binding);
+    if (prior && Date.now() - prior.at < KERNEL_READING_MS)
+      return { ...prior.reading, selection: {}, source: menu?.ready === false ? "saved" : "live" };
     try {
       const reading = readModelOptions(await discover());
-      this.store.set(kernels, key, { reading, at: Date.now() });
+      this.store.set(kernels, key, { reading, binding: menu?.binding, at: Date.now() });
       return { ...reading, selection: {}, source: "live" };
     } catch { return prior ? { ...prior.reading, selection: {}, source: "saved" } : { models: [], efforts: [], selection: {}, source: "none" }; }
   }
 
   /** The runtime's own model as it was last read for the agent, without asking its Host. */
-  defaultModel(agentId: string) { return this.store.get<Reading>(collection, agentId)?.defaultModel; }
+  defaultModel(agentId: string) {
+    const menu = this.menu(agentId);
+    return (menu ? this.savedMenu(menu.key, menu.binding)?.reading : this.store.get<Reading>(collection, agentId))?.defaultModel;
+  }
   /** The same for a kernel of the environment `holder` has, as `kernelView` last read it. */
-  kernelDefaultModel(holder: string, kernel: string) { return this.store.get<{ reading: Reading }>(kernels, `${holder}:${kernel}`)?.reading.defaultModel; }
+  kernelDefaultModel(holder: string, kernel: string) {
+    return this.savedMenu(`${holder}:${kernel}`, this.menu(holder, kernel)?.binding)?.reading.defaultModel;
+  }
 
   forget(agentId: string) { this.store.delete(collection, agentId); }
 }

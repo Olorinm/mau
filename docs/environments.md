@@ -237,11 +237,7 @@ this configuration.
 "hostConfigFile": "cloud/host-agy-partner.json"
 ```
 
-- **Runtime.** See [host-agy-partner.json](../examples/cloud/host-agy-partner.json). `model` and the
-  values of `allowedSettings.model` are IDs of Antigravity's model selector, as `agy models` prints
-  them without the thinking level; `effort` is its thinking level. List only the efforts every
-  listed model offers: Antigravity reports no per-model list that Mau reads, and a level a model
-  does not offer fails the turn.
+- **Runtime.** See [host-agy-partner.json](../examples/cloud/host-agy-partner.json). Mau obtains the model menu from the running Antigravity session. The optional `model` sets the default. Use `allowedSettings.effort` for the thinking levels supported by the configured models.
 - **Permissions.** Antigravity asks before commands, and those requests become approval cards in the
   owner's conversation. A turn a partner's message started cannot ask, so the partner's runtime needs
   `"args": ["acp", "--dangerously-skip-permissions"]`. Its `auto` mode (`"config": {"mode": "auto"}`)
@@ -281,7 +277,7 @@ this configuration.
   the gateway cannot tell whose key a request carries (`modelAccounts` covers `openai` only), and
   with more admitted a partner that is talked into it could use someone else's key to upload the
   owner's files into that person's project. With an API key Antigravity offers Gemini models only;
-  the runtime's `allowedSettings` decides which a partner may select. With a Google sign-in the
+  Mau displays the models the authenticated harness offers. With a Google sign-in the
   `google-account` service admits the Code Assist calls on the CLI's two backends, the renewal of
   its token and the lookup of its account, and no other Google host. There too the gateway cannot
   tell whose token a request carries.
