@@ -53,7 +53,7 @@ mau env resume helper
 - `otherKernels` 最多四项，只写模板里已安装、有凭证、打算用的内核；目前接受 `codex`、`claude`、`agy`（Google Antigravity，见[下文](#antigravity-伙伴)）和 `dsh`（DeepSeek Harness），自带网关的内核不在此列。同一方案内内核和 runtime ID 都不能重复。
 - Host 配置里必须有对应 `id` 和 `kernel` 的 runtime，且 `cwd` 与主 runtime 相同，否则创建环境返回 `environment_runtime_profile_mismatch`。示例见 [host-two-kernels.json](../examples/cloud/host-two-kernels.json)，Mau 原样上传该文件。
 - 每项的 `files` 是该内核的私有文件（模型凭证），创建环境时和方案自己的 `files` 一起上传，权限 0600。凭证按内核注入，不按伙伴隔离：沙箱里所有伙伴以同一个用户运行，各内核、各伙伴都能读到其他内核的凭证文件；不能接受时请使用独占环境。凭证不进仓库，也不写进 Host 配置。
-- 方案声明了 `otherKernels` 时，每次创建和恢复环境，Mau 把全部内核需要的模型服务告诉云服务：`codex` 对应 `openai`，`claude` 对应 `anthropic`，`agy` 对应 `google`，`dsh` 对应 `deepseek`。网关只放行这些服务里审核过的地址；私有模型网关或其他服务商需要改网关规则。没有 `otherKernels` 的方案不指定，发给云服务的请求与之前完全相同，由网关默认值决定。网关会保留最后一次收到的列表：从方案里去掉 `otherKernels` 后，已有环境仍沿用较宽的列表，需要运营者在网关侧重置。
+- 多内核方案、主内核为 `agy` 的方案，以及配置了运营端 Anthropic 或 DeepSeek 密钥的方案，在创建和恢复环境时都会发送各内核需要的模型服务。Codex 使用 `openai`，Claude 使用 `anthropic`，DeepSeek Harness 使用 `deepseek`。Antigravity 配有 Gemini key 文件时使用 `google`，否则使用 `google-account`。其余单内核方案以及含有未知内核的方案省略 `modelServices`。省略时，网关创建环境会使用默认值，恢复环境会保留原来的服务列表。
 - `modelAccounts` 把环境限定在自己的模型账号上。被诱导的 Agent 否则可以带着别人的登录凭证，把数据发到同一家模型服务的另一个账号里；设置后网关拒绝携带其他账号令牌的 ChatGPT 后端请求，也拒绝 `api.openai.com`。不写时，Mau 从方案的 Codex 登录文件（`files` 里目标路径以 `/.codex/auth.json` 结尾的那一项）读出 ChatGPT 账号（访问令牌里的账号，其次是 `tokens.account_id`），每次创建和恢复环境时一并发给云服务。写 `"modelAccounts": { "openai": ["<账号 ID>", …] }` 可自行指定（最多八个），写 `"modelAccounts": false` 则不发送。登录文件使用 API key 或读不出账号时不发送：这类环境需要 `api.openai.com`，限定账号后无法访问。网关在环境下次启动时生效，并保留最后一次收到的账号。已存在的环境在下次恢复时生效；想立即生效，暂停后再恢复。
 - `otherKernels` 不属于环境的身份标识：之后再加内核不会让已有绑定和会话失效，已有伙伴的 runtime 不变。Mau 不改写已存在环境里的文件：需要自己把 runtime 加进沙箱的 `host.json`（同时更新 `ready.json` 的哈希）、放好凭证，让方案的 Host 配置与之逐字节一致，并等 Host 重启；出口放行在环境下一次恢复时生效。
 - 伙伴的内核在创建时选定（`shareWith` 旁的 `kernel`，或[招募](native-work.md#partners)时的 `kernel`），之后不能改；不填就用主内核。方案没有提供的内核返回 `environment_kernel_not_available` 和 `kernels`；Host 里没有或不可用的返回 `environment_kernel_not_ready`。`GET /_mau/v1/options` 列出方案的 `kernels`，Agent 概要里的 `kernel` 是它自己运行的内核。
@@ -79,7 +79,7 @@ Codex 和可选的 DSH 都会从 `/home/user/.agents/skills` 发现官方技能�
 
 Cloudflare 环境可以在方案中设置 `githubCredentialFile`，指向运营端保存 GitHub 访问令牌的文件。令牌能访问哪些仓库、能读还是能写，由 GitHub 上授予的权限决定。Mau 在创建和恢复环境时将它交给网关。伙伴可以直接使用 HTTPS Git 远程地址和 `gh` 命令拉取、推送和处理 PR。同一环境里的伙伴共用这项授权。Git 和 `gh` 通过网关访问 GitHub，没有 Mau 连接器审批卡。换令牌后暂停并恢复环境即可轮换，去掉这个字段后暂停并恢复即可撤销该环境的访问。选了令牌的环境还可以下载 Release 附件、源码压缩包、公开仓库的原始文件和 Actions 日志（`gh release download`、`gh run view --log`）。Git LFS、SSH 远程地址和 GitHub Enterprise 不通。
 
-Claude 使用官方 Anthropic API 时，方案中同样可设置 `anthropicCredentialFile`。沙箱中的 `ANTHROPIC_API_KEY` 是占位值，网关在允许的推理与模型查询请求上注入真实密钥。使用自己的 Anthropic 兼容地址时，再写 `anthropicBaseUrl`（`https://host`，可带路径前缀）：环境启动时 `ANTHROPIC_BASE_URL` 指向它，密钥以 `x-api-key` 发到那里的同样几条路径，该环境不能再访问 `api.anthropic.com`。这个地址对模型的叫法不同时，写在方案 `files` 里的 Claude 设置文件中。运营端的凭据文件须与方案中上传到沙箱的 `files` 分开。启动脚本会离线安装固定版本的官方连接器技能和单独的 Mau 沙箱补充说明。
+Claude 使用官方 Anthropic API 时，方案中同样可设置 `anthropicCredentialFile`。沙箱中的 `ANTHROPIC_API_KEY` 是占位值，网关在允许的推理与模型查询请求上注入真实密钥。使用自己的 Anthropic 兼容地址时，再写 `anthropicBaseUrl`（`https://host`，可带路径前缀）：环境启动时 `ANTHROPIC_BASE_URL` 指向它，密钥以 `x-api-key` 发到那里的同样几条路径，该环境不能再访问 `api.anthropic.com`。Mau 会在启动时检查地址。域名须小写，并避开网关保留域名；地址不能带端口、用户信息、查询参数或片段。末尾的斜杠会自动去掉。如果已有环境原先配置的地址带尾斜杠，升级后暂停并恢复该环境，即可切换到统一的凭证 ID。这个地址对模型的叫法不同时，写在方案 `files` 里的 Claude 设置文件中。运营端的凭据文件须与方案中上传到沙箱的 `files` 分开。启动脚本会离线安装固定版本的官方连接器技能和单独的 Mau 沙箱补充说明。
 
 ### DeepSeek Harness 伙伴
 
