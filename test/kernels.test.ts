@@ -1,22 +1,15 @@
 import { expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { PARTNER_KERNELS, modelServices, shellRelay } from "../src/kernels.js";
+import { PARTNER_KERNELS, MODEL_SERVICES, shellRelay } from "../src/kernels.js";
 import { connectedAppsSchema } from "../src/connected-apps.js";
 import { connectorAccountsSchema } from "../src/connector-accounts.js";
 import { environmentOptionsSchema } from "../src/environments.js";
 import { readModelOptions } from "../src/model-settings.js";
 
 // What Mau knows about each kernel a profile may offer beside its main one.
-it("offers codex, claude, agy and dsh as other kernels, each with its model service", () => {
+it("lists the supported partner kernels and the common gateway services", () => {
   expect(PARTNER_KERNELS).toEqual(["codex", "claude", "agy", "dsh"]);
-  expect(modelServices(["claude", "dsh"])).toEqual(["anthropic", "deepseek"]);
-  expect(modelServices(["codex"])).toEqual(["openai"]);
-  expect(modelServices(["codex", "claude"])).toEqual(["openai", "anthropic"]);
-  expect(modelServices(["codex", "agy"])).toEqual(["openai", "google", "google-account"]);
-  expect(modelServices(["agy", "codex", "claude", "agy"])).toEqual(["google", "google-account", "openai", "anthropic"]);
-  // A kernel that is not known here leaves the provider's default in place.
-  expect(modelServices(["codex", "hermes"])).toBeUndefined();
-  expect(modelServices(["agy", "constructor"])).toBeUndefined();
+  expect(MODEL_SERVICES).toEqual(["openai", "anthropic", "google", "deepseek", "google-account"]);
 });
 
 it("uses Codex command receipts on the default Host", () => {

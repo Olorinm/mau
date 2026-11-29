@@ -135,11 +135,9 @@ must be isolated.
   kernel, not per partner: every partner in the sandbox runs as the same user, so each kernel, and
   each partner, can read the other kernels' credential files. Use an environment of its own where
   that is not acceptable. No credential belongs in this repository or in the Host configuration.
-- A profile with multiple kernels, a main `agy` kernel, or an operator-managed Anthropic or DeepSeek key sends
-  the model services for its kernels on create and resume. Codex uses `openai`, Claude uses `anthropic`,
-  and DeepSeek Harness uses `deepseek`. Antigravity requests both `google` and `google-account` with either sign-in method.
-  Other single-kernel profiles and profiles with an unknown kernel omit `modelServices`.
-  When omitted, the gateway uses its default on create and keeps the previous selection on resume.
+- Every profile requests the same reviewed model services on create and resume: OpenAI, Anthropic, DeepSeek,
+  Gemini and Google account sign-in. A kernel starts when a partner uses its runtime. Network access supplies
+  neither a running kernel nor credentials.
 - `modelAccounts` holds the environment to its own account at a model service
   (`modelAccounts` of
   [Environment](https://github.com/Olorinm/agent-kit/tree/main/packages/environment)). An agent
