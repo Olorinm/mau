@@ -36,7 +36,7 @@ it("enabled partner tools cross the native Host call boundary with the run's own
     contexts: async () => new Map([["ps-1", { title: "Seoul hotels", startedBy: "desk" }]]),
     execute: async (...call: unknown[]) => { asked.push(call); return { you: { name: "helper" }, partners: [] }; } } as unknown as Partners;
   const partner = new NativePartnerTools(owner, agentId, partners, facts, proactive, true, {
-    history: { mentions } as any, isMemoryReview: admission => admission.reference === "trusted-review",
+    history: { mentions } as any,
     reminders: () => "Maintain useful durable notes when appropriate.",
   });
   const http = new class extends ServiceHttp {
@@ -90,12 +90,6 @@ it("enabled partner tools cross the native Host call boundary with the run's own
   await expect(partner.execute("memory", { action: "add", content: "x".repeat(4001) }, admission, "memory-full")).resolves.toMatchObject({ isError: true, error: "memory_capacity_exceeded", usage: { limit: 4000 } });
   await expect(partner.execute("memory", { action: "add", target: "user", content: "No second file" }, admission, "memory-target")).resolves.toMatchObject({ isError: true, error: "memory_invalid_input" });
   await expect(partner.execute("memory", { action: "read" }, admission, "memory-read")).resolves.toMatchObject({ file: "MEMORY.md", entries: ["Prefers concise summaries", "A durable fact"], usage: { limit: 4000 } });
-  // A memory review may use the memory tool and nothing else, and is told nothing about partners.
-  const review = { ...narrow, reference: "trusted-review" };
-  await expect(partner.execute("memory", { action: "remove", old_text: "A durable fact" }, review, "memory-review")).resolves.toMatchObject({ done: true });
-  await expect(partner.execute("session_search", { query: "fact" }, review, "review-history")).rejects.toThrow("memory_review_tool_not_authorized");
-  await expect(partner.execute("partners", { action: "roster" }, review, "review-partners")).rejects.toThrow("memory_review_tool_not_authorized");
-  expect(await partner.turnContext(review, "session", ["partners", "memory"])).toEqual({});
   // A session that began with an earlier set of tools is told nothing about tools it does not have.
   expect(await partner.turnContext(admission, "session", ["work_sessions", "employee_memory"])).toEqual({});
   expect(await partner.turnContext(admission, "session", ["memory"])).toEqual({ memoryMaintenanceReminder: "Maintain useful durable notes when appropriate." });

@@ -1,4 +1,3 @@
-import { MODEL_SERVICES } from "../src/kernels.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -431,7 +430,7 @@ it("replaces a stopped environment without changing Agent identity and rolls bac
   expect((await f.api(f.path + "/replace", body)).status).toBe(202);
   const replaced = await f.settled();
   expect(replaced.state).toBe("ready"); expect(replaced.operationId).not.toBe(original.operationId);
-  expect(f.service.owned(f.agent.id, alice).matrixId).toBe(f.agent.matrixId);
+  expect(f.service.owned(f.agent.id, alice).runtimeId).toBe(f.agent.runtimeId);
   expect(f.cloud.get(oldId)!.state).toBe("paused");
   const newId = [...f.cloud.keys()][1]!;
   expect(f.cloud.get(newId)!.files.get("/home/user/.agent-host-service/token")).not.toBe(oldToken);
@@ -561,7 +560,7 @@ it("hands the Gemini API key of an Antigravity kernel to the gateway and leaves 
   await f.api(f.path, { profileId: "cloud" }); expect((await f.settled()).state).toBe("ready");
   // Stored under the key file's ID, the surrounding whitespace of the file removed, replacing what was there.
   expect(stored).toEqual([{ id, input: { service: "google", mode: "api_key", apiKey: "AIza-fixture-owner-key" }, options: undefined }]);
-  expect(created[0]).toMatchObject({ modelServices: MODEL_SERVICES, modelCredentials: { google: id } });
+  expect(created[0]).toMatchObject({ modelCredentials: { google: id } });
   expect(created[0]).not.toHaveProperty("codexAuthUsers");
   expect(created[0]).not.toHaveProperty("modelAccounts");
   // The file the runtime's command reads holds a placeholder; the kernel's other files arrive as they are.
@@ -577,7 +576,7 @@ it("hands the Gemini API key of an Antigravity kernel to the gateway and leaves 
   await f.api(f.path + "/resume", {}); expect((await f.settled()).state).toBe("ready");
   expect(stored).toHaveLength(2);
   expect(stored[1]).toEqual({ id, input: { service: "google", mode: "api_key", apiKey: "AIza-fixture-rotated-key" }, options: undefined });
-  expect(resumed[0]).toMatchObject({ modelServices: MODEL_SERVICES, modelCredentials: { google: id } });
+  expect(resumed[0]).toMatchObject({ modelCredentials: { google: id } });
   expect(resumed[0]).not.toHaveProperty("codexAuthUsers");
   expect(text(guest().get("/home/user/.gemini/api-key"))).toBe("gateway-managed\n");
   expect([...guest().values()].some(value => /AIza-fixture-(owner|rotated)-key/.test(text(value)!))).toBe(false);
@@ -598,7 +597,7 @@ it("holds a Codex sign-in and a Gemini API key of one profile side by side", asy
   await f.api(f.path, { profileId: "cloud" }); expect((await f.settled()).state).toBe("ready");
   // Each under its own service and ID; only the sign-in, which the gateway renews, is kept when it is already there.
   expect(stored.map(({ id, input, options }) => [id, (input as { service: string }).service, options])).toEqual([[codexId, "openai", { ifAbsent: true }], [id, "google", undefined]]);
-  expect(created[0]).toMatchObject({ modelServices: MODEL_SERVICES, modelAccounts: { openai: ["acct-owner-1"] },
+  expect(created[0]).toMatchObject({ modelAccounts: { openai: ["acct-owner-1"] },
     modelCredentials: { openai: codexId, google: id }, codexAuthUsers: ["user"] });
   expect(guest().has("/home/user/.codex/auth.json")).toBe(false);
   expect(text(guest().get("/home/user/.gemini/api-key"))).toBe("gateway-managed\n");
@@ -608,7 +607,6 @@ it("uploads the Gemini API key file as it is when the provider holds no credenti
   const { f, keyFile, created, resumed, text, guest } = await agyFixture();
   expect(f.provider.putModelCredential).toBeUndefined();
   await f.api(f.path, { profileId: "cloud" }); expect((await f.settled()).state).toBe("ready");
-  expect(created[0]).toMatchObject({ modelServices: MODEL_SERVICES });
   expect(created[0]).not.toHaveProperty("modelCredentials");
   expect(text(guest().get("/home/user/.gemini/api-key"))).toBe(readFileSync(keyFile, "utf8"));
   await f.api(f.path + "/pause", {}); expect((await f.settled()).state).toBe("paused");
@@ -644,7 +642,7 @@ it("provisions and rotates an operator-held DeepSeek key without uploading it to
   writeFileSync(keyFile, "fixture-deepseek-first\n");
   const stored = holding(f), create = vi.spyOn(f.provider, "create"), resume = vi.spyOn(f.provider, "resume");
   const id = "deepseek-" + createHash("sha256").update(keyFile).digest("hex");
-  const selection = { modelServices: MODEL_SERVICES, modelCredentials: { deepseek: id } };
+  const selection = { modelCredentials: { deepseek: id } };
   await f.api(f.path, { profileId: "cloud" });
   expect((await f.settled()).state).toBe("ready");
   expect(create.mock.calls[0]?.[0]).toMatchObject(selection);
@@ -691,12 +689,10 @@ it.each([
   const create = vi.spyOn(f.provider, "create"), resume = vi.spyOn(f.provider, "resume");
   await f.api(f.path, { profileId: "cloud" });
   expect((await f.settled()).state).toBe("ready");
-  expect(create.mock.calls[0]?.[0].modelServices).toEqual(MODEL_SERVICES);
   await f.api(f.path + "/pause", {});
   expect((await f.settled()).state).toBe("paused");
   await f.api(f.path + "/resume", {});
   expect((await f.settled()).state).toBe("ready");
-  expect(resume.mock.calls[0]?.[2]?.modelServices).toEqual(MODEL_SERVICES);
 }, 60_000);
 
 it("asks for the Google account's endpoints when Antigravity has a sign-in file and no API key", async () => {
@@ -707,13 +703,11 @@ it("asks for the Google account's endpoints when Antigravity has a sign-in file 
   const stored = holding(f), create = vi.spyOn(f.provider, "create"), resume = vi.spyOn(f.provider, "resume");
   await f.api(f.path, { profileId: "cloud" }); expect((await f.settled()).state).toBe("ready");
   // The sign-in is the kernel's own: the gateway holds nothing for it and the file arrives as it is.
-  expect(create.mock.calls[0]?.[0]).toMatchObject({ modelServices: MODEL_SERVICES });
   expect(create.mock.calls[0]?.[0].modelCredentials ?? {}).not.toHaveProperty("google");
   expect(stored.map(entry => (entry.input as { service: string }).service)).not.toContain("google");
   expect(Buffer.from([...f.cloud.values()][0]!.files.get("/home/user/.gemini/antigravity-cli/antigravity-oauth-token")!).toString()).toBe("sign-in-fixture\n");
   await f.api(f.path + "/pause", {}); expect((await f.settled()).state).toBe("paused");
   await f.api(f.path + "/resume", {}); expect((await f.settled()).state).toBe("ready");
-  expect(resume.mock.calls[0]?.[2]).toMatchObject({ modelServices: MODEL_SERVICES });
 }, 60_000);
 
 it("stores a Claude key for the operator's own endpoint with that endpoint, as another credential than the official one", async () => {
@@ -726,7 +720,7 @@ it("stores a Claude key for the operator's own endpoint with that endpoint, as a
   const digest = (text: string) => "anthropic-" + createHash("sha256").update(text).digest("hex");
   await f.api(f.path, { profileId: "cloud" }); expect((await f.settled()).state).toBe("ready");
   expect(stored).toContainEqual({ id: digest(key + "\n" + endpoint), input: { service: "anthropic", mode: "api_key", apiKey: "only-at-the-endpoint", baseUrl: endpoint }, options: undefined });
-  expect(create.mock.calls[0]?.[0]).toMatchObject({ modelServices: MODEL_SERVICES, modelCredentials: { anthropic: digest(key + "\n" + endpoint) } });
+  expect(create.mock.calls[0]?.[0]).toMatchObject({ modelCredentials: { anthropic: digest(key + "\n" + endpoint) } });
   for (const bytes of [...f.cloud.values()][0]!.files.values()) expect(Buffer.from(bytes).toString()).not.toContain("only-at-the-endpoint");
   // Without the endpoint the same file is the official API's key, under its own ID.
   await f.api(f.path + "/pause", {}); expect((await f.settled()).state).toBe("paused");
@@ -746,7 +740,7 @@ it("holds GitHub and Claude credentials in the gateway and removes their selecti
   writeFileSync(anthropic, "only-at-anthropic\n", { mode: 0o600 });
   const stored = holding(f), create = vi.spyOn(f.provider, "create"), resume = vi.spyOn(f.provider, "resume");
   const id = (service: string, file: string) => service + "-" + createHash("sha256").update(file).digest("hex");
-  const selection = { modelServices: MODEL_SERVICES, modelCredentials: { github: id("github", github), anthropic: id("anthropic", anthropic) } };
+  const selection = { modelCredentials: { github: id("github", github), anthropic: id("anthropic", anthropic) } };
   await f.api(f.path, { profileId: "cloud" });
   expect((await f.settled()).state).toBe("ready");
   expect(create.mock.calls[0]?.[0]).toMatchObject(selection);
@@ -764,4 +758,62 @@ it("holds GitHub and Claude credentials in the gateway and removes their selecti
   delete profile.anthropicCredentialFile;
   await f.api(f.path + "/resume", {}); expect((await f.settled()).state).toBe("ready");
   expect(resume.mock.calls.at(-1)?.[2]?.modelCredentials).toEqual({});
+}, 60_000);
+
+
+it("loads current per-kernel credentials into the restored Host before admitting work, including after a partial refresh", async () => {
+  const f = await mauFixture(cleanup, { runtimes: { claude: { kernel: "claude" }, dsh: { kernel: "dsh" } },
+    profile: { otherKernels: [{ kernel: "claude", runtimeId: "claude" }, { kernel: "dsh", runtimeId: "dsh" }] } });
+  const profile = f.mau.environments.options.profiles[0]!;
+  for (const name of ["anthropic", "deepseek"]) writeFileSync(join(f.directory, name), "private-" + name);
+  profile.anthropicCredentialFile = join(f.directory, "anthropic");
+  profile.anthropicBaseUrl = "https://relay.example.com";
+  holding(f);
+  await f.api(f.path, { profileId: "cloud" });
+  expect((await f.settled()).state).toBe("ready");
+  const guest = [...f.cloud.values()][0]!, dir = "/home/user/.agent-host-service/";
+  const content = (file: string) => Buffer.from(guest.files.get(dir + file)!).toString();
+  const token = content("token");
+  const readConfig = () => JSON.parse(content("host.json")) as { runtimes: { id: string; env?: Record<string, string> }[] };
+  // Start from an older snapshot whose manifest is valid but which predates scoped model credentials.
+  const older = readConfig();
+  for (const runtime of older.runtimes) delete runtime.env;
+  const legacy = JSON.stringify(older);
+  guest.files.set(dir + "host.json", legacy);
+  guest.files.set(dir + "ready.json", JSON.stringify({ ...JSON.parse(content("ready.json")), configSha256: createHash("sha256").update(legacy).digest("hex") }));
+  let running = older;
+  const resume = f.provider.resume.bind(f.provider);
+  f.provider.resume = async (...args) => {
+    const stopped = guest.state === "paused";
+    const result = await resume(...args);
+    if (stopped) running = readConfig();
+    return result;
+  };
+  const cycle = async () => {
+    await f.api(f.path + "/pause", {}); expect((await f.settled()).state).toBe("paused");
+    await f.api(f.path + "/resume", {}); expect((await f.settled()).state).toBe("ready");
+    expect(content("token")).toBe(token);
+    expect(JSON.parse(content("ready.json")).configSha256).toBe(createHash("sha256").update(content("host.json")).digest("hex"));
+  };
+  const env = (id: string) => running.runtimes.find(r => r.id === id)?.env;
+  await cycle();
+  expect(env("claude")).toEqual({ ANTHROPIC_API_KEY: "gateway-managed", ANTHROPIC_BASE_URL: "https://relay.example.com" });
+  expect(env("personal")).toBeUndefined(); expect(env("dsh")).toBeUndefined();
+  profile.anthropicBaseUrl = "https://new-relay.example.com";
+  profile.deepseekCredentialFile = join(f.directory, "deepseek");
+  await cycle();
+  expect(env("claude")?.ANTHROPIC_BASE_URL).toBe("https://new-relay.example.com");
+  expect(env("dsh")).toEqual({ DEEPSEEK_API_KEY: "gateway-managed" });
+  delete profile.anthropicBaseUrl;
+  await cycle(); expect(env("claude")).toEqual({ ANTHROPIC_API_KEY: "gateway-managed" });
+  const pauses = f.pauses;
+  await cycle(); expect(f.pauses).toBe(pauses + 1);
+  delete profile.anthropicCredentialFile; delete profile.deepseekCredentialFile;
+  await f.api(f.path + "/pause", {}); expect((await f.settled()).state).toBe("paused");
+  vi.spyOn(f.provider, "pause").mockRejectedValueOnce(new Error("snapshot unavailable"));
+  await f.api(f.path + "/resume", {}); expect((await f.settled()).state).toBe("needs_action");
+  expect(env("dsh")).toBeDefined();
+  await f.api(f.path + "/resume", {}); expect((await f.settled()).state).toBe("ready");
+  expect(env("claude")).toBeUndefined(); expect(env("dsh")).toBeUndefined();
+  expect(content("host.json")).not.toContain("private-"); expect(content("token")).toBe(token);
 }, 60_000);

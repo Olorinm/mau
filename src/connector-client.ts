@@ -21,9 +21,9 @@ export class ConnectorCallerClient {
       .parse(JSON.parse(readFileSync(config.callerKeyFile, "utf8")));
     this.key = { kid: privateJwk.kid, privateJwk };
   }
-  private async session<T>(principal: ReadPrincipal, work: (client: Client, signal: AbortSignal) => Promise<T>): Promise<T> {
+  private async session<T>(principal: ReadPrincipal, work: (client: Client, signal: AbortSignal) => Promise<T>, readOnly = false): Promise<T> {
     const token = await signCallerToken({ key: this.key, issuer: this.config.issuer, audience: this.config.audience,
-      agentId: principal.agentId, owner: principal.owner, connections: principal.connections, readOnly: false, ttlSeconds: 120 });
+      agentId: principal.agentId, owner: principal.owner, connections: principal.connections, readOnly, ttlSeconds: 120 });
     const signal = AbortSignal.timeout(150_000), endpoint = new URL("/mcp", this.url), limit = this.maxResponseBytes;
     const transport = new StreamableHTTPClientTransport(endpoint, { requestInit: { headers: { Authorization: `Bearer ${token}` } },
       fetch: async (input, init) => {
@@ -51,6 +51,14 @@ export class ConnectorCallerClient {
     } catch {
       throw new Error("connector_unavailable");
     } finally { await client.close().catch(() => {}); }
+  }
+  async connections(principal: ReadPrincipal) {
+    return this.session(principal, async (client, signal) => {
+      const result = await client.listTools({}, { signal });
+      const directory = z.array(z.object({ id: z.string(), kind: z.string(), usage: z.literal("owner_private").optional() })).max(64)
+        .parse(result._meta?.["io.github.olorinm/assigned-connections"]);
+      return directory.filter(entry => principal.connections.includes(entry.id));
+    }, true);
   }
   async tools(principal: ReadPrincipal) {
     return this.session(principal, async (client, signal) => {

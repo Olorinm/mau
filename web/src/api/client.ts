@@ -73,7 +73,7 @@ export type MemoryChange = { action: "add"; text: string } | { action: "replace"
  * partners whose message or results the turn was handling. `unseen`: not the owner's, and newer than the owner last saw.
  */
 export interface MemoryMutation {
-  id: string; seq: number; at: string; origin: "owner" | "delegation" | "review";
+  id: string; seq: number; at: string; origin: "owner" | "delegation";
   source?: { kind: "message" | "result"; partners: Array<{ id: string; name: string }> };
   changes: MemoryChange[]; undoOf?: string; undoneAt?: string; unseen: boolean;
 }
@@ -172,7 +172,7 @@ export function mauApi(token: string) {
     /** The models and efforts the partner's kernel offers and its runtime allows, with the owner's choice. */
     modelSettings: (id: string) => request<ModelSettings>(mau + agent(id) + "/model-settings", { token, timeoutMs: 45_000 }),
     /** `null` returns a choice to the runtime's default. */
-    selectModelSettings: (id: string, change: { model?: string | null; effort?: string | null }) =>
+    selectModelSettings: (id: string, change: { model?: string; effort?: string }) =>
       request<ModelSettings>(mau + agent(id) + "/model-settings", { token, method: "PUT", body: change, timeoutMs: 45_000 }),
     agentMemory: (id: string) => request<MemoryFile>(mau + agent(id) + "/memory", { token }),
     /** Applies the owner's changes to the memory, in order and all or none. */

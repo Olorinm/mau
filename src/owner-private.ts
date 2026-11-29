@@ -7,7 +7,7 @@ import type { RunAdmission } from "./run-admission.js";
  */
 export interface OwnerPrivatePolicy {
   /** IDs of owner-private connections; undefined when unknown, in which case every connection is treated as private. */
-  connections(): Promise<Set<string> | undefined>;
+  connections(admission: RunAdmission, assigned: string[]): Promise<Set<string> | undefined>;
   /** True only for a run admitted from the owner's private conversation (or an owner-created schedule, see below). */
   admitted(admission: RunAdmission): Promise<boolean>;
 }
@@ -49,21 +49,11 @@ export async function ownerPrivateAdmission(admission: RunAdmission, router: Rou
   return runs.every(run => { const other = communication.input(run.taskId); return !other || communication.isOwnerInput(other); });
 }
 
-/** Owner-private connection IDs: configured ones plus those the connector service reports, cached briefly. */
-export class OwnerPrivateConnections {
-  private cached?: { at: number; ids: Set<string> };
-  constructor(private readonly configured: string[], private readonly reported?: () => Promise<Array<{ id: string; usage?: string | undefined }>>,
-    private readonly ttlMs = 60_000) {}
-  async ids(): Promise<Set<string> | undefined> {
-    if (!this.reported) return new Set(this.configured);
-    if (this.cached && Date.now() - this.cached.at < this.ttlMs) return this.cached.ids;
-    try {
-      const ids = new Set([...this.configured, ...(await this.reported()).filter(c => c.usage === "owner_private").map(c => c.id)]);
-      this.cached = { at: Date.now(), ids };
-      return ids;
-    } catch {
-      // Fail closed: without the service's answer, outside the owner's private conversation nothing is admitted.
-      return undefined;
-    }
-  }
+/** Unknown assignments stay private when the connector directory is incomplete or unavailable. */
+export async function privateConnections(assigned: string[], directory: () => Promise<{ id: string; usage?: string | undefined }[]>): Promise<Set<string> | undefined> {
+  if (!assigned.length) return new Set();
+  try {
+    const shared = new Set((await directory()).filter(connection => connection.usage === undefined).map(connection => connection.id));
+    return new Set(assigned.filter(id => !shared.has(id)));
+  } catch { return undefined; }
 }

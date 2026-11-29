@@ -138,16 +138,6 @@ it("optional approval stages every write, pins the full file, and cannot apply a
   expect(() => f.memory.mutate("alice", "partner", { action: "add", content: "Spoofed", approved: true })).toThrow();
 });
 
-it("unattended review adds, replaces and removes without the owner's approval, and each change is recorded as its own", () => {
-  const f = fixture();
-  f.memory.mutate("alice", "partner", { action: "add", content: "Reviewed fact" }, { origin: "review" });
-  expect(f.memory.mutate("alice", "partner", { action: "batch", operations: [{ action: "replace", old_text: "Reviewed fact", content: "Shorter fact" }, { action: "add", content: "Another fact" }] }, { origin: "review" }))
-    .toMatchObject({ done: true });
-  expect(f.memory.mutate("alice", "partner", { action: "remove", old_text: "Another fact" }, { origin: "review" })).toMatchObject({ done: true });
-  expect(f.file().entries).toEqual(["Shorter fact"]); expect(f.memory.pending("alice", "partner")).toHaveLength(0);
-  expect(f.memory.mutations("alice", "partner").map(mutation => mutation.origin)).toEqual(["review", "review", "review"]);
-});
-
 it("serializes independent process writers and leaves no partial files", async () => {
   const f = fixture(), runtime = join(f.root, "runtime"); mkdirSync(runtime);
   symlinkSync(resolve("node_modules"), join(runtime, "node_modules"), "dir");
@@ -171,76 +161,3 @@ store.close();`);
 }, 15000);
 
 /** The two-file layout of earlier releases, written straight to disk for a partner. */
-function legacy(memory: string | undefined, profile: string | Buffer | undefined) {
-  const root = mkdtempSync(join(tmpdir(), "mau-memory-merge-")); cleanup.push(() => rmSync(root, { recursive: true, force: true }));
-  const path = join(root, "state.sqlite"), directory = join(root, "memories"), partner = join(directory, "a".repeat(64));
-  mkdirSync(partner, { recursive: true });
-  if (memory !== undefined) writeFileSync(join(partner, "MEMORY.md"), memory);
-  if (profile !== undefined) writeFileSync(join(partner, "USER.md"), profile);
-  const open = () => { const store = new DurableStore(path, "memory"); cleanup.push(() => store.close()); return { store, memory: new PartnerContext(store, () => {}, { directory }) }; };
-  const read = (name: string) => readFileSync(join(partner, name), "utf8");
-  return { partner, path, open, read, files: () => readdirSync(partner).sort() };
-}
-
-it("merges a partner's USER.md into its MEMORY.md once at start and removes the old file", () => {
-  const log = vi.spyOn(console, "warn").mockImplementation(() => {});
-  const f = legacy(`Deploys run on Fridays${MEMORY_DELIMITER}Shared entry`, `Prefers short answers${MEMORY_DELIMITER}Shared entry${MEMORY_DELIMITER}Writes in Chinese`);
-  f.open();
-  // Working notes first, then the profile entries in their order; an entry both files had is kept once.
-  expect(f.read("MEMORY.md")).toBe(["Deploys run on Fridays", "Shared entry", "Prefers short answers", "Writes in Chinese"].join(MEMORY_DELIMITER));
-  expect(f.files()).toEqual(["MEMORY.md"]);
-  expect(log.mock.calls.map(([line]) => JSON.parse(line as string))).toEqual([
-    { event: "memory_merged", partner: "a".repeat(64), entries: 2, usage: { used: 81, limit: 4000 } }]);
-  // A second start finds nothing to merge and changes nothing.
-  const merged = f.read("MEMORY.md"); log.mockClear();
-  f.open();
-  expect(f.read("MEMORY.md")).toBe(merged); expect(log).not.toHaveBeenCalled();
-});
-
-it("creates MEMORY.md from a lone USER.md and finishes a merge that stopped before the old file was removed", () => {
-  vi.spyOn(console, "warn").mockImplementation(() => {});
-  const alone = legacy(undefined, "Prefers short answers");
-  alone.open();
-  expect([alone.files(), alone.read("MEMORY.md")]).toEqual([["MEMORY.md"], "Prefers short answers"]);
-  expect(statSync(join(alone.partner, "MEMORY.md")).mode & 0o777).toBe(0o600);
-  // The merged document was written but USER.md was still there when the process stopped.
-  const interrupted = legacy(`Note${MEMORY_DELIMITER}Prefers short answers`, "Prefers short answers");
-  interrupted.open();
-  expect([interrupted.files(), interrupted.read("MEMORY.md")]).toEqual([["MEMORY.md"], `Note${MEMORY_DELIMITER}Prefers short answers`]);
-  const empty = legacy("Note", "");
-  empty.open();
-  expect([empty.files(), empty.read("MEMORY.md")]).toEqual([["MEMORY.md"], "Note"]);
-});
-
-it("keeps every entry when the merged document is over its capacity, says so, and refuses additions until it is shortened", () => {
-  const log = vi.spyOn(console, "warn").mockImplementation(() => {});
-  // Both files of the fixture's partner were edited outside the tool beyond their former limits.
-  const f = fixture(); f.add("seed");
-  writeFileSync(f.location(), "m".repeat(2600)); writeFileSync(f.location("USER.md"), "u".repeat(1500));
-  const store = new DurableStore(f.path, "memory"); cleanup.push(() => store.close());
-  const memory = new PartnerContext(store, f.assertOwned, { directory: f.directory });
-  expect(readFileSync(f.location(), "utf8")).toBe("m".repeat(2600) + MEMORY_DELIMITER + "u".repeat(1500));
-  expect(readdirSync(join(f.location(), ".."))).toEqual(["MEMORY.md"]);
-  expect(JSON.parse(log.mock.calls[0]![0] as string)).toMatchObject({ event: "memory_merge_over_capacity", entries: 1, usage: { used: 4103, limit: 4000 } });
-  // The owner reads the real usage, the partner is told in its next session, and nothing is cut.
-  expect(memory.read("alice", "partner").usage).toEqual({ used: 4103, limit: 4000 });
-  expect(memory.snapshot("alice", "partner", "session").text).toContain(
-    "[NOT LOADED: MEMORY.md exceeds its 4000-character capacity. Original file is preserved; read it with the memory tool and shorten it.]");
-  expect(() => memory.mutate("alice", "partner", { action: "add", content: "more" })).toThrow("memory_capacity_exceeded");
-  memory.mutate("alice", "partner", { action: "replace", old_text: "u".repeat(1500), content: "Prefers short answers" });
-  expect(memory.read("alice", "partner").entries).toEqual(["m".repeat(2600), "Prefers short answers"]);
-});
-
-it("leaves an unreadable USER.md in place and discards proposals that were staged for it", () => {
-  const log = vi.spyOn(console, "warn").mockImplementation(() => {});
-  const f = legacy("Note", Buffer.from([0xff, 0xfe]));
-  const seed = new DurableStore(f.path, "memory");
-  const proposal = (target: string) => ({ id: target, owner: "alice", agentId: "partner", target, origin: "owner", createdAt: "2026-01-01T00:00:00.000Z",
-    status: "pending", beforeRevision: "r", afterRevision: "s", entries: ["Proposed"], operations: [], replaced: [], removed: [] });
-  seed.set("employee_memory_pending", "user", proposal("user")); seed.set("employee_memory_pending", "memory", proposal("memory")); seed.close();
-  const { store } = f.open();
-  expect(f.files()).toEqual(["MEMORY.md", "USER.md"]); expect(f.read("MEMORY.md")).toBe("Note");
-  expect(log.mock.calls.map(([line]) => JSON.parse(line as string))).toEqual([
-    { event: "memory_merge_skipped", partner: "a".repeat(64), error: "memory_file_invalid_utf8" }, { event: "memory_proposal_discarded", pending: "user" }]);
-  expect(store.entries<{ status: string }>("employee_memory_pending").map(row => [row.id, row.value.status])).toEqual([["user", "discarded"], ["memory", "pending"]]);
-});

@@ -11,7 +11,7 @@ export const ledgerBase = "/_agent-router/v1/web";
 
 // ---- Shared types (ADR 0005 §8.2) ----
 export type Actor = { type: "person" | "agent" | "system" | "external"; id: string; name: string };
-export type ChannelTag = { kind: "web" | "room" | "matrix" | "feishu" | "grove-mail" | "agentmail" | "telegram" | "weixin" | "schedule"; label?: string };
+export type ChannelTag = { kind: "web" | "room" | "feishu" | "grove-mail" | "telegram" | "weixin" | "schedule"; label?: string };
 export type AttachmentRef = { attachmentId: string; name: string; contentType: string; size: number | null; sha256: string | null; url: string };
 export type DeliveryState = { deliveryId: string; channel: ChannelTag; status: "queued" | "sending" | "sent" | "suppressed" | "rejected" | "unknown" | "replied"; error?: string };
 export type CardStatus = "pending" | "answered" | "approved" | "rejected" | "expired" | "canceled";

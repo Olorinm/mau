@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { Cloudflare, CloudflareError, bucketResource, r2Endpoint, type AccessApplication } from "./cloudflare.js";
 import type { Runtime } from "./effects.js";
 import { generateAgeKeyPair } from "./age.js";
-import { renderConfig, renderGatewayWrangler, renderWorkerWrangler } from "./render.js";
+import { needsCodexSignIn, renderConfig, renderGatewayWrangler, renderWorkerWrangler } from "./render.js";
 import { Bucket, type S3Credentials } from "./s3.js";
 import { AGE, DeployError, Source, inspectCodexAuth, type Pin } from "./source.js";
 import { configRevision, containerBuckets, resources, sha256, type Deployment, type Directory, type OwnerAction } from "./state.js";
@@ -181,6 +181,7 @@ const preflight: Step = { id: "preflight", needs: [], async run(context) {
 } };
 
 const codexAuth: Step = { id: "codex-auth", needs: ["preflight"], async run(context) {
+  if (!needsCodexSignIn(context.directory.read(join(context.directory.config, "mau.json")))) return;
   const target = join(context.directory.config, "cloud", "codex-auth.json"), current = context.directory.read(target);
   const from = context.input.codexAuth ?? (current ? undefined : join(context.runtime.home, ".codex", "auth.json"));
   if (from) {

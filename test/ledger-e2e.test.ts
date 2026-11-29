@@ -38,7 +38,7 @@ it("serves owner messages through /web history and the event socket to the ledge
       const run = { id, sessionId: body.sessionId, runtimeId: body.runtimeId, status: "completed", answer: `answer-${runs.size + 1}` };
       runs.set(id, run); return Response.json(run);
     }
-    if (path.endsWith("/events")) return Response.json({ events: [], cursor: 0, hasMore: false, historyTruncated: false });
+    if (path.endsWith("/events")) return Response.json({ events: [], cursor: 0, hasMore: false, historyTruncated: false, liveGap: false });
     if (path.endsWith("/calls")) return Response.json({ calls: [] });
     const run = /\/runs\/(run-\d+)$/.exec(path)?.[1];
     if (run && runs.has(run)) return Response.json(runs.get(run));
