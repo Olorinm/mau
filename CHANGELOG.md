@@ -4,6 +4,11 @@ Notable changes to Mau, newest first. Each version has a GitHub Release with the
 archives. When releasing, add the new section here in the version-bump commit; the Release notes are
 copied from it.
 
+## [0.1.0-alpha.75] - 2026-11-29
+
+- Partner model menus come from each harness through Agent Kit alpha.21. Antigravity reports its ACP session choices, and Pi shows models for its configured providers. Partners using the same runtime can see its last model menu while their environment sleeps.
+- A busy gateway during automatic sleep renews the running environment and retries on the next idle check. Router reconnect probes no longer reset the idle timer. A subsequent job for any partner wakes the shared environment.
+
 ## [0.1.0-alpha.74] - 2026-11-29
 
 - Every environment requests the same reviewed OpenAI, Anthropic, Google and DeepSeek model endpoints on create and resume. This includes both Antigravity sign-in methods for single- and multi-kernel profiles. Credentials and account bindings stay specific to the environment.

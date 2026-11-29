@@ -66,3 +66,21 @@ it("saves a valid choice through Router, refuses values outside the options and 
   expect(await settings.view("alice", "agent")).toMatchObject({ source: "none", models: [], efforts: [] });
   await expect(settings.select("alice", "agent", { effort: null })).rejects.toThrow("model_settings_unavailable");
 });
+
+it("uses the native model catalog including new provider-qualified choices and honors an empty catalog", () => {
+  expect(readModelOptions({ ...codex, modelCatalog: ["hidden", "small"] }).models.map(m => m.id)).toEqual(["hidden", "small"]);
+  expect(readModelOptions({ ...codex, modelCatalog: [] }).models).toEqual([]);
+  expect(readModelOptions({ kernel: "pi", modelCatalog: ["one/shared", "two/shared"] }).models.map(m => m.id)).toEqual(["one/shared", "two/shared"]);
+});
+
+it("shares one runtime's native reading with a sleeping partner and discards it on environment replacement", async () => {
+  const store = new DurableStore(":memory:", "shared-menu"); stores.push(store);
+  let binding = "first";
+  const settings = new ModelSettings(store, async () => ({
+    discover: async () => { throw new Error("sleeping"); }, defaultSettings: () => ({}),
+  } as unknown as WorkSessions), () => ({ key: "holder:agy", binding, ready: false }));
+  await settings.kernelView("holder", "agy", async () => ({ kernel: "agy", modelCatalog: ["native-choice"] }));
+  expect(await settings.view("alice", "partner")).toMatchObject({ source: "saved", models: [{ id: "native-choice" }] });
+  binding = "replacement";
+  expect(await settings.view("alice", "partner")).toMatchObject({ source: "none", models: [] });
+});

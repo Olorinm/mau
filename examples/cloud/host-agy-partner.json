@@ -12,7 +12,6 @@
       "model": "EXAMPLE-MODEL-ID",
       "effort": "medium",
       "allowedSettings": {
-        "model": {"values": ["EXAMPLE-MODEL-ID"]},
         "effort": {"values": ["low", "medium", "high"]}
       }
     }

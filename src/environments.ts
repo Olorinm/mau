@@ -892,6 +892,7 @@ export class EnvironmentManager {
         version: 1,
         configSha256: hash(config),
         tokenSha256: hash(token),
+        nativeModelRuntimes: runtimes(profile).map(runtime => runtime.runtimeId),
       }),
     );
     await this.exec(provider, id, [
@@ -946,8 +947,8 @@ export class EnvironmentManager {
           record.ref.id,
           profile.port,
         );
-        // Background observers read without extending the idle window.
-        if (marksActivity) coordinator.activity.set(record.agentId, Date.now());
+        // Reconnecting Router workers probe the Host after a refused pause. Only real work extends the idle window.
+        if (marksActivity && path !== "/v1/health" && path !== "/v1/runtimes/inspect") coordinator.activity.set(record.agentId, Date.now());
         const headers = new Headers(endpoint.headers);
         new Headers(request.headers).forEach((v, k) => headers.set(k, v));
         return new ServiceHttp(
@@ -1016,6 +1017,13 @@ export class EnvironmentManager {
     const record = this.binding(this.sharedFrom(agentId) ?? agentId);
     const profile = record && this.options.profiles.find((p) => p.id === record.profileId);
     return profile ? runtimes(profile).map((item) => item.kernel) : [];
+  }
+  /** Identify the environment-specific model menu shared by partners on the same runtime. */
+  modelMenu(agentId: string, requestedKernel?: string) {
+    const holder = this.sharedFrom(agentId) ?? agentId, record = this.binding(holder);
+    const kernel = requestedKernel ?? this.kernel(agentId);
+    if (!record || !kernel) return undefined;
+    return { key: `${holder}:${kernel}`, binding: record.operationId, ready: record.phase === "ready" };
   }
   /** What a kernel of the Agent's environment reports about itself now (Host discovery of its runtime). */
   async discover(agentId: string, kernel: string) {
@@ -1170,7 +1178,21 @@ export class EnvironmentManager {
             await provider.destroy(id);
             record.phase = "deleted";
           } else {
-            await provider.pause(id);
+            try {
+              await provider.pause(id);
+            } catch (error) {
+              // A busy gateway explicitly refused the pause. Reconcile before deciding to retry;
+              // a lost response or an uncertain guest command has different recovery semantics.
+              if (action !== "sleep" || (error as { code?: string } | null)?.code !== "environment_busy") throw error;
+              const state = (await provider.info(id)).state;
+              if (state === "running") {
+                await provider.setTimeout(id, this.profile(record).lifetimeSeconds);
+                record.phase = "ready";
+                this.save(record);
+                return;
+              }
+              if (state !== "paused") throw error;
+            }
             const deadline = Date.now() + 180_000;
             while ((await provider.info(id)).state !== "paused") {
               this.assertOpen();
