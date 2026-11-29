@@ -373,7 +373,7 @@ it("refuses a profile whose kernels do not match its Host configuration or repea
   }
   await expect(mauFixture(cleanup, { profile: { otherKernels: [{ kernel: "codex", runtimeId: "second" }] } })).rejects.toThrow("duplicate_environment_kernel");
   await expect(mauFixture(cleanup, { profile: { otherKernels: [{ kernel: "claude", runtimeId: "personal" }] } })).rejects.toThrow("duplicate_environment_kernel");
-  await expect(mauFixture(cleanup, { profile: { otherKernels: [{ kernel: "hermes", runtimeId: "hermes" }] } })).rejects.toThrow();
+  await expect(mauFixture(cleanup, { profile: { otherKernels: [{ kernel: "unknown", runtimeId: "unknown" }] } })).rejects.toThrow();
 }, 60_000);
 
 it("offers a configured Pi runtime with its provider-specific model IDs to a shared partner", async () => {
