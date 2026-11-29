@@ -183,7 +183,7 @@ it("an environment with one kernel is set up, bound and offered exactly as befor
   const config = readFileSync(f.hostConfigFile);
   expect(Buffer.from(instance.files.get(`${directory}/host.json`) as string).equals(config)).toBe(true);
   const token = instance.files.get(`${directory}/token`) as string;
-  expect(instance.files.get(`${directory}/ready.json`)).toBe(JSON.stringify({ version: 1, configSha256: sha256(config), tokenSha256: sha256(token) }));
+  expect(instance.files.get(`${directory}/ready.json`)).toBe(JSON.stringify({ version: 1, configSha256: sha256(config), tokenSha256: sha256(token), nativeModelRuntimes: ["personal"] }));
   expect([...instance.files.keys()].sort()).toEqual([`${directory}/host.json`, `${directory}/ready.json`, `${directory}/token`]);
   // What identifies the environment is computed from the same members as before: an existing binding stays valid.
   const journal = new DurableStore(join(f.directory, "mau", "environments.sqlite"), "example.test");
@@ -373,5 +373,21 @@ it("refuses a profile whose kernels do not match its Host configuration or repea
   }
   await expect(mauFixture(cleanup, { profile: { otherKernels: [{ kernel: "codex", runtimeId: "second" }] } })).rejects.toThrow("duplicate_environment_kernel");
   await expect(mauFixture(cleanup, { profile: { otherKernels: [{ kernel: "claude", runtimeId: "personal" }] } })).rejects.toThrow("duplicate_environment_kernel");
-  await expect(mauFixture(cleanup, { profile: { otherKernels: [{ kernel: "hermes", runtimeId: "hermes" }] } })).rejects.toThrow();
+  await expect(mauFixture(cleanup, { profile: { otherKernels: [{ kernel: "unknown", runtimeId: "unknown" }] } })).rejects.toThrow();
 }, 60_000);
+
+it("offers a configured Pi runtime with its provider-specific model IDs to a shared partner", async () => {
+  const f = await mauFixture(cleanup, {
+    profile: { otherKernels: [{ kernel: "pi", runtimeId: "pi" }] },
+    runtimes: { pi: { kernel: "pi" } },
+    host: (url) => url.pathname.endsWith("/runtimes/discover")
+      ? Response.json({ kernel: "pi", modelCatalog: ["one/shared", "two/shared"] })
+      : Response.json({}, { status: 404 }),
+  });
+  await f.api(f.path, { profileId: "cloud" });
+  expect((await f.settled()).state).toBe("ready");
+  const response = await f.api("/agents", { name: "pi-helper", shareWith: f.agent.id, kernel: "pi" });
+  expect(response.status).toBe(202);
+  expect((await f.api(`/agents/${response.data.agent.id}/model-settings`)).data)
+    .toMatchObject({ source: "live", models: [{ id: "one/shared" }, { id: "two/shared" }] });
+});

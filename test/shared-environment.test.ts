@@ -195,9 +195,9 @@ it("pauses an idle environment only when no partner in it is active, and work fo
     const environments = f.mau.environments as any, hosts = f.mau.router.connections.hosts!;
     const idle = () => environments.activity.set(f.agent.id, Date.now() - 601_000);
     const state = async () => [(await f.settled()).state, (await f.api(scoutPath)).data.state];
-    // A Host request of the sharing partner is activity of the environment.
+    // Opening model settings for a sharing partner is activity of the environment.
     idle();
-    await hosts.http(scout.id, operationId).request("/v1/health");
+    await hosts.http(scout.id, operationId).request("/v1/runtimes/discover", { body: { runtimeId: "personal" } });
     expect(environments.activity.has(scout.id)).toBe(false);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(await state()).toEqual(["ready", "ready"]);
@@ -355,4 +355,54 @@ it("lists every partner of a ready environment for background observers, under t
   expect(f.mau.environments.sharedFrom(scout.id)).toBe(f.agent.id);
   expect(f.mau.environments.sharedFrom(f.agent.id)).toBeUndefined();
   expect(f.mau.environments.sharedBy(f.agent.id)).toEqual([scout.id]);
+});
+
+it("renews a busy shared environment, retries automatic sleep and wakes on the next job", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const { host } = fakeHost();
+    const f = await mauFixture(cleanup, { host, hostCapabilities: { runIdempotency: true } });
+    const profile = f.mau.environments.options.profiles[0]!;
+    profile.idlePauseSeconds = 600;
+    const { scout, scoutPath } = await shared(f);
+    const manager = f.mau.environments as any;
+    const pause = vi.spyOn(f.provider, "pause").mockRejectedValueOnce(Object.assign(new Error("gateway conflict"), { code: "environment_busy" }));
+    const renewal = vi.spyOn(f.provider, "setTimeout");
+    manager.activity.set(f.agent.id, Date.now() - 601_000);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await f.settled()).toMatchObject({ state: "ready" });
+    expect(pause).toHaveBeenCalledTimes(1);
+    expect(renewal).toHaveBeenCalledWith([...f.cloud.keys()][0], profile.lifetimeSeconds);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect((await f.settled()).state).toBe("sleeping");
+    expect((await f.api(scoutPath)).data.state).toBe("sleeping");
+    expect(pause).toHaveBeenCalledTimes(2);
+    await work(f, scout.id, "after-busy", "wake up");
+    expect(await finished(f, scout.id, "after-busy")).toMatchObject({ status: "completed" });
+    expect((await f.settled()).state).toBe("ready");
+  } finally {
+    for (const close of cleanup.splice(0).reverse()) await close();
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  ["environment_busy", "paused", "sleeping"],
+  ["execution_uncertain", "running", "needs_action"],
+] as const)("reconciles idle pause %s against cloud state %s", async (code, state, expected) => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const f = await mauFixture(cleanup, { profile: { idlePauseSeconds: 600 } });
+    await shared(f);
+    vi.spyOn(f.provider, "pause").mockImplementationOnce(async id => {
+      f.cloud.get(id)!.state = state;
+      throw Object.assign(new Error(code), { code });
+    });
+    (f.mau.environments as any).activity.set(f.agent.id, Date.now() - 601_000);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect((await f.settled()).state).toBe(expected);
+  } finally {
+    for (const close of cleanup.splice(0).reverse()) await close();
+    vi.useRealTimers();
+  }
 });

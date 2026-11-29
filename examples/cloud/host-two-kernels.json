@@ -8,7 +8,6 @@
       "kernel": "claude",
       "cwd": "/home/user/workspace",
       "allowedSettings": {
-        "model": {"values": ["EXAMPLE-MODEL-ID"]},
         "effort": {"values": ["low", "medium", "high"]}
       }
     }
