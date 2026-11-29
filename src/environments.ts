@@ -10,7 +10,7 @@ import { DurableStore } from "./store.js";
 import { privateFile } from "./files.js";
 import { prepareSsh, type SshConnection } from "./ssh.js";
 import type { SandboxFiles } from "./browser-relay.js";
-import { PARTNER_KERNELS, modelServices } from "./kernels.js";
+import { PARTNER_KERNELS, MODEL_SERVICES } from "./kernels.js";
 
 const key = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/);
 const remotePath = z
@@ -25,6 +25,18 @@ const remotePath = z
   );
 const runtimeId = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,159}$/);
 const files = z.array(z.object({ source: z.string().min(1), destination: remotePath }).strict()).max(30).default([]);
+// Match the pinned Cloudflare gateway's endpointBase policy when loading a profile.
+const gatewayDomains = ["anthropic.com", "openai.com", "chatgpt.com", "googleapis.com", "google.com", "deepseek.com",
+  "github.com", "githubusercontent.com", "npmjs.org", "pypi.org", "pythonhosted.org", "debian.org", "windows.net"];
+const endpointHostname = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/;
+const endpointPath = /^(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
+const anthropicBaseUrl = z.string().max(512).transform(value => value.replace(/\/+$/, "")).refine(value => {
+  const url = URL.parse(value);
+  if (!url || url.protocol !== "https:" || url.port) return false;
+  const path = url.pathname === "/" ? "" : url.pathname;
+  return value === url.origin + path && url.hostname.length <= 253 && endpointHostname.test(url.hostname) &&
+    endpointPath.test(path) && !gatewayDomains.some(domain => url.hostname === domain || url.hostname.endsWith("." + domain));
+}, "Use https:// and a lowercase custom domain outside the gateway's reserved domains, with an optional plain path prefix.");
 export const environmentOptionsSchema = z
   .object({
     configFile: z.string().min(1),
@@ -52,7 +64,7 @@ export const environmentOptionsSchema = z
              * The operator's own Anthropic-compatible endpoint the key in `anthropicCredentialFile` is for, in place of
              * the official API: `https://host` with an optional path prefix. The gateway sends the key there only.
              */
-            anthropicBaseUrl: z.string().max(512).regex(/^https:\/\/[^\s?#]+$/).optional(),
+            anthropicBaseUrl: anthropicBaseUrl.optional(),
             /** Operator-local DeepSeek API key for the model gateway. */
             deepseekCredentialFile: z.string().min(1).optional(),
             /** A scoped GitHub token the operator sends to the egress gateway for HTTPS Git and gh. */
@@ -147,23 +159,17 @@ const profileHash = (p: Profile) =>
   );
 /** Every kernel of a profile with its runtime, the main one first. */
 const runtimes = (p: Profile) => [{ runtimeId: p.runtimeId, kernel: p.kernel }, ...p.otherKernels.map(({ kernel, runtimeId }) => ({ runtimeId, kernel: kernel as string }))];
-/**
- * The model endpoints the provider is to admit for a profile that offers other kernels: those of all its kernels. A
- * profile with one kernel names none, so its requests to the provider are what they always were and the provider's
- * default decides; so does one with a kernel that is not known here.
- */
+/** Every profile can reach the same model services. Credentials and account bindings belong to the profile. */
 const admitted = (p: Profile, managed?: GatewayCredentials) => {
-  // Antigravity reaches Gemini with the API key among the profile's files, or else as the Google account it is signed in as.
-  const account = !privateFiles(p).some(file => geminiKeyFile(file.destination));
-  const services = p.otherKernels.length || p.deepseekCredentialFile || p.anthropicCredentialFile
-    ? modelServices(runtimes(p).map(({ kernel }) => kernel))?.map(service => service === "google" && account ? "google-account" : service) : undefined, accounts = modelAccounts(p);
+  const accounts = modelAccounts(p);
   const codex = managed?.codex, gemini = managed?.gemini, anthropic = managed?.anthropic, deepseek = managed?.deepseek, github = managed?.github;
-  return services || accounts || codex || gemini || anthropic || deepseek || github
-    ? { ...(services ? { modelServices: services } : {}), ...(accounts ? { modelAccounts: accounts } : {}),
-      ...(codex || gemini || anthropic || deepseek || github ? { modelCredentials: { ...(codex ? { openai: codex.credentialId } : {}),
-        ...(gemini ? { google: gemini.credentialId } : {}), ...(anthropic ? { anthropic } : {}), ...(deepseek ? { deepseek } : {}), ...(github ? { github } : {}) } } : {}),
-      ...(codex ? { codexAuthUsers: codex.users } : {}) }
-    : undefined;
+  return {
+    modelServices: [...MODEL_SERVICES],
+    ...(accounts ? { modelAccounts: accounts } : {}),
+    ...(codex || gemini || anthropic || deepseek || github ? { modelCredentials: { ...(codex ? { openai: codex.credentialId } : {}),
+      ...(gemini ? { google: gemini.credentialId } : {}), ...(anthropic ? { anthropic } : {}), ...(deepseek ? { deepseek } : {}), ...(github ? { github } : {}) } } : {}),
+    ...(codex ? { codexAuthUsers: codex.users } : {}),
+  };
 };
 /** What the provider is asked to create for one operation of a profile. */
 const creation = (p: Profile, operationId: string, managed?: GatewayCredentials) => ({ template: p.template, timeoutSeconds: p.lifetimeSeconds, onTimeout: p.onTimeout,
@@ -1204,10 +1210,10 @@ export class EnvironmentManager {
     this.save(record);
     const managed = await syncGatewayCredentials(provider, profile);
     const selection = admitted(profile, managed);
-    const resumeOptions = record.managedProfileKeys && !selection?.modelCredentials
+    const resumeOptions = record.managedProfileKeys && !selection.modelCredentials
       ? { ...selection, modelCredentials: {} } : selection;
     if (
-      (await provider.resume(id, profile.lifetimeSeconds, ...(resumeOptions ? [resumeOptions] : []))).state !== "running"
+      (await provider.resume(id, profile.lifetimeSeconds, resumeOptions)).state !== "running"
     )
       throw new WorkError("environment_resume_pending", 409);
     record.managedProfileKeys = Boolean(managed.github || managed.deepseek || managed.anthropic);
