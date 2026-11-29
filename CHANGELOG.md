@@ -4,6 +4,11 @@ Notable changes to Mau, newest first. Each version has a GitHub Release with the
 archives. When releasing, add the new section here in the version-bump commit; the Release notes are
 copied from it.
 
+## [0.1.0-alpha.78] - 2026-11-29
+
+- Give the non-root container service read access to the shipped manifests and startup files, including builds from a private checkout. Verify access as the service user during the image build.
+- Publish the product and CLI archives with readable files and verify those modes in the package checks.
+
 ## [0.1.0-alpha.77] - 2026-11-29
 
 - Pin Agent Kit alpha.25 for the nine native adapters. Model and effort choices come from the kernel. Running conversations finish their current turn and receive saved role changes on their next turn.

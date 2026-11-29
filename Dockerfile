@@ -74,12 +74,14 @@ COPY --from=litestream /out/litestream /usr/local/bin/
 COPY --from=litestream /src/LICENSE /usr/share/doc/litestream/LICENSE
 COPY --from=build /opt/replication/rclone /usr/local/bin/
 COPY cloudflare/container/ ./container/
-COPY package.json LICENSE NOTICE THIRD_PARTY_NOTICES components.json ./
+COPY --chmod=0644 package.json LICENSE NOTICE THIRD_PARTY_NOTICES components.json ./
+RUN chmod -R a+rX container
 ARG SOURCE_REVISION
 LABEL org.opencontainers.image.revision=$SOURCE_REVISION
 # What is the same in every deployment. The rest is in the configuration bucket's mau.env.
 ENV HOST=0.0.0.0 PORT=8790 MAU_STATE=/state AGENT_SERVICE_STATE=/state/router MAU_CONFIG_FILE=/config/mau.json \
     MAU_WEB_ROOT=/app/web AGENT_CONNECTORS_GWS_BINARY=/opt/gws/gws
 USER node
+RUN node -e 'require("./package.json"); require("./components.json"); require("node:fs").accessSync("./container/start.sh", 5)'
 EXPOSE 8790
 ENTRYPOINT ["/app/container/start.sh"]
