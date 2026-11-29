@@ -947,6 +947,10 @@ export class EnvironmentManager {
           record.ref.id,
           profile.port,
         );
+        // Resolving the port may cross the start of a pause. A poll that began while ready must also
+        // check the current binding before opening its guest request.
+        if (!allowStarting && coordinator.bound(agentId, operationId)?.phase !== "ready")
+          throw new WorkError("environment_not_ready", 409);
         // Reconnecting Router workers probe the Host after a refused pause. Only real work extends the idle window.
         if (marksActivity && path !== "/v1/health" && path !== "/v1/runtimes/inspect") coordinator.activity.set(record.agentId, Date.now());
         const headers = new Headers(endpoint.headers);
@@ -1178,20 +1182,24 @@ export class EnvironmentManager {
             await provider.destroy(id);
             record.phase = "deleted";
           } else {
-            try {
-              await provider.pause(id);
-            } catch (error) {
-              // A busy gateway explicitly refused the pause. Reconcile before deciding to retry;
-              // a lost response or an uncertain guest command has different recovery semantics.
-              if (action !== "sleep" || (error as { code?: string } | null)?.code !== "environment_busy") throw error;
-              const state = (await provider.info(id)).state;
-              if (state === "running") {
-                await provider.setTimeout(id, this.profile(record).lifetimeSeconds);
+            for (let attempt = 0; ; attempt++) {
+              try { await provider.pause(id); break; }
+              catch (error) {
+                if (action !== "sleep" || (error as { code?: string } | null)?.code !== "environment_busy") throw error;
+                const state = (await provider.info(id)).state;
+                if (state === "paused") break;
+                if (state !== "running") throw error;
+                if (attempt === 0) {
+                  await provider.setTimeout(id, this.profile(record).lifetimeSeconds);
+                  // Keep workers and polling stopped while an overlapping guest response drains.
+                  await delay(1_000, undefined, { signal: this.controller.signal });
+                  continue;
+                }
+                // A longer request keeps working. Maintenance retries at its next idle check.
                 record.phase = "ready";
                 this.save(record);
                 return;
               }
-              if (state !== "paused") throw error;
             }
             const deadline = Date.now() + 180_000;
             while ((await provider.info(id)).state !== "paused") {

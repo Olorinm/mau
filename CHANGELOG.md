@@ -4,6 +4,10 @@ Notable changes to Mau, newest first. Each version has a GitHub Release with the
 archives. When releasing, add the new section here in the version-bump commit; the Release notes are
 copied from it.
 
+## [0.1.0-alpha.76] - 2026-11-29
+
+- Let an overlapping gateway request finish while partner workers are stopped during automatic sleep. A background poll waiting for its port now rechecks the environment before connecting. Pin Agent Kit alpha.23 for gateway request cleanup, busy diagnostics and Codex model selection when account metadata is unavailable.
+
 ## [0.1.0-alpha.75] - 2026-11-29
 
 - Partner model menus come from each harness through Agent Kit alpha.21. Antigravity reports its ACP session choices, and Pi shows models for its configured providers. Partners using the same runtime can see its last model menu while their environment sleeps.
