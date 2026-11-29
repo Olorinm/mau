@@ -137,7 +137,7 @@ must be isolated.
   that is not acceptable. No credential belongs in this repository or in the Host configuration.
 - A profile with multiple kernels, a main `agy` kernel, or an operator-managed Anthropic or DeepSeek key sends
   the model services for its kernels on create and resume. Codex uses `openai`, Claude uses `anthropic`,
-  and DeepSeek Harness uses `deepseek`. Antigravity uses `google` with a Gemini key file and `google-account` otherwise.
+  and DeepSeek Harness uses `deepseek`. Antigravity requests both `google` and `google-account` with either sign-in method.
   Other single-kernel profiles and profiles with an unknown kernel omit `modelServices`.
   When omitted, the gateway uses its default on create and keeps the previous selection on resume.
 - `modelAccounts` holds the environment to its own account at a model service
@@ -273,14 +273,12 @@ this configuration.
   - **Or a Google sign-in.** On Linux the CLI keeps its sign-in in two files, not in a keyring:
     `~/.gemini/antigravity-cli/antigravity-oauth-token` and `~/.config/antigravity/credential-user-scope`.
     Sign in once in a Linux container and supply both through `files`, without the settings file and
-    the key; the runtime's `command` then starts `agy acp` without `GEMINI_API_KEY`. A profile whose
-    files have no `/.gemini/api-key` asks the gateway for the `google-account` service in place of
-    `google`. The sign-in stays in the sandbox, where Antigravity renews it and every partner of the
+    the key; the runtime's `command` then starts `agy acp` without `GEMINI_API_KEY`. The sign-in stays in the sandbox, where Antigravity renews it and every partner of the
     environment can read it; the sandbox itself cannot sign in, since the consent pages are closed to it.
 - **Network.** What the `google` service admits on `generativelanguage.googleapis.com` depends on
   who holds the key. When the gateway holds it, the whole Gemini API there is open, any path and
-  method (model listing, files, caches, the other generation methods): a partner can only use the
-  owner's key, so nothing it sends reaches another account. When the key is in the sandbox, only
+  method (model listing, files, caches, the other generation methods): requests to this host use the
+  owner's key. When the key is in the sandbox, only
   the one request a turn makes is admitted, `POST /v1beta/models/<model>:streamGenerateContent`:
   the gateway cannot tell whose key a request carries (`modelAccounts` covers `openai` only), and
   with more admitted a partner that is talked into it could use someone else's key to upload the
