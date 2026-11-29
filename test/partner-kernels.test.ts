@@ -20,6 +20,8 @@ afterEach(async () => {
 const sha256 = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const claude = { kernel: "claude", model: "claude-main", capabilities: { features: { "input.nativeItems": { status: "unsupported" } } } };
 const claudeDiscovery = { id: "claude", kernel: "claude", model: "claude-main",
+  native: { commands: [{ name: "status", description: "Current status" }, { name: "skill:write", argumentHint: "<file>" },
+    { name: "clear", description: "Reserved by Mau" }, { name: "status", description: "Current status" }] },
   effortSetting: "effort", modelCatalog: ["claude-main", "claude-small"],
   modelOptions: [{ id: "claude-main", displayName: "Main", efforts: ["low", "high", "max"] }, { id: "claude-small", displayName: "Small", efforts: ["low"] }] };
 const otherKernels = [{ kernel: "claude", runtimeId: "claude" }];
@@ -94,6 +96,10 @@ it("a Codex partner recruits a Claude partner into its environment; the message 
   expect((await f.api("/partners")).data.data).toMatchObject([{ name: "helper", kernel: "codex" },
     { name: "writer", kernel: "claude", model: "claude-small", sharesEnvironmentOf: f.agent.id, recruitedBy: { id: f.agent.id, name: "helper" } }]);
   expect((await f.api(`/agents/${writer.id}`)).data).toMatchObject({ kernel: "claude", host: { runtimeId: "claude" }, environment: { sharedFrom: f.agent.id, state: "ready" } });
+  expect((await f.api(`/agents/${writer.id}/native/commands`)).data.commands).toEqual([
+    { name: "status", description: "Current status" }, { name: "skill:write", description: "<file>" }]);
+  expect((await f.api(`/agents/${writer.id}/native/commands`, undefined, "bob")).status).toBe(404);
+
   expect((await f.api(`/agents/${f.agent.id}`)).data).toMatchObject({ kernel: "codex", host: { runtimeId: "personal" } });
   expect((await f.api(`/agents/${writer.id}/model-settings`)).data).toMatchObject({ kernel: "claude", defaultModel: "claude-main", selection: { model: "claude-small" },
     models: [{ id: "claude-main" }, { id: "claude-small" }] });
@@ -370,7 +376,9 @@ it("refuses a profile whose kernels do not match its Host configuration or repea
   }
   await expect(mauFixture(cleanup, { profile: { otherKernels: [{ kernel: "codex", runtimeId: "second" }] } })).rejects.toThrow("duplicate_environment_kernel");
   await expect(mauFixture(cleanup, { profile: { otherKernels: [{ kernel: "claude", runtimeId: "personal" }] } })).rejects.toThrow("duplicate_environment_kernel");
-  await expect(mauFixture(cleanup, { profile: { otherKernels: [{ kernel: "unknown", runtimeId: "unknown" }] } })).rejects.toThrow();
+  const missing = await mauFixture(cleanup, { profile: { otherKernels: [{ kernel: "unknown", runtimeId: "unknown" }] },
+    hostConfigRuntimes: [{ id: "personal", kernel: "codex", cwd: "/home/user/workspace" }] });
+  expect(await missing.api(missing.path, { profileId: "cloud" })).toMatchObject({ status: 409, data: { error: "environment_runtime_profile_mismatch" } });
 }, 60_000);
 
 it("offers a configured Pi runtime with its provider-specific model IDs to a shared partner", async () => {

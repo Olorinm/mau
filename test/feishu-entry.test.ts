@@ -33,7 +33,7 @@ async function upstream() {
       state.posts.push({ path: req.url!, body });
       if (req.url!.endsWith("/application")) state.account = { status: "authorization_required", applicationChanged: true };
       if (req.url!.endsWith("/connect")) state.account = { status: "authorization_required", authorizationUrl: consent, expiresAt: new Date(Date.now() + 600_000).toISOString() };
-      if (req.url!.endsWith("/complete")) state.account = state.confirmed ? { status: "connected", authorized: true, verified: true, userName: "Alice", scope: ["mail:read"] }
+      if (req.url!.endsWith("/complete")) state.account = state.confirmed ? { status: "connected", accountName: "Alice", scopes: ["mail:read"] }
         : { status: "authorization_pending", authorizationUrl: consent, expiresAt: new Date(Date.now() + 600_000).toISOString() };
       res.end(JSON.stringify(state.account)); return;
     }
@@ -77,7 +77,7 @@ it("reports expiry with its reason, owner-private usage, and finishes the device
   const waiting = await u.client.action(alice, "alice-feishu", "complete");
   expect(waiting).toMatchObject({ state: "authorization_pending", authorizationUrl: u.consent });
   u.state.confirmed = true;
-  expect(await u.client.action(alice, "alice-feishu", "complete")).toEqual({ state: "connected", verification: "provider", scopes: ["mail:read"], name: "Alice", account: { name: "Alice" } });
+  expect(await u.client.action(alice, "alice-feishu", "complete")).toEqual({ state: "connected", verification: "provider", scopes: ["mail:read"], account: { name: "Alice" } });
   await expect(u.client.action(alice, "alice-gmail", "complete")).rejects.toThrow("connector_action_not_supported");
   await expect(u.client.action(bob, "alice-feishu", "complete")).rejects.toThrow("connector_account_not_found");
 });
@@ -115,7 +115,7 @@ it("hands the chat bot's app over without a second QR, then authorizes the owner
   expect(begun.data.authorizationUrl).toBe(u.consent);
   expect((await f.api("/connector-accounts/alice-feishu/complete", {})).data.state).toBe("authorization_pending");
   u.state.confirmed = true;
-  expect((await f.api("/connector-accounts/alice-feishu/complete", {})).data).toMatchObject({ state: "connected", name: "Alice" });
+  expect((await f.api("/connector-accounts/alice-feishu/complete", {})).data).toMatchObject({ state: "connected", account: { name: "Alice" } });
   for (const response of [before, handed, begun]) expect(JSON.stringify(response)).not.toContain("bot-secret");
 });
 

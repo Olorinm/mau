@@ -865,6 +865,11 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const activeTurn = current?.kind === "dm" && fold
     ? [...fold.turns.values()].reverse().find((turn) => !terminalTurn.includes(turn.state)) : undefined;
   const runningTurn = canSend ? activeTurn : undefined;
+  const nativeCommands = useQuery({
+    queryKey: ["native-commands", session.token, currentAgent, current?.chatId, current?.generation],
+    enabled: Boolean(current?.kind === "dm" && !current.readOnly && currentAgent && /^\/\S*$/.test(drafts[current.chatId] ?? "")),
+    queryFn: () => mauApi(session.token).nativeCommands(currentAgent!), retry: false, staleTime: 15_000,
+  });
   const clearDraft = (chatId: string) => setDrafts((values) => ({ ...values, [chatId]: "" }));
   // Slash commands in a DM: "/new" is Router's reset (the same as typing it in Feishu), "/clear" asks before purging.
   const commands = current?.kind === "dm" && !current.readOnly ? [
@@ -872,6 +877,10 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       onSelect: () => { clearDraft(current.chatId); reset.mutate({ chatId: current.chatId, cancelActive: false }); } },
     { id: "clear", name: "clear", description: zh ? "永久清空与它的聊天记录" : "Permanently clear the chat history",
       onSelect: () => { clearDraft(current.chatId); setPurging({ chatId: current.chatId, title: current.title }); } },
+    ...(nativeCommands.data?.commands ?? []).map(command => ({
+      ...command, id: "native:" + command.name,
+      onSelect: () => setDrafts(values => ({ ...values, [current.chatId]: "/" + command.name + " " })),
+    })),
   ] : undefined;
   const onSend = () => {
     if (!current) return;

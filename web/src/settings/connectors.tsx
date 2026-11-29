@@ -235,7 +235,7 @@ function AccountDetail({ session, account, product }: { session: Session; accoun
   const listed = assigned.filter((agent) => !agent.dismissed);
   const feishuAgent = feishu ? assigned[0] : undefined;
   const chatReady = !feishu || !!feishuAgent?.connections.some((connection) => connection.kind === "feishu");
-  const identity = account.account?.email ?? account.account?.name ?? account.name;
+  const identity = account.account?.email ?? account.account?.name;
   const busy = disconnect.isPending || check.isPending;
   const name = zh ? product.name : product.en ?? product.name;
   const connectLabel = account.state === "expired" || account.state === "authorization_pending" ? zh ? "重新授权" : "Re-authorize"

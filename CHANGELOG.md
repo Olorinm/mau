@@ -4,6 +4,12 @@ Notable changes to Mau, newest first. Each version has a GitHub Release with the
 archives. When releasing, add the new section here in the version-bump commit; the Release notes are
 copied from it.
 
+## [0.1.0-alpha.79] - 2026-11-29
+
+- Show slash commands reported by the partner’s kernel in direct messages. Selecting a native command fills the composer so its arguments can be edited before sending.
+- Render common native form fields, show kernel warnings and refusals, and explain how to sign in when OpenCode or Kimi requests authentication.
+- Read additional kernel IDs from environment profiles and use the current partner-delivery and connector-account contracts.
+
 ## [0.1.0-alpha.78] - 2026-11-29
 
 - Give the non-root container service read access to the shipped manifests and startup files, including builds from a private checkout. Verify access as the service user during the image build.
