@@ -677,6 +677,27 @@ it("rejects a DeepSeek profile whose provider cannot hold its key or whose files
   }
 }, 60_000);
 
+it.each([
+  ["google-account", "/home/user/.gemini/antigravity-cli/antigravity-oauth-token"],
+  ["google", "/home/user/.gemini/api-key"],
+])("selects only %s when creating and resuming a single Antigravity runtime", async (service, destination) => {
+  const f = await mauFixture(cleanup, {
+    profile: { kernel: "agy", files: [{ source: "agy-credential", destination }] },
+    runtime: { kernel: "agy" }, hostConfigRuntimes: [{ id: "personal", kernel: "agy", cwd: "/home/user/workspace" }],
+  });
+  writeFileSync(join(f.directory, "agy-credential"), "fixture\n", { mode: 0o600 });
+  holding(f);
+  const create = vi.spyOn(f.provider, "create"), resume = vi.spyOn(f.provider, "resume");
+  await f.api(f.path, { profileId: "cloud" });
+  expect((await f.settled()).state).toBe("ready");
+  expect(create.mock.calls[0]?.[0].modelServices).toEqual([service]);
+  await f.api(f.path + "/pause", {});
+  expect((await f.settled()).state).toBe("paused");
+  await f.api(f.path + "/resume", {});
+  expect((await f.settled()).state).toBe("ready");
+  expect(resume.mock.calls[0]?.[2]?.modelServices).toEqual([service]);
+}, 60_000);
+
 it("asks for the Google account's endpoints when Antigravity has a sign-in file and no API key", async () => {
   const f = await mauFixture(cleanup, { runtimes: { agy: { kernel: "agy" } }, profile: { otherKernels: [{ kernel: "agy", runtimeId: "agy" }] } });
   const signIn = join(f.directory, "agy-sign-in");
@@ -695,10 +716,11 @@ it("asks for the Google account's endpoints when Antigravity has a sign-in file 
 }, 60_000);
 
 it("stores a Claude key for the operator's own endpoint with that endpoint, as another credential than the official one", async () => {
-  const f = await mauFixture(cleanup, { runtimes: { claude: { kernel: "claude" } }, profile: { otherKernels: [{ kernel: "claude", runtimeId: "claude" }] } });
-  const profile = f.mau.environments.options.profiles[0]!, key = join(f.directory, "claude-key"), endpoint = "https://relay.example.test/api";
+  const endpoint = "https://relay.example.test/api";
+  const f = await mauFixture(cleanup, { runtimes: { claude: { kernel: "claude" } },
+    profile: { otherKernels: [{ kernel: "claude", runtimeId: "claude" }], anthropicCredentialFile: "claude-key", anthropicBaseUrl: endpoint + "/" } });
+  const profile = f.mau.environments.options.profiles[0]!, key = join(f.directory, "claude-key");
   writeFileSync(key, "only-at-the-endpoint\n", { mode: 0o600 });
-  profile.anthropicCredentialFile = key; profile.anthropicBaseUrl = endpoint;
   const stored = holding(f), create = vi.spyOn(f.provider, "create"), resume = vi.spyOn(f.provider, "resume");
   const digest = (text: string) => "anthropic-" + createHash("sha256").update(text).digest("hex");
   await f.api(f.path, { profileId: "cloud" }); expect((await f.settled()).state).toBe("ready");

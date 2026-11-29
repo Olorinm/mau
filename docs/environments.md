@@ -135,15 +135,11 @@ must be isolated.
   kernel, not per partner: every partner in the sandbox runs as the same user, so each kernel, and
   each partner, can read the other kernels' credential files. Use an environment of its own where
   that is not acceptable. No credential belongs in this repository or in the Host configuration.
-- A profile that offers other kernels tells the provider which model endpoints the environment
-  needs: `openai` for `codex`, `anthropic` for `claude`, `google` for `agy`, and `deepseek` for `dsh`, for all its kernels, with every create
-  and resume (`modelServices` of
-  [Environment](https://github.com/Olorinm/agent-kit/tree/main/packages/environment)). The gateway
-  admits only reviewed endpoints of those services; a private model gateway or another provider is
-  a change to the gateway's rules. A profile without `otherKernels` names none: its requests to
-  the provider are the same as before, and the gateway's default applies. The gateway keeps the
-  last list it was given, so after `otherKernels` is removed from a profile its existing
-  environments keep the wider list until an operator resets it at the gateway.
+- A profile with multiple kernels, a main `agy` kernel, or an operator-managed Anthropic or DeepSeek key sends
+  the model services for its kernels on create and resume. Codex uses `openai`, Claude uses `anthropic`,
+  and DeepSeek Harness uses `deepseek`. Antigravity uses `google` with a Gemini key file and `google-account` otherwise.
+  Other single-kernel profiles and profiles with an unknown kernel omit `modelServices`.
+  When omitted, the gateway uses its default on create and keeps the previous selection on resume.
 - `modelAccounts` holds the environment to its own account at a model service
   (`modelAccounts` of
   [Environment](https://github.com/Olorinm/agent-kit/tree/main/packages/environment)). An agent
@@ -214,7 +210,10 @@ raw files of public repositories and Actions logs (`gh release download`, `gh ru
 Set `anthropicCredentialFile` the same way for a Claude partner using the official Anthropic API. Claude receives a placeholder in
 `ANTHROPIC_API_KEY`. The gateway replaces it on the allowed Anthropic inference and model-listing paths. For an Anthropic-compatible endpoint of
 your own, add `anthropicBaseUrl` (`https://host` with an optional path prefix): the environment starts with `ANTHROPIC_BASE_URL` set to it, the key
-is sent as `x-api-key` on the same paths there, and `api.anthropic.com` is closed to that environment. A model name the endpoint spells differently
+is sent as `x-api-key` on the same paths there, and `api.anthropic.com` is closed to that environment.
+Mau checks the address at startup. Use a lowercase domain outside the gateway's reserved domains, without a port, user information, query, or fragment.
+Trailing slashes are removed. If an existing environment used a trailing slash, pause and resume it after upgrading to select the canonical credential.
+A model name the endpoint spells differently
 belongs in the Claude settings file among the profile's `files`. Keep these operator files outside the profile's
 guest `files` mappings. The starter ships the connector skills from the pinned official releases and installs them offline beside the Mau sandbox addendum.
 
