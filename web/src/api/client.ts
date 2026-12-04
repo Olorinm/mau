@@ -5,6 +5,7 @@ export type EnvironmentState =
   | "unconfigured" | "creating" | "starting" | "ready" | "pausing" | "paused"
   | "sleeping" | "resuming" | "deleting" | "deleted" | "needs_action";
 export interface EnvironmentView {
+  execution?: "native";
   state: EnvironmentState;
   busy: boolean;
   operationId?: string;

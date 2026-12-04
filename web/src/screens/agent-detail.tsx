@@ -229,7 +229,7 @@ export function AgentDetail(props: {
     if (sharers.length) return sharedRefusal();
     const result = await confirm({
       title: t("env.destroyTitle", { name: agent.name }),
-      body: t("env.destroyBody"),
+      body: t(environment?.execution === "native" ? "env.destroyNativeBody" : "env.destroyBody"),
       confirmLabel: t("env.destroy"),
       danger: true,
     });
@@ -239,7 +239,7 @@ export function AgentDetail(props: {
     if (sharers.length) return sharedRefusal();
     const result = await confirm({
       title: t("agents.deleteTitle", { name: agent.name }),
-      body: t(host ? "agents.deleteSharedBody" : "agents.deleteBody"),
+      body: t(host ? "agents.deleteSharedBody" : environment?.execution === "native" ? "agents.deleteNativeBody" : "agents.deleteBody"),
       confirmLabel: t("agents.delete"),
       danger: true,
     });

@@ -1,6 +1,6 @@
 // `mau local`: the whole product on this machine. The server is the same program a deployment runs (`dist/main.js`),
 // started in local mode: one owner, signed in with a token in a private file, on a loopback address only; partner
-// environments are containers of the local Docker engine.
+// environments use the selected local execution mode.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -39,21 +39,11 @@ const portFree = (port: number) => new Promise<boolean>((done) => {
   probe.listen(port, HOST, () => probe.close(() => done(true)));
 });
 
-/** Checks this machine, then writes the local directory: `config/`, `state/` and `token`. A failed check leaves everything as it was. */
-async function prepare(options: Invocation["options"], runtime: Runtime, note: Invocation["note"]) {
-  const { env, home, effects } = runtime, source = new Source(runtime);
-  if (Number(runtime.nodeVersion.split(".")[0]) < 24) throw new DeployError("node_24_required", `this is Node.js ${runtime.nodeVersion}`, "Install Node.js 24 or later.");
-  const port = Number(text(options.port) ?? "8790");
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new DeployError("invalid_port", "--port is a TCP port number");
-  source.assertCheckout("local");
-  if (source.staleArchives(source.pin()).length || !existsSync(source.startHost) || !existsSync(source.officialSkills))
-    throw new DeployError("platform_archives_missing", "the pinned Agent Kit packages are not installed in this checkout", "node scripts/bootstrap.mjs && npm run build");
+async function dockerConfig(source: Source, existing: Map<string, Buffer>, owner: string, options: Invocation["options"], runtime: Runtime, note: Invocation["note"]) {
+  const { effects, home, env } = runtime;
   const docker = await effects.run("docker", ["info", "--format", "{{.ServerVersion}}"], { timeoutMs: 30_000 });
   if (docker.code !== 0) throw new DeployError("docker_engine_unreachable", docker.stderr.trim().slice(-300), "Start Docker (or another Docker-compatible engine); each partner's environment is a container.");
 
-  const path = resolve(text(options.dir) ?? localDirectory(env, home)), directory = new Directory(path), state = join(path, "state"), tokenFile = join(path, "token");
-  const existing = directory.configFiles();
-  const owner = `@owner:${LOCAL_SERVER}`;
   const primary = configuredProfiles(existing.get("mau.json"))?.find(profile => profile.owners?.includes(owner));
   const needsCodex = needsCodexSignIn(existing.get("mau.json"));
   const given = text(options["codex-auth"]), from = given ?? join(home, ".codex", "auth.json"), signIn = needsCodex && existsSync(from) ? readFileSync(from) : undefined;
@@ -63,21 +53,49 @@ async function prepare(options: Invocation["options"], runtime: Runtime, note: I
   // The proxy is kept in the profile, so a later start without the option goes on with it; an empty value removes it.
   const stored = primary?.env?.HTTPS_PROXY as string | undefined;
   const asked = text(options["sandbox-proxy"]), proxy = asked === undefined ? stored : asked ? sandboxProxy(asked) : undefined;
-  if (!await portFree(port)) throw new DeployError("port_in_use", `something already listens on ${HOST}:${port}`, "Stop it (another `mau local`?), or choose another port with --port.");
 
   const hostProxy = PROXY_VARIABLES.find((name) => env[name]);
   if (!proxy && hostProxy) note(`This machine uses a proxy (${hostProxy}) and partner environments were given none: if they cannot reach the internet, start with --sandbox-proxy URL.`);
-  for (const made of [path, directory.config, state]) { mkdirSync(made, { recursive: true, mode: 0o700 }); chmodSync(made, 0o700); }
   const rendered = renderProduct(source, { owner, provider: { id: "local", kind: "docker" }, startHost: readFileSync(source.startHost), officialSkills: readFileSync(source.officialSkills),
     env: { ...Object.fromEntries(Object.entries(primary?.env ?? {}).filter(([key]) => ![...PROXY_VARIABLES, "NO_PROXY", "no_proxy"].includes(key))),
       ...(proxy ? { ...Object.fromEntries(PROXY_VARIABLES.map(name => [name, proxy])), NO_PROXY: "localhost,127.0.0.1,::1", no_proxy: "localhost,127.0.0.1,::1" } : {}) } }, existing);
-  for (const [key, bytes] of [["mau.json", Buffer.from(JSON.stringify(rendered.mau, null, 2) + "\n")] as const, ...rendered.files, ...(signIn ? [["cloud/codex-auth.json", signIn] as const] : [])])
+  if (signIn) rendered.files.push(["cloud/codex-auth.json", signIn]);
+  return { ...rendered, proxy };
+}
+
+/** Checks this machine, then writes the local directory: `config/`, `state/` and `token`. A failed check leaves everything as it was. */
+async function prepare(options: Invocation["options"], runtime: Runtime, note: Invocation["note"]) {
+  const { env, home } = runtime, source = new Source(runtime);
+  if (Number(runtime.nodeVersion.split(".")[0]) < 24) throw new DeployError("node_24_required", `this is Node.js ${runtime.nodeVersion}`, "Install Node.js 24 or later.");
+  const port = Number(text(options.port) ?? "8790");
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new DeployError("invalid_port", "--port is a TCP port number");
+  source.assertCheckout("local");
+  if (source.staleArchives(source.pin()).length || !existsSync(source.startHost) || !existsSync(source.officialSkills))
+    throw new DeployError("platform_archives_missing", "the pinned Agent Kit packages are not installed in this checkout", "node scripts/bootstrap.mjs && npm run build");
+  const mode = text(options.mode) ?? "docker";
+  if (mode !== "native" && mode !== "docker") throw new DeployError("invalid_local_mode", mode);
+  const native = mode === "native";
+  if (native && (options["codex-auth"] !== undefined || options["sandbox-proxy"] !== undefined))
+    throw new DeployError("docker_only_option", "Native kernels use the current user's credentials and network.");
+  if (!native && (options.workspace !== undefined || options["host-config"] !== undefined))
+    throw new DeployError("native_only_option", "Use --mode native with --workspace or --host-config.");
+  const path = resolve(text(options.dir) ?? (native ? join(configDirectory(env, home), "native") : localDirectory(env, home)));
+  const directory = new Directory(path), state = join(path, "state"), tokenFile = join(path, "token");
+  const existing = directory.configFiles(), owner = `@owner:${LOCAL_SERVER}`;
+  const config = existing.get("mau.json");
+  if (config && native !== (JSON.parse(config.toString()).environments?.execution === "native")) throw new DeployError("local_directory_mode_mismatch", path);
+  if (!await portFree(port)) throw new DeployError("port_in_use", `something already listens on ${HOST}:${port}`, "Stop the other service or choose a different --port.");
+  const rendered = native
+    ? { ...await (await import("./native-config.js")).nativeConfig(existing, owner, text(options.workspace), text(options["host-config"])), proxy: undefined }
+    : await dockerConfig(source, existing, owner, options, runtime, note);
+  for (const made of [path, directory.config, state]) { mkdirSync(made, { recursive: true, mode: 0o700 }); chmodSync(made, 0o700); }
+  for (const [key, bytes] of [["mau.json", Buffer.from(JSON.stringify(rendered.mau, null, 2) + "\n")] as const, ...rendered.files])
     if (!existing.get(key)?.equals(bytes)) privateFile(join(directory.config, ...key.split("/")), bytes);
   if (!existsSync(tokenFile)) privateFile(tokenFile, randomBytes(32).toString("base64url") + "\n");
   chmodSync(tokenFile, 0o600);
 
   const webRoot = source.path("web", "dist");
-  return { source, path, port, owner, tokenFile, proxy, profile: rendered.mau.environments.profiles.find((p: { owners?: string[] }) => p.owners?.includes(owner))?.id as string | undefined, url: `http://${HOST}:${port}`, config: join(directory.config, "mau.json"), state,
+  return { source, path, port, owner, tokenFile, native, proxy: rendered.proxy, profile: rendered.mau.environments.profiles.find((p: { owners?: string[] }) => p.owners?.includes(owner))?.id as string | undefined, url: `http://${HOST}:${port}`, config: join(directory.config, "mau.json"), state,
     webRoot: existsSync(join(webRoot, "index.html")) ? webRoot : undefined };
 }
 
@@ -91,7 +109,7 @@ async function local({ options, note, signal }: Invocation, runtime: Runtime = s
   // The server gets this process's environment without any service setting of another Mau, then its own.
   const inherited = Object.fromEntries(Object.entries(runtime.env).filter(([name]) => !/^(?:AGENT|MAU|MATRIX)_/.test(name)));
   const server = spawn(process.execPath, [source.path("dist", "main.js")], { cwd: source.root, stdio: ["ignore", "pipe", "pipe"], env: { ...inherited,
-    MAU_CONFIG_FILE: prepared.config, MAU_STATE: prepared.state, MAU_LOCAL_TOKEN_FILE: tokenFile, HOST, PORT: String(prepared.port),
+    ...(prepared.native ? { MAU_NATIVE_ROOT: prepared.path } : {}), MAU_CONFIG_FILE: prepared.config, MAU_STATE: prepared.state, MAU_LOCAL_TOKEN_FILE: tokenFile, HOST, PORT: String(prepared.port),
     AGENT_SERVER_NAME: LOCAL_SERVER, AGENT_SERVICE_URL: `${url}/_agent-router/v1`, ...(prepared.webRoot ? { MAU_WEB_ROOT: prepared.webRoot } : {}) } });
   let log = "";
   for (const stream of [server.stdout, server.stderr]) stream.on("data", (chunk: Buffer) => { log = (log + chunk).slice(-2000); process.stderr.write(chunk); });
@@ -117,24 +135,27 @@ async function local({ options, note, signal }: Invocation, runtime: Runtime = s
     }
     await delay(250);
   }
-  writeSession({ url, owner, login: "local", tokenFile }, runtime.env, runtime.home);
+  writeSession({ url, owner, login: "local", tokenFile, ...(prepared.native ? { mode: "native" } as const : {}) }, runtime.env, runtime.home);
   process.stdout.write(JSON.stringify({ url, owner, dir: prepared.path,
     // The console takes the token from the fragment, which a browser never sends to a server.
     ...(prepared.webRoot ? { console: `${url}/#token=${token}` } : {}),
     ...(prepared.proxy ? { sandboxProxy: prepared.proxy } : {}),
     next: [...(prepared.profile ? [`mau partner create helper --profile ${prepared.profile}`] : []), 'mau chat send helper "hello"', "mau --help", "mau deploy --hostname HOSTNAME --owner-email EMAIL"],
-    stop: "Interrupt this command (Ctrl-C). Partner environments stay as they are: containers keep their files." }, null, 2) + "\n");
+    stop: prepared.native ? "Interrupt this command (Ctrl-C). Native Host processes stop; sessions and workspaces are kept." : "Interrupt this command (Ctrl-C). Partner environments stay as they are: containers keep their files." }, null, 2) + "\n");
   const code = await exited;
   if (!signal.aborted) fail("local_server_exited", { exitCode: code, detail: log.trim().split("\n").slice(-5).join("\n") });
 }
 
 export const localCommands: Command[] = [
-  { path: ["local"], summary: "Run Mau on this machine until interrupted: one owner, partners in local Docker containers, no Cloudflare. Prints one JSON document when it is ready and signs this CLI in to it.",
+  { path: ["local"], summary: "Run Mau on this machine until interrupted: one owner, partners in Docker or native processes, no Cloudflare. Prints one JSON document when it is ready and signs this CLI in to it.",
     options: {
       dir: { type: "string", value: "DIR", help: "The private directory with its configuration, state and owner token (default: ~/.config/mau/local)." },
       port: { type: "string", value: "PORT", help: "The port on 127.0.0.1 (default: 8790)." },
       "codex-auth": { type: "string", value: "FILE", help: "The owner's Codex sign-in (default: ~/.codex/auth.json)." },
       "sandbox-proxy": { type: "string", value: "URL", help: "The proxy new partner environments reach the internet through, as a container sees it; remembered, and an empty value removes it." },
+      mode: { type: "string", value: "docker|native", help: "Managed partner environments. Default: docker." },
+      workspace: { type: "string", value: "DIR", help: "Native mode: use this existing directory for partners. Default: a workspace per environment." },
+      "host-config": { type: "string", value: "FILE", help: "Native mode: import Agent Host runtimes and their kernel settings." },
     },
     run: invocation => local(invocation) },
 ];
