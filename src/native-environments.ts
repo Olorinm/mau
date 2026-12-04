@@ -49,19 +49,28 @@ export class NativeEnvironments implements EnvironmentProvider {
       this.save(id, { template: request.template, metadata: request.metadata ?? {}, paused: false, ...(request.env ? { env: request.env } : {}) });
     return { provider: "native", id };
   }
+  private exists(id: string) {
+    return existsSync(join(this.directory(id), "environment.json"));
+  }
+  /** "running" is a Host that listens: one that has its configuration and is not up is started here. */
   async info(id: string): Promise<EnvironmentInfo> {
     const ref = { provider: "native", id };
-    if (!existsSync(join(this.directory(id), "environment.json"))) return { ...ref, state: "missing", metadata: {} };
-    const record = this.load(id);
-    return { ...ref, state: record.paused ? "paused" : "running", template: record.template, metadata: record.metadata };
+    if (!this.exists(id)) return { ...ref, state: "missing", metadata: {} };
+    const record = this.load(id), found = { ...ref, template: record.template, metadata: record.metadata };
+    if (record.paused) return { ...found, state: "paused" };
+    if (record.host) try { await this.host(id, record); } catch { return { ...found, state: "unknown" }; }
+    return { ...found, state: "running" };
   }
   async list(metadata: Record<string, string> = {}) {
     const root = join(this.root, "environments");
-    const rows = await Promise.all((existsSync(root) ? readdirSync(root) : []).filter(id => uuid.test(id)).map(id => this.info(id)));
-    return rows.filter(row => row.state !== "missing" && Object.entries(metadata).every(([k, v]) => row.metadata[k] === v));
+    return Promise.all((existsSync(root) ? readdirSync(root) : [])
+      .filter(id => uuid.test(id) && this.exists(id) && Object.entries(metadata).every(([k, v]) => this.load(id).metadata[k] === v))
+      .map(id => this.info(id)));
   }
   async resume(id: string) {
-    this.save(id, { ...this.load(id), paused: false });
+    const record = { ...this.load(id), paused: false };
+    this.save(id, record);
+    if (record.host) await this.host(id, record);
     return this.info(id);
   }
   private async stopHost(id: string) {
@@ -76,7 +85,7 @@ export class NativeEnvironments implements EnvironmentProvider {
     await this.stopHost(id);
   }
   async destroy(id: string) {
-    if ((await this.info(id)).state === "missing") return;
+    if (!this.exists(id)) return;
     await this.pause(id);
     rmSync(this.directory(id), { recursive: true, force: true });
   }
@@ -122,15 +131,25 @@ export class NativeEnvironments implements EnvironmentProvider {
     return startAgentHostServer({ runtimes, stateDirectory: cfg.stateDirectory, workspaceFiles: cfg.workspaceFiles,
       interactionTimeoutMs: cfg.interactionTimeoutMs, ...(cfg.sessionRelayTools ? { sessionRelayTools: cfg.sessionRelayTools } : {}), host: "127.0.0.1", port: 0, token: record.host.token });
   }
-  async httpEndpoint(id: string, port: number) {
-    const record = this.load(id);
-    if (this.closed || record.paused || port !== 37420) throw error("native_host_unavailable");
+  /** The environment's Host, started when it is not up. Why a start failed goes to the service's log. */
+  private host(id: string, record: RecordFile) {
+    if (this.closed) throw error("native_host_unavailable");
     let pending = this.hosts.get(id);
     if (!pending) {
-      pending = this.start(id, record).catch(cause => { this.hosts.delete(id); throw cause; });
+      pending = this.start(id, record).catch(cause => {
+        this.hosts.delete(id);
+        process.stderr.write(JSON.stringify({ event: "mau.native_host_failed", environment: id,
+          name: cause instanceof Error ? cause.name : typeof cause, message: cause instanceof Error ? cause.message : String(cause) }) + "\n");
+        throw error("native_host_start_failed");
+      });
       this.hosts.set(id, pending);
     }
-    return { url: (await pending).url, headers: {} };
+    return pending;
+  }
+  async httpEndpoint(id: string, port: number) {
+    const record = this.load(id);
+    if (record.paused || port !== 37420) throw error("native_host_unavailable");
+    return { url: (await this.host(id, record)).url, headers: {} };
   }
   // Only Mau's private staging files cross this interface. The relay's Node helpers
   // validate actual workspace reads/writes, including paths relative to the working directory.

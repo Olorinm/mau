@@ -31,6 +31,10 @@ RUN node node_modules/agent-browser/bin/agent-browser.js --version \
 COPY tsconfig.json ./
 COPY src/ src/
 RUN npm run build
+# Native local mode starts Agent Host inside the service. A deployment never does: its image goes without Host and
+# the kernel SDKs Host brings, which the build above needed for types only.
+RUN npm uninstall --no-save --ignore-scripts --no-audit --no-fund @olorinm/agent-host \
+    && test ! -e node_modules/@olorinm/agent-host && test ! -e node_modules/@anthropic-ai/claude-agent-sdk
 COPY web/package.json web/package-lock.json web/
 COPY web/ui/package.json web/ui/
 RUN npm --prefix web ci --ignore-scripts --no-audit --no-fund

@@ -2,8 +2,9 @@
 // tested in process; `mau local` is run as the built CLI from a checkout, with a stand-in for the Docker engine.
 import { afterEach, expect, it } from "vitest";
 import { execFile, execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -300,4 +301,57 @@ it("accepts all kernels of the pinned Host as native managed partners and as sha
   expect(options.profiles.map(p => p.kernel)).toEqual(kernels);
   for (const profile of options.profiles)
     expect(profile.otherKernels.map(p => p.kernel)).toEqual(kernels.filter(k => k !== profile.kernel));
+});
+
+it("offers a kernel installed after the first native start, and keeps the profiles and what the owner changed in them", async () => {
+  const { nativeConfig } = await import("../src/cli/native-config.js");
+  const bin = temporary(), files = new Map<string, Buffer>();
+  const install = (kernel: string) => writeFileSync(join(bin, kernel), "#!/bin/sh\n", { mode: 0o755 });
+  const start = async (workspace?: string) => {
+    const { mau, files: written } = await nativeConfig(files, "@owner:localhost", { PATH: bin }, workspace);
+    files.set("mau.json", Buffer.from(JSON.stringify(mau)));
+    for (const [key, bytes] of written) files.set(key, bytes);
+    return mau.environments.profiles as Array<{ id: string; label: string; otherKernels: Array<{ kernel: string }> }>;
+  };
+  install("codex"); install("agy");
+  expect((await start()).map(p => p.id)).toEqual(["codex", "agy"]);
+  // The owner renames a profile. Then one kernel is installed and another removed.
+  const saved = JSON.parse(files.get("mau.json")!.toString());
+  saved.environments.profiles[0].label = "Desk";
+  files.set("mau.json", Buffer.from(JSON.stringify(saved)));
+  install("kimi"); rmSync(join(bin, "agy"));
+  const profiles = await start();
+  expect(profiles.map(p => [p.id, p.label])).toEqual([["codex", "Desk"], ["agy", "agy"], ["kimi", "kimi"]]);
+  expect(profiles[0]!.otherKernels.map(other => other.kernel)).toEqual(["agy", "kimi"]);
+  // A kernel installed after --workspace chose a project works in that project too.
+  const project = temporary();
+  await start(project);
+  install("opencode");
+  await start();
+  expect(JSON.parse(files.get("native-host.json")!.toString()).runtimes.map((runtime: { id: string; cwd: string }) => [runtime.id, runtime.cwd]))
+    .toEqual(["codex", "agy", "kimi", "opencode"].map(id => [id, realpathSync(project)]));
+});
+
+it("calls a native environment running only while its Host listens, and names a Host that cannot start", async () => {
+  const { NativeEnvironments } = await import("../src/native-environments.js");
+  const root = temporary(), workspace = join(root, "project"), id = randomUUID(), hostToken = "native-host-token-of-the-test-0123456789";
+  mkdirSync(workspace);
+  const native = new NativeEnvironments(root);
+  cleanup.push(() => native.close());
+  await native.create({ template: "native", metadata: { "mau-operation": id } });
+  native.configure(id, JSON.stringify({ runtimes: [{ id: "desk", kernel: "codex", cwd: workspace, command: process.execPath, args: [join(repository, ".packages/host-codex-server.mjs")] }] }), hostToken);
+  expect(await native.resume(id)).toMatchObject({ id, state: "running" });
+  const { url } = await native.httpEndpoint(id, 37420);
+  const health = () => fetch(url + "/v1/health", { headers: { authorization: "Bearer " + hostToken } }).then(response => response.status, () => 0);
+  expect(await health()).toBe(200);
+  await native.pause(id);
+  expect((await native.info(id)).state).toBe("paused");
+  expect(await health()).toBe(0);
+  // The project directory has gone: the Host cannot start, and neither a resume nor a later look calls that running.
+  rmSync(workspace, { recursive: true });
+  await expect(native.resume(id)).rejects.toThrow("native_host_start_failed");
+  expect(await native.list({ "mau-operation": id })).toMatchObject([{ id, state: "unknown" }]);
+  mkdirSync(workspace);
+  expect((await native.info(id)).state).toBe("running");
+  expect(await fetch((await native.httpEndpoint(id, 37420)).url + "/v1/health", { headers: { authorization: "Bearer " + hostToken } }).then(response => response.status)).toBe(200);
 });

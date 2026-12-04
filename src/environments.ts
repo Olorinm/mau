@@ -886,8 +886,11 @@ export class EnvironmentManager {
       token = randomBytes(32).toString("base64url");
       privateFile(tokenFile, token);
     }
-    if (provider.native) provider.native.configure(id, config, token);
-    else await this.installSandboxHost(provider, id, profile, config, token, managed);
+    if (provider.native) {
+      // Start the Host now: a start that fails is the operation's error, not three minutes of waiting for it.
+      provider.native.configure(id, config, token);
+      await provider.resume(id);
+    } else await this.installSandboxHost(provider, id, profile, config, token, managed);
     await this.ready(record, profile);
     const host = { runtimeId: profile.runtimeId, instanceName: "channel-host",
       instructions: profile.instructions ?? "", binding: record.operationId };

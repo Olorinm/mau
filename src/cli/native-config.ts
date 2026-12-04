@@ -5,7 +5,6 @@ import { DeployError } from "../deploy/source.js";
 
 export async function nativeConfig(existing: Map<string, Buffer>, owner: string, env: Record<string, string | undefined>, workspace?: string, hostFile?: string) {
   const previous = existing.get("mau.json");
-  if (previous && !hostFile && !workspace) return { mau: JSON.parse(previous.toString()), files: [] as Array<[string, Buffer]> };
   const { kernels } = await import("@olorinm/agent-host/capabilities");
   const { configSchema } = await import("@olorinm/agent-host/server");
   const installed = kernels.filter(kernel => (env.PATH ?? "").split(delimiter).some(dir => {
@@ -13,7 +12,16 @@ export async function nativeConfig(existing: Map<string, Buffer>, owner: string,
   })).filter(kernel => configSchema.safeParse({ runtimes: [{ id: kernel, kernel, cwd: "." }] }).success);
   const previousHost = existing.get("native-host.json");
   const input = hostFile ? JSON.parse(readFileSync(hostFile, "utf8")) : previousHost ? JSON.parse(previousHost.toString()) :
-    { workspaceFiles: true, interactionTimeoutMs: 600_000, runtimes: installed.map(kernel => ({ kernel, id: kernel, cwd: "." })) };
+    { workspaceFiles: true, interactionTimeoutMs: 600_000, runtimes: [] };
+  if (!hostFile) {
+    // Every start offers the kernels installed by now, in the directory the others work in. A runtime already there
+    // stays, also when its command has gone: partners may be bound to its profile, and Host reports the command.
+    const runtimes: Array<{ id: string; kernel: string; cwd: string }> = input.runtimes ??= [];
+    const shared = new Set(runtimes.map(runtime => runtime.cwd));
+    for (const kernel of installed)
+      if (!runtimes.some(runtime => runtime.kernel === kernel || runtime.id === kernel))
+        runtimes.push({ kernel, id: kernel, cwd: shared.size === 1 ? [...shared][0]! : "." });
+  }
   if (!input.runtimes?.length) throw new DeployError("native_runtimes_missing", "No Agent Host kernels were found on PATH.", "Install a kernel or use --host-config FILE.");
   const config = configSchema.parse(input);
   const folder = (path: string) => { const dir = realpathSync(path); if (!statSync(dir).isDirectory()) throw new DeployError("invalid_native_workspace", dir); return dir; };
@@ -34,6 +42,9 @@ export async function nativeConfig(existing: Map<string, Buffer>, owner: string,
       otherKernels: [...offered.values()].slice(1).map(other => ({ kernel: other.kernel, runtimeId: other.id })) };
   });
   const mau = previous ? JSON.parse(previous.toString()) : { nativeWork: { partnerTools: true } };
-  mau.environments = { execution: "native", configFile: "native-host.json", profiles };
+  // The runtimes decide which profiles there are and what they run. What the owner changed in a profile stays.
+  const kept = new Map<string, object>((mau.environments?.profiles ?? []).map((profile: { id: string }) => [profile.id, profile]));
+  mau.environments = { execution: "native", configFile: "native-host.json", profiles: profiles.map(profile =>
+    ({ ...profile, ...kept.get(profile.id), kernel: profile.kernel, runtimeId: profile.runtimeId, otherKernels: profile.otherKernels })) };
   return { mau, files: [["native-host.json", Buffer.from(JSON.stringify(config, null, 2) + "\n")]] as Array<[string, Buffer]> };
 }

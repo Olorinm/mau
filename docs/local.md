@@ -22,9 +22,14 @@ node dist/cli.js partner create helper --profile codex
 Native state lives in `~/.config/mau/native`. Each new environment gets its own working directory under
 `workspaces/`. To use an existing project, start with `--workspace /absolute/path/to/project`.
 This choice is saved for later starts. Pausing or stopping closes the Host and keeps its sessions.
+An environment is running while its Host listens. A Host that cannot start, for example because its project
+directory is gone, leaves the environment needing action with `native_host_start_failed`; the service's log has the cause.
 Deleting a partner leaves the project directory and its files on disk.
 
-At first start Mau lists installed commands recognized by the pinned Agent Host. Use `--host-config FILE` to import
+At every start Mau adds a profile for each installed command that the pinned Agent Host recognizes and no runtime
+uses yet. A profile stays when its command is removed, and changes made to a profile in `mau.json` are kept. An
+environment that is already running offers a newly installed kernel after its next pause and resume. Use
+`--host-config FILE` to import
 Host runtimes explicitly, including SDK and gateway runtimes that need extra settings. Each runtime ID becomes a
 profile and must be a lowercase Mau profile ID. Relative working directories in that file are relative to the file.
 For example, a file with `{"runtimes":[{"id":"writer","kernel":"pi","cwd":"."}]}` exposes a profile called
