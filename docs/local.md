@@ -1,10 +1,39 @@
 # Mau on your own machine
 
 `mau local` runs the whole product on one machine: the same server a deployment runs, with one owner and with each
-partner's environment as a container of the local Docker engine. It needs no Cloudflare account. It is for trying
+partner's environment in Docker by default or in a native Host when selected. It needs no Cloudflare account. It is for trying
 Mau out; [deploy your own](deployment.md) when you want to keep it.
 
-## Prerequisites
+## Managed partners using local processes
+
+`mau local --mode native` runs the console and managed partners on the current machine. Agent Host starts each
+kernel with the current user's access to native files, credentials and network. This mode has no container boundary.
+Docker is the default for `mau local`. Both modes use the same managed-partner, chat, approval and history APIs.
+
+From a built checkout, with Node.js 24+ and a configured kernel on your PATH:
+
+```sh
+node dist/cli.js local --mode native
+# In another terminal
+node dist/cli.js profiles
+node dist/cli.js partner create helper --profile codex
+```
+
+Native state lives in `~/.config/mau/native`. Each new environment gets its own working directory under
+`workspaces/`. To use an existing project, start with `--workspace /absolute/path/to/project`.
+This choice is saved for later starts. Pausing or stopping closes the Host and keeps its sessions.
+Deleting a partner leaves the project directory and its files on disk.
+
+At first start Mau lists installed commands recognized by the pinned Agent Host. Use `--host-config FILE` to import
+Host runtimes explicitly, including SDK and gateway runtimes that need extra settings. Each runtime ID becomes a
+profile and must be a lowercase Mau profile ID. Relative working directories in that file are relative to the file.
+For example, a file with `{"runtimes":[{"id":"writer","kernel":"pi","cwd":"."}]}` exposes a profile called
+`writer`. A partner can share another environment and select one of its configured kernels in the same workspace.
+Each kernel keeps its native login and approval behavior. Container SSH, sandbox-installed CLI wrappers and Linux
+image provisioning apply to container environments. The native Host listens on a private loopback endpoint.
+Restart with the same state directory to recover the same partners; Docker and native modes use separate directories.
+
+## Docker mode prerequisites
 
 - Node.js 24 or later, git, and a running Docker engine (Docker Desktop, Colima or another that answers `docker`);
 - a Codex sign-in on this machine: `codex login`, which writes `~/.codex/auth.json`. Partners use it for their model.

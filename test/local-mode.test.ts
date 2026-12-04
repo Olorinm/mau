@@ -251,3 +251,53 @@ it("mau local runs the service, signs the CLI in, stops on a signal and goes on 
     .then(() => "started", (error: { stderr?: string }) => error.stderr ?? "");
   expect(exposed).toContain("local_mode_requires_loopback");
 }, 180_000);
+
+it("runs regular native partners without Docker, preserves their workspace, and routes turns and approvals through Host", async () => {
+  const c = localCheckout(), port = await freePort(), workspace = join(c.root, "project");
+  const marker = join(workspace, "user-file"), cfg = join(c.root, "host.json"), dockerCall = join(c.root, "docker-called");
+  c.docker(`echo called > "${dockerCall}"; exit 1`);
+  rmSync(join(c.home, ".codex", "auth.json"));
+  mkdirSync(workspace); writeFileSync(marker, "keep");
+  writeFileSync(cfg, JSON.stringify({ runtimes: [
+    { id: "test-codex", kernel: "codex", cwd: workspace, command: process.execPath, args: [join(repository, ".packages/host-codex-server.mjs")] },
+    { id: "writer", kernel: "pi", cwd: workspace },
+  ] }));
+  const args = ["--mode", "native", "--port", port];
+  const service = await c.start([...args, "--host-config", cfg]);
+  try {
+    expect((await c.run(["profiles"])).json.environments.map((p: { id: string }) => p.id)).toEqual(["test-codex", "writer"]);
+    const created = await c.run(["partner", "create", "desk", "--profile", "test-codex"]);
+    expect(created.json).toMatchObject({ kind: "managed", kernel: "codex", environment: { state: "ready" } });
+    const reply = await c.run(["chat", "send", "desk", "hello"]);
+    expect(reply.json).toMatchObject({ state: "completed", replies: [expect.objectContaining({ text: expect.stringContaining("hello") })] });
+    const approval = await c.run(["chat", "send", "desk", "approval"]);
+    const card = approval.json.pendingCards[0];
+    expect(card).toBeDefined();
+    const answered = await c.run(["card", "answer", "desk", card.cardId, card.choices[0].choiceId]);
+    expect(answered.json).toMatchObject({ state: "completed" });
+  } finally { await service.stop("SIGTERM"); }
+  const again = await c.start(args);
+  try {
+    expect((await c.run(["partner", "check", "desk"])).code).toBe(0);
+    expect((await c.run(["env", "pause", "desk"])).code).toBe(0);
+    expect((await c.run(["env", "resume", "desk"])).code).toBe(0);
+    expect((await c.run(["doctor", "--url", again.ready.url])).json.ok).toBe(true);
+    expect((await c.run(["partner", "delete", "desk", "--yes"])).code).toBe(0);
+  } finally { await again.stop("SIGTERM"); }
+  expect(readFileSync(marker, "utf8")).toBe("keep");
+  expect(existsSync(dockerCall)).toBe(false);
+}, 180_000);
+
+it("accepts all kernels of the pinned Host as native managed partners and as shared runtimes", async () => {
+  const { kernels } = await import("@olorinm/agent-host/capabilities");
+  const { nativeConfig } = await import("../src/cli/native-config.js");
+  const { environmentOptionsSchema } = await import("../src/environments.js");
+  const workspace = temporary(), file = join(workspace, "host.json");
+  writeFileSync(file, JSON.stringify({ runtimes: kernels.map(kernel => ({ id: kernel, kernel, cwd: ".",
+    ...(kernel === "openclaw" ? { gatewayUrl: "ws://127.0.0.1:18789" } : {}) })) }));
+  const { mau } = await nativeConfig(new Map(), "@owner:localhost", {}, undefined, file);
+  const options = environmentOptionsSchema.parse(mau.environments);
+  expect(options.profiles.map(p => p.kernel)).toEqual(kernels);
+  for (const profile of options.profiles)
+    expect(profile.otherKernels.map(p => p.kernel)).toEqual(kernels.filter(k => k !== profile.kernel));
+});

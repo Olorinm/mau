@@ -18,11 +18,12 @@ selected partner. `mau help` lists every command, `mau <noun> --help` adds the o
 ## Run Mau on this machine
 
 ```sh
-node dist/cli.js local [--dir DIR] [--port PORT] [--codex-auth FILE] [--sandbox-proxy URL]
+node dist/cli.js local [--mode docker] [--dir DIR] [--port PORT] [--codex-auth FILE] [--sandbox-proxy URL]
+node dist/cli.js local --mode native [--dir DIR] [--port PORT] [--workspace DIR] [--host-config FILE]
 ```
 
 From a source checkout, `mau local` runs the whole service on `127.0.0.1` until it is interrupted, with partner
-environments as local Docker containers, and signs this CLI in to it: every command below then works without
+environments in Docker (default) or using native Agent Host runtimes, and signs this CLI in to it: every command below then works without
 Cloudflare Access. It prints one JSON document when the service is ready (`url`, `owner`, `dir`, `console` when the
 web console is built, `next`); the server's log goes to stderr. The installed client archive has no server and
 answers `local_requires_source_checkout`. See [local mode](local.md) for what it needs, keeps and does not protect.
