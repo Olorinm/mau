@@ -86,7 +86,7 @@ async function prepare(options: Invocation["options"], runtime: Runtime, note: I
   if (config && native !== (JSON.parse(config.toString()).environments?.execution === "native")) throw new DeployError("local_directory_mode_mismatch", path);
   if (!await portFree(port)) throw new DeployError("port_in_use", `something already listens on ${HOST}:${port}`, "Stop the other service or choose a different --port.");
   const rendered = native
-    ? { ...await (await import("./native-config.js")).nativeConfig(existing, owner, env, text(options.workspace), text(options["host-config"])), proxy: undefined }
+    ? { ...await (await import("./native-config.js")).nativeConfig(existing, owner, text(options.workspace), text(options["host-config"])), proxy: undefined }
     : await dockerConfig(source, existing, owner, options, runtime, note);
   for (const made of [path, directory.config, state]) { mkdirSync(made, { recursive: true, mode: 0o700 }); chmodSync(made, 0o700); }
   for (const [key, bytes] of [["mau.json", Buffer.from(JSON.stringify(rendered.mau, null, 2) + "\n")] as const, ...rendered.files])
