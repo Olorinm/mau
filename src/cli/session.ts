@@ -7,7 +7,7 @@ import { privateFile } from "../files.js";
  * The service the CLI is signed in to. A Cloudflare Access login stores no credential: those are read on every run. A
  * local login (`mau local`) names the file with the local service's owner token, which is read on every request.
  */
-export type Session = { url: string; owner: string } | { url: string; owner: string; login: "local"; tokenFile: string };
+export type Session = { url: string; owner: string } | { url: string; owner: string; login: "local"; tokenFile: string; mode?: "native" };
 export type LocalSession = Extract<Session, { login: "local" }>;
 
 export const configDirectory = (env: Record<string, string | undefined> = process.env, home = homedir()) => env.MAU_CONFIG_DIR ?? join(home, ".config", "mau");
@@ -22,7 +22,8 @@ export function readSession(env?: Record<string, string | undefined>, home?: str
   const { url, owner, login, tokenFile } = session ?? {};
   if (typeof url !== "string" || typeof owner !== "string" || !URL.canParse(url)) return undefined;
   if (login === undefined) return { url, owner };
-  return login === "local" && typeof tokenFile === "string" && isLoopback(new URL(url)) ? { url, owner, login, tokenFile } : undefined;
+  return login === "local" && typeof tokenFile === "string" && isLoopback(new URL(url))
+    ? { url, owner, login, tokenFile, ...(session.mode === "native" ? { mode: "native" as const } : {}) } : undefined;
 }
 export const writeSession = (session: Session, env?: Record<string, string | undefined>, home?: string) => privateFile(sessionFile(env, home), session);
 export const removeSession = () => rmSync(sessionFile(), { force: true });

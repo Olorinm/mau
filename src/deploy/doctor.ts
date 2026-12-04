@@ -54,7 +54,8 @@ export async function doctor(input: DoctorInput, runtime: Runtime = systemRuntim
     checkout = true;
     return good(`${source.root} at ${revision}`);
   });
-  await check("docker", async () => { const engine = await version(local ? "docker" : env.WRANGLER_DOCKER_BIN ?? "docker", ["info", "--format", "{{.ServerVersion}}"]); return engine ? good(`engine ${engine}`)
+  const native = local?.mode === "native";
+  if (!native) await check("docker", async () => { const engine = await version(local ? "docker" : env.WRANGLER_DOCKER_BIN ?? "docker", ["info", "--format", "{{.ServerVersion}}"]); return engine ? good(`engine ${engine}`)
     : bad("no Docker engine answers", `Start Docker (or another Docker-compatible engine); ${local ? "each partner's environment is a container" : "deploy builds the image with it"}.`); });
   const codexSignIn = (bytes: Buffer | undefined, again: string) => {
     if (!bytes) return bad("the configuration has no Codex sign-in", `codex login, then ${again}`);
@@ -174,7 +175,7 @@ export async function doctor(input: DoctorInput, runtime: Runtime = systemRuntim
   // The running service, as its owner.
   const service = asked ?? (record ? `https://${record.hostname}` : undefined);
   if (service) {
-    const signIn = local ? "mau local" : `cloudflared access login ${service}`;
+    const signIn = local ? (native ? "mau local --mode native" : "mau local") : `cloudflared access login ${service}`;
     const configured = (variable: string) => (env[variable + "_FILE"] ? readFileSync(env[variable + "_FILE"]!, "utf8") : env[variable])?.trim() || undefined;
     const id = local ? undefined : configured("CF_ACCESS_CLIENT_ID"), secret = local ? undefined : configured("CF_ACCESS_CLIENT_SECRET");
     const token = local || id && secret ? undefined : configured("CF_ACCESS_TOKEN") ?? (await effects.run("cloudflared", ["access", "token", `-app=${service}`], { timeoutMs: 30_000 }).then((result) => result.code === 0 && !/\s/.test(result.stdout.trim()) ? result.stdout.trim() : undefined));

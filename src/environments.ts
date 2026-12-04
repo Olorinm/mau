@@ -9,6 +9,7 @@ import type { EnvironmentProvider as ComponentProvider, EnvironmentRef as Ref, M
 import { DurableStore } from "./store.js";
 import { privateFile } from "./files.js";
 import { prepareSsh, type SshConnection } from "./ssh.js";
+import type { NativeEnvironments } from "./native-environments.js";
 import type { SandboxFiles } from "./browser-relay.js";
 
 const key = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/);
@@ -38,6 +39,7 @@ const anthropicBaseUrl = z.string().max(512).transform(value => value.replace(/\
 }, "Use https:// and a lowercase custom domain outside the gateway's reserved domains, with an optional plain path prefix.");
 export const environmentOptionsSchema = z
   .object({
+    execution: z.literal("native").optional(),
     configFile: z.string().min(1),
     modulePath: z.string().min(1).optional(),
     profiles: z
@@ -55,7 +57,7 @@ export const environmentOptionsSchema = z
              * Kernels a partner in this environment may run on beside `kernel`. Each is another runtime of the same
              * Host with the same working directory; `files` are that kernel's private files, its model credentials.
              */
-            otherKernels: z.array(z.object({ kernel: z.string().min(1).max(48), runtimeId, files }).strict()).max(4).default([]),
+            otherKernels: z.array(z.object({ kernel: z.string().min(1).max(48), runtimeId, files }).strict()).default([]),
             hostConfigFile: z.string().min(1),
             /** Operator-local Anthropic API key for the model gateway. */
             anthropicCredentialFile: z.string().min(1).optional(),
@@ -93,11 +95,15 @@ export const environmentOptionsSchema = z
       .min(1)
       .max(100),
   })
-  .strict();
+  .strict()
+  .refine(options => options.execution === "native" || options.profiles.every(p => p.otherKernels.length <= 4),
+    "A sandbox profile can offer up to four additional kernels.");
 type Profile = z.infer<typeof environmentOptionsSchema>["profiles"][number];
 export type EnvironmentProvider = Pick<ComponentProvider,
   "create" | "list" | "info" | "resume" | "pause" | "destroy" | "setTimeout" | "httpEndpoint" | "exec" | "readFile" | "writeFile" |
-  "putModelCredential" | "getModelCredential" | "prepareCodexAuth">;
+  "putModelCredential" | "getModelCredential" | "prepareCodexAuth"> & {
+  native?: Pick<NativeEnvironments, "configure" | "configured" | "workspace">;
+};
 export interface Environments {
   provider(id: string): EnvironmentProvider;
 }
@@ -387,6 +393,8 @@ export class EnvironmentManager {
     )
       throw new Error("duplicate_environment_profile");
     for (const p of this.options.profiles) {
+      if (options.execution === "native" && (p.provider !== "native" || p.ssh || p.port !== 37420 || privateFiles(p).length))
+        throw new Error("invalid_native_environment_profile");
       if (p.ssh?.port === p.port) throw new Error("ssh_port_conflicts_with_host");
       if (p.anthropicBaseUrl && !p.anthropicCredentialFile) throw new Error("anthropic_endpoint_requires_credential");
       if (new Set(runtimes(p).map((r) => r.kernel)).size !== runtimes(p).length || new Set(runtimes(p).map((r) => r.runtimeId)).size !== runtimes(p).length)
@@ -465,7 +473,7 @@ export class EnvironmentManager {
   /** A restore keeps the binding ID but publishes a new ready state, invalidating cached guest installations. */
   skillInstallation(agentId: string, operationId: string) {
     const record = this.bound(agentId, operationId);
-    if (record?.phase !== "ready") return undefined;
+    if (record?.phase !== "ready" || this.options.execution === "native") return undefined;
     return { revision: record.updatedAt, bundled: privateFiles(this.profile(record)).some(file =>
       file.destination === "/opt/agent-environment/official-skills.tgz") };
   }
@@ -537,6 +545,7 @@ export class EnvironmentManager {
     }
   }
   private async importManager(): Promise<Environments> {
+    if (this.options.execution === "native") throw new Error("native_environments_require_local_mode");
     const specifier = this.options.modulePath
       ? pathToFileURL(this.options.modulePath).href
       : "@olorinm/agent-environment";
@@ -602,6 +611,7 @@ export class EnvironmentManager {
     return {
       operationId: record.operationId,
       profileId: record.profileId,
+      ...(this.options.execution ? { execution: this.options.execution } : {}),
       state: record.phase,
       busy: this.jobs.has(record.agentId),
       updatedAt: record.updatedAt,
@@ -775,6 +785,7 @@ export class EnvironmentManager {
     const [main, ...others] = runtimes(profile).map((offered) => config.runtimes?.find((r) => r.id === offered.runtimeId && r.kernel === offered.kernel));
     if (!main || others.some((runtime) => !runtime || runtime.cwd !== main.cwd))
       throw new WorkError("environment_runtime_profile_mismatch", 409);
+    if (this.options.execution === "native") config.runtimes = [main, ...others.filter(runtime => runtime !== undefined)];
     for (const runtime of config.runtimes ?? []) {
       if (runtime.kernel === "claude" && (managed?.anthropic || runtime.env?.ANTHROPIC_API_KEY === "gateway-managed")) {
         const env = runtime.env ??= {};
@@ -861,7 +872,6 @@ export class EnvironmentManager {
     profile: Profile,
     managed?: GatewayCredentials,
   ) {
-    const gatewayCodex = managed?.codex;
     const id = record.ref!.id;
     record.phase = "starting";
     delete record.error;
@@ -876,6 +886,22 @@ export class EnvironmentManager {
       token = randomBytes(32).toString("base64url");
       privateFile(tokenFile, token);
     }
+    if (provider.native) provider.native.configure(id, config, token);
+    else await this.installSandboxHost(provider, id, profile, config, token, managed);
+    await this.ready(record, profile);
+    const host = { runtimeId: profile.runtimeId, instanceName: "channel-host",
+      instructions: profile.instructions ?? "", binding: record.operationId };
+    const configured = this.configuration.configuration(this.service.owned(record.agentId, owner));
+    if (record.previous && configured?.host?.binding !== record.operationId)
+      await this.configuration.replaceHost(owner, record.agentId, host);
+    else await this.configuration.edit(owner, record.agentId, config => { config.host = host; });
+    record.phase = "ready";
+    delete record.error;
+    this.save(record);
+    this.activity.set(record.agentId, Date.now());
+  }
+  private async installSandboxHost(provider: EnvironmentProvider, id: string, profile: Profile, config: string, token: string, managed?: GatewayCredentials) {
+    const gatewayCodex = managed?.codex;
     await this.exec(provider, id, ["mkdir", "-p", "--", profile.directory]);
     await this.exec(provider, id, ["chmod", "--", "700", profile.directory]);
     // The image's entrypoint is already waiting. Publish readiness only after all private files.
@@ -931,17 +957,6 @@ export class EnvironmentManager {
         }
       }
     }
-    await this.ready(record, profile);
-    const host = { runtimeId: profile.runtimeId, instanceName: "channel-host",
-      instructions: profile.instructions ?? "", binding: record.operationId };
-    const configured = this.configuration.configuration(this.service.owned(record.agentId, owner));
-    if (record.previous && configured?.host?.binding !== record.operationId)
-      await this.configuration.replaceHost(owner, record.agentId, host);
-    else await this.configuration.edit(owner, record.agentId, config => { config.host = host; });
-    record.phase = "ready";
-    delete record.error;
-    this.save(record);
-    this.activity.set(record.agentId, Date.now());
   }
   http(
     agentId: string,
@@ -989,11 +1004,13 @@ export class EnvironmentManager {
       throw new WorkError("environment_not_ready", 409);
     const profile = this.profile(record), provider = await this.provider(record), id = record.ref.id;
     const config = JSON.parse(readFileSync(profile.hostConfigFile, "utf8")) as { runtimes?: Array<{ id: string; cwd?: unknown }> };
-    const directory = remotePath.safeParse(config.runtimes?.find(r => r.id === profile.runtimeId)?.cwd);
+    const cwd = config.runtimes?.find(r => r.id === profile.runtimeId)?.cwd;
+    const native = provider.native && typeof cwd === "string" ? provider.native.workspace(id, cwd) : undefined;
+    const directory = remotePath.safeParse(native?.directory ?? cwd);
     if (!directory.success) throw new WorkError("environment_working_directory_unknown", 409);
     this.activity.set(record.agentId, Date.now());
     return {
-      directory: directory.data,
+      ...native, directory: directory.data,
       exec: async (argv, options) => {
         const limit = options?.maxStdoutBytes ?? 64_000;
         let exitCode: number | null = null, size = 0;
@@ -1276,16 +1293,21 @@ export class EnvironmentManager {
       for (const destination of managed.gemini?.destinations ?? [])
         await this.privateUpload(provider, id, destination, GEMINI_KEY_PLACEHOLDER);
       const desired = this.bundle(profile, managed);
-      const manifest = readyManifest(desired, readFileSync(this.token(record), "utf8"));
+      const token = readFileSync(this.token(record), "utf8"), manifest = readyManifest(desired, token);
       const configPath = posix.join(profile.directory, "host.json"), readyPath = posix.join(profile.directory, "ready.json");
-      const [installed, marker] = await Promise.all([provider.readFile(id, configPath), provider.readFile(id, readyPath)]);
-      if (record.hostRestartPending || !Buffer.from(installed).equals(Buffer.from(desired)) || !Buffer.from(marker).equals(Buffer.from(manifest))) {
+      const current = provider.native ? provider.native.configured(id, desired, token) :
+        await Promise.all([provider.readFile(id, configPath), provider.readFile(id, readyPath)])
+          .then(([installed, marker]) => Buffer.from(installed).equals(Buffer.from(desired)) && Buffer.from(marker).equals(Buffer.from(manifest)));
+      if (record.hostRestartPending || !current) {
         const refresh = async () => {
           // Persist the restart obligation first. A retry after either atomic file replacement must reload the process.
           record.hostRestartPending = true;
           this.save(record);
-          await provider.writeFile(id, configPath, desired);
-          await provider.writeFile(id, readyPath, manifest);
+          if (provider.native) provider.native.configure(id, desired, token);
+          else {
+            await provider.writeFile(id, configPath, desired);
+            await provider.writeFile(id, readyPath, manifest);
+          }
           await provider.pause(id);
           await resume();
         };
