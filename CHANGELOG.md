@@ -4,6 +4,12 @@ Notable changes to Mau, newest first. Each version has a GitHub Release with the
 archives. When releasing, add the new section here in the version-bump commit; the Release notes are
 copied from it.
 
+## [0.1.0-alpha.80] - 2026-12-05
+
+- Add `mau local --mode native`. Managed partners run on the kernels installed on this machine through Agent Host, with the current user's files, credentials and network and without Docker. Each environment gets a workspace, `--workspace` uses an existing project and `--host-config` imports Host runtimes. Deleting a partner keeps its workspace.
+- Offer a kernel installed after the first native start at the next start, and keep the changes made to a profile.
+- Report a native environment as running only while its Host listens. A Host that cannot start fails the operation with `native_host_start_failed`.
+
 ## [0.1.0-alpha.79] - 2026-11-29
 
 - Show slash commands reported by the partner’s kernel in direct messages. Selecting a native command fills the composer so its arguments can be edited before sending.
