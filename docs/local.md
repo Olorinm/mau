@@ -7,8 +7,10 @@ Mau out; [deploy your own](deployment.md) when you want to keep it.
 ## Managed partners using local processes
 
 `mau local --mode native` runs the console and managed partners on the current machine. Agent Host starts each
-kernel with the current user's access to native files, credentials and network. This mode has no container boundary.
-Docker is the default for `mau local`. Both modes use the same managed-partner, chat, approval and history APIs.
+kernel as the current user, in the directory the owner chose. The kernel keeps its own files, logins and tools, and
+reaches any file or host the user can; there is no container boundary. Files an Agent reads and writes stay inside
+the working directory, so a prompt pointing elsewhere is refused. Docker is the default for `mau local`. Both modes
+use the same managed-partner, chat, approval and history APIs.
 
 From a built checkout, with Node.js 24+ and a configured kernel on your PATH:
 
@@ -23,11 +25,12 @@ Native state lives in `~/.config/mau/native`. Each environment is one Agent Host
 Agent Environment's native provider (`config/providers.json`) when the environment is created or resumed. Each new
 environment gets its own working directory under `workspaces/`. To use an existing project, start with
 `--workspace /absolute/path/to/project`. This choice is saved for later starts. Pausing or stopping closes the Host
-and keeps its sessions. An environment is running while its Host process is alive; a Host that never becomes ready,
-for example because its project directory is gone, leaves the environment needing action with
-`environment_host_not_ready` after the readiness wait, and a Host whose process ended fails the operation at once with
-`native_host_start_failed`. The service's log has the cause. Deleting a partner leaves the project directory and its
-files on disk.
+and keeps its sessions and every file on disk; the kernel resumes its own session list when the Host starts again.
+An environment is running while its Host process is alive; a Host that never becomes ready, for example because its
+project directory is gone, leaves the environment needing action with `environment_host_not_ready` after the readiness
+wait, and a Host whose process ended fails the operation at once with `native_host_start_failed`. The service's log
+has the cause. Deleting a partner removes Mau's own records for the environment; the project directory and its files
+stay where they are.
 
 At every start Mau adds a profile for each installed command that the pinned Agent Host recognizes and no runtime
 uses yet. A profile stays when its command is removed, and changes made to a profile in `mau.json` are kept. An
