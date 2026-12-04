@@ -296,7 +296,8 @@ it("accepts all kernels of the pinned Host as native managed partners and as sha
   const workspace = temporary(), file = join(workspace, "host.json");
   writeFileSync(file, JSON.stringify({ runtimes: kernels.map(kernel => ({ id: kernel, kernel, cwd: ".",
     ...(kernel === "openclaw" ? { gatewayUrl: "ws://127.0.0.1:18789" } : {}) })) }));
-  const { mau } = await nativeConfig(new Map(), "@owner:localhost", {}, undefined, file);
+  const { mau, files: written } = await nativeConfig(new Map(), "@owner:localhost", undefined, file);
+  expect(written.map(([name]) => name)).toEqual(["native-host.json", "providers.json"]);
   const options = environmentOptionsSchema.parse(mau.environments);
   expect(options.profiles.map(p => p.kernel)).toEqual(kernels);
   for (const profile of options.profiles)
@@ -308,50 +309,75 @@ it("offers a kernel installed after the first native start, and keeps the profil
   const bin = temporary(), files = new Map<string, Buffer>();
   const install = (kernel: string) => writeFileSync(join(bin, kernel), "#!/bin/sh\n", { mode: 0o755 });
   const start = async (workspace?: string) => {
-    const { mau, files: written } = await nativeConfig(files, "@owner:localhost", { PATH: bin }, workspace);
-    files.set("mau.json", Buffer.from(JSON.stringify(mau)));
-    for (const [key, bytes] of written) files.set(key, bytes);
-    return mau.environments.profiles as Array<{ id: string; label: string; otherKernels: Array<{ kernel: string }> }>;
+    // Host decides what this machine can run, so the stubbed commands have to be the ones it sees.
+    const saved = process.env.PATH;
+    process.env.PATH = bin;
+    try {
+      const { mau, files: written } = await nativeConfig(files, "@owner:localhost", workspace);
+      files.set("mau.json", Buffer.from(JSON.stringify(mau)));
+      for (const [key, bytes] of written) files.set(key, bytes);
+    } finally { process.env.PATH = saved; }
+    return JSON.parse(files.get("mau.json")!.toString()).environments.profiles as Array<{ id: string; label: string; otherKernels: Array<{ kernel: string }> }>;
   };
   install("codex"); install("agy");
-  expect((await start()).map(p => p.id)).toEqual(["codex", "agy"]);
+  // Claude and Pi need no command of their own; the others count when their command is on PATH.
+  expect((await start()).map(p => p.id)).toEqual(["codex", "claude", "pi", "agy"]);
   // The owner renames a profile. Then one kernel is installed and another removed.
   const saved = JSON.parse(files.get("mau.json")!.toString());
   saved.environments.profiles[0].label = "Desk";
   files.set("mau.json", Buffer.from(JSON.stringify(saved)));
   install("kimi"); rmSync(join(bin, "agy"));
   const profiles = await start();
-  expect(profiles.map(p => [p.id, p.label])).toEqual([["codex", "Desk"], ["agy", "agy"], ["kimi", "kimi"]]);
-  expect(profiles[0]!.otherKernels.map(other => other.kernel)).toEqual(["agy", "kimi"]);
+  expect(profiles.map(p => [p.id, p.label])).toEqual([["codex", "Desk"], ["claude", "claude"], ["pi", "pi"], ["agy", "agy"], ["kimi", "kimi"]]);
+  expect(profiles[0]!.otherKernels.map(other => other.kernel)).toEqual(["claude", "pi", "agy", "kimi"]);
   // A kernel installed after --workspace chose a project works in that project too.
   const project = temporary();
   await start(project);
   install("opencode");
   await start();
   expect(JSON.parse(files.get("native-host.json")!.toString()).runtimes.map((runtime: { id: string; cwd: string }) => [runtime.id, runtime.cwd]))
-    .toEqual(["codex", "agy", "kimi", "opencode"].map(id => [id, realpathSync(project)]));
+    .toEqual(["codex", "claude", "pi", "agy", "kimi", "opencode"].map(id => [id, realpathSync(project)]));
+  expect(JSON.parse(files.get("providers.json")!.toString()).providers).toMatchObject([{ id: "native", kind: "native", root: "native-environments" }]);
 });
 
-it("calls a native environment running only while its Host listens, and names a Host that cannot start", async () => {
-  const { NativeEnvironments } = await import("../src/native-environments.js");
-  const root = temporary(), workspace = join(root, "project"), id = randomUUID(), hostToken = "native-host-token-of-the-test-0123456789";
+it("runs a native environment's Host only after its private files are in place, and keeps it addressed across pause and resume", async () => {
+  const { createHash } = await import("node:crypto");
+  const { loadConfiguration } = await import("@olorinm/agent-environment");
+  const { nativeConfig } = await import("../src/cli/native-config.js");
+  const root = temporary(), workspace = join(root, "project"), hostFile = join(root, "template.json");
+  const hostToken = "native-host-token-of-the-test-0123456789";
   mkdirSync(workspace);
-  const native = new NativeEnvironments(root);
-  cleanup.push(() => native.close());
-  await native.create({ template: "native", metadata: { "mau-operation": id } });
-  native.configure(id, JSON.stringify({ runtimes: [{ id: "desk", kernel: "codex", cwd: workspace, command: process.execPath, args: [join(repository, ".packages/host-codex-server.mjs")] }] }), hostToken);
-  expect(await native.resume(id)).toMatchObject({ id, state: "running" });
-  const { url } = await native.httpEndpoint(id, 37420);
-  const health = () => fetch(url + "/v1/health", { headers: { authorization: "Bearer " + hostToken } }).then(response => response.status, () => 0);
-  expect(await health()).toBe(200);
-  await native.pause(id);
-  expect((await native.info(id)).state).toBe("paused");
+  writeFileSync(hostFile, JSON.stringify({ runtimes: [{ id: "desk", kernel: "codex", cwd: ".",
+    command: process.execPath, args: [join(repository, ".packages/host-codex-server.mjs")] }] }));
+  const { files: written } = await nativeConfig(new Map(), "@owner:localhost", workspace, hostFile);
+  for (const [name, bytes] of written) writeFileSync(join(root, name), bytes);
+  const provider = (await loadConfiguration(join(root, "providers.json"))).provider("native");
+  const { id } = await provider.create({ template: "native" });
+  cleanup.push(() => provider.destroy(id));
+  const { directory } = await provider.info(id);
+  expect(directory).toBeTruthy();
+  const health = async () => {
+    try {
+      const { url } = await provider.httpEndpoint(id, 37420);
+      return await fetch(url + "/v1/health", { headers: { authorization: "Bearer " + hostToken } })
+        .then(response => response.status, () => 0);
+    } catch { return 0; }
+  };
+  // The Host waits for its configuration: the workload runs, but nothing listens until the files are written.
+  await new Promise(resolve => setTimeout(resolve, 300));
   expect(await health()).toBe(0);
-  // The project directory has gone: the Host cannot start, and neither a resume nor a later look calls that running.
-  rmSync(workspace, { recursive: true });
-  await expect(native.resume(id)).rejects.toThrow("native_host_start_failed");
-  expect(await native.list({ "mau-operation": id })).toMatchObject([{ id, state: "unknown" }]);
-  mkdirSync(workspace);
-  expect((await native.info(id)).state).toBe("running");
-  expect(await fetch((await native.httpEndpoint(id, 37420)).url + "/v1/health", { headers: { authorization: "Bearer " + hostToken } }).then(response => response.status)).toBe(200);
-});
+  const config = JSON.stringify({ stateDirectory: "host-state", runtimes: [{ id: "desk", kernel: "codex", cwd: workspace,
+    command: process.execPath, args: [join(repository, ".packages/host-codex-server.mjs")] }] });
+  const sha = (value: string) => createHash("sha256").update(value).digest("hex");
+  await provider.writeFile(id, join(directory!, "host.json"), config);
+  await provider.writeFile(id, join(directory!, "token"), hostToken);
+  await provider.writeFile(id, join(directory!, "ready.json"),
+    JSON.stringify({ version: 1, configSha256: sha(config), tokenSha256: sha(hostToken) }));
+  await expect.poll(health, { timeout: 30_000 }).toBe(200);
+  await provider.pause(id);
+  expect((await provider.info(id)).state).toBe("paused");
+  expect(await health()).toBe(0);
+  expect((await provider.resume(id)).state).toBe("running");
+  await expect.poll(health, { timeout: 30_000 }).toBe(200);
+}, 120_000);
+

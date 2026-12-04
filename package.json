@@ -64,9 +64,9 @@
     "vitest": "^4.1.11"
   },
   "peerDependencies": {
-    "@agent-router/server": "0.11.0-alpha.26",
-    "@olorinm/agent-connectors": "0.11.0-alpha.26",
-    "@olorinm/agent-environment": "0.11.0-alpha.26"
+    "@agent-router/server": "0.11.0-alpha.28",
+    "@olorinm/agent-connectors": "0.11.0-alpha.28",
+    "@olorinm/agent-environment": "0.11.0-alpha.28"
   },
   "allowScripts": {
     "@larksuite/cli@1.0.100": true,

@@ -19,12 +19,15 @@ node dist/cli.js profiles
 node dist/cli.js partner create helper --profile codex
 ```
 
-Native state lives in `~/.config/mau/native`. Each new environment gets its own working directory under
-`workspaces/`. To use an existing project, start with `--workspace /absolute/path/to/project`.
-This choice is saved for later starts. Pausing or stopping closes the Host and keeps its sessions.
-An environment is running while its Host listens. A Host that cannot start, for example because its project
-directory is gone, leaves the environment needing action with `native_host_start_failed`; the service's log has the cause.
-Deleting a partner leaves the project directory and its files on disk.
+Native state lives in `~/.config/mau/native`. Each environment is one Agent Host process on this machine, started by
+Agent Environment's native provider (`config/providers.json`) when the environment is created or resumed. Each new
+environment gets its own working directory under `workspaces/`. To use an existing project, start with
+`--workspace /absolute/path/to/project`. This choice is saved for later starts. Pausing or stopping closes the Host
+and keeps its sessions. An environment is running while its Host process is alive; a Host that never becomes ready,
+for example because its project directory is gone, leaves the environment needing action with
+`environment_host_not_ready` after the readiness wait, and a Host whose process ended fails the operation at once with
+`native_host_start_failed`. The service's log has the cause. Deleting a partner leaves the project directory and its
+files on disk.
 
 At every start Mau adds a profile for each installed command that the pinned Agent Host recognizes and no runtime
 uses yet. A profile stays when its command is removed, and changes made to a profile in `mau.json` are kept. An
