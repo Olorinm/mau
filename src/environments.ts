@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { readFileSync, rmSync, realpathSync } from "node:fs";
-import { join, posix, resolve } from "node:path";
+import { mkdirSync, readFileSync, rmSync, realpathSync } from "node:fs";
+import { dirname, join, posix, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
@@ -38,6 +38,7 @@ const anthropicBaseUrl = z.string().max(512).transform(value => value.replace(/\
 }, "Use https:// and a lowercase custom domain outside the gateway's reserved domains, with an optional plain path prefix.");
 export const environmentOptionsSchema = z
   .object({
+    execution: z.literal("native").optional(),
     configFile: z.string().min(1),
     modulePath: z.string().min(1).optional(),
     profiles: z
@@ -55,7 +56,7 @@ export const environmentOptionsSchema = z
              * Kernels a partner in this environment may run on beside `kernel`. Each is another runtime of the same
              * Host with the same working directory; `files` are that kernel's private files, its model credentials.
              */
-            otherKernels: z.array(z.object({ kernel: z.string().min(1).max(48), runtimeId, files }).strict()).max(4).default([]),
+            otherKernels: z.array(z.object({ kernel: z.string().min(1).max(48), runtimeId, files }).strict()).default([]),
             hostConfigFile: z.string().min(1),
             /** Operator-local Anthropic API key for the model gateway. */
             anthropicCredentialFile: z.string().min(1).optional(),
@@ -93,7 +94,9 @@ export const environmentOptionsSchema = z
       .min(1)
       .max(100),
   })
-  .strict();
+  .strict()
+  .refine(options => options.execution === "native" || options.profiles.every(p => p.otherKernels.length <= 4),
+    "A sandbox profile can offer up to four additional kernels.");
 type Profile = z.infer<typeof environmentOptionsSchema>["profiles"][number];
 export type EnvironmentProvider = Pick<ComponentProvider,
   "create" | "list" | "info" | "resume" | "pause" | "destroy" | "setTimeout" | "httpEndpoint" | "exec" | "readFile" | "writeFile" |
@@ -387,6 +390,8 @@ export class EnvironmentManager {
     )
       throw new Error("duplicate_environment_profile");
     for (const p of this.options.profiles) {
+      if (options.execution === "native" && (p.provider !== "native" || p.ssh || p.port !== 37420 || privateFiles(p).length))
+        throw new Error("invalid_native_environment_profile");
       if (p.ssh?.port === p.port) throw new Error("ssh_port_conflicts_with_host");
       if (p.anthropicBaseUrl && !p.anthropicCredentialFile) throw new Error("anthropic_endpoint_requires_credential");
       if (new Set(runtimes(p).map((r) => r.kernel)).size !== runtimes(p).length || new Set(runtimes(p).map((r) => r.runtimeId)).size !== runtimes(p).length)
@@ -465,7 +470,7 @@ export class EnvironmentManager {
   /** A restore keeps the binding ID but publishes a new ready state, invalidating cached guest installations. */
   skillInstallation(agentId: string, operationId: string) {
     const record = this.bound(agentId, operationId);
-    if (record?.phase !== "ready") return undefined;
+    if (record?.phase !== "ready" || this.options.execution === "native") return undefined;
     return { revision: record.updatedAt, bundled: privateFiles(this.profile(record)).some(file =>
       file.destination === "/opt/agent-environment/official-skills.tgz") };
   }
@@ -602,6 +607,7 @@ export class EnvironmentManager {
     return {
       operationId: record.operationId,
       profileId: record.profileId,
+      ...(this.options.execution ? { execution: this.options.execution } : {}),
       state: record.phase,
       busy: this.jobs.has(record.agentId),
       updatedAt: record.updatedAt,
@@ -775,6 +781,7 @@ export class EnvironmentManager {
     const [main, ...others] = runtimes(profile).map((offered) => config.runtimes?.find((r) => r.id === offered.runtimeId && r.kernel === offered.kernel));
     if (!main || others.some((runtime) => !runtime || runtime.cwd !== main.cwd))
       throw new WorkError("environment_runtime_profile_mismatch", 409);
+    if (this.options.execution === "native") config.runtimes = [main, ...others.filter(runtime => runtime !== undefined)];
     for (const runtime of config.runtimes ?? []) {
       if (runtime.kernel === "claude" && (managed?.anthropic || runtime.env?.ANTHROPIC_API_KEY === "gateway-managed")) {
         const env = runtime.env ??= {};
@@ -861,7 +868,6 @@ export class EnvironmentManager {
     profile: Profile,
     managed?: GatewayCredentials,
   ) {
-    const gatewayCodex = managed?.codex;
     const id = record.ref!.id;
     record.phase = "starting";
     delete record.error;
@@ -876,6 +882,23 @@ export class EnvironmentManager {
       token = randomBytes(32).toString("base64url");
       privateFile(tokenFile, token);
     }
+    // A native Host is already waiting for these files; a sandbox image's entrypoint waits for them too.
+    if (this.options.execution === "native") await this.installNativeHost(provider, id, record, config, token);
+    else await this.installSandboxHost(provider, id, profile, config, token, managed);
+    await this.ready(record, profile, provider);
+    const host = { runtimeId: profile.runtimeId, instanceName: "channel-host",
+      instructions: profile.instructions ?? "", binding: record.operationId };
+    const configured = this.configuration.configuration(this.service.owned(record.agentId, owner));
+    if (record.previous && configured?.host?.binding !== record.operationId)
+      await this.configuration.replaceHost(owner, record.agentId, host);
+    else await this.configuration.edit(owner, record.agentId, config => { config.host = host; });
+    record.phase = "ready";
+    delete record.error;
+    this.save(record);
+    this.activity.set(record.agentId, Date.now());
+  }
+  private async installSandboxHost(provider: EnvironmentProvider, id: string, profile: Profile, config: string, token: string, managed?: GatewayCredentials) {
+    const gatewayCodex = managed?.codex;
     await this.exec(provider, id, ["mkdir", "-p", "--", profile.directory]);
     await this.exec(provider, id, ["chmod", "--", "700", profile.directory]);
     // The image's entrypoint is already waiting. Publish readiness only after all private files.
@@ -931,17 +954,51 @@ export class EnvironmentManager {
         }
       }
     }
-    await this.ready(record, profile);
-    const host = { runtimeId: profile.runtimeId, instanceName: "channel-host",
-      instructions: profile.instructions ?? "", binding: record.operationId };
-    const configured = this.configuration.configuration(this.service.owned(record.agentId, owner));
-    if (record.previous && configured?.host?.binding !== record.operationId)
-      await this.configuration.replaceHost(owner, record.agentId, host);
-    else await this.configuration.edit(owner, record.agentId, config => { config.host = host; });
-    record.phase = "ready";
-    delete record.error;
-    this.save(record);
-    this.activity.set(record.agentId, Date.now());
+  }
+  /** The directory of a native environment, where its Host configuration and state live. */
+  private async environmentDirectory(provider: EnvironmentProvider, id: string) {
+    const { directory } = await provider.info(id);
+    if (!directory) throw new WorkError("environment_working_directory_unknown", 409);
+    return directory;
+  }
+  /** A native environment's default workspace, next to the local configuration so deleting the environment keeps it. */
+  private nativeWorkspace(operationId: string) {
+    return join(dirname(this.options.configFile), "workspaces", operationId);
+  }
+  /**
+   * A native environment's Host configuration: state stays inside the environment, and a runtime that names no
+   * directory works in a workspace of the owner's. Written before the ready file the Host waits for.
+   */
+  private nativeHostConfig(record: Binding, config: string) {
+    const parsed = JSON.parse(config) as { stateDirectory?: string; runtimes?: Array<{ cwd?: string }> };
+    parsed.stateDirectory = "host-state";
+    for (const runtime of parsed.runtimes ?? []) {
+      if (runtime.cwd === undefined || runtime.cwd === ".") runtime.cwd = this.nativeWorkspace(record.operationId);
+      if (!posix.isAbsolute(runtime.cwd)) runtime.cwd = resolve(dirname(this.options.configFile), runtime.cwd);
+      mkdirSync(runtime.cwd, { recursive: true, mode: 0o700 });
+    }
+    return JSON.stringify(parsed);
+  }
+  private async installNativeHost(provider: EnvironmentProvider, id: string, record: Binding, config: string, token: string) {
+    const desired = this.nativeHostConfig(record, config), directory = await this.environmentDirectory(provider, id);
+    await provider.writeFile(id, posix.join(directory, "host.json"), desired);
+    await provider.writeFile(id, posix.join(directory, "token"), token);
+    // The Host starts when this marker names what it read: the configuration is in place first.
+    await provider.writeFile(id, posix.join(directory, "ready.json"), readyManifest(desired, token));
+  }
+  /** Where a native environment's files belong: its runtime's directory, or the workspace kept for it. */
+  private nativeFiles(record: Binding, cwd: unknown) {
+    if (typeof cwd !== "string" || !cwd) throw new WorkError("environment_working_directory_unknown", 409);
+    const environmentRoot = realpathSync(join(dirname(this.options.configFile), "native-environments"));
+    const path = realpathSync(cwd === "." ? this.nativeWorkspace(record.operationId) : resolve(dirname(this.options.configFile), cwd));
+    if (path === environmentRoot || path.startsWith(environmentRoot + sep)) throw new WorkError("environment_working_directory_unknown", 409);
+    return path;
+  }
+  /** Private staging on the way from a browser download into the owner's workspace. */
+  private async nativeStage(provider: EnvironmentProvider, id: string) {
+    const stage = join(await this.environmentDirectory(provider, id), "staging");
+    mkdirSync(stage, { recursive: true, mode: 0o700 });
+    return stage;
   }
   http(
     agentId: string,
@@ -989,11 +1046,14 @@ export class EnvironmentManager {
       throw new WorkError("environment_not_ready", 409);
     const profile = this.profile(record), provider = await this.provider(record), id = record.ref.id;
     const config = JSON.parse(readFileSync(profile.hostConfigFile, "utf8")) as { runtimes?: Array<{ id: string; cwd?: unknown }> };
-    const directory = remotePath.safeParse(config.runtimes?.find(r => r.id === profile.runtimeId)?.cwd);
+    const cwd = config.runtimes?.find(r => r.id === profile.runtimeId)?.cwd;
+    const native = this.options.execution === "native";
+    const directory = remotePath.safeParse(native ? this.nativeFiles(record, cwd) : cwd);
     if (!directory.success) throw new WorkError("environment_working_directory_unknown", 409);
+    const stageDirectory = native ? await this.nativeStage(provider, id) : undefined;
     this.activity.set(record.agentId, Date.now());
     return {
-      directory: directory.data,
+      ...(stageDirectory ? { stageDirectory } : {}), directory: directory.data,
       exec: async (argv, options) => {
         const limit = options?.maxStdoutBytes ?? 64_000;
         let exitCode: number | null = null, size = 0;
@@ -1059,11 +1119,14 @@ export class EnvironmentManager {
     const holder = this.sharedFrom(agentId) ?? agentId;
     if (this.binding(holder)?.phase === "ready") this.activity.set(holder, Date.now());
   }
-  private async ready(record: Binding, profile: Profile) {
+  private async ready(record: Binding, profile: Profile, provider?: EnvironmentProvider) {
     const deadline = Date.now() + 180_000,
       http = this.http(record.agentId, record.operationId, true);
     for (;;) {
       this.assertOpen();
+      // A native Host whose workload ended will not listen: say so at once instead of waiting out the deadline.
+      if (provider && this.options.execution === "native" && (await provider.info(record.ref!.id)).state !== "running")
+        throw new WorkError("native_host_start_failed", 409);
       try {
         const health = await http.request("/v1/health");
         const ready = await http.request("/v1/runtimes/inspect", {
@@ -1275,11 +1338,15 @@ export class EnvironmentManager {
       // An environment made before the gateway held its Gemini key still has the key in its files: replace it.
       for (const destination of managed.gemini?.destinations ?? [])
         await this.privateUpload(provider, id, destination, GEMINI_KEY_PLACEHOLDER);
-      const desired = this.bundle(profile, managed);
-      const manifest = readyManifest(desired, readFileSync(this.token(record), "utf8"));
-      const configPath = posix.join(profile.directory, "host.json"), readyPath = posix.join(profile.directory, "ready.json");
-      const [installed, marker] = await Promise.all([provider.readFile(id, configPath), provider.readFile(id, readyPath)]);
-      if (record.hostRestartPending || !Buffer.from(installed).equals(Buffer.from(desired)) || !Buffer.from(marker).equals(Buffer.from(manifest))) {
+      const native = this.options.execution === "native";
+      const desired = native ? this.nativeHostConfig(record, this.bundle(profile, managed)) : this.bundle(profile, managed);
+      const token = readFileSync(this.token(record), "utf8"), manifest = readyManifest(desired, token);
+      const directory = native ? await this.environmentDirectory(provider, id) : profile.directory;
+      const configPath = posix.join(directory, "host.json"), readyPath = posix.join(directory, "ready.json");
+      const current = await Promise.all([provider.readFile(id, configPath), provider.readFile(id, readyPath)])
+        .then(([installed, marker]) => Buffer.from(installed).equals(Buffer.from(desired)) && Buffer.from(marker).equals(Buffer.from(manifest)))
+        .catch(() => false);
+      if (record.hostRestartPending || !current) {
         const refresh = async () => {
           // Persist the restart obligation first. A retry after either atomic file replacement must reload the process.
           record.hostRestartPending = true;
@@ -1292,7 +1359,7 @@ export class EnvironmentManager {
         if (state === "running") await this.withStoppedRuntimes(owner, agentId, refresh, async () => {});
         else await refresh();
       }
-      await this.ready(record, profile);
+      await this.ready(record, profile, provider);
       delete record.hostRestartPending;
       record.phase = "ready";
       delete record.error;

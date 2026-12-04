@@ -1,0 +1,57 @@
+// Native startup is a source-checkout command. Load Host only when the user selects this mode.
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { DeployError } from "../deploy/source.js";
+
+export async function nativeConfig(existing: Map<string, Buffer>, owner: string, workspace?: string, hostFile?: string) {
+  const previous = existing.get("mau.json");
+  const previousHost = existing.get("native-host.json");
+  const input = hostFile ? JSON.parse(readFileSync(hostFile, "utf8")) : previousHost ? JSON.parse(previousHost.toString()) :
+    { workspaceFiles: true, interactionTimeoutMs: 600_000, runtimes: [] };
+  if (!hostFile) {
+    // The Host decides which kernels this machine can run; it knows the ones that need no command of their own.
+    const { availableKernels } = await import("@olorinm/agent-host/server");
+    const installed = await availableKernels(workspace ? realpathSync(workspace) : process.cwd());
+    // Every start offers the kernels installed by now, in the directory the others work in. A runtime already there
+    // stays, also when its command has gone: partners may be bound to its profile, and Host reports the command.
+    const runtimes: Array<{ id: string; kernel: string; cwd: string }> = input.runtimes ??= [];
+    const shared = new Set(runtimes.map(runtime => runtime.cwd));
+    for (const kernel of installed)
+      if (!runtimes.some(runtime => runtime.kernel === kernel || runtime.id === kernel))
+        runtimes.push({ kernel, id: kernel, cwd: shared.size === 1 ? [...shared][0]! : "." });
+  }
+  if (!input.runtimes?.length) throw new DeployError("native_runtimes_missing", "No Agent Host kernels were found on this machine.", "Install a kernel or use --host-config FILE.");
+  const { configSchema } = await import("@olorinm/agent-host/server");
+  const config = configSchema.parse(input);
+  const folder = (path: string) => { const dir = realpathSync(path); if (!statSync(dir).isDirectory()) throw new DeployError("invalid_native_workspace", dir); return dir; };
+  for (const runtime of config.runtimes) {
+    if (workspace) runtime.cwd = folder(workspace);
+    else if (hostFile) runtime.cwd = folder(resolve(dirname(hostFile), runtime.cwd));
+    if (hostFile && runtime.additionalDirectories) runtime.additionalDirectories = runtime.additionalDirectories.map(path => resolve(dirname(hostFile), path));
+    if (hostFile && runtime.command?.startsWith(".")) runtime.command = resolve(dirname(hostFile), runtime.command);
+    if (!/^[a-z][a-z0-9-]{0,47}$/.test(runtime.id)) throw new DeployError("invalid_native_profile_id", runtime.id);
+  }
+  const ids = new Set(config.runtimes.map(runtime => runtime.id));
+  if (ids.size !== config.runtimes.length) throw new DeployError("duplicate_native_runtime_id");
+  const profiles = config.runtimes.map(runtime => {
+    const offered = new Map([[runtime.kernel, runtime]]);
+    for (const other of config.runtimes) if (other.cwd === runtime.cwd && !offered.has(other.kernel)) offered.set(other.kernel, other);
+    return { id: runtime.id, label: runtime.id, owners: [owner], provider: "native", template: "native", kernel: runtime.kernel,
+      runtimeId: runtime.id, hostConfigFile: "native-host.json", idlePauseSeconds: 600,
+      otherKernels: [...offered.values()].slice(1).map(other => ({ kernel: other.kernel, runtimeId: other.id })) };
+  });
+  // One environment is one Host process on this machine, started by Agent Environment's native provider with the
+  // configuration Mau writes when the Host is ready for it. Each start gets a free loopback port.
+  const hostCli = join(dirname(fileURLToPath(import.meta.resolve("@olorinm/agent-host/server"))), "cli.js");
+  const providers = { providers: [{ id: "native", kind: "native", root: "native-environments",
+    command: [process.execPath, hostCli, "serve", "--config", "host.json", "--host", "127.0.0.1", "--port", "{port}",
+      "--token-file", "token", "--ready-file", "ready.json"] }] };
+  const mau = previous ? JSON.parse(previous.toString()) : { nativeWork: { partnerTools: true } };
+  // The runtimes decide which profiles there are and what they run. What the owner changed in a profile stays.
+  const kept = new Map<string, object>((mau.environments?.profiles ?? []).map((profile: { id: string }) => [profile.id, profile]));
+  mau.environments = { execution: "native", configFile: "providers.json", profiles: profiles.map(profile =>
+    ({ ...profile, ...kept.get(profile.id), kernel: profile.kernel, runtimeId: profile.runtimeId, otherKernels: profile.otherKernels })) };
+  return { mau, files: [["native-host.json", Buffer.from(JSON.stringify(config, null, 2) + "\n")],
+    ["providers.json", Buffer.from(JSON.stringify(providers, null, 2) + "\n")]] as Array<[string, Buffer]> };
+}

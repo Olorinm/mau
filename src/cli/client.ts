@@ -97,7 +97,7 @@ export class Client {
    * per run, with the Mau access token beside them. A local service has no service tokens, so it is sent no access token.
    */
   headers() {
-    if (this.local) return localHeaders(this.local) ?? fail("local_token_unreadable", { tokenFile: this.local.tokenFile, fix: "mau local" });
+    if (this.local) return localHeaders(this.local) ?? fail("local_token_unreadable", { tokenFile: this.local.tokenFile, fix: this.local.mode === "native" ? "mau local --mode native" : "mau local" });
     return { ...(this.resolved ??= accessHeaders(this.url, this.options)), ...tokenHeaders(this.options) };
   }
 
@@ -116,7 +116,7 @@ export class Client {
       if (this.signal.aborted) return fail("interrupted");
       if (error instanceof Error && error.name === "TimeoutError") return fail("request_timed_out", { method, path });
       // A local service runs only while `mau local` does.
-      return fail("service_unreachable", { method, path, ...(this.local ? { fix: "mau local" } : {}) });
+      return fail("service_unreachable", { method, path, ...(this.local ? { fix: this.local.mode === "native" ? "mau local --mode native" : "mau local" } : {}) });
     }
     if (response.status === 204) return { status: 204, data: null, headers: response.headers };
     const data: unknown = await response.json().catch(() => fail("invalid_response", { httpStatus: response.status, method, path }));

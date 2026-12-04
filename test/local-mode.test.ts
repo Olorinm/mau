@@ -2,8 +2,9 @@
 // tested in process; `mau local` is run as the built CLI from a checkout, with a stand-in for the Docker engine.
 import { afterEach, expect, it } from "vitest";
 import { execFile, execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -251,3 +252,132 @@ it("mau local runs the service, signs the CLI in, stops on a signal and goes on 
     .then(() => "started", (error: { stderr?: string }) => error.stderr ?? "");
   expect(exposed).toContain("local_mode_requires_loopback");
 }, 180_000);
+
+it("runs regular native partners without Docker, preserves their workspace, and routes turns and approvals through Host", async () => {
+  const c = localCheckout(), port = await freePort(), workspace = join(c.root, "project");
+  const marker = join(workspace, "user-file"), cfg = join(c.root, "host.json"), dockerCall = join(c.root, "docker-called");
+  c.docker(`echo called > "${dockerCall}"; exit 1`);
+  rmSync(join(c.home, ".codex", "auth.json"));
+  mkdirSync(workspace); writeFileSync(marker, "keep");
+  writeFileSync(cfg, JSON.stringify({ runtimes: [
+    { id: "test-codex", kernel: "codex", cwd: workspace, command: process.execPath, args: [join(repository, ".packages/host-codex-server.mjs")] },
+    { id: "writer", kernel: "pi", cwd: workspace },
+  ] }));
+  const args = ["--mode", "native", "--port", port];
+  const service = await c.start([...args, "--host-config", cfg]);
+  try {
+    expect((await c.run(["profiles"])).json.environments.map((p: { id: string }) => p.id)).toEqual(["test-codex", "writer"]);
+    const created = await c.run(["partner", "create", "desk", "--profile", "test-codex"]);
+    expect(created.json).toMatchObject({ kind: "managed", kernel: "codex", environment: { state: "ready" } });
+    const reply = await c.run(["chat", "send", "desk", "hello"]);
+    expect(reply.json).toMatchObject({ state: "completed", replies: [expect.objectContaining({ text: expect.stringContaining("hello") })] });
+    const approval = await c.run(["chat", "send", "desk", "approval"]);
+    const card = approval.json.pendingCards[0];
+    expect(card).toBeDefined();
+    const answered = await c.run(["card", "answer", "desk", card.cardId, card.choices[0].choiceId]);
+    expect(answered.json).toMatchObject({ state: "completed" });
+  } finally { await service.stop("SIGTERM"); }
+  const again = await c.start(args);
+  try {
+    expect((await c.run(["partner", "check", "desk"])).code).toBe(0);
+    expect((await c.run(["env", "pause", "desk"])).code).toBe(0);
+    expect((await c.run(["env", "resume", "desk"])).code).toBe(0);
+    expect((await c.run(["doctor", "--url", again.ready.url])).json.ok).toBe(true);
+    expect((await c.run(["partner", "delete", "desk", "--yes"])).code).toBe(0);
+  } finally { await again.stop("SIGTERM"); }
+  expect(readFileSync(marker, "utf8")).toBe("keep");
+  expect(existsSync(dockerCall)).toBe(false);
+}, 180_000);
+
+it("accepts all kernels of the pinned Host as native managed partners and as shared runtimes", async () => {
+  const { kernels } = await import("@olorinm/agent-host/capabilities");
+  const { nativeConfig } = await import("../src/cli/native-config.js");
+  const { environmentOptionsSchema } = await import("../src/environments.js");
+  const workspace = temporary(), file = join(workspace, "host.json");
+  writeFileSync(file, JSON.stringify({ runtimes: kernels.map(kernel => ({ id: kernel, kernel, cwd: ".",
+    ...(kernel === "openclaw" ? { gatewayUrl: "ws://127.0.0.1:18789" } : {}) })) }));
+  const { mau, files: written } = await nativeConfig(new Map(), "@owner:localhost", undefined, file);
+  expect(written.map(([name]) => name)).toEqual(["native-host.json", "providers.json"]);
+  const options = environmentOptionsSchema.parse(mau.environments);
+  expect(options.profiles.map(p => p.kernel)).toEqual(kernels);
+  for (const profile of options.profiles)
+    expect(profile.otherKernels.map(p => p.kernel)).toEqual(kernels.filter(k => k !== profile.kernel));
+});
+
+it("offers a kernel installed after the first native start, and keeps the profiles and what the owner changed in them", async () => {
+  const { nativeConfig } = await import("../src/cli/native-config.js");
+  const bin = temporary(), files = new Map<string, Buffer>();
+  const install = (kernel: string) => writeFileSync(join(bin, kernel), "#!/bin/sh\n", { mode: 0o755 });
+  const start = async (workspace?: string) => {
+    // Host decides what this machine can run, so the stubbed commands have to be the ones it sees.
+    const saved = process.env.PATH;
+    process.env.PATH = bin;
+    try {
+      const { mau, files: written } = await nativeConfig(files, "@owner:localhost", workspace);
+      files.set("mau.json", Buffer.from(JSON.stringify(mau)));
+      for (const [key, bytes] of written) files.set(key, bytes);
+    } finally { process.env.PATH = saved; }
+    return JSON.parse(files.get("mau.json")!.toString()).environments.profiles as Array<{ id: string; label: string; otherKernels: Array<{ kernel: string }> }>;
+  };
+  install("codex"); install("agy");
+  // Claude and Pi need no command of their own; the others count when their command is on PATH.
+  expect((await start()).map(p => p.id)).toEqual(["codex", "claude", "pi", "agy"]);
+  // The owner renames a profile. Then one kernel is installed and another removed.
+  const saved = JSON.parse(files.get("mau.json")!.toString());
+  saved.environments.profiles[0].label = "Desk";
+  files.set("mau.json", Buffer.from(JSON.stringify(saved)));
+  install("kimi"); rmSync(join(bin, "agy"));
+  const profiles = await start();
+  expect(profiles.map(p => [p.id, p.label])).toEqual([["codex", "Desk"], ["claude", "claude"], ["pi", "pi"], ["agy", "agy"], ["kimi", "kimi"]]);
+  expect(profiles[0]!.otherKernels.map(other => other.kernel)).toEqual(["claude", "pi", "agy", "kimi"]);
+  // A kernel installed after --workspace chose a project works in that project too.
+  const project = temporary();
+  await start(project);
+  install("opencode");
+  await start();
+  expect(JSON.parse(files.get("native-host.json")!.toString()).runtimes.map((runtime: { id: string; cwd: string }) => [runtime.id, runtime.cwd]))
+    .toEqual(["codex", "claude", "pi", "agy", "kimi", "opencode"].map(id => [id, realpathSync(project)]));
+  expect(JSON.parse(files.get("providers.json")!.toString()).providers).toMatchObject([{ id: "native", kind: "native", root: "native-environments" }]);
+});
+
+it("runs a native environment's Host only after its private files are in place, and keeps it addressed across pause and resume", async () => {
+  const { createHash } = await import("node:crypto");
+  const { loadConfiguration } = await import("@olorinm/agent-environment");
+  const { nativeConfig } = await import("../src/cli/native-config.js");
+  const root = temporary(), workspace = join(root, "project"), hostFile = join(root, "template.json");
+  const hostToken = "native-host-token-of-the-test-0123456789";
+  mkdirSync(workspace);
+  writeFileSync(hostFile, JSON.stringify({ runtimes: [{ id: "desk", kernel: "codex", cwd: ".",
+    command: process.execPath, args: [join(repository, ".packages/host-codex-server.mjs")] }] }));
+  const { files: written } = await nativeConfig(new Map(), "@owner:localhost", workspace, hostFile);
+  for (const [name, bytes] of written) writeFileSync(join(root, name), bytes);
+  const provider = (await loadConfiguration(join(root, "providers.json"))).provider("native");
+  const { id } = await provider.create({ template: "native" });
+  cleanup.push(() => provider.destroy(id));
+  const { directory } = await provider.info(id);
+  expect(directory).toBeTruthy();
+  const health = async () => {
+    try {
+      const { url } = await provider.httpEndpoint(id, 37420);
+      return await fetch(url + "/v1/health", { headers: { authorization: "Bearer " + hostToken } })
+        .then(response => response.status, () => 0);
+    } catch { return 0; }
+  };
+  // The Host waits for its configuration: the workload runs, but nothing listens until the files are written.
+  await new Promise(resolve => setTimeout(resolve, 300));
+  expect(await health()).toBe(0);
+  const config = JSON.stringify({ stateDirectory: "host-state", runtimes: [{ id: "desk", kernel: "codex", cwd: workspace,
+    command: process.execPath, args: [join(repository, ".packages/host-codex-server.mjs")] }] });
+  const sha = (value: string) => createHash("sha256").update(value).digest("hex");
+  await provider.writeFile(id, join(directory!, "host.json"), config);
+  await provider.writeFile(id, join(directory!, "token"), hostToken);
+  await provider.writeFile(id, join(directory!, "ready.json"),
+    JSON.stringify({ version: 1, configSha256: sha(config), tokenSha256: sha(hostToken) }));
+  await expect.poll(health, { timeout: 30_000 }).toBe(200);
+  await provider.pause(id);
+  expect((await provider.info(id)).state).toBe("paused");
+  expect(await health()).toBe(0);
+  expect((await provider.resume(id)).state).toBe("running");
+  await expect.poll(health, { timeout: 30_000 }).toBe(200);
+}, 120_000);
+

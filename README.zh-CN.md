@@ -39,7 +39,9 @@
 
 ## 🚀 两分钟本机试用
 
-需要 Node.js 24+、一个在运行的 Docker，以及 Codex 登录（`codex login`）。不需要任何云账号。
+若要让普通伙伴使用本机已安装的内核，完成下方构建后运行 `node dist/cli.js local --mode native`。无需 Docker。用 `--workspace /绝对路径` 指定项目目录。[本机进程模式](docs/local.md#managed-partners-using-local-processes)
+
+默认的 Docker 模式需要 Node.js 24+、一个在运行的 Docker，以及 Codex 登录（`codex login`）。不需要任何云账号。
 
 ```sh
 git clone https://github.com/Olorinm/mau && cd mau

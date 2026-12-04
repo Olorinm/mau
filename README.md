@@ -42,6 +42,8 @@ Talk to them from the web, the command line or your chat apps; they can recruit 
 
 ## 🚀 Try it in two minutes
 
+For managed partners using kernels already installed on this machine, build the checkout as below and run `node dist/cli.js local --mode native`. See [native mode](docs/local.md#managed-partners-using-local-processes).
+
 You need Node.js 24+, a running Docker engine and a Codex sign-in (`codex login`). No cloud account.
 
 ```sh
