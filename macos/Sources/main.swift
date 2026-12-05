@@ -1,0 +1,698 @@
+import AppKit
+import Foundation
+import WebKit
+
+private struct MauRuntimeConfig {
+    let baseURL: URL
+    let infoURL: URL
+    let mauDir: URL
+    let tokenFile: URL
+    let workspacesDir: URL
+    let serviceLogFile: URL
+    let launchAgentLabel: String
+    let repoReadmeFile: URL?
+
+    static func resolve() -> MauRuntimeConfig {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let env = ProcessInfo.processInfo.environment
+        let plist = Bundle.main.infoDictionary ?? [:]
+
+        let configRoot: URL = {
+            if let custom = env["MAU_CONFIG_DIR"], !custom.isEmpty {
+                return URL(fileURLWithPath: custom, isDirectory: true)
+            }
+            return home.appendingPathComponent(".config/mau", isDirectory: true)
+        }()
+
+        var resolvedURL = URL(string: (plist["MauDefaultURL"] as? String) ?? "http://127.0.0.1:8790")
+            ?? URL(string: "http://127.0.0.1:8790")!
+        var resolvedDir: URL = {
+            if let customDir = plist["MauDefaultDir"] as? String, !customDir.isEmpty {
+                return URL(fileURLWithPath: customDir, isDirectory: true)
+            }
+            return configRoot.appendingPathComponent("native", isDirectory: true)
+        }()
+        var resolvedTokenFile = resolvedDir.appendingPathComponent("token")
+
+        // Prefer active local session written by `mau local` / `mau macos install`.
+        let sessionFile = configRoot.appendingPathComponent("session.json")
+        if let data = try? Data(contentsOf: sessionFile),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           (json["login"] as? String) == "local" {
+            if let urlStr = json["url"] as? String, let parsed = URL(string: urlStr),
+               let host = parsed.host?.lowercased(), host == "127.0.0.1" || host == "localhost" {
+                resolvedURL = parsed
+            }
+            if let tokPath = json["tokenFile"] as? String, !tokPath.isEmpty {
+                resolvedTokenFile = URL(fileURLWithPath: tokPath)
+                resolvedDir = resolvedTokenFile.deletingLastPathComponent()
+            }
+        }
+
+        let label = (plist["MauLaunchAgentLabel"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? "com.local.mau-native"
+
+        let readme: URL? = (plist["MauRepoRoot"] as? String).flatMap { root -> URL? in
+            guard !root.isEmpty else { return nil }
+            let zh = URL(fileURLWithPath: root, isDirectory: true).appendingPathComponent("README.zh-CN.md")
+            if FileManager.default.fileExists(atPath: zh.path) { return zh }
+            let en = URL(fileURLWithPath: root, isDirectory: true).appendingPathComponent("README.md")
+            return FileManager.default.fileExists(atPath: en.path) ? en : nil
+        }
+
+        return MauRuntimeConfig(
+            baseURL: resolvedURL,
+            infoURL: resolvedURL.appendingPathComponent("_mau/v1/info"),
+            mauDir: resolvedDir,
+            tokenFile: resolvedTokenFile,
+            workspacesDir: resolvedDir.appendingPathComponent("workspaces", isDirectory: true),
+            serviceLogFile: resolvedDir.appendingPathComponent("service.log"),
+            launchAgentLabel: label,
+            repoReadmeFile: readme
+        )
+    }
+}
+
+/// Renders the official Mau pixel-cat mark into a crisp monochrome template NSImage for the macOS menu bar.
+private func makeMenuBarCatImage() -> NSImage {
+    let size = NSSize(width: 18, height: 18)
+    let image = NSImage(size: size, flipped: true) { rect in
+        NSColor.black.setFill()
+        let rects: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (240.395, 241.461, 69.136, 39.834),
+            (240.395, 281.295, 39.506, 222.407),
+            (207.473, 500.382, 39.506, 102.905),
+            (279.901, 281.295, 59.259, 39.834),
+            (319.407, 321.129, 59.259, 39.834),
+            (358.914, 360.963, 59.259, 39.834),
+            (398.420, 400.797, 217.284, 39.834),
+            (589.366, 380.880, 65.844, 59.751),
+            (622.288, 360.963, 59.259, 39.834),
+            (648.626, 321.129, 65.844, 39.834),
+            (681.547, 281.295, 65.844, 39.834),
+            (711.177, 241.461, 69.136, 39.834),
+            (744.099, 281.295, 39.506, 222.407),
+            (777.021, 500.382, 39.506, 102.905),
+            (372.082, 553.494, 42.798, 116.183),
+            (609.119, 553.494, 42.798, 116.183),
+            (161.383, 649.759, 98.765, 33.195),
+            (263.440, 682.954, 42.798, 36.515),
+            (174.551, 722.788, 88.889, 33.195),
+            (757.267, 646.440, 102.058, 36.515),
+            (714.469, 686.274, 39.506, 33.195),
+            (757.267, 722.788, 88.889, 33.195),
+        ]
+        let minX: CGFloat = 150, maxX: CGFloat = 870, minY: CGFloat = 200, maxY: CGFloat = 800
+        let scale = min((rect.width - 2) / (maxX - minX), (rect.height - 2) / (maxY - minY))
+        let offsetX = (rect.width - (maxX - minX) * scale) / 2 - minX * scale
+        let offsetY = (rect.height - (maxY - minY) * scale) / 2 - minY * scale
+        for (x, y, w, h) in rects {
+            NSRect(x: x * scale + offsetX, y: y * scale + offsetY, width: w * scale, height: h * scale).fill()
+        }
+        return true
+    }
+    image.isTemplate = true
+    return image
+}
+
+final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+    private var config = MauRuntimeConfig.resolve()
+    private var window: NSWindow!
+    private var webView: WKWebView!
+    private var statusItem: NSStatusItem?
+    private var serviceStatusMenuItem: NSMenuItem?
+    private var downloadDestinations: [ObjectIdentifier: URL] = [:]
+    private var isQuitting = false
+    private var healthTimer: Timer?
+    private var hasLoadedApp = false
+
+    private lazy var directSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.connectionProxyDictionary = [:]
+        cfg.timeoutIntervalForRequest = 2.0
+        cfg.timeoutIntervalForResource = 3.0
+        return URLSession(configuration: cfg)
+    }()
+
+    // MARK: - App Lifecycle
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        setupMainMenu()
+        setupStatusBar()
+        setupWindowAndWebView()
+        showLoadingScreen(message: "正在连接本机 Mau 服务…")
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        connectOrStartService(kickstartIfDown: true)
+        startStatusPolling()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showMainWindow()
+        return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        healthTimer?.invalidate()
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        isQuitting = true
+        return .terminateNow
+    }
+
+    // MARK: - Window & WebView
+
+    private func setupWindowAndWebView() {
+        let contentRect = NSRect(x: 0, y: 0, width: 1280, height: 840)
+        window = NSWindow(
+            contentRect: contentRect,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Mau"
+        window.minSize = NSSize(width: 720, height: 520)
+        window.center()
+        window.setFrameAutosaveName("MauDesktopMainWindow")
+        window.delegate = self
+        window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
+
+        let webConfig = WKWebViewConfiguration()
+        webConfig.websiteDataStore = .default()
+        webConfig.preferences.isElementFullscreenEnabled = true
+        webConfig.defaultWebpagePreferences.allowsContentJavaScript = true
+
+        webView = WKWebView(frame: window.contentView!.bounds, configuration: webConfig)
+        webView.autoresizingMask = [.width, .height]
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.allowsBackForwardNavigationGestures = true
+        if #available(macOS 13.3, *) {
+            webView.isInspectable = true
+        }
+        window.contentView?.addSubview(webView)
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if isQuitting { return true }
+        sender.orderOut(nil)
+        return false
+    }
+
+    @objc private func showMainWindow() {
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    // MARK: - Main Menu
+
+    private func setupMainMenu() {
+        let mainMenu = NSMenu()
+
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu(title: "Mau")
+        appMenu.addItem(withTitle: "关于 Mau", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "重启 Mau 后台服务", action: #selector(restartServiceAction), keyEquivalent: "R")
+        appMenu.addItem(withTitle: "打开工作区目录", action: #selector(openWorkspacesFolder), keyEquivalent: "")
+        appMenu.addItem(withTitle: "查看服务日志", action: #selector(openServiceLog), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "隐藏 Mau", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = appMenu.addItem(withTitle: "隐藏其他", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(withTitle: "显示全部", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "退出 Mau（后台继续运行）", action: #selector(quitApp), keyEquivalent: "q")
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "编辑")
+        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        let pasteMatch = editMenu.addItem(withTitle: "粘贴并匹配样式", action: #selector(NSTextView.pasteAsPlainText(_:)), keyEquivalent: "V")
+        pasteMatch.keyEquivalentModifierMask = [.command, .option, .shift]
+        editMenu.addItem(withTitle: "删除", action: #selector(NSText.delete(_:)), keyEquivalent: "")
+        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        let viewMenuItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "显示")
+        viewMenu.addItem(withTitle: "刷新页面", action: #selector(reloadPage), keyEquivalent: "r")
+        let reconnectItem = viewMenu.addItem(withTitle: "带令牌重新连接", action: #selector(reconnectWithToken), keyEquivalent: "r")
+        reconnectItem.keyEquivalentModifierMask = [.command, .option]
+        viewMenu.addItem(.separator())
+        viewMenu.addItem(withTitle: "实际大小", action: #selector(zoomReset), keyEquivalent: "0")
+        viewMenu.addItem(withTitle: "放大", action: #selector(zoomIn), keyEquivalent: "+")
+        viewMenu.addItem(withTitle: "缩小", action: #selector(zoomOut), keyEquivalent: "-")
+        viewMenu.addItem(.separator())
+        viewMenu.addItem(withTitle: "后退", action: #selector(goBack), keyEquivalent: "[")
+        viewMenu.addItem(withTitle: "前进", action: #selector(goForward), keyEquivalent: "]")
+        viewMenu.addItem(.separator())
+        let fullScreenItem = viewMenu.addItem(withTitle: "进入全屏", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        fullScreenItem.keyEquivalentModifierMask = [.command, .control]
+        viewMenuItem.submenu = viewMenu
+        mainMenu.addItem(viewMenuItem)
+
+        let windowMenuItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "窗口")
+        windowMenu.addItem(withTitle: "关闭窗口（隐藏到后台）", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: "缩放", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        windowMenuItem.submenu = windowMenu
+        mainMenu.addItem(windowMenuItem)
+
+        let helpMenuItem = NSMenuItem()
+        let helpMenu = NSMenu(title: "帮助")
+        helpMenu.addItem(withTitle: "在浏览器中打开 Mau", action: #selector(openInBrowser), keyEquivalent: "")
+        if config.repoReadmeFile != nil {
+            helpMenu.addItem(withTitle: "查看 Mau 文档", action: #selector(openDocs), keyEquivalent: "")
+        }
+        helpMenuItem.submenu = helpMenu
+        mainMenu.addItem(helpMenuItem)
+
+        NSApp.mainMenu = mainMenu
+        NSApp.windowsMenu = windowMenu
+    }
+
+    // MARK: - Status Bar
+
+    private func setupStatusBar() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.button?.image = makeMenuBarCatImage()
+        item.button?.toolTip = "Mau"
+
+        let menu = NSMenu()
+        menu.addItem(withTitle: "显示 Mau 窗口", action: #selector(showMainWindow), keyEquivalent: "")
+        let status = NSMenuItem(title: "后台服务：检测中…", action: nil, keyEquivalent: "")
+        status.isEnabled = false
+        menu.addItem(status)
+        serviceStatusMenuItem = status
+
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "重启 Mau 后台服务", action: #selector(restartServiceAction), keyEquivalent: "")
+        menu.addItem(withTitle: "带令牌重新连接", action: #selector(reconnectWithToken), keyEquivalent: "")
+        menu.addItem(withTitle: "在浏览器中打开", action: #selector(openInBrowser), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "打开工作区目录", action: #selector(openWorkspacesFolder), keyEquivalent: "")
+        menu.addItem(withTitle: "查看服务日志", action: #selector(openServiceLog), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "退出 Mau 桌面端", action: #selector(quitApp), keyEquivalent: "")
+
+        item.menu = menu
+        statusItem = item
+    }
+
+    private func endpointLabel() -> String {
+        let host = config.baseURL.host ?? "127.0.0.1"
+        let port = config.baseURL.port ?? 8790
+        return "\(host):\(port)"
+    }
+
+    private func startStatusPolling() {
+        healthTimer = Timer.scheduledTimer(withTimeInterval: 15.0, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            self.checkServiceHealth { alive in
+                DispatchQueue.main.async {
+                    self.serviceStatusMenuItem?.title = alive
+                        ? "后台服务：运行中 (\(self.endpointLabel()))"
+                        : "后台服务：未响应"
+                }
+            }
+        }
+    }
+
+    // MARK: - Connection & LaunchAgent
+
+    private func readOwnerToken() -> String? {
+        guard let raw = try? String(contentsOf: config.tokenFile, encoding: .utf8) else { return nil }
+        let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return token.isEmpty ? nil : token
+    }
+
+    private func authenticatedConsoleURL() -> URL {
+        if let token = readOwnerToken() {
+            var comps = URLComponents(url: config.baseURL, resolvingAgainstBaseURL: false)!
+            comps.fragment = "token=\(token)"
+            if let url = comps.url { return url }
+        }
+        return config.baseURL
+    }
+
+    private func checkServiceHealth(completion: @escaping (Bool) -> Void) {
+        let task = directSession.dataTask(with: config.infoURL) { _, response, error in
+            if error == nil, let http = response as? HTTPURLResponse, http.statusCode == 200 {
+                completion(true)
+            } else {
+                completion(false)
+            }
+        }
+        task.resume()
+    }
+
+    private func kickstartLaunchAgent(forceRestart: Bool) {
+        let uid = getuid()
+        let label = config.launchAgentLabel
+        let plistPath = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents/\(label).plist").path
+        DispatchQueue.global(qos: .userInitiated).async {
+            let kickstart = Process()
+            kickstart.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+            kickstart.arguments = forceRestart
+                ? ["kickstart", "-k", "gui/\(uid)/\(label)"]
+                : ["kickstart", "gui/\(uid)/\(label)"]
+            try? kickstart.run()
+            kickstart.waitUntilExit()
+
+            if kickstart.terminationStatus != 0, FileManager.default.fileExists(atPath: plistPath) {
+                let bootstrap = Process()
+                bootstrap.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+                bootstrap.arguments = ["bootstrap", "gui/\(uid)", plistPath]
+                try? bootstrap.run()
+                bootstrap.waitUntilExit()
+            }
+        }
+    }
+
+    private func connectOrStartService(kickstartIfDown: Bool, attempt: Int = 0) {
+        if attempt == 0 {
+            config = MauRuntimeConfig.resolve()
+        }
+        checkServiceHealth { [weak self] alive in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.serviceStatusMenuItem?.title = alive
+                    ? "后台服务：运行中 (\(self.endpointLabel()))"
+                    : "后台服务：启动中…"
+                if alive {
+                    self.hasLoadedApp = true
+                    self.webView.load(URLRequest(url: self.authenticatedConsoleURL()))
+                    return
+                }
+                if attempt == 0 && kickstartIfDown {
+                    self.kickstartLaunchAgent(forceRestart: false)
+                }
+                if attempt >= 30 {
+                    self.serviceStatusMenuItem?.title = "后台服务：未响应"
+                    self.showLoadingScreen(message: "无法连接到本机 Mau 服务（\(self.endpointLabel())）。请从菜单栏选择「重启 Mau 后台服务」，或在终端运行 mau macos install。")
+                    return
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    self.connectOrStartService(kickstartIfDown: false, attempt: attempt + 1)
+                }
+            }
+        }
+    }
+
+    private func showLoadingScreen(message: String) {
+        let escaped = message
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+        let html = """
+        <!doctype html>
+        <html lang="zh-CN">
+        <head>
+        <meta charset="utf-8">
+        <style>
+          :root { color-scheme: light dark; }
+          body {
+            margin: 0; height: 100vh; display: flex; align-items: center; justify-content: center;
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+            background: #1b1d1d; color: #eceeed;
+          }
+          @media (prefers-color-scheme: light) {
+            body { background: #f6f6f5; color: #202424; }
+          }
+          .card { text-align: center; max-width: 440px; padding: 24px; line-height: 1.6; }
+          .title { font-size: 18px; font-weight: 600; margin-bottom: 8px; }
+          .msg { font-size: 13px; opacity: 0.78; }
+        </style>
+        </head>
+        <body><div class="card"><div class="title">Mau</div><div class="msg">\(escaped)</div></div></body>
+        </html>
+        """
+        webView.loadHTMLString(html, baseURL: nil)
+    }
+
+    // MARK: - Actions
+
+    @objc private func reloadPage() {
+        if hasLoadedApp, let url = webView.url, isMauLocalOrigin(url) {
+            webView.reload()
+        } else {
+            connectOrStartService(kickstartIfDown: true)
+        }
+    }
+
+    @objc private func reconnectWithToken() {
+        showMainWindow()
+        showLoadingScreen(message: "正在重新连接 Mau…")
+        connectOrStartService(kickstartIfDown: true)
+    }
+
+    @objc private func restartServiceAction() {
+        showMainWindow()
+        showLoadingScreen(message: "正在重启 Mau 后台服务…")
+        serviceStatusMenuItem?.title = "后台服务：重启中…"
+        kickstartLaunchAgent(forceRestart: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            self?.connectOrStartService(kickstartIfDown: false)
+        }
+    }
+
+    @objc private func zoomReset() { webView.pageZoom = 1.0 }
+    @objc private func zoomIn() { webView.pageZoom = min(webView.pageZoom + 0.1, 2.5) }
+    @objc private func zoomOut() { webView.pageZoom = max(webView.pageZoom - 0.1, 0.5) }
+    @objc private func goBack() { if webView.canGoBack { webView.goBack() } }
+    @objc private func goForward() { if webView.canGoForward { webView.goForward() } }
+
+    @objc private func openInBrowser() {
+        config = MauRuntimeConfig.resolve()
+        NSWorkspace.shared.open(authenticatedConsoleURL())
+    }
+
+    @objc private func openWorkspacesFolder() {
+        config = MauRuntimeConfig.resolve()
+        let dir = FileManager.default.fileExists(atPath: config.workspacesDir.path) ? config.workspacesDir : config.mauDir
+        NSWorkspace.shared.open(dir)
+    }
+
+    @objc private func openServiceLog() {
+        config = MauRuntimeConfig.resolve()
+        NSWorkspace.shared.open(config.serviceLogFile)
+    }
+
+    @objc private func openDocs() {
+        if let readme = config.repoReadmeFile {
+            NSWorkspace.shared.open(readme)
+        }
+    }
+
+    @objc private func quitApp() {
+        isQuitting = true
+        NSApp.terminate(nil)
+    }
+
+    // MARK: - WKNavigationDelegate
+
+    private func isMauLocalOrigin(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return false }
+        let host = url.host?.lowercased()
+        let port = url.port ?? (scheme == "https" ? 443 : 80)
+        let expectedPort = config.baseURL.port ?? 8790
+        return (host == "127.0.0.1" || host == "localhost") && port == expectedPort
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        if navigationAction.shouldPerformDownload {
+            decisionHandler(.download)
+            return
+        }
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.allow)
+            return
+        }
+        if let targetFrame = navigationAction.targetFrame, !targetFrame.isMainFrame {
+            decisionHandler(.allow)
+            return
+        }
+        if url.scheme == "about" || isMauLocalOrigin(url) {
+            decisionHandler(.allow)
+            return
+        }
+        NSWorkspace.shared.open(url)
+        decisionHandler(.cancel)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        if let http = navigationResponse.response as? HTTPURLResponse,
+           let disposition = http.value(forHTTPHeaderField: "Content-Disposition"),
+           disposition.lowercased().contains("attachment") {
+            decisionHandler(.download)
+            return
+        }
+        if !navigationResponse.canShowMIMEType {
+            decisionHandler(.download)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let nsError = error as NSError
+        if nsError.code == NSURLErrorCancelled { return }
+        showLoadingScreen(message: "连接中断：\(error.localizedDescription)。正在尝试重连…")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            self?.connectOrStartService(kickstartIfDown: true)
+        }
+    }
+
+    // MARK: - WKUIDelegate
+
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if let url = navigationAction.request.url {
+            if isMauLocalOrigin(url) {
+                webView.load(navigationAction.request)
+            } else {
+                NSWorkspace.shared.open(url)
+            }
+        }
+        return nil
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping ([URL]?) -> Void
+    ) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.beginSheetModal(for: window) { response in
+            completionHandler(response == .OK ? panel.urls : nil)
+        }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping () -> Void
+    ) {
+        let alert = NSAlert()
+        alert.messageText = "Mau"
+        alert.informativeText = message
+        alert.addButton(withTitle: "好")
+        alert.beginSheetModal(for: window) { _ in completionHandler() }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        let alert = NSAlert()
+        alert.messageText = "Mau"
+        alert.informativeText = message
+        alert.addButton(withTitle: "确定")
+        alert.addButton(withTitle: "取消")
+        alert.beginSheetModal(for: window) { response in
+            completionHandler(response == .alertFirstButtonReturn)
+        }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptTextInputPanelWithPrompt prompt: String,
+        defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (String?) -> Void
+    ) {
+        let alert = NSAlert()
+        alert.messageText = "Mau"
+        alert.informativeText = prompt
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        field.stringValue = defaultText ?? ""
+        alert.accessoryView = field
+        alert.addButton(withTitle: "确定")
+        alert.addButton(withTitle: "取消")
+        alert.beginSheetModal(for: window) { response in
+            completionHandler(response == .alertFirstButtonReturn ? field.stringValue : nil)
+        }
+    }
+
+    // MARK: - WKDownloadDelegate
+
+    func download(
+        _ download: WKDownload,
+        decideDestinationUsing response: URLResponse,
+        suggestedFilename: String,
+        completionHandler: @escaping (URL?) -> Void
+    ) {
+        let downloadsDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
+        let safeName = suggestedFilename.isEmpty ? "mau-download" : URL(fileURLWithPath: suggestedFilename).lastPathComponent
+        let base = URL(fileURLWithPath: safeName).deletingPathExtension().lastPathComponent
+        let ext = URL(fileURLWithPath: safeName).pathExtension
+
+        var dest = downloadsDir.appendingPathComponent(safeName)
+        var counter = 1
+        while FileManager.default.fileExists(atPath: dest.path) {
+            let candidate = ext.isEmpty ? "\(base) (\(counter))" : "\(base) (\(counter)).\(ext)"
+            dest = downloadsDir.appendingPathComponent(candidate)
+            counter += 1
+        }
+        downloadDestinations[ObjectIdentifier(download)] = dest
+        completionHandler(dest)
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        let key = ObjectIdentifier(download)
+        if let dest = downloadDestinations.removeValue(forKey: key) {
+            NSWorkspace.shared.activateFileViewerSelecting([dest])
+        }
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        downloadDestinations.removeValue(forKey: ObjectIdentifier(download))
+    }
+}
+
+let app = NSApplication.shared
+let delegate = MauAppDelegate()
+app.delegate = delegate
+app.run()

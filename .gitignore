@@ -8,3 +8,4 @@ state/
 *.tgz
 *.log
 .DS_Store
+macos/build/
