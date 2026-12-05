@@ -75,7 +75,7 @@ it("keeps the tool definitions and memory text a session is fingerprinted by unc
   expect(JSON.stringify(degraded.tools)).toBe(JSON.stringify(empty.tools));
   // No partner is named in what a session is fingerprinted by: the roster reaches a turn beside its input.
   expect(JSON.stringify(seen)).not.toContain("korea-trip");
-  expect(sha256(JSON.stringify(seen))).toBe("4013288d412606b19e6d1910008fa8e1e5d2bc4e82305d12ace36ea4119b349d");
+  expect(sha256(JSON.stringify(seen))).toBe("16fd76172a6be2f94528315bd85e60160d084687ab920f1df3f5d2abdb3bf1f2");
 });
 
 it("keeps what a model is told about partners unchanged: the guide, what follows a call, and what is delivered", () => {

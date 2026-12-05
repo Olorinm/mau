@@ -13,7 +13,7 @@ export const PARTNERS_DESCRIPTION = [
   "Work with the owner's other partners. A partner is a long-lived agent with its own conversation, memory and duty.",
   "",
   "- You are shown the partners' names and duties when a conversation begins and when they change. action=roster adds each partner's status and what waits there.",
-  "- Send work to the partner whose duty covers it. Recruit only for a new topic the owner will come back to, not for a sub-task inside this reply. Before you recruit, call action=roster with guide=true: it adds what a recruit may choose and the guide.",
+  "- Send work to the partner whose duty covers it. Recruit only for a new topic the owner will come back to, not for a sub-task inside this reply. For one-off, short-lived, or high-concurrency sub-tasks within this turn (such as parallel batch work), use your own built-in sub-agent or workflow tools instead of messaging or recruiting partners. Before you recruit, call action=roster with guide=true: it adds what a recruit may choose and the guide.",
   "- Dismiss a partner only when the owner says its topic is over. It is archived with its conversation and memory, and recruiting the same name brings it back.",
   "- A partner cannot see this conversation or ask the owner. Put everything it needs in the message: the goal, the facts and limits the owner stated, what is already decided, where files are, and what you want back. One topic per message.",
   "- A message opens a new session at the partner, which starts without the earlier work there. To continue earlier work, pass session: the id a message returned, or one that action=sessions lists for that partner. Give a new session a title of a few words.",
