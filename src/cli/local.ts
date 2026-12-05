@@ -1,7 +1,7 @@
 // `mau local`: the whole product on this machine. The server is the same program a deployment runs (`dist/main.js`),
 // started in local mode: one owner, signed in with a token in a private file, on a loopback address only; partner
 // environments use the selected local execution mode.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -14,6 +14,7 @@ import { systemRuntime, type Runtime } from "../deploy/effects.js";
 import { privateFile } from "../files.js";
 import { mau } from "./client.js";
 import { fail, text, type Command, type Invocation } from "./command.js";
+import { findInstalledMacApp } from "./macos.js";
 import { configDirectory, writeSession } from "./session.js";
 
 /** The namespace of a local Mau's one owner. */
@@ -136,9 +137,22 @@ async function local({ options, note, signal }: Invocation, runtime: Runtime = s
     await delay(250);
   }
   writeSession({ url, owner, login: "local", tokenFile, ...(prepared.native ? { mode: "native" } as const : {}) }, runtime.env, runtime.home);
+  let openedApp: string | undefined;
+  if (options.app === true) {
+    if (process.platform !== "darwin") note("--app is only supported on macOS; continuing with the web console URL.");
+    else {
+      const appPath = findInstalledMacApp(undefined, source.root);
+      if (appPath) {
+        const opened = spawnSync("/usr/bin/open", ["-a", appPath], { encoding: "utf8" });
+        if (opened.status === 0) openedApp = appPath;
+        else note(`Could not open ${appPath}: ${(opened.stderr || opened.stdout || "").trim()}`);
+      } else note("Mau.app is not installed yet. Run `mau macos install --open` to build and install it.");
+    }
+  }
   process.stdout.write(JSON.stringify({ url, owner, dir: prepared.path,
     // The console takes the token from the fragment, which a browser never sends to a server.
     ...(prepared.webRoot ? { console: `${url}/#token=${token}` } : {}),
+    ...(openedApp ? { app: openedApp } : {}),
     ...(prepared.proxy ? { sandboxProxy: prepared.proxy } : {}),
     next: [...(prepared.profile ? [`mau partner create helper --profile ${prepared.profile}`] : []), 'mau chat send helper "hello"', "mau --help", "mau deploy --hostname HOSTNAME --owner-email EMAIL"],
     stop: prepared.native ? "Interrupt this command (Ctrl-C). Native Host processes stop; sessions and workspaces are kept." : "Interrupt this command (Ctrl-C). Partner environments stay as they are: containers keep their files." }, null, 2) + "\n");
@@ -156,6 +170,7 @@ export const localCommands: Command[] = [
       mode: { type: "string", value: "docker|native", help: "Managed partner environments. Default: docker." },
       workspace: { type: "string", value: "DIR", help: "Native mode: use this existing directory for partners. Default: a workspace per environment." },
       "host-config": { type: "string", value: "FILE", help: "Native mode: import Agent Host runtimes and their kernel settings." },
+      app: { type: "boolean", help: "macOS: open the installed Mau.app desktop window once the local service is ready." },
     },
     run: invocation => local(invocation) },
 ];
