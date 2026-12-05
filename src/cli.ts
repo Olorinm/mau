@@ -12,6 +12,7 @@ import { deployCommands } from "./cli/deploy.js";
 import { deviceCommands } from "./cli/device.js";
 import { environmentCommands } from "./cli/environment.js";
 import { localCommands } from "./cli/local.js";
+import { macosCommands } from "./cli/macos.js";
 import { memoryCommands } from "./cli/memory.js";
 import { partnerCommands } from "./cli/partner.js";
 import { tokenCommands } from "./cli/token.js";
@@ -19,6 +20,7 @@ import { tokenCommands } from "./cli/token.js";
 /** Every command. Help and dispatch read this table and nothing else. */
 const commands: Command[] = [
   ...localCommands,
+  ...macosCommands,
   ...accountCommands,
   ...tokenCommands,
   ...partnerCommands,

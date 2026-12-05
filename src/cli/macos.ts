@@ -1,0 +1,394 @@
+// `mau macos`: build, install, launch and manage the native macOS Swift desktop app (`Mau.app`) and its LaunchAgent.
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { systemRuntime } from "../deploy/effects.js";
+import { DeployError, Source } from "../deploy/source.js";
+import { fail, text, yes, type Command, type Invocation } from "./command.js";
+import { configDirectory, readSession } from "./session.js";
+
+const HOST = "127.0.0.1";
+const DEFAULT_APP = "/Applications/Mau.app";
+const BUNDLE_ID = "com.local.mau.desktop";
+
+function assertMacOS() {
+  if (process.platform !== "darwin") fail("macos_required", { platform: process.platform });
+}
+
+function launchAgentLabel(mode: "native" | "docker") {
+  return mode === "native" ? "com.local.mau-native" : "com.local.mau-local";
+}
+
+function parseMode(raw: string | undefined): "native" | "docker" {
+  const mode = raw ?? "native";
+  if (mode !== "native" && mode !== "docker") return fail("invalid_local_mode", { value: mode });
+  return mode;
+}
+
+function parsePort(raw: string | undefined): number {
+  const port = Number(raw ?? "8790");
+  if (!Number.isInteger(port) || port < 1 || port > 65535) fail("invalid_port", { value: raw });
+  return port;
+}
+
+function xmlEscape(value: string): string {
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;");
+}
+
+function cleanServicePath(nodeExec: string, home: string): string {
+  const entries = [
+    dirname(nodeExec),
+    join(home, ".local", "bin"),
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin",
+  ];
+  return [...new Set(entries.filter(Boolean))].join(":");
+}
+
+function renderLaunchAgentPlist(params: {
+  label: string;
+  nodeExec: string;
+  repoRoot: string;
+  home: string;
+  dir: string;
+  mode: "native" | "docker";
+  port: number;
+  workspace?: string | undefined;
+  hostConfig?: string | undefined;
+}): string {
+  const programArgs = [
+    params.nodeExec,
+    "dist/cli.js",
+    "local",
+    "--mode",
+    params.mode,
+    "--port",
+    String(params.port),
+    "--dir",
+    params.dir,
+    ...(params.workspace ? ["--workspace", resolve(params.workspace)] : []),
+    ...(params.hostConfig ? ["--host-config", resolve(params.hostConfig)] : []),
+  ];
+  const argsXml = programArgs.map(arg => `    <string>${xmlEscape(arg)}</string>`).join("\n");
+  const envPath = cleanServicePath(params.nodeExec, params.home);
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${xmlEscape(params.label)}</string>
+  <key>ProgramArguments</key>
+  <array>
+${argsXml}
+  </array>
+  <key>WorkingDirectory</key>
+  <string>${xmlEscape(params.repoRoot)}</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>${xmlEscape(params.home)}</string>
+    <key>LANG</key>
+    <string>en_US.UTF-8</string>
+    <key>PATH</key>
+    <string>${xmlEscape(envPath)}</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+  <key>StandardOutPath</key>
+  <string>${xmlEscape(join(params.dir, "console.json"))}</string>
+  <key>StandardErrorPath</key>
+  <string>${xmlEscape(join(params.dir, "service.log"))}</string>
+</dict>
+</plist>
+`;
+}
+
+function uid(): string {
+  if (typeof process.getuid === "function") return String(process.getuid());
+  return execFileSync("id", ["-u"], { encoding: "utf8" }).trim();
+}
+
+function launchctl(...args: string[]) {
+  return spawnSync("/bin/launchctl", args, { encoding: "utf8" });
+}
+
+async function serviceReachable(url: string): Promise<boolean> {
+  try {
+    const response = await fetch(`${url}/_mau/v1/info`, { signal: AbortSignal.timeout(2000) });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function waitReachable(url: string, timeoutMs: number, signal: AbortSignal): Promise<boolean> {
+  for (const deadline = Date.now() + timeoutMs; Date.now() < deadline;) {
+    if (signal.aborted) return false;
+    if (await serviceReachable(url)) return true;
+    await delay(300);
+  }
+  return false;
+}
+
+export function findInstalledMacApp(explicit?: string, repoRoot?: string): string | undefined {
+  const home = homedir();
+  const candidates = [
+    ...(explicit ? [resolve(explicit)] : []),
+    DEFAULT_APP,
+    join(home, "Applications", "Mau.app"),
+    ...(repoRoot ? [join(repoRoot, "macos", "build", "Mau.app")] : []),
+  ];
+  return candidates.find(candidate => existsSync(candidate));
+}
+
+function resolveAppPath(explicit?: string): string {
+  if (explicit) return resolve(explicit);
+  return DEFAULT_APP;
+}
+
+function readAgentState(label: string) {
+  const probe = launchctl("print", `gui/${uid()}/${label}`);
+  if (probe.status !== 0) return { running: false, pid: null as number | null };
+  const output = probe.stdout ?? "";
+  const running = /\bstate\s*=\s*running\b/.test(output);
+  const pidMatch = output.match(/\bpid\s*=\s*(\d+)\b/);
+  return { running, pid: pidMatch ? Number(pidMatch[1]) : null };
+}
+
+function relaunchDesktopApp(appPath: string) {
+  spawnSync("/usr/bin/osascript", ["-e", `tell application id "${BUNDLE_ID}" to quit`], { stdio: "ignore" });
+  spawnSync("/bin/sleep", ["0.4"], { stdio: "ignore" });
+  const opened = spawnSync("/usr/bin/open", ["-a", appPath], { encoding: "utf8" });
+  if (opened.status !== 0) fail("macos_app_open_failed", { app: appPath, detail: (opened.stderr || opened.stdout || "").trim() });
+}
+
+async function installMacApp({ options, note, signal }: Invocation) {
+  assertMacOS();
+  const runtime = systemRuntime();
+  const source = new Source(runtime);
+  try {
+    source.assertCheckout("local");
+  } catch (error) {
+    if (error instanceof DeployError) fail(error.code, { ...(error.detail ? { detail: error.detail } : {}), ...(error.fix ? { fix: error.fix } : {}) });
+    throw error;
+  }
+  const buildScript = source.path("macos", "build.sh");
+  if (!existsSync(buildScript)) fail("macos_source_missing", { path: buildScript });
+
+  const mode = parseMode(text(options.mode));
+  const port = parsePort(text(options.port));
+  const url = `http://${HOST}:${port}`;
+  const defaultDir = join(configDirectory(runtime.env, runtime.home), mode === "native" ? "native" : "local");
+  const dir = resolve(text(options.dir) ?? defaultDir);
+  const appPath = resolveAppPath(text(options.app));
+  const label = launchAgentLabel(mode);
+  const noAgent = options["no-agent"] === true;
+  const openAfter = options.open === true;
+
+  note(`Building and installing Mau.app to ${appPath}...`);
+  const built = spawnSync("/bin/bash", [
+    buildScript,
+    "--install", appPath,
+    "--url", url,
+    "--dir", dir,
+    "--label", label,
+  ], { cwd: source.root, encoding: "utf8" });
+  if (built.status !== 0) {
+    fail("macos_build_failed", { detail: (built.stderr || built.stdout || "").trim().slice(-1000) });
+  }
+
+  let launchAgent: { label: string; plist: string; installed: boolean; running: boolean; pid: number | null } | undefined;
+  let reachable = await serviceReachable(url);
+
+  if (!noAgent) {
+    const plistDir = join(runtime.home, "Library", "LaunchAgents");
+    const plistPath = join(plistDir, `${label}.plist`);
+    mkdirSync(plistDir, { recursive: true });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(plistPath, renderLaunchAgentPlist({
+      label,
+      nodeExec: process.execPath,
+      repoRoot: source.root,
+      home: runtime.home,
+      dir,
+      mode,
+      port,
+      workspace: text(options.workspace),
+      hostConfig: text(options["host-config"]),
+    }), "utf8");
+
+    note(`Configuring LaunchAgent ${label}...`);
+    const target = `gui/${uid()}/${label}`;
+    launchctl("bootout", target);
+    await delay(400);
+    const boot = launchctl("bootstrap", `gui/${uid()}`, plistPath);
+    if (boot.status !== 0) {
+      fail("launch_agent_bootstrap_failed", { label, plist: plistPath, detail: (boot.stderr || boot.stdout || "").trim() });
+    }
+    reachable = await waitReachable(url, 30_000, signal);
+    const state = readAgentState(label);
+    launchAgent = { label, plist: plistPath, installed: true, ...state };
+  }
+
+  if (openAfter) {
+    note(`Opening ${appPath}...`);
+    relaunchDesktopApp(appPath);
+  }
+
+  return {
+    app: appPath,
+    installed: existsSync(appPath),
+    mode,
+    url,
+    dir,
+    ...(launchAgent ? { launchAgent } : {}),
+    reachable,
+    opened: openAfter,
+  };
+}
+
+async function openMacApp({ options }: Invocation) {
+  assertMacOS();
+  const source = new Source(systemRuntime());
+  const appPath = findInstalledMacApp(text(options.app), existsSync(source.path("macos")) ? source.root : undefined);
+  if (!appPath) return fail("macos_app_not_installed", { fix: "mau macos install --open" });
+  const opened = spawnSync("/usr/bin/open", ["-a", appPath], { encoding: "utf8" });
+  if (opened.status !== 0) fail("macos_app_open_failed", { app: appPath, detail: (opened.stderr || opened.stdout || "").trim() });
+  return { app: appPath, opened: true };
+}
+
+async function statusMacApp({ options }: Invocation) {
+  assertMacOS();
+  const runtime = systemRuntime();
+  const session = readSession(runtime.env, runtime.home);
+  const localSession = session && "login" in session && session.login === "local" ? session : undefined;
+  const mode = parseMode(text(options.mode) ?? (localSession?.mode === "native" ? "native" : "native"));
+  const port = options.port !== undefined
+    ? parsePort(text(options.port))
+    : localSession?.url
+      ? Number(new URL(localSession.url).port || "8790")
+      : 8790;
+  const url = `http://${HOST}:${port}`;
+  const label = launchAgentLabel(mode);
+  const plistPath = join(runtime.home, "Library", "LaunchAgents", `${label}.plist`);
+  const source = new Source(runtime);
+  const appPath = findInstalledMacApp(text(options.app), existsSync(source.path("macos")) ? source.root : undefined) ?? resolveAppPath(text(options.app));
+  const agent = readAgentState(label);
+  return {
+    app: appPath,
+    installed: existsSync(appPath),
+    launchAgent: { label, plist: plistPath, installed: existsSync(plistPath), ...agent },
+    url,
+    reachable: await serviceReachable(url),
+  };
+}
+
+async function restartMacAgent({ options, signal }: Invocation) {
+  assertMacOS();
+  const runtime = systemRuntime();
+  const mode = parseMode(text(options.mode));
+  const port = parsePort(text(options.port));
+  const url = `http://${HOST}:${port}`;
+  const label = launchAgentLabel(mode);
+  const plistPath = join(runtime.home, "Library", "LaunchAgents", `${label}.plist`);
+  const target = `gui/${uid()}/${label}`;
+  let result = launchctl("kickstart", "-k", target);
+  if (result.status !== 0 && existsSync(plistPath)) {
+    result = launchctl("bootstrap", `gui/${uid()}`, plistPath);
+  }
+  if (result.status !== 0) {
+    fail("launch_agent_restart_failed", { label, detail: (result.stderr || result.stdout || "").trim(), fix: "mau macos install" });
+  }
+  const reachable = await waitReachable(url, 20_000, signal);
+  const state = readAgentState(label);
+  return { launchAgent: { label, ...state }, restarted: true, url, reachable };
+}
+
+async function uninstallMacApp({ options }: Invocation) {
+  assertMacOS();
+  const runtime = systemRuntime();
+  const mode = parseMode(text(options.mode));
+  const label = launchAgentLabel(mode);
+  const plistPath = join(runtime.home, "Library", "LaunchAgents", `${label}.plist`);
+  const appPath = resolveAppPath(text(options.app));
+
+  spawnSync("/usr/bin/osascript", ["-e", `tell application id "${BUNDLE_ID}" to quit`], { stdio: "ignore" });
+  launchctl("bootout", `gui/${uid()}/${label}`);
+
+  let plistRemoved = false;
+  if (existsSync(plistPath)) {
+    rmSync(plistPath, { force: true });
+    plistRemoved = true;
+  }
+  let appRemoved = false;
+  if (existsSync(appPath)) {
+    rmSync(appPath, { recursive: true, force: true });
+    appRemoved = true;
+  }
+  return { app: appPath, appRemoved, launchAgent: label, plist: plistPath, plistRemoved, stateKept: true };
+}
+
+export const macosCommands: Command[] = [
+  {
+    path: ["macos", "install"],
+    summary: "Build and install the native macOS Mau.app desktop wrapper and configure its background LaunchAgent.",
+    options: {
+      app: { type: "string", value: "PATH", help: `Install destination (default: ${DEFAULT_APP}).` },
+      mode: { type: "string", value: "native|docker", help: "Local execution mode for the LaunchAgent (default: native)." },
+      port: { type: "string", value: "PORT", help: "Local port on 127.0.0.1 (default: 8790)." },
+      dir: { type: "string", value: "DIR", help: "Private local Mau directory (default: ~/.config/mau/native or local)." },
+      workspace: { type: "string", value: "DIR", help: "Native mode: default workspace directory for partners." },
+      "host-config": { type: "string", value: "FILE", help: "Native mode: import Agent Host runtimes from this JSON file." },
+      "no-agent": { type: "boolean", help: "Install Mau.app only without creating or starting a LaunchAgent." },
+      open: { type: "boolean", help: "Open Mau.app once installation finishes." },
+    },
+    run: installMacApp,
+  },
+  {
+    path: ["macos", "open"],
+    summary: "Open the installed macOS Mau.app desktop window.",
+    options: {
+      app: { type: "string", value: "PATH", help: `Path to Mau.app (default: ${DEFAULT_APP}).` },
+    },
+    run: openMacApp,
+  },
+  {
+    path: ["macos", "status"],
+    summary: "Show installation status of Mau.app, its LaunchAgent, and local service reachability.",
+    options: {
+      app: { type: "string", value: "PATH", help: `Path to Mau.app (default: ${DEFAULT_APP}).` },
+      mode: { type: "string", value: "native|docker", help: "LaunchAgent mode to inspect (default: native)." },
+      port: { type: "string", value: "PORT", help: "Local port to probe (default: from session.json or 8790)." },
+    },
+    run: statusMacApp,
+  },
+  {
+    path: ["macos", "restart"],
+    summary: "Restart the Mau macOS background LaunchAgent and wait until the local service is ready.",
+    options: {
+      mode: { type: "string", value: "native|docker", help: "LaunchAgent mode to restart (default: native)." },
+      port: { type: "string", value: "PORT", help: "Local port to wait for (default: 8790)." },
+    },
+    run: restartMacAgent,
+  },
+  {
+    path: ["macos", "uninstall"],
+    summary: "Stop and remove the Mau macOS LaunchAgent and Mau.app (keeps ~/.config/mau sessions and workspaces).",
+    options: {
+      app: { type: "string", value: "PATH", help: `Path to Mau.app (default: ${DEFAULT_APP}).` },
+      mode: { type: "string", value: "native|docker", help: "LaunchAgent mode to remove (default: native)." },
+      ...yes,
+    },
+    run: uninstallMacApp,
+  },
+];
