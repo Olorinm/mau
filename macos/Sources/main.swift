@@ -24,7 +24,7 @@ private struct MauRuntimeConfig {
             return home.appendingPathComponent(".config/mau", isDirectory: true)
         }()
 
-        var resolvedURL = URL(string: (plist["MauDefaultURL"] as? String) ?? "http://127.0.0.1:8790")
+        var resolvedURL = DesktopLogin.loopbackURL(plist["MauDefaultURL"] as? String)
             ?? URL(string: "http://127.0.0.1:8790")!
         var resolvedDir: URL = {
             if let customDir = plist["MauDefaultDir"] as? String, !customDir.isEmpty {
@@ -39,8 +39,7 @@ private struct MauRuntimeConfig {
         if let data = try? Data(contentsOf: sessionFile),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            (json["login"] as? String) == "local" {
-            if let urlStr = json["url"] as? String, let parsed = URL(string: urlStr),
-               let host = parsed.host?.lowercased(), host == "127.0.0.1" || host == "localhost" {
+            if let parsed = DesktopLogin.loopbackURL(json["url"] as? String) {
                 resolvedURL = parsed
             }
             if let tokPath = json["tokenFile"] as? String, !tokPath.isEmpty {
@@ -124,7 +123,6 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
     private var isQuitting = false
     private var healthTimer: Timer?
-    private var hasLoadedApp = false
 
     private lazy var directSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
@@ -324,9 +322,9 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
     private func startStatusPolling() {
         healthTimer = Timer.scheduledTimer(withTimeInterval: 15.0, repeats: true) { [weak self] _ in
             guard let self = self else { return }
-            self.checkServiceHealth { alive in
+            self.verifiedConsoleURL { url in
                 DispatchQueue.main.async {
-                    self.serviceStatusMenuItem?.title = alive
+                    self.serviceStatusMenuItem?.title = url != nil
                         ? "后台服务：运行中 (\(self.endpointLabel()))"
                         : "后台服务：未响应"
                 }
@@ -342,24 +340,17 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         return token.isEmpty ? nil : token
     }
 
-    private func authenticatedConsoleURL() -> URL {
-        if let token = readOwnerToken() {
-            var comps = URLComponents(url: config.baseURL, resolvingAgainstBaseURL: false)!
-            comps.fragment = "token=\(token)"
-            if let url = comps.url { return url }
-        }
-        return config.baseURL
-    }
-
-    private func checkServiceHealth(completion: @escaping (Bool) -> Void) {
-        let task = directSession.dataTask(with: config.infoURL) { _, response, error in
-            if error == nil, let http = response as? HTTPURLResponse, http.statusCode == 200 {
-                completion(true)
-            } else {
-                completion(false)
-            }
-        }
-        task.resume()
+    private func verifiedConsoleURL(completion: @escaping (URL?) -> Void) {
+        let base = config.baseURL
+        let challenge = UUID().uuidString.lowercased()
+        var endpoint = URLComponents(url: config.infoURL, resolvingAgainstBaseURL: false)
+        endpoint?.queryItems = [URLQueryItem(name: "desktopChallenge", value: challenge)]
+        guard let url = endpoint?.url, let ownerKey = readOwnerToken() else { completion(nil); return }
+        directSession.dataTask(with: url) { data, response, _ in
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url == url,
+                  let data = data else { completion(nil); return }
+            completion(DesktopLogin.consoleURL(base: base, data: data, challenge: challenge, ownerKey: ownerKey))
+        }.resume()
     }
 
     private func kickstartLaunchAgent(forceRestart: Bool) {
@@ -390,15 +381,14 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         if attempt == 0 {
             config = MauRuntimeConfig.resolve()
         }
-        checkServiceHealth { [weak self] alive in
+        verifiedConsoleURL { [weak self] url in
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                self.serviceStatusMenuItem?.title = alive
+                self.serviceStatusMenuItem?.title = url != nil
                     ? "后台服务：运行中 (\(self.endpointLabel()))"
                     : "后台服务：启动中…"
-                if alive {
-                    self.hasLoadedApp = true
-                    self.webView.load(URLRequest(url: self.authenticatedConsoleURL()))
+                if let url = url {
+                    self.webView.load(URLRequest(url: url))
                     return
                 }
                 if attempt == 0 && kickstartIfDown {
@@ -450,11 +440,7 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
     // MARK: - Actions
 
     @objc private func reloadPage() {
-        if hasLoadedApp, let url = webView.url, isMauLocalOrigin(url) {
-            webView.reload()
-        } else {
-            connectOrStartService(kickstartIfDown: true)
-        }
+        connectOrStartService(kickstartIfDown: true)
     }
 
     @objc private func reconnectWithToken() {
@@ -481,7 +467,12 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
 
     @objc private func openInBrowser() {
         config = MauRuntimeConfig.resolve()
-        NSWorkspace.shared.open(authenticatedConsoleURL())
+        verifiedConsoleURL { url in
+            DispatchQueue.main.async {
+                if let url = url { NSWorkspace.shared.open(url) }
+                else { self.showMainWindow(); self.showLoadingScreen(message: "无法验证本机 Mau 服务，请检查或重启后台服务。") }
+            }
+        }
     }
 
     @objc private func openWorkspacesFolder() {
@@ -509,11 +500,8 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
     // MARK: - WKNavigationDelegate
 
     private func isMauLocalOrigin(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return false }
-        let host = url.host?.lowercased()
-        let port = url.port ?? (scheme == "https" ? 443 : 80)
-        let expectedPort = config.baseURL.port ?? 8790
-        return (host == "127.0.0.1" || host == "localhost") && port == expectedPort
+        return url.scheme == config.baseURL.scheme && url.host == config.baseURL.host
+            && (url.port ?? 80) == (config.baseURL.port ?? 80) && url.user == nil && url.password == nil
     }
 
     private func isSafeExternalURL(_ url: URL) -> Bool {

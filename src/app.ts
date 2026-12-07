@@ -74,7 +74,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   environments?: () => Promise<Environments>;
   /** The owner's apps, from the deployment's app service. Without it the console is told there is none. */
   apps?: AppDirectory;
-} = {}, serving: { webRoot?: string } = {}) {
+} = {}, serving: { webRoot?: string; desktopProof?(challenge: unknown): { instance: string; proof: string } | undefined } = {}) {
   const base = dirname(resolve(optionsFile));
   const options = optionsSchema.parse(JSON.parse(readFileSync(optionsFile, "utf8")));
   let environments: EnvironmentManager;
@@ -346,7 +346,9 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   product.use(rateLimit({ windowMs: 60_000, limit: 600, standardHeaders: "draft-8", legacyHeaders: false }));
   product.use(express.json({ limit: "16kb" }));
   product.use((_req, res, next) => { res.set("Cache-Control", "no-store"); next(); });
-  product.get("/info", (_req, res) => res.json(edgeIdentity ? { login: "edge", logoutUrl: "/cdn-cgi/access/logout" } : { login: "local" }));
+  product.get("/info", (req, res) => res.json(edgeIdentity ? { login: "edge", logoutUrl: "/cdn-cgi/access/logout" } : {
+    login: "local", desktop: serving.desktopProof?.(req.query.desktopChallenge),
+  }));
   product.use(async (req, res, next) => {
     const principal = await authenticateRequest(req);
     res.locals.principal = principal; res.locals.owner = principal.ownerId;
