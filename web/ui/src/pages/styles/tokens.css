@@ -314,7 +314,8 @@
   /* Thread view */
   --thread-body-font-size: var(--fs-md);
   --thread-rich-text-font-size: var(--fs-md);
-  --thread-heading-font-size: var(--fs-lg);
+  --thread-heading-font-size: 17px;
+  --thread-heading-strong-font-size: 20px;
   --thread-heading-strong-font-size: var(--fs-xl);
   --thread-avatar-border: oklch(from var(--c-overlay-ink) l c h / 0.12);
   --thread-avatar-bg: oklch(from var(--c-overlay-highlight) l c h / 0.9);
@@ -446,7 +447,7 @@
   --file-preview-video-fg: var(--c-text);
   --file-preview-video-brand: var(--c-surface);
   --file-preview-source-font-size: var(--fs-lg);
-  --thread-inline-code-font-size: var(--fs-base);
+  --thread-inline-code-font-size: 0.87em;
   --thread-file-link-radius: var(--r-none);
   --thread-note-radius: var(--r-none);
   --app-navigation-avatar-radius: var(--r-pill);

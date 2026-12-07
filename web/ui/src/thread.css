@@ -122,47 +122,88 @@
 .thread-md-heading {
   color: var(--c-text);
   font-weight: var(--fw-semibold);
-  line-height: var(--lh-normal);
+  line-height: var(--lh-tight);
+  letter-spacing: 0.01em;
 }
 
+/* A heading earns its section with room above it, not by being much larger: chat replies
+   are read in a narrow column, where a 2em heading just breaks the rhythm. */
 .thread-md-heading.level-1 {
+  margin-top: var(--sp-6);
+  font-size: var(--thread-heading-strong-font-size);
+}
+
+.thread-md-heading.level-2 {
+  margin-top: var(--sp-5);
   font-size: var(--thread-heading-font-size);
 }
 
-.thread-md-heading.level-2,
-.thread-md-heading.level-3 {
-  font-size: var(--fs-lg);
+.thread-md-heading.level-3,
+.thread-md-heading.level-4 {
+  margin-top: var(--sp-4);
+  font-size: var(--fs-base);
+}
+
+.thread-text-block > :is(.thread-md-heading, .thread-md-p, .thread-md-list):first-child {
+  margin-top: 0;
 }
 
 .thread-md-list {
   display: grid;
-  gap: var(--sp-2);
-  padding-left: var(--sp-6);
+  gap: var(--sp-1-5);
+  padding-left: var(--sp-5);
 }
 
 .thread-md-list li {
-  padding-left: 3px;
+  padding-left: 2px;
 }
 
 .thread-md-list li::marker {
-  color: var(--c-text);
+  color: var(--c-muted);
+}
+
+.thread-md-list .thread-md-list {
+  margin-top: var(--sp-1-5);
+  padding-left: var(--sp-4);
+}
+
+.thread-md-list[data-ordered="true"] li::marker {
+  color: var(--c-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.thread-md-quote {
+  margin: 0;
+  border-left: 2px solid var(--c-border-strong);
+  padding-left: var(--sp-3);
+  color: var(--c-text-2);
+}
+
+.thread-md-hr {
+  width: 100%;
+  margin: var(--sp-5) 0;
+  border: 0;
+  border-top: 1px solid var(--c-border);
 }
 
 .thread-text-block strong {
   color: var(--c-text);
-  font-weight: var(--fw-normal);
+  font-weight: var(--fw-semibold);
 }
 
+/* Inline code sits inside whatever surface holds the message, so its fill is derived from
+   the text colour instead of a fixed surface step: readable on a bubble and on the page. */
 .thread-md-inline-code,
 .thread-md-file-link {
-  border-radius: var(--r-sm);
-  background: var(--c-surface-hover);
-  padding: 0 5px 1px;
-  color: var(--c-text);
+  border-radius: var(--r-xs);
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  padding: 1px 5px;
+  color: inherit;
   font-family: var(--font-mono);
   font-size: var(--thread-inline-code-font-size);
-  font-weight: var(--fw-medium);
-  line-height: var(--lh-tight);
+  font-weight: var(--fw-normal);
+  line-height: var(--lh-normal);
+  overflow-wrap: anywhere;
 }
 
 .thread-md-file-link {
@@ -312,22 +353,8 @@
 }
 
 .thread-md-p,
-.thread-md-list,
-.thread-md-heading {
+.thread-md-list {
   line-height: var(--lh-relaxed);
-}
-
-.thread-md-heading {
-  line-height: var(--lh-tight);
-}
-
-.thread-md-heading.level-1 {
-  font-size: var(--thread-heading-strong-font-size);
-}
-
-.thread-md-heading.level-2,
-.thread-md-heading.level-3 {
-  font-size: var(--fs-lg);
 }
 
 .thread-md-table-wrap {
@@ -355,18 +382,18 @@
 }
 
 .thread-md-list {
-  gap: 7px;
-  padding-left: 22px;
+  gap: var(--sp-1-5);
+  padding-left: var(--sp-5);
 }
 
 .thread-md-list li {
-  padding-left: 1px;
+  padding-left: 2px;
 }
 
 .thread-md-inline-code,
 .thread-md-file-link {
-  padding: 0 4px 1px;
-  line-height: var(--lh-tight);
+  padding: 1px 5px;
+  line-height: var(--lh-normal);
 }
 
 .thread-md-file-link {
