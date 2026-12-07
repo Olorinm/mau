@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AgentInteraction, projectHostMessage, projectHostInteraction, placeHostInteraction, type HostInteractionAnswer } from "@olorinm/agent-ui/agent-host";
-import { RunMessage, type PartnerLinkResolver, type RunIncoming } from "@olorinm/agent-ui/pages";
-import { Button } from "@olorinm/agent-ui/app";
+import { RunMessage, type ChatResourceAction, type ChatResourceRef, type PartnerLinkResolver, type RunIncoming } from "@olorinm/agent-ui/pages";
+import { Button, useOptionalToast } from "@olorinm/agent-ui/app";
+import { normalizeFileMarkdownLinks, normalizePartFileLinks, openChatResource } from "./resource-open";
 import { mauApi } from "../api/client";
 import { answerInteraction, describeInteraction, type Interaction as HostRequest, type InteractionAnswer, type NativeRequest } from "@olorinm/agent-host/interactions";
 import { blockBuildReload } from "../build-version";
@@ -57,6 +58,13 @@ export interface TaskLike {
 function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, controls, partnerLink, incoming, waiting }: { task: TaskLike; run?: TaskLike["runs"][number] | undefined; waiting?: string | undefined; token: string; agentId: string; fallback: string; onInsertPrompt(prompt: string): void; controls?: RunControls | undefined;
   partnerLink?: PartnerLinkResolver | undefined; incoming?: RunIncoming[] | undefined }) {
   const { t, language } = useI18n(), zh = language === "zh-CN";
+  const toastContext = useOptionalToast();
+  const handleOpenResource = (resource: ChatResourceRef, action?: ChatResourceAction) => {
+    openChatResource(resource, action, {
+      notify: (title) => toastContext?.toast({ kind: "info", title }),
+      zh,
+    });
+  };
   const queries = useQueryClient();
   const api = useMemo(() => runApi(token, agentId), [token, agentId]);
   const claimId = run?.claimId ?? task.id;
@@ -133,8 +141,8 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
   const answer = active ? data?.view.text : data?.detail.run.answer || data?.view.text;
   const interactions = calls.map(call => ({call, request: describeInteraction({method: call.name, params: call.input} as NativeRequest)}));
   // A refused call of a product tool says why in words; the partners tool always does, whatever its code.
-  const parts = data ? projectHostMessage(data.view.events, {active, answer: answer ?? "", detailsLabel: zh ? "参数与结果" : "Input and output",
-    describeError: (code, tool) => errorSentence(t, code) ?? (/(^|\.)partners$/.test(tool) ? errorMessage(t, code) : undefined)}) : [];
+  const parts = data ? normalizePartFileLinks(projectHostMessage(data.view.events, {active, answer: answer ?? "", detailsLabel: zh ? "参数与结果" : "Input and output",
+    describeError: (code, tool) => errorSentence(t, code) ?? (/(^|\.)partners$/.test(tool) ? errorMessage(t, code) : undefined)})) : [];
   for (const {call, request} of interactions) {
     const available = active && call.status === "pending" && Date.parse(call.deadlineAt) > Date.now();
     const chosen = request.choices?.find(choice => sameNativeAnswer(answerInteraction(request, {choice: choice.id}), call.result));
@@ -152,7 +160,7 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
   };
   return <section className="mau-run" data-density="compact" data-run-id={run?.claimId} aria-label={label}>
     {failure ? <p role="alert">{errorMessage(t, failure instanceof ApiError ? failure.code : "request_failed")} <Button onClick={() => void query.refetch()}>{zh ? "重试" : "Retry"}</Button></p> : null}
-    <RunMessage id={claimId} parts={parts} fallbackText={data ? "" : fallback}
+    <RunMessage id={claimId} parts={parts} fallbackText={data ? "" : normalizeFileMarkdownLinks(fallback)}
       onProcessToggle={setOpened}
       {...(placeholder ? {placeholder: {
         label: wake.isPending ? zh ? "正在唤醒伙伴…" : "Waking the partner…" : zh ? "执行过程" : "Process",
@@ -164,6 +172,7 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
       {...(active || (!data && !terminal && !query.error) ? {agentPresentation: {state: pending || (!canRead && waiting) ? "listening" as const : "working" as const, label: active || !canRead ? label : zh ? "正在执行" : "Running"}} : {})}
       {...(active && !controls?.stopInComposer ? {cancel: {pending: cancel.isPending || !!task.cancelRequested, onCancel: () => cancel.mutate()}} : {})}
       {...(partnerLink ? {partnerLink} : {})} {...(incoming ? {incoming} : {})}
+      onOpenResource={handleOpenResource}
       onResolveApproval={reply} onResolveQuestion={reply} onInsertPrompt={onInsertPrompt} />
     {uncertain && !data ? <p className="mau-muted">{zh ? "不会自动重试。" : "It will not be retried automatically."}</p> : null}
     {/* Shortened values are marked where they appear in the process; only lost steps get a notice. */}
@@ -180,8 +189,13 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
  */
 export function WorkingSurface({ fallback = "", waiting }: { fallback?: string; waiting?: string | undefined }) {
   const { language } = useI18n(), zh = language === "zh-CN";
-  return <RunMessage id="working" parts={[]} fallbackText={fallback} status="running"
+  const toastContext = useOptionalToast();
+  return <RunMessage id="working" parts={[]} fallbackText={normalizeFileMarkdownLinks(fallback)} status="running"
     agentPresentation={waiting ? { state: "listening", label: waiting } : { state: "working", label: zh ? "正在执行" : "Running" }}
+    onOpenResource={(resource, action) => openChatResource(resource, action, {
+      notify: (title) => toastContext?.toast({ kind: "info", title }),
+      zh,
+    })}
     onResolveApproval={() => undefined} onResolveQuestion={() => undefined} onInsertPrompt={() => undefined} />;
 }
 
