@@ -203,9 +203,9 @@ function MarkdownList({ children }: { children?: ReactNode }) {
   return <ul className="thread-md-list">{children}</ul>;
 }
 
-function MarkdownOrderedList({ children }: { children?: ReactNode }) {
+function MarkdownOrderedList({ children, start }: { children?: ReactNode; start?: number | undefined }) {
   return (
-    <ol className="thread-md-list" data-ordered="true">
+    <ol className="thread-md-list" data-ordered="true" start={start}>
       {children}
     </ol>
   );
