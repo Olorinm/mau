@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type DragEvent } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CollectionEmptyState,
@@ -277,6 +277,22 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const dismissedHandoff = useRef<string | undefined>(undefined);
   const [grouping, setGrouping] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
+  // The list beside the conversation: dragged by its seam, and dismissed entirely when it is too narrow to read.
+  const [rosterWidth, setRosterWidth] = useState(() => {
+    try { const saved = Number(localStorage.getItem("mau.rosterWidth")); return saved >= 240 && saved <= 460 ? saved : 340; } catch { return 340; }
+  });
+  const [rosterCollapsed, setRosterCollapsed] = useState(() => {
+    try { return localStorage.getItem("mau.rosterCollapsed") === "1"; } catch { return false; }
+  });
+  const [rosterDragging, setRosterDragging] = useState(false);
+  const [rosterPointerY, setRosterPointerY] = useState<number | null>(null);
+  const rosterDrag = useRef<{ startX: number; startWidth: number } | null>(null);
+  useEffect(() => {
+    try {
+      localStorage.setItem("mau.rosterWidth", String(rosterWidth));
+      localStorage.setItem("mau.rosterCollapsed", rosterCollapsed ? "1" : "0");
+    } catch { /* kept for this page only */ }
+  }, [rosterWidth, rosterCollapsed]);
   // Text kept across an Access re-login reload ("重新登录") is restored once.
   const [drafts, setDrafts] = useState<Record<string, string>>(() => reloadDrafts());
   const latestDrafts = useRef(drafts);
@@ -919,7 +935,12 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     <header className="room-header mau-chat-header">
       {compact ? <button type="button" className="mau-header-button" aria-label={zh ? "返回" : "Back"} title={zh ? "返回" : "Back"}
         onClick={() => { setProfile(undefined); setSelected(undefined); }}><ProductIcon name="back" /></button> : null}
-      {currentEntry ? <button type="button" className="mau-chat-title" data-chat-key={currentEntry.key} title={currentEntry.title} disabled={!about} onClick={about}>
+      {currentEntry ? <button type="button" className="mau-chat-title" data-chat-key={currentEntry.key} title={currentEntry.title} disabled={!about && !rosterCollapsed}
+        onClick={() => {
+          // With the list dismissed, this avatar is how it comes back.
+          if (rosterCollapsed) { setRosterWidth((width) => Math.max(240, width)); setRosterCollapsed(false); return; }
+          about?.();
+        }}>
         {currentEntry.avatar(32)}
         <span><strong>{currentEntry.title}</strong>{currentEntry.status ? <small>{currentEntry.status}</small> : null}</span>
       </button> : <span className="mau-chat-title" />}
@@ -946,6 +967,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
           notice={failure} />
       ) : (
         <div className="mau-stage" data-page={page} data-read-only={current && !canSend ? "" : undefined}
+          data-roster-collapsed={rosterCollapsed ? "true" : undefined}
+          style={{ "--mau-roster-width": `${rosterWidth}px` } as CSSProperties}
           {...(page === "chat" || page === "profile" ? { "data-app-page": "" } : {})}>
           <ChatRoster sections={sections} current={currentKey} onPick={pick}
             label={zh ? "全部对话" : "All conversations"} searchLabel={zh ? "搜索" : "Search"} emptyLabel={zh ? "没有找到" : "Nothing found"}
@@ -963,6 +986,45 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
                 partners={agents.data ?? []} partner={views.get(profileSummary.agent.id)} onPartner={setProfile}
                 document={sideView?.kind === "document" && sideView.agentId === profileSummary.agent.id ? sideView.name : undefined}
                 onDocument={(name) => setSideView(name ? { kind: "document", agentId: profileSummary.agent.id, name } : undefined)} /> } : undefined} />
+          {!rosterCollapsed ? (
+            <div className="mau-roster-resizer" role="separator" aria-orientation="vertical" tabIndex={0}
+              aria-label={zh ? "调整会话列表宽度" : "Resize conversations"}
+              data-dragging={rosterDragging ? "true" : undefined}
+              onDoubleClick={() => { setRosterWidth(340); setRosterCollapsed(false); }}
+              onKeyDown={(event) => {
+                if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                event.preventDefault();
+                setRosterWidth((width) => Math.min(460, Math.max(240, width + (event.key === "ArrowLeft" ? -16 : 16))));
+              }}
+              onPointerEnter={(event) => setRosterPointerY(event.clientY - event.currentTarget.getBoundingClientRect().top)}
+              onPointerLeave={() => { if (!rosterDrag.current) setRosterPointerY(null); }}
+              onPointerDown={(event) => {
+                event.currentTarget.setPointerCapture(event.pointerId);
+                rosterDrag.current = { startX: event.clientX, startWidth: rosterWidth };
+                setRosterPointerY(event.clientY - event.currentTarget.getBoundingClientRect().top);
+                setRosterDragging(true);
+              }}
+              onPointerMove={(event) => {
+                setRosterPointerY(event.clientY - event.currentTarget.getBoundingClientRect().top);
+                const drag = rosterDrag.current;
+                if (!drag) return;
+                const next = Math.round(drag.startWidth + (event.clientX - drag.startX));
+                if (next < 200) {
+                  // Dragged past the minimum: step aside, and come back at the width it had before the drag.
+                  rosterDrag.current = null;
+                  setRosterDragging(false);
+                  setRosterWidth(Math.max(240, drag.startWidth));
+                  setRosterCollapsed(true);
+                  return;
+                }
+                setRosterWidth(Math.min(460, next));
+              }}
+              onPointerUp={() => { rosterDrag.current = null; setRosterDragging(false); setRosterPointerY(null); }}
+              onPointerCancel={() => { rosterDrag.current = null; setRosterDragging(false); setRosterPointerY(null); }}>
+              {rosterPointerY != null ? <span className="mau-roster-grip" style={{ top: `${rosterPointerY}px` }} /> : null}
+              <span className="mau-roster-width-badge" style={{ top: `${(rosterPointerY ?? 0) + 18}px` }}>{rosterWidth}</span>
+            </div>
+          ) : null}
           <ListDetailLayout list={null} detailOpen onBack={() => undefined}
             {...(sideView?.kind === "browser" && handoffUrl ? { inspector: (
               <BrowserSideView url={handoffUrl} onClose={() => { dismissedHandoff.current = sideView.cardId; setSideView(undefined); }} />

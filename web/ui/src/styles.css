@@ -164,8 +164,8 @@
   --thread-created-skill-title-fg: var(--c-text);
   --thread-details-border: oklch(from var(--c-overlay-ink) l c h / 0.12);
   --thread-file-link-radius: var(--r-none);
-  --thread-heading-font-size: var(--fs-lg);
-  --thread-heading-strong-font-size: var(--fs-xl);
+  --thread-heading-font-size: 17px;
+  --thread-heading-strong-font-size: 20px;
   --thread-image-action-bg: oklch(from var(--c-overlay-highlight) l c h / 0.88);
   --thread-image-action-hover-border: oklch(
     from var(--c-overlay-ink) l c h / 0.12
@@ -177,7 +177,7 @@
       oklch(from var(--c-overlay-highlight) l c h / 0.9)
     ),
     var(--og-white);
-  --thread-inline-code-font-size: var(--fs-base);
+  --thread-inline-code-font-size: 0.87em;
   --thread-lightbox-bg: oklch(from var(--c-overlay-ink) l c h / 0.5);
   --thread-lightbox-shadow: 0 24px 80px
     oklch(from var(--c-overlay-ink) l c h / 0.18);
