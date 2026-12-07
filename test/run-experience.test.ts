@@ -196,12 +196,13 @@ it.skipIf(!existsSync(webRoot + "index.html"))("retains delivered history while 
   let reads = 0;
   const ledger = await fakeLedger(page, f.agent.id, () => ({ state: "completed", runs: [{claimId: "old-claim", runId: "old-run", phase: "finished"}] }));
   ledger.ask("old-turn", "历史问题", "running");
-  ledger.reply("old-turn", "已经交付的历史回复");
+  ledger.reply("old-turn", "已经交付的历史回复\n\n4. 第四步\n5. 第五步");
   ledger.turn("old-turn", "completed");
   await page.route("**/communication/runs/**", route => { reads++; return route.fulfill({status: 409, json: {error: "environment_not_ready"}}); });
   await signIn(page, f.base);
   const surface = page.locator(".mau-run");
   await see(surface).toContainText("已经交付的历史回复");
+  await see(surface.locator("ol")).toHaveAttribute("start", "4");
   await see(surface).toHaveAttribute("aria-label", "已完成");
   // History is read once (Router serves finished runs from its copy); a sleeping Host shows the
   // same collapsed process row as any run, with no error and no polling.

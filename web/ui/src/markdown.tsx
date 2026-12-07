@@ -36,6 +36,16 @@ const CHAT_MARKDOWN_COMPONENTS: Components = {
   a: MarkdownAnchor,
   img: MarkdownImage,
   table: MarkdownTable,
+  h1: MarkdownHeading,
+  h2: MarkdownHeading,
+  h3: MarkdownHeading,
+  h4: MarkdownHeading,
+  h5: MarkdownHeading,
+  h6: MarkdownHeading,
+  ul: MarkdownList,
+  ol: MarkdownOrderedList,
+  blockquote: MarkdownBlockquote,
+  hr: MarkdownRule,
 };
 
 export function ChatMarkdown(
@@ -172,6 +182,41 @@ function MarkdownTable({ children }: { children?: ReactNode }) {
       <table className="thread-md-table">{children}</table>
     </div>
   );
+}
+
+/* Headings carry the reply's structure: sized by level, spaced from above. */
+function MarkdownHeading(props: {
+  node?: { tagName?: string };
+  children?: ReactNode;
+}) {
+  const level = Math.min(
+    Math.max(Number(String(props.node?.tagName || "h2").slice(1)) || 2, 1),
+    4,
+  );
+  const Tag = `h${level}` as "h2";
+  return (
+    <Tag className={`thread-md-heading level-${level}`}>{props.children}</Tag>
+  );
+}
+
+function MarkdownList({ children }: { children?: ReactNode }) {
+  return <ul className="thread-md-list">{children}</ul>;
+}
+
+function MarkdownOrderedList({ children, start }: { children?: ReactNode; start?: number | undefined }) {
+  return (
+    <ol className="thread-md-list" data-ordered="true" start={start}>
+      {children}
+    </ol>
+  );
+}
+
+function MarkdownBlockquote({ children }: { children?: ReactNode }) {
+  return <blockquote className="thread-md-quote">{children}</blockquote>;
+}
+
+function MarkdownRule() {
+  return <hr className="thread-md-hr" />;
 }
 
 // ===== image:复用 Phase 1 的 figure/预览/下载/存成果 交互 =====

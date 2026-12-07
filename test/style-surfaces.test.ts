@@ -54,7 +54,10 @@ for (const mode of ["light", "dark", "system"] as const) for (const width of [39
     const instance = await chromium.launch({ headless: true }); cleanup.push(() => instance.close());
     const context = await instance.newContext({ viewport: { width, height: 900 }, locale: "zh-CN", reducedMotion: "reduce",
       colorScheme: mode === "light" ? "light" : "dark", extraHTTPHeaders: f.edgeHeaders() });
-    await context.addInitScript(theme => localStorage.setItem("mau.theme", theme), mode);
+    await context.addInitScript(theme => {
+      localStorage.setItem("mau.theme", theme);
+      if (innerWidth === 390) localStorage.setItem("mau.rosterCollapsed", "1");
+    }, mode);
     const page = await context.newPage(); page.setDefaultTimeout(8000);
     const errors: string[] = []; page.on("pageerror", e => errors.push(e.message));
     await page.route("**/_mau/v1/connector-accounts**", route => route.fulfill({ json: { configured: true, data: [
@@ -74,6 +77,13 @@ for (const mode of ["light", "dark", "system"] as const) for (const width of [39
       expect(list[2]!).toBeLessThanOrEqual(card[0]!); expect(list[1]!).toBe(card[1]!);
       const roster = page.locator(".mau-roster"); await see(roster).toBeVisible();
       await capture(page, `${prefix}-roster`);
+      const seam = page.getByRole("separator", { name: "调整会话列表宽度" });
+      const bounds = (await seam.boundingBox())!;
+      const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height / 2;
+      await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x - 180, y); await page.mouse.up();
+      await see(roster).toBeHidden();
+      await page.locator("button.mau-chat-title").click();
+      await see(roster).toBeVisible();
       // A partner's profile stands in place of the list and leaves the conversation where it is; back returns to the list.
       await page.locator("button.mau-chat-title").click();
       const profile = page.getByRole("complementary", { name: "伙伴资料" }); await see(profile).toBeVisible();
@@ -86,6 +96,7 @@ for (const mode of ["light", "dark", "system"] as const) for (const width of [39
       // A phone shows one page at a time. In a conversation the destinations are put away and the name opens the profile.
       const dock = page.getByRole("navigation", { name: "主导航" }), roster = page.locator(".mau-roster");
       await see(dock).toBeHidden(); await see(roster).toBeHidden();
+      await see(page.getByRole("separator", { name: "调整会话列表宽度" })).toHaveCount(0);
       await page.locator("button.mau-chat-title").click();
       const profile = page.getByRole("complementary", { name: "伙伴资料" }); await see(profile).toBeVisible(); await see(composer).toBeHidden();
       expect(await profile.evaluate(el => el.getBoundingClientRect().width)).toBe(390);
