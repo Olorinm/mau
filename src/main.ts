@@ -7,12 +7,13 @@ const optionsFile = process.env.MAU_CONFIG_FILE;
 if (!optionsFile) throw new Error("MAU_CONFIG_FILE_required");
 const config = loadServiceConfig(), host = process.env.HOST ?? "127.0.0.1";
 // Local mode replaces the edge identity with one owner token, on a loopback address only.
-const authenticate = process.env.MAU_LOCAL_TOKEN_FILE ? localLogin(process.env.MAU_LOCAL_TOKEN_FILE, host, config, optionsFile) : undefined;
+const port = Number(process.env.PORT ?? "8790");
+const authenticate = process.env.MAU_LOCAL_TOKEN_FILE ? localLogin(process.env.MAU_LOCAL_TOKEN_FILE, host, config, optionsFile, port) : undefined;
 const nativeRoot = process.env.MAU_NATIVE_ROOT;
 if (nativeRoot && !authenticate) throw new Error("native_environments_require_local_login");
 const mau = createMau({ ...config, stateDir: process.env.MAU_STATE ?? "state/mau" }, optionsFile, authenticate ? { router: { authenticate } } : {},
-  process.env.MAU_WEB_ROOT ? { webRoot: process.env.MAU_WEB_ROOT } : {});
-const server = mau.app.listen(Number(process.env.PORT ?? "8790"), host);
+  { ...(process.env.MAU_WEB_ROOT ? { webRoot: process.env.MAU_WEB_ROOT } : {}), ...(authenticate ? { desktopProof: authenticate.desktopProof } : {}) });
+const server = mau.app.listen(port, host);
 mau.attach(server);
 let stopping = false;
 const stop = async () => {
