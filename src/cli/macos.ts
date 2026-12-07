@@ -7,11 +7,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { systemRuntime } from "../deploy/effects.js";
 import { DeployError, Source } from "../deploy/source.js";
 import { fail, text, yes, type Command, type Invocation } from "./command.js";
+import { bundleId, existingMauBundle } from "./macos-bundle.js";
 import { configDirectory, readSession } from "./session.js";
 
 const HOST = "127.0.0.1";
 const DEFAULT_APP = "/Applications/Mau.app";
-const BUNDLE_ID = "com.local.mau.desktop";
 
 function assertMacOS() {
   if (process.platform !== "darwin") fail("macos_required", { platform: process.platform });
@@ -166,7 +166,7 @@ function readAgentState(label: string) {
 }
 
 function relaunchDesktopApp(appPath: string) {
-  spawnSync("/usr/bin/osascript", ["-e", `tell application id "${BUNDLE_ID}" to quit`], { stdio: "ignore" });
+  spawnSync("/usr/bin/osascript", ["-e", `tell application id "${bundleId}" to quit`], { stdio: "ignore" });
   spawnSync("/bin/sleep", ["0.4"], { stdio: "ignore" });
   const opened = spawnSync("/usr/bin/open", ["-a", appPath], { encoding: "utf8" });
   if (opened.status !== 0) fail("macos_app_open_failed", { app: appPath, detail: (opened.stderr || opened.stdout || "").trim() });
@@ -194,6 +194,13 @@ async function installMacApp({ options, note, signal }: Invocation) {
   const label = launchAgentLabel(mode);
   const noAgent = options["no-agent"] === true;
   const openAfter = options.open === true;
+
+  existingMauBundle(appPath);
+  note("Building the web console for Mau.app...");
+  const web = spawnSync("npm", ["run", "build:web"], { cwd: source.root, encoding: "utf8" });
+  if (web.status !== 0 || !existsSync(source.path("web", "dist", "index.html"))) {
+    fail("macos_web_build_failed", { detail: (web.error?.message || web.stderr || web.stdout || "").trim().slice(-1000) });
+  }
 
   note(`Building and installing Mau.app to ${appPath}...`);
   const built = spawnSync("/bin/bash", [
@@ -322,7 +329,8 @@ async function uninstallMacApp({ options }: Invocation) {
   const plistPath = join(runtime.home, "Library", "LaunchAgents", `${label}.plist`);
   const appPath = resolveAppPath(text(options.app));
 
-  spawnSync("/usr/bin/osascript", ["-e", `tell application id "${BUNDLE_ID}" to quit`], { stdio: "ignore" });
+  existingMauBundle(appPath);
+  spawnSync("/usr/bin/osascript", ["-e", `tell application id "${bundleId}" to quit`], { stdio: "ignore" });
   launchctl("bootout", `gui/${uid()}/${label}`);
 
   let plistRemoved = false;
@@ -331,7 +339,7 @@ async function uninstallMacApp({ options }: Invocation) {
     plistRemoved = true;
   }
   let appRemoved = false;
-  if (existsSync(appPath)) {
+  if (existingMauBundle(appPath)) {
     rmSync(appPath, { recursive: true, force: true });
     appRemoved = true;
   }

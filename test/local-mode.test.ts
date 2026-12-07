@@ -2,7 +2,7 @@
 // tested in process; `mau local` is run as the built CLI from a checkout, with a stand-in for the Docker engine.
 import { afterEach, expect, it } from "vitest";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -222,6 +222,15 @@ it("mau local runs the service, signs the CLI in, stops on a signal and goes on 
     ["local-directory", true], ["codex-sign-in", true], ["account", true], ["environment-profile", true]]);
   // The service itself answers only the token; the server's log is on stderr, the one document on stdout.
   expect((await fetch(url + "/_mau/v1/info").then((response) => response.json()))).toEqual({ login: "local" });
+  const challenge = randomUUID();
+  const info = await fetch(url + "/_mau/v1/info?desktopChallenge=" + challenge).then(response => response.json());
+  const mac = (message: string) => createHmac("sha256", secret).update(message).digest("hex");
+  const context = url + "\n" + info.desktop.instance;
+  expect(info.desktop.proof).toBe(mac("mau-desktop-server-v1\n" + context + "\n" + challenge));
+  const desktopBearer = mac("mau-desktop-session-v1\n" + context);
+  const accountWith = (value: string) => fetch(url + "/_mau/v1/account", { headers: { authorization: "Bearer " + value } });
+  expect((await accountWith(info.desktop.proof)).status).toBe(401);
+  expect((await accountWith(desktopBearer)).status).toBe(200);
   expect((await fetch(url + "/_mau/v1/account")).status).toBe(401);
   expect(first.stderr()).toContain('{"event":"mau.started"}');
   expect(first.stdout()).not.toContain(secret);
@@ -236,6 +245,7 @@ it("mau local runs the service, signs the CLI in, stops on a signal and goes on 
   // Started again: the same owner token and proxy; an empty --sandbox-proxy removes the proxy, and a machine that
   // has one of its own is told that partner environments were given none.
   const second = await c.start(["--dir", dir, "--port", port]);
+  expect((await accountWith(desktopBearer)).status).toBe(401);
   expect(second.ready).toMatchObject({ url, sandboxProxy: "http://proxy.example:7890" });
   expect(readFileSync(join(dir, "token"), "utf8").trim()).toBe(secret);
   expect(second.stderr()).not.toContain("--sandbox-proxy");

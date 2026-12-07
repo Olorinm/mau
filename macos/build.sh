@@ -9,7 +9,7 @@ fi
 MACOS_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$MACOS_DIR/.." && pwd)"
 BUILD_DIR="$MACOS_DIR/build"
-APP_BUNDLE="$BUILD_DIR/Mau.app"
+
 
 INSTALL_PATH=""
 DEFAULT_URL="${MAU_DESKTOP_URL:-http://127.0.0.1:8790}"
@@ -45,10 +45,13 @@ while [[ "$#" -gt 0 ]]; do
   esac
 done
 
-rm -rf "$BUILD_DIR"
+mkdir -p "$BUILD_DIR"
+STAGING="$(mktemp -d "$BUILD_DIR/.build.XXXXXX")"
+trap 'rm -rf "$STAGING"' EXIT
+APP_BUNDLE="$STAGING/Mau.app"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
-ICONSET="$BUILD_DIR/AppIcon.iconset"
+ICONSET="$STAGING/AppIcon.iconset"
 swift "$MACOS_DIR/scripts/gen-icon.swift" "$ICONSET"
 iconutil -c icns "$ICONSET" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 
@@ -58,7 +61,7 @@ swiftc \
   -framework AppKit \
   -framework WebKit \
   -o "$APP_BUNDLE/Contents/MacOS/Mau" \
-  "$MACOS_DIR/Sources/main.swift"
+  "$MACOS_DIR"/Sources/*.swift
 
 PLIST="$APP_BUNDLE/Contents/Info.plist"
 cp "$MACOS_DIR/Info.plist" "$PLIST"
@@ -75,11 +78,18 @@ fi
 
 codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1
 
+# The CLI and standalone build share the same bundle identity check.
+install_bundle() {
+  (cd "$REPO_ROOT" && node --input-type=module -e '
+    import { installMauBundle } from "./src/cli/macos-bundle.ts";
+    installMauBundle(process.argv[1], process.argv[2]);' "$APP_BUNDLE" "$1")
+}
+install_bundle "$BUILD_DIR/Mau.app"
 if [[ -n "$INSTALL_PATH" ]]; then
-  mkdir -p "$(dirname "$INSTALL_PATH")"
-  rm -rf "$INSTALL_PATH"
-  cp -R "$APP_BUNDLE" "$INSTALL_PATH"
+  # Resolve relative install destinations against the caller's working directory.
+  [[ "$INSTALL_PATH" = /* ]] || INSTALL_PATH="$PWD/$INSTALL_PATH"
+  install_bundle "$INSTALL_PATH"
   echo "$INSTALL_PATH"
 else
-  echo "$APP_BUNDLE"
+  echo "$BUILD_DIR/Mau.app"
 fi
