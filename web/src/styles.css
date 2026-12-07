@@ -450,7 +450,7 @@ button.mau-chat-title:enabled:hover {
 /* The list of conversations: a glass panel beside the conversation. */
 .mau-roster {
   flex: none;
-  width: 340px;
+  width: var(--mau-roster-width, 340px);
   overflow: auto;
   border-radius: var(--r-card);
   background: var(--c-glass);
@@ -459,6 +459,46 @@ button.mau-chat-title:enabled:hover {
   box-shadow: var(--shadow-glass);
   padding: 8px 8px 12px;
 }
+/* The seam between the list and the conversation is the drag target: a hairline that only shows
+   itself when the pointer is on it, with the width it would land on. */
+.mau-roster-resizer {
+  position: relative;
+  flex: 0 0 12px;
+  margin: 0 -6px;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+/* The grip follows the pointer instead of drawing the whole seam: a mark where it would land. */
+.mau-roster-grip {
+  position: absolute;
+  left: 50%;
+  width: 2px;
+  height: 96px;
+  border-radius: 2px;
+  background: var(--c-accent);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.mau-roster-width-badge {
+  position: absolute;
+  left: 14px;
+  display: none;
+  border-radius: var(--r-xs);
+  background: var(--c-surface-hover);
+  color: var(--c-text-2);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  padding: 4px 6px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.mau-roster-resizer[data-dragging="true"] .mau-roster-width-badge { display: block; }
+
+/* Dragged below its minimum, the list steps aside entirely and the avatar in the header brings it back. */
+.mau-stage[data-roster-collapsed="true"] .mau-roster { display: none; }
+
 /* A profile is a page: grey, with its sections as cards. */
 .mau-roster[data-view="profile"] {
   background: var(--c-page);
