@@ -516,6 +516,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   };
   // The name in a conversation's header leads to who is in it: the partner's profile, or the members of a group.
   const currentEntry = [...allEntries, ...dismissedEntries].find((entry) => entry.key === currentKey);
+  const rosterHidden = !compact && !!currentEntry && !!view && rosterCollapsed;
   const about = !current ? undefined : current.kind === "group" ? () => setMembersOpen(true)
     : currentAgent && known.has(currentAgent) ? () => setProfile((open) => open === currentAgent ? undefined : currentAgent) : undefined;
   // The current conversation's row again does the same.
@@ -935,10 +936,10 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     <header className="room-header mau-chat-header">
       {compact ? <button type="button" className="mau-header-button" aria-label={zh ? "返回" : "Back"} title={zh ? "返回" : "Back"}
         onClick={() => { setProfile(undefined); setSelected(undefined); }}><ProductIcon name="back" /></button> : null}
-      {currentEntry ? <button type="button" className="mau-chat-title" data-chat-key={currentEntry.key} title={currentEntry.title} disabled={!about && !rosterCollapsed}
+      {currentEntry ? <button type="button" className="mau-chat-title" data-chat-key={currentEntry.key} title={currentEntry.title} disabled={!about && !rosterHidden}
         onClick={() => {
           // With the list dismissed, this avatar is how it comes back.
-          if (rosterCollapsed) { setRosterWidth((width) => Math.max(240, width)); setRosterCollapsed(false); return; }
+          if (rosterHidden) { setRosterCollapsed(false); return; }
           about?.();
         }}>
         {currentEntry.avatar(32)}
@@ -967,7 +968,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
           notice={failure} />
       ) : (
         <div className="mau-stage" data-page={page} data-read-only={current && !canSend ? "" : undefined}
-          data-roster-collapsed={rosterCollapsed ? "true" : undefined}
+          data-roster-collapsed={rosterHidden ? "true" : undefined}
           style={{ "--mau-roster-width": `${rosterWidth}px` } as CSSProperties}
           {...(page === "chat" || page === "profile" ? { "data-app-page": "" } : {})}>
           <ChatRoster sections={sections} current={currentKey} onPick={pick}
@@ -986,8 +987,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
                 partners={agents.data ?? []} partner={views.get(profileSummary.agent.id)} onPartner={setProfile}
                 document={sideView?.kind === "document" && sideView.agentId === profileSummary.agent.id ? sideView.name : undefined}
                 onDocument={(name) => setSideView(name ? { kind: "document", agentId: profileSummary.agent.id, name } : undefined)} /> } : undefined} />
-          {!rosterCollapsed ? (
-            <div className="mau-roster-resizer" role="separator" aria-orientation="vertical" tabIndex={0}
+          {!compact && !rosterHidden ? (
+            <div className="mau-roster-resizer" role="separator" aria-orientation="vertical" aria-valuemin={240} aria-valuemax={460} aria-valuenow={rosterWidth} tabIndex={0}
               aria-label={zh ? "调整会话列表宽度" : "Resize conversations"}
               data-dragging={rosterDragging ? "true" : undefined}
               onDoubleClick={() => { setRosterWidth(340); setRosterCollapsed(false); }}
@@ -1009,7 +1010,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
                 const drag = rosterDrag.current;
                 if (!drag) return;
                 const next = Math.round(drag.startWidth + (event.clientX - drag.startX));
-                if (next < 200) {
+                if (next < 200 && currentEntry && view) {
                   // Dragged past the minimum: step aside, and come back at the width it had before the drag.
                   rosterDrag.current = null;
                   setRosterDragging(false);
@@ -1017,7 +1018,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
                   setRosterCollapsed(true);
                   return;
                 }
-                setRosterWidth(Math.min(460, next));
+                setRosterWidth(Math.max(240, Math.min(460, next)));
               }}
               onPointerUp={() => { rosterDrag.current = null; setRosterDragging(false); setRosterPointerY(null); }}
               onPointerCancel={() => { rosterDrag.current = null; setRosterDragging(false); setRosterPointerY(null); }}>
