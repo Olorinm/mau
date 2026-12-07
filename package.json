@@ -36,6 +36,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && cp src/ssh-environment.mjs dist/ssh-environment.mjs",
     "build:web": "npm --prefix web run build",
+    "build:macos": "bash macos/build.sh --no-install",
+    "install:macos": "npm run build && node dist/cli.js macos install --open",
     "dev:web": "npm --prefix web run dev",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",

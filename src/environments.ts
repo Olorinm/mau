@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, realpathSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, rmSync, realpathSync } from "node:fs";
 import { dirname, join, posix, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
@@ -989,7 +989,9 @@ export class EnvironmentManager {
   }
   /** A native environment's default workspace, next to the local configuration so deleting the environment keeps it. */
   private nativeWorkspace(operationId: string) {
-    return join(dirname(this.options.configFile), "workspaces", operationId);
+    const workspace = join(dirname(this.options.configFile), "workspaces", operationId);
+    // A migrated workspace can link to its original directory. Host binds sessions to the cwd string.
+    return lstatSync(workspace, { throwIfNoEntry: false })?.isSymbolicLink() ? realpathSync(workspace) : workspace;
   }
   /**
    * A native environment's Host configuration: state stays inside the environment, and a runtime that names no
