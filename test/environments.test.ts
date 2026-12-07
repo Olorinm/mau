@@ -373,6 +373,43 @@ it("a second coordinator cannot acquire the same journal and a stale owner canno
   expect(f.creates).toBe(1);
 });
 
+it("renews an expired same-owner lease after host sleep without aborting maintenance, while staying fenced after takeover", async () => {
+  const f = await fixture();
+  await f.api(f.path, { profileId: "cloud" });
+  const { operationId } = await f.settled();
+  const journal = new DurableStore(
+    join(f.directory, "mau", "environments.sqlite"),
+    "example.test",
+  );
+  try {
+    const current = journal.lease.current()!;
+    expect(current.owner).toBeTruthy();
+    // Simulate host sleep past the 30-second lease TTL with no other coordinator taking over.
+    journal.set("meta", "lease", {
+      owner: current.owner,
+      expires: Date.now() - 180_000,
+    });
+    // Trigger maintenance before leaseTimer runs: it must renew the same-owner lease instead of aborting.
+    await (f.mau.environments as any).maintain();
+    const state = await f.settled();
+    expect(state.state).toBe("ready");
+    expect(state.error).toBeUndefined();
+    expect(() => f.mau.environments.assertReady(f.agent.id, operationId)).not.toThrow();
+    expect(journal.lease.current()?.owner).toBe(current.owner);
+    expect(journal.lease.current()!.expires).toBeGreaterThan(Date.now());
+    // If another coordinator took over, even an expired lease from that replacement must keep this one fenced.
+    journal.set("meta", "lease", {
+      owner: "replacement-coordinator",
+      expires: Date.now() - 10_000,
+    });
+    expect(() => f.mau.environments.assertReady(f.agent.id, operationId)).toThrow("environment_coordinator_unavailable");
+    expect((await f.api(f.path + "/pause", {})).status).toBe(503);
+    expect(f.pauses).toBe(0);
+  } finally {
+    journal.close();
+  }
+});
+
 it("SSH requires an assigned owner, explicit profile support and a ready environment; active connections protect lifecycle", async () => {
   const f = await fixture();
   const key = "ssh-ed25519 " + Buffer.concat([Buffer.from("AAAAC3NzaC1lZDI1NTE5AAAAIA==", "base64"), Buffer.alloc(32, 7)]).toString("base64");
