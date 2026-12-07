@@ -115,7 +115,7 @@ private func makeMenuBarCatImage() -> NSImage {
     return image
 }
 
-final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
     private var config = MauRuntimeConfig.resolve()
     private var window: NSWindow!
     private var webView: WKWebView!
@@ -155,6 +155,7 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
 
     func applicationWillTerminate(_ notification: Notification) {
         healthTimer?.invalidate()
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "mauNative")
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -183,7 +184,9 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         let webConfig = WKWebViewConfiguration()
         webConfig.websiteDataStore = .default()
         webConfig.preferences.isElementFullscreenEnabled = true
+        webConfig.preferences.javaScriptCanOpenWindowsAutomatically = true
         webConfig.defaultWebpagePreferences.allowsContentJavaScript = true
+        webConfig.userContentController.add(self, name: "mauNative")
 
         webView = WKWebView(frame: window.contentView!.bounds, configuration: webConfig)
         webView.autoresizingMask = [.width, .height]
@@ -513,6 +516,79 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         return (host == "127.0.0.1" || host == "localhost") && port == expectedPort
     }
 
+    private func isSafeExternalURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        return scheme == "http" || scheme == "https" || scheme == "mailto"
+    }
+
+    private func revealLocalPath(_ rawPath: String) {
+        let url = URL(fileURLWithPath: rawPath).standardizedFileURL
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+            return
+        }
+        let parent = url.deletingLastPathComponent()
+        if FileManager.default.fileExists(atPath: parent.path) {
+            NSWorkspace.shared.open(parent)
+        }
+    }
+
+    private func openLocalPath(_ rawPath: String) {
+        let url = URL(fileURLWithPath: rawPath).standardizedFileURL
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else {
+            revealLocalPath(rawPath)
+            return
+        }
+        if isDir.boolValue {
+            if NSWorkspace.shared.isFilePackage(atPath: url.path) {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } else {
+                NSWorkspace.shared.open(url)
+            }
+            return
+        }
+        let unsafeExtensions: Set<String> = [
+            "app", "command", "sh", "zsh", "bash", "pkg", "mpkg", "dmg",
+            "scpt", "workflow", "action", "tool", "bin", "run",
+        ]
+        let ext = url.pathExtension.lowercased()
+        if unsafeExtensions.contains(ext) || FileManager.default.isExecutableFile(atPath: url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+            return
+        }
+        NSWorkspace.shared.open(url)
+    }
+
+    // MARK: - WKScriptMessageHandler
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "mauNative",
+              message.frameInfo.isMainFrame,
+              let originURL = message.frameInfo.request.url,
+              isMauLocalOrigin(originURL),
+              let body = message.body as? [String: Any],
+              let action = body["action"] as? String else {
+            return
+        }
+        switch action {
+        case "openUrl":
+            guard let raw = body["url"] as? String,
+                  let url = URL(string: raw),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https" else { return }
+            NSWorkspace.shared.open(url)
+        case "revealPath":
+            guard let raw = body["path"] as? String, raw.hasPrefix("/") else { return }
+            revealLocalPath(raw)
+        case "openPath":
+            guard let raw = body["path"] as? String, raw.hasPrefix("/") else { return }
+            openLocalPath(raw)
+        default:
+            return
+        }
+    }
+
     func webView(
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction,
@@ -534,7 +610,9 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
             decisionHandler(.allow)
             return
         }
-        NSWorkspace.shared.open(url)
+        if isSafeExternalURL(url) {
+            NSWorkspace.shared.open(url)
+        }
         decisionHandler(.cancel)
     }
 
@@ -584,7 +662,7 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         if let url = navigationAction.request.url {
             if isMauLocalOrigin(url) {
                 webView.load(navigationAction.request)
-            } else {
+            } else if isSafeExternalURL(url) {
                 NSWorkspace.shared.open(url)
             }
         }
