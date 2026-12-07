@@ -81,11 +81,6 @@
   overflow: visible;
 }
 
-.room-chat-message.from-agent .room-chat-content {
-  /* A chat column is read, not skimmed: about 38 CJK characters per line at 15px. */
-  max-width: min(672px, calc(100% - 44px));
-}
-
 .room-chat-message.from-user .room-chat-content {
   justify-items: end;
   max-width: min(860px, 82%);
