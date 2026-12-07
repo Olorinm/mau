@@ -424,21 +424,38 @@ export class EnvironmentManager {
           phase: "needs_action",
           error: "environment_operation_interrupted",
         });
-    this.timer = setInterval(() => void this.maintain(), 30_000);
-    this.timer.unref();
-    // Lease refresh must be shorter than DurableStore's 30-second lease.
+    // Lease refresh must be shorter than DurableStore's 30-second lease, and registered before maintenance so
+    // wake-from-sleep refreshes the lease before upkeep runs.
     this.leaseTimer = setInterval(() => {
       try {
-        this.store.acquireLease(this.lease);
+        if (!this.renewLease()) this.abortCoordinator();
       } catch {
-        clearInterval(this.timer);
-        clearInterval(this.leaseTimer);
-        this.controller.abort();
+        this.abortCoordinator();
       }
     }, 10_000);
     this.leaseTimer.unref();
+    this.timer = setInterval(() => void this.maintain(), 30_000);
+    this.timer.unref();
   }
   private leaseTimer: ReturnType<typeof setInterval>;
+  private abortCoordinator() {
+    clearInterval(this.timer);
+    clearInterval(this.leaseTimer);
+    this.controller.abort();
+  }
+  /**
+   * Renew this coordinator's lease only while it still owns the journal. If the host slept past the 30-second TTL
+   * without another coordinator taking over, ownership is unchanged and renewal succeeds; if another coordinator took
+   * over (even if its lease later expired), this coordinator stays fenced.
+   */
+  private renewLease(): boolean {
+    return this.store.transaction(() => {
+      const lease = this.store.lease.current();
+      if (lease?.owner !== this.lease) return false;
+      this.store.lease.acquire(this.lease, Date.now());
+      return true;
+    });
+  }
   private assertOpen() {
     if (this.closed || this.controller.signal.aborted)
       throw new WorkError("environment_coordinator_unavailable", 503);
@@ -446,14 +463,23 @@ export class EnvironmentManager {
   }
   private assertLease() {
     const lease = this.store.lease.current();
-    if (lease?.owner !== this.lease || lease.expires <= Date.now())
+    if (lease?.owner !== this.lease)
       throw new WorkError("environment_coordinator_unavailable", 503);
+    if (lease.expires > Date.now()) return;
+    try {
+      if (this.renewLease()) return;
+    } catch {
+      /* Fall through to unavailable so callers never mutate without a confirmed lease. */
+    }
+    throw new WorkError("environment_coordinator_unavailable", 503);
   }
   private save(record: Binding) {
-    this.assertLease();
-    this.store.set(collection, record.agentId, {
-      ...record,
-      updatedAt: new Date().toISOString(),
+    this.store.transaction(() => {
+      this.assertLease();
+      this.store.set(collection, record.agentId, {
+        ...record,
+        updatedAt: new Date().toISOString(),
+      });
     });
   }
   private binding(id: string) {
@@ -831,7 +857,7 @@ export class EnvironmentManager {
       });
     this.jobs.set(record.agentId, { kind, promise: job });
     // A journal failure must stop new work, without an unhandled rejection.
-    void job.catch(() => this.controller.abort());
+    void job.catch(() => this.abortCoordinator());
   }
   private async exec(
     provider: EnvironmentProvider,
@@ -1538,9 +1564,7 @@ export class EnvironmentManager {
   }
   async close() {
     this.closed = true;
-    clearInterval(this.timer);
-    clearInterval(this.leaseTimer);
-    this.controller.abort();
+    this.abortCoordinator();
     await Promise.allSettled(this.sshPreparing.values());
     await Promise.allSettled([...this.jobs.values()].map(job => job.promise));
     this.store.releaseLease(this.lease);
