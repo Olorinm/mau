@@ -20,7 +20,7 @@ const session = z.discriminatedUnion("type", [
   z.object({ type: z.literal("conversation"), sessionId: z.string().min(1).max(160), idleOnly: z.boolean().default(true) }).strict(),
 ]);
 const precheck = z.object({ connectionId: z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/),
-  tool: z.string().min(1).max(160), arguments: z.record(z.string(), z.json()).default({}) }).strict();
+  tool: z.string().min(1).max(160), arguments: z.record(z.string(), z.unknown()).default({}) }).strict();
 export const proactiveRuleInput = z.object({
   agentId: z.uuid(), targetSessionId: z.string().min(1).max(160),
   name: z.string().trim().min(1).max(100), goal: z.string().trim().max(12000).default(""),
