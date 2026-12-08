@@ -3,7 +3,7 @@ export interface PartnerRef { id: string; name: string }
 /** A stable error code from Mau or Router. Messages are never shown raw. */
 export class ApiError extends Error {
   constructor(readonly code: string, readonly status: number,
-    readonly details: { email?: string; partner?: PartnerRef; partners?: PartnerRef[] } = {}) {
+    readonly details: { permissionSession?: string; email?: string; partner?: PartnerRef; partners?: PartnerRef[] } = {}) {
     super(code);
   }
 }
@@ -58,6 +58,7 @@ export async function request<T>(url: string, options: {
           : response.status === 429 ? "rate_limited" : "request_failed",
         response.status,
         {
+          ...(typeof data?.permissionSession === "string" ? { permissionSession: data.permissionSession } : {}),
           // owner_not_configured names the signed-in email so the console can show it.
           ...(typeof data?.email === "string" ? { email: data.email } : {}),
           // Shared-environment refusals name the partner that has the environment, or the partners running in it.

@@ -139,11 +139,11 @@ it.skipIf(!existsSync(webRoot + "index.html"))("shows tool events and streamed t
   await page.reload();
   await see(page.locator(".mau-run")).toContainText("第一段，第二段");
   await page.screenshot({path: "/tmp/mau-run-experience.png", fullPage: true});
-  const approve = page.locator(".thread-approval-interaction").getByRole("button", { name: "Allow once", exact: true });
+  const approve = page.locator(".thread-approval-interaction").getByRole("button", { name: "允许", exact: true });
   await see(approve).toBeEnabled(); await approve.click();
   await see(approve).toHaveCount(0); expect(decisions).toEqual([{ decision: "accept" }]); expect(starts).toBe(1);
   calls.push({ id: "deny", runId: run!.id, kind: "interaction", name: "item/commandExecution/requestApproval", input: { command: "denied-command" }, status: "pending", deadlineAt: new Date(Date.now() + 60000).toISOString() });
-  const deny = page.locator(".thread-approval-interaction").filter({hasText: "denied-command"}).getByRole("button", { name: "Deny", exact: true }); await see(deny).toBeEnabled(); await deny.click();
+  const deny = page.locator(".thread-approval-interaction").filter({hasText: "denied-command"}).getByRole("button", { name: "拒绝", exact: true }); await see(deny).toBeEnabled(); await deny.click();
   await see(deny).toHaveCount(0); expect(decisions[1]).toEqual({ decision: "decline" });
   calls.push({ id: "question", runId: run!.id, kind: "interaction", name: "item/tool/requestUserInput", input: { questions: [{ id: "destination", question: "选择目录", options: [{ label: "workspace", description: "工作目录" }] }] }, status: "pending", deadlineAt: new Date(Date.now() + 60000).toISOString() });
   const question = page.locator(".thread-question-card"); await see(question).toContainText("选择目录");
