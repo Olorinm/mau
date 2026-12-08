@@ -691,6 +691,22 @@ it("maps run-surface answers to card answers: approvals by choice, handoff and R
   expect(cardAnswerBody(card({ kind: "connector_approval", source: "mau-approval" }), { choice: "deny" }, false)).toEqual({ choiceId: "1" });
   expect(cardAnswerBody(card({ kind: "approval" }), { decision: "accept" }, true)).toEqual({ choiceId: "0" });
   expect(cardAnswerBody(card({ kind: "approval" }), { decision: "decline" }, false)).toEqual({ choiceId: "1" });
+  const codexApproval = card({
+    kind: "approval",
+    native: { method: "item/commandExecution/requestApproval", params: { command: "rm -rf build" } },
+    choices: [
+      { choiceId: "0", label: "允许" },
+      { choiceId: "session", label: "本次会话允许" },
+      { choiceId: "1", label: "拒绝" },
+      { choiceId: "cancel", label: "取消" },
+    ],
+  });
+  expect(cardAnswerBody(codexApproval, { decision: "accept" }, true)).toEqual({ choiceId: "0" });
+  expect(cardAnswerBody(codexApproval, { decision: "acceptForSession" }, true)).toEqual({ choiceId: "session" });
+  expect(cardAnswerBody(codexApproval, { decision: "decline" }, false)).toEqual({ choiceId: "1" });
+  expect(cardAnswerBody(codexApproval, { decision: "cancel" }, false)).toEqual({ choiceId: "cancel" });
+  const oldCard = { ...codexApproval, choices: codexApproval.choices.filter(choice => ["0", "1"].includes(choice.choiceId)) };
+  expect(() => cardAnswerBody(oldCard, { decision: "acceptForSession" }, true)).toThrow("choice_not_found");
   const permission = card({ kind: "approval", native: { method: "session/request_permission", params: { options: [{ optionId: "ok" }, { optionId: "always" }, { optionId: "no" }] } } });
   expect(cardAnswerBody(permission, { outcome: { outcome: "selected", optionId: "no" } }, false)).toEqual({ choiceId: "2" });
   const handoff = card({ source: "mau-handoff", choices: [{ choiceId: "0", label: "取消接管" }] });

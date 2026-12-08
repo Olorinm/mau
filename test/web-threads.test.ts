@@ -39,11 +39,14 @@ it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: i
   const main = page.locator(".mau-dropzone .room-chat-stream"), panel = page.locator(".mau-thread-view"), entry = main.locator(".mau-thread-entry");
   const hint = main.locator(".mau-thread-hint button");
 
-  // One round: it stands on the page as a reply to what the other partner sent, which the collapsed line names with
-  // the title of the work. Nothing marks it as a thread, and nothing is listed apart from the partner.
-  await see(main.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle").first()).toContainText(`收到 helper 转达的消息「${title}」`);
+  // One round: it stands on the page as its own thread root with a thread bar underneath naming the work and
+  // opening the thread beside the conversation; nothing is listed apart from the partner in the roster.
+  await see(main.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle").first()).toContainText("收到 helper 转达的消息");
   await see(main).toContainText("明洞站前酒店");
-  await see(entry).toHaveCount(0); await see(hint).toHaveCount(0);
+  await see(entry).toHaveCount(1);
+  await see(entry.locator(".mau-thread-entry-title strong")).toHaveText(title);
+  await see(entry.locator(".mau-thread-entry-title")).toContainText("1 轮");
+  await see(hint).toHaveCount(0);
   await see(page.locator(".mau-roster-row")).toHaveCount(3);
   await see(page.locator(".mau-roster").getByText("其他渠道")).toHaveCount(0);
   // Reading the page read it.

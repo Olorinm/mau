@@ -30,6 +30,29 @@ const openChat = async (page: Page, f: PartnersFixture, agentId: string) => {
   await page.goto(f.base + "?agent=" + encodeURIComponent(agentId));
   await see(chip(page, agentId)).toHaveAttribute("aria-current", "true");
 };
+
+it.skipIf(!built)("asks the owner before replacing a used kernel session and keeps the transcript", async () => {
+  const f = await partnersFixture(cleanup, { webRoot, runtimes: { "personal--bypass": { available: true } } });
+  const set = await f.api(`/agents/${f.agent.id}`, { permissionMode: "bypass" }, "alice", undefined, "PATCH");
+  expect(set.status).toBe(200);
+  f.respond(async () => "Retained reply");
+  await f.say(f.agent.id, "First message");
+  await f.until(async () => (await f.answers(f.agent.id)).includes("Retained reply"), "reply");
+  const { page } = await browser(f);
+  await openChat(page, f, f.agent.id);
+  const mode = page.getByRole("combobox", { name: "权限模式" });
+  const requestChange = async () => {
+    await mode.click();
+    await page.getByRole("option", { name: /按需审批/ }).click();
+    return page.getByRole("dialog", { name: /开始新内核会话/ });
+  };
+  await (await requestChange()).getByRole("button", { name: "取消" }).click();
+  await see(mode).toContainText("Bypass");
+  await (await requestChange()).getByRole("button", { name: "开始新会话并切换" }).click();
+  await see(mode).toHaveText(/按需审批/);
+  await see(page.getByText("Retained reply", { exact: true }).first()).toBeVisible();
+}, 60_000);
+
 const profile = (page: Page) => page.getByRole("complementary", { name: "伙伴资料" });
 const profileTab = (page: Page, name: string) => profile(page).getByRole("group", { name: "伙伴资料分类" }).getByRole("button", { name, exact: true }).click();
 const roster = (page: Page) => page.getByRole("complementary", { name: "全部对话" });
@@ -128,9 +151,10 @@ it.skipIf(!built)("shows what partners send each other as their own words, and t
   await answeredSummary.click();
   await results.nth(1).locator('[data-partner="visa"]').click();
   await see(chip(page, scene.visa.id)).toHaveAttribute("aria-current", "true");
-  // A reply that did not finish still says who wrote in, and what they wrote opens from its row.
+  // A reply that did not finish still says who wrote in, and what they wrote opens from its row; the thread card names the work.
   const unanswered = stream.locator("article.from-agent").first().locator(".og-disclosure--room-run");
-  await see(unanswered.locator("> .og-disclosure-row > .og-disclosure-toggle")).toHaveText(`收到 helper 的询问「${visaQuestion}」 · 处理失败`);
+  await see(unanswered.locator("> .og-disclosure-row > .og-disclosure-toggle")).toHaveText("收到 helper 的询问 · 处理失败");
+  await see(stream.locator(".mau-thread-entry-title strong").first()).toHaveText(visaQuestion);
   await unanswered.locator("> .og-disclosure-row > .og-disclosure-toggle").click();
   await unanswered.getByRole("button", { name: "消息原文" }).click();
   await see(unanswered.locator(".thread-activity-row-message")).toHaveText(visaQuestion);
@@ -262,58 +286,53 @@ it.skipIf(!built)("a partner's request for approval is a card in the sender's co
   await openChat(page, f, f.agent.id);
   const request = (id: string, summary: string, deadlineAt?: string, input: unknown = { site: "https://booking.example", guests: 2 }) =>
     f.approval(open.message, { id: id.repeat(40), summary, connection: "trip-browser", arguments: input, ...(deadlineAt ? { deadlineAt } : {}) });
-  const cards = page.locator(".mau-ledger-card[data-card-source='product']");
-  const status = (index: number) => cards.nth(index).locator(".mau-card-status .agent-status-line");
+  const dock = page.locator(".mau-approval-dock");
+  const log = page.locator(".mau-approval-log");
+  const logItems = log.locator(".thread-activity-row");
 
-  // Waiting: the card names the partner and the operation, under that partner's figure, in the conversation the
-  // message was sent from; the partner's own conversation has none.
+  // Waiting: pending approvals appear in Mau's native interactive card above the composer with native code blocks.
   const first = await request("a", "在 booking.example 提交改期表单");
-  await see(cards).toHaveCount(1);
-  await see(cards.first()).toHaveAttribute("data-card-status", "pending");
-  await see(cards.first().locator("strong")).toHaveText("伙伴「korea-trip」请求批准");
-  // The partner is named once, in the title; the rest says whose message it handles, the operation and its arguments.
-  await see(cards.first().locator("p").first()).toHaveText(["处理「helper」转来的消息时需要执行：在 booking.example 提交改期表单", "连接：trip-browser",
-    '参数：{"site":"https://booking.example","guests":2}'].join("\n"), { useInnerText: true });
-  const asking = page.locator("article").filter({ has: cards.first() });
-  await see(asking.locator(".room-chat-author")).toContainText("korea-trip");
-  await see(asking.getByRole("button", { name: "打开与 korea-trip 的对话" })).toBeVisible();
-  await see(cards.first().getByRole("button")).toHaveText(["批准这次操作", "拒绝这次操作"]);
+  await see(dock).toHaveCount(1);
+  await see(dock.locator(".thread-question-card-title")).toContainText("korea-trip");
+  await see(dock.locator(".thread-question-card-description")).toContainText("trip-browser");
+  await see(dock.locator(".thread-activity-row-title")).toHaveText("在 booking.example 提交改期表单");
+  await see(dock.locator(".thread-activity-row-full-detail")).toContainText('"site": "https://booking.example"');
+  await see(dock.locator(".thread-approval-actions button")).toHaveText(["允许", "拒绝"]);
   // The partner that waits says so in the list, where its last message would be.
   if (await page.locator('.mau-roster[data-view="profile"]').count()) await page.locator(".mau-roster-back").click();
   await see(roster(page).locator(`[data-chat-key="agent:${scene.trip.id}"] .mau-roster-note`)).toHaveText("等待批准");
   await see(roster(page).locator(".mau-roster-note")).toHaveCount(1);
-  // Approved on the card.
-  await cards.first().getByRole("button", { name: "批准这次操作" }).click();
-  await see(cards.first()).toHaveAttribute("data-card-status", "approved");
-  await see(status(0)).toHaveText("已批准");
-  await see(status(0)).toHaveAttribute("data-tone", "success");
-  await see(cards.first().getByRole("button")).toHaveCount(0);
+  // Approved in the dock: dock disappears and the resolved item folds into Mau's native process disclosure.
+  await dock.getByRole("button", { name: "允许" }).click();
+  await see(dock).toHaveCount(0);
+  await see(log).toHaveCount(1);
+  await see(log.locator(".og-disclosure-toggle")).toContainText("已批准");
   expect(await first.status()).toBe("approved");
   first.settle();
 
-  // Refused. Long arguments are shown whole.
+  // Refused. Long arguments are shown whole inside the native code block.
   const second = await request("b", "给酒店发送确认邮件", undefined, { body: "x".repeat(600) });
-  await see(cards).toHaveCount(2);
-  await see(cards.nth(1).locator("p").first()).toContainText(`{"body":"${"x".repeat(600)}"}`);
-  await cards.nth(1).getByRole("button", { name: "拒绝这次操作" }).click();
-  await see(status(1)).toHaveText("已拒绝");
+  await see(dock).toHaveCount(1);
+  await see(dock.locator(".thread-activity-row-full-detail")).toContainText(`"body": "${"x".repeat(600)}"`);
+  await dock.getByRole("button", { name: "拒绝" }).click();
+  await see(dock).toHaveCount(0);
   expect(await second.status()).toBe("denied");
   second.settle();
 
   // Answered somewhere else first: the answer given here does not count, and the card says so in words.
   const third = await request("c", "取消原来的预订");
-  await see(cards).toHaveCount(3);
+  await see(dock).toHaveCount(1);
   behind = true;
   const elsewhere = (await f.events(f.agent.id)).flatMap((event) => event.kind === "card" ? [event.card.cardId] : []).at(-1)!;
   expect(await f.web().answerCard(f.chat(f.agent.id), elsewhere, { idempotencyKey: newIdempotencyKey(), choiceId: "0" })).toMatchObject({ status: "accepted" });
-  await cards.nth(2).getByRole("button", { name: "拒绝这次操作" }).click();
-  await see(cards.nth(2)).toContainText("已在其他地方回答。");
-  await see(cards.nth(2).getByRole("button")).toHaveCount(0);
+  await dock.getByRole("button", { name: "拒绝" }).click();
+  await see(dock).toContainText("已在其他地方回答。");
+  await see(dock.locator(".thread-approval-actions button")).toHaveCount(0);
   expect(await third.status()).toBe("approved");
   third.settle();
   behind = false;
 
-  // Not answered in time, and withdrawn because the partner's call ended: both close without an answer.
+  // Not answered in time, and withdrawn because the partner's call ended: both close and fold into the process disclosure.
   const fourth = await request("d", "预订接机服务", new Date(Date.now() + 1500).toISOString());
   await f.until(async () => await fourth.status() === "expired", "expired");
   fourth.settle();
@@ -321,17 +340,23 @@ it.skipIf(!built)("a partner's request for approval is a card in the sender's co
   await fifth.withdraw();
   fifth.settle();
   await page.reload();
-  await see(cards).toHaveCount(5);
-  await see(cards.locator(".mau-card-status .agent-status-line")).toHaveText(["已批准", "已拒绝", "已批准", "已过期", "已撤回"]);
-  await see(cards.getByRole("button")).toHaveCount(0);
-  await see(status(3)).toHaveAttribute("data-tone", "neutral");
-  // A card that closes while it is on screen changes in place.
+  await see(dock).toHaveCount(0);
+  await see(log).toHaveCount(1);
+  await log.locator(".og-disclosure-toggle").click();
+  await see(logItems).toHaveCount(5);
+  await see(logItems.nth(0)).toContainText("已批准");
+  await see(logItems.nth(1)).toContainText("已拒绝");
+  await see(logItems.nth(2)).toContainText("已批准");
+  await see(logItems.nth(3)).toContainText("已过期");
+  await see(logItems.nth(4)).toContainText("已撤回");
+  // A card that closes while it is in the dock disappears from the dock once expired.
   const sixth = await request("f", "预订机场大巴", new Date(Date.now() + 1500).toISOString());
-  await see(cards).toHaveCount(6);
-  await see(cards.nth(5).getByRole("button")).toHaveCount(2);
+  await see(dock).toHaveCount(1);
+  await see(dock.locator(".thread-approval-actions button")).toHaveCount(2);
   await f.until(async () => await sixth.status() === "expired", "expired on screen");
-  await see(status(5)).toHaveText("已过期");
-  await see(cards.nth(5).getByRole("button")).toHaveCount(0);
+  await see(dock).toHaveCount(0);
+  await see(logItems).toHaveCount(6);
+  await see(logItems.nth(5)).toContainText("已过期");
   sixth.settle();
   // Nothing waits any more.
   if (await page.locator('.mau-roster[data-view="profile"]').count()) await page.locator(".mau-roster-back").click();
@@ -346,12 +371,11 @@ it.skipIf(!built)("a partner's request for approval is a card in the sender's co
   await returned.locator("> .og-disclosure-row > .og-disclosure-toggle").click();
   await returned.getByRole("button", { name: "回复原文" }).click();
   await see(returned.locator(".thread-activity-row-message")).toHaveText("改好了，确认邮件没有发。");
-  await see(page.locator("article").filter({ has: cards.first() }).locator(".room-chat-author")).toContainText("korea-trip");
   await see(page.locator(".room-chat-stream")).not.toContainText("Partner results");
   expect(errors).toEqual([]);
 }, 90_000);
 
-it.skipIf(!built)("a partner's request is worded in the interface's language from its members; one recorded without them is the server's text", async () => {
+it.skipIf(!built)("a partner's request is worded in the interface's language from its members; multiple pending requests cycle in the bottom dock", async () => {
   const f = await partnersFixture(cleanup, { webRoot });
   const trip = (await f.api("/agents", { name: "korea-trip", shareWith: f.agent.id })).data.agent as { id: string };
   f.hold();
@@ -361,32 +385,38 @@ it.skipIf(!built)("a partner's request is worded in the interface's language fro
   await f.turnOf(trip.id);
   const asked = await f.approval(f.record(sent.messageId as string), { id: "a".repeat(40), summary: "Submit the change form on booking.example", connection: "trip-browser",
     arguments: { site: "https://booking.example", guests: 2 } });
-  // A request as an earlier release recorded it: a title and a text, no members.
+  // A second pending request recorded without structured members: the dock still cycles to it and shows the server text & choices.
   (await workSessions(f, f.agent.id)).request({ eventId: "earlier-approval-1", kind: "approval", title: "伙伴「korea-trip」请求批准",
     text: "「korea-trip」在处理「helper」转来的消息时，需要你批准这个操作：\n发送确认邮件\n连接：trip-mail\n参数：{}",
     choices: [{ id: "allow", label: "批准这次操作" }, { id: "deny", label: "拒绝这次操作", style: "danger" }], expiresAt: new Date(Date.now() + 120_000).toISOString() });
   const { page, errors } = await browser(f, "en-US");
   await openChat(page, f, f.agent.id);
-  const cards = page.locator(".mau-ledger-card[data-card-source='product']");
-  await see(cards).toHaveCount(2);
-  await see(cards.first().locator("strong")).toHaveText("Partner korea-trip asks for approval");
-  await see(cards.first().locator("p").first()).toHaveText(["To handle a message from helper, it needs to run: Submit the change form on booking.example", "Connection: trip-browser",
-    'Arguments: {"site":"https://booking.example","guests":2}'].join("\n"), { useInnerText: true });
-  await see(cards.first().getByRole("button")).toHaveText(["Approve this operation", "Decline this operation"]);
-  // The partner that asks is taken from the request, and leads to the conversation with it.
-  const asking = page.locator("article").filter({ hasText: "Partner korea-trip asks for approval" });
-  await see(asking.locator(".room-chat-author")).toContainText("korea-trip");
-  await see(asking.getByRole("button", { name: "Open the conversation with korea-trip" })).toBeVisible();
-  // Without members the card is the text and the choices the server wrote, under the partner of the conversation.
-  await see(cards.nth(1).locator("strong")).toHaveText("伙伴「korea-trip」请求批准");
-  await see(cards.nth(1).locator("p").first()).toContainText("需要你批准这个操作：\n发送确认邮件", { useInnerText: true });
-  await see(cards.nth(1).getByRole("button")).toHaveText(["批准这次操作", "拒绝这次操作"]);
-  await see(page.locator("article").filter({ hasText: "伙伴「korea-trip」请求批准" }).locator(".room-chat-author")).toContainText("helper");
-  await cards.first().getByRole("button", { name: "Approve this operation" }).click();
-  await see(cards.first().locator(".mau-card-status .agent-status-line")).toHaveText("Approved");
+  const dock = page.locator(".mau-approval-dock");
+  await see(dock).toHaveCount(1);
+  await see(dock.locator(".thread-question-card-nav span")).toHaveText("1 / 2");
+  await see(dock.locator(".thread-question-card-title")).toContainText("korea-trip");
+  await see(dock.locator(".thread-question-card-description")).toContainText("trip-browser");
+  await see(dock.locator(".thread-activity-row-title")).toHaveText("Submit the change form on booking.example");
+  await see(dock.locator(".thread-activity-row-full-detail")).toContainText('"site": "https://booking.example"');
+  await see(dock.locator(".thread-approval-actions button")).toHaveText(["Approve this operation", "Decline this operation"]);
+  // Cycle right to the second request, then approve the first.
+  await dock.getByRole("button", { name: "Next" }).click();
+  await see(dock.locator(".thread-question-card-nav span")).toHaveText("2 / 2");
+  await see(dock.locator(".thread-activity-row-title")).toContainText("需要你批准这个操作");
+  await see(dock.locator(".thread-approval-actions button")).toHaveText(["批准这次操作", "拒绝这次操作"]);
+  await dock.getByRole("button", { name: "Previous" }).click();
+  await see(dock.locator(".thread-question-card-nav span")).toHaveText("1 / 2");
+  await dock.getByRole("button", { name: "Approve this operation" }).click();
   expect(await asked.status()).toBe("approved");
-  await cards.nth(1).getByRole("button", { name: "拒绝这次操作" }).click();
-  await see(cards.nth(1).locator(".mau-card-status .agent-status-line")).toHaveText("Declined");
+  // Approving item 1 automatically advances to the remaining request (nav hides when only 1 left).
+  await see(dock.locator(".thread-question-card-nav")).toHaveCount(0);
+  await dock.getByRole("button", { name: "拒绝这次操作" }).click();
+  await see(dock).toHaveCount(0);
+  const log = page.locator(".mau-approval-log");
+  await see(log).toHaveCount(1);
+  await log.locator(".og-disclosure-toggle").click();
+  await see(log.locator(".thread-activity-row").nth(0)).toContainText("Approved");
+  await see(log.locator(".thread-activity-row").nth(1)).toContainText("Declined");
   expect(errors).toEqual([]);
 }, 90_000);
 

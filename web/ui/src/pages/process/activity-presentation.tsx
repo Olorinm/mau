@@ -492,7 +492,7 @@ function ActivityItemRow(props: {
   return (
     <ActivityRow
       status={status}
-      className={pendingQuestionPart ? "is-question" : undefined}
+      className={pendingQuestionPart ? "is-question" : pendingApprovalPart ? "is-approval" : undefined}
       title={title}
       titleTooltip={titleTooltip || undefined}
       detail={detail ?? undefined}

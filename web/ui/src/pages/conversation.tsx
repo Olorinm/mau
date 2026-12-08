@@ -81,6 +81,7 @@ export type ConversationComposer = ComponentProps<typeof ChatComposer> & {
 export function Conversation({
   header,
   messages,
+  dock,
   composer,
   empty,
   notice,
@@ -91,6 +92,7 @@ export function Conversation({
   conversationId?: string;
   header?: ReactNode;
   messages: readonly MessageView[];
+  dock?: ReactNode;
   composer: ConversationComposer;
   empty?: ReactNode;
   notice?: ReactNode;
@@ -234,6 +236,7 @@ export function Conversation({
       {header}
       <RoomChatSurface
         streamRef={stream}
+        dock={dock}
         composer={{
           inputRef: input,
           fileInputRef: fileInput,

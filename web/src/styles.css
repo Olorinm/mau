@@ -1297,3 +1297,41 @@ button.mau-chat-title:enabled:hover {
 .app-shell:has(.mau-apps-veil) .app-topbar {
   z-index: 39;
 }
+
+/* Native interactive card (`.thread-question-card`) placed above the composer for pending partner approvals. */
+.mau-approval-dock-wrap {
+  width: min(820px, calc(100% - 56px));
+  margin: 0 auto 4px;
+}
+.mau-approval-dock-wrap .thread-question-card {
+  margin-top: 0;
+}
+.mau-approval-dock-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.mau-approval-partner-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.mau-approval-partner-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.mau-approval-dock-body {
+  width: 100%;
+  display: grid;
+  gap: 4px;
+}
+.mau-approval-dock-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}

@@ -11,10 +11,11 @@ import {
   type MessageView,
   type PartnerLinkResolver,
 } from "@olorinm/agent-ui/pages";
-import { Button, Dialog, DialogContent, DialogTitle, PartnerAvatar, EmptyState, PixelAvatarGroup, ProductIcon, StatusLine, TextButton, useCompactLayout, useToast } from "@olorinm/agent-ui/app";
+import { Button, Dialog, DialogContent, DialogTitle, PartnerAvatar, EmptyState, PixelAvatarGroup, ProductIcon, SelectMenu, StatusLine, useConfirm, TextButton, useCompactLayout, useToast } from "@olorinm/agent-ui/app";
 import { ChatMarkdown, ImagePreview } from "@olorinm/agent-ui";
 import { blockBuildReload } from "../build-version";
-import { mauApi, type PartnerThread } from "../api/client";
+import { mauApi, type AgentSummary, type PartnerThread, type PartnerView, type PermissionMode } from "../api/client";
+import { changePermissionMode } from "./permission-mode";
 import { ApiError, type PartnerRef } from "../api/http";
 import { answerInteraction } from "@olorinm/agent-host/interactions";
 import {
@@ -33,6 +34,7 @@ import { PurgeChatDialog } from "./purge-chat-dialog";
 import { OPEN_THREADS, newestPages, openThreads, withPage, type ThreadBook } from "./thread-paging";
 import { liveViewUrl } from "../api/live-view";
 import { BrowserSideView, Clamped, DocumentSideView, type PartnerDocument, FileSideView, ThreadSideView } from "./side-views";
+import { ApprovalDock, ApprovalProcessGroup, isDockedApprovalCard, localizeApprovalChoices, parseApprovalCard } from "./approval-dock";
 import { ChatRoster, type ChatEntry, type ChatSection } from "./chat-switcher";
 import { MauMark } from "../mau-mark";
 import { openSettings } from "../settings/route";
@@ -54,10 +56,17 @@ const foldOnce = (view: LedgerChatView) => {
 };
 /** How a chat that is a thread of a partner's page is shown: its first round on the page, or all of it in the panel. */
 interface ThreadMode { rounds: number; root?: boolean; panel?: boolean; title?: string | undefined }
-/** A reply following one from the same sender drops the repeated avatar and name. */
+/** The session a thread root message belongs to (`""` for the main conversation). */
+const threadScope = (id: string) => /^thread:([^:]+):/.exec(id)?.[1] ?? "";
+/** A reply following one from the same sender drops the repeated avatar and name, never across different threads. */
 const grouped = (messages: MessageView[]) => messages.map((message, index) => {
   const previous = messages[index - 1];
-  return previous && message.role === "assistant" && previous.role === "assistant" && message.title === previous.title ? { ...message, continued: true } : message;
+  if (message.id.startsWith("approvals:")) return { ...message, continued: true };
+  return previous && message.role === "assistant" && previous.role === "assistant"
+    && message.title === previous.title
+    && !previous.id.startsWith("approvals:")
+    && threadScope(message.id) === threadScope(previous.id)
+    ? { ...message, continued: true } : message;
 });
 /** The words of a reply on one line, without the marks of its formatting. */
 const oneLine = (text: string) => text.replace(/```[\s\S]*?```/g, " ").replace(/[#*`>_~|]/g, "").replace(/\s+/g, " ").trim().slice(0, 240);
@@ -121,17 +130,24 @@ function LedgerCardView({ client, api, chatId, card, answer }: {
   const busy = answer?.state === "sending";
   const send = (body: { choiceId: string } | { text: string }) => void client.answerCard(chatId, card.cardId, body).catch(() => undefined);
   const request = card.source === "product", [heading, ...rest] = request ? requestText(t, card) : [];
+  const approval = isDockedApprovalCard(card) ? parseApprovalCard(t, card) : undefined;
   const closed = request ? requestStatusKeys[card.status as keyof typeof requestStatusKeys] : undefined;
   // A partner's request is answered by approving or rejecting, in that order.
   const labels = card.display?.partnerApproval?.connection !== undefined ? [t("card.partnerApproval.approve"), t("card.partnerApproval.reject")]
     : card.display?.scheduleConfirmation ? [t("card.schedule.confirm"), t("card.schedule.reject")] : [];
   return <div className="mau-ledger-card" data-density="compact" data-card-id={card.cardId} data-card-status={card.status} data-card-source={card.source}>
-    {request ? <div className="mau-card-text">{rest.length ? <strong>{heading}</strong> : null}<p>{rest.length ? rest.join("\n\n") : heading}</p></div>
+    {approval ? (
+      <div className="mau-card-text">
+        <strong>{approval.title}</strong>
+        {approval.reason ? <p>{approval.reason}</p> : null}
+        {approval.codeText ? <div className="room-chat-tools"><pre className="thread-activity-row-full-detail">{approval.codeText}</pre></div> : null}
+      </div>
+    ) : request ? <div className="mau-card-text">{rest.length ? <strong>{heading}</strong> : null}<p>{rest.length ? rest.join("\n\n") : heading}</p></div>
       : <ChatMarkdown markdown={live.data?.text ?? card.text} />}
     {pending && card.kind === "sensitive" ? <p className="mau-muted">{zh ? "请在执行内核的原生入口完成敏感输入，不要在聊天中发送密码或令牌。" : "Complete sensitive input in the runtime's native prompt; never send secrets in chat."}</p> : null}
     {pending && card.kind !== "sensitive" && card.choices.length && answer?.state !== "stale" ? <div className="mau-card-actions">
-      {card.choices.map((choice, index) => <TextButton key={choice.choiceId} tone={choice.style === "danger" ? "danger" : "primary"} disabled={busy}
-        onClick={() => send({ choiceId: choice.choiceId })}>{labels[index] ?? choice.label}</TextButton>)}
+      {localizeApprovalChoices(card.choices.map((choice, index) => ({ ...choice, label: labels[index] ?? choice.label })), zh).map((choice) => <TextButton key={choice.choiceId} tone={choice.style === "danger" ? "danger" : "primary"} disabled={busy}
+        onClick={() => send({ choiceId: choice.choiceId })}>{choice.label}</TextButton>)}
     </div> : null}
     {pending && card.kind !== "sensitive" && card.freeText ? <form className="mau-card-reply" onSubmit={(event) => {
       event.preventDefault(); if (draft.trim()) { send({ text: draft.trim() }); setDraft(""); } }}>
@@ -582,6 +598,21 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     },
     onError: (failed) => { if (!(failed instanceof ApiError && failed.status === 401)) toast({ kind: "error", title: failureMessage(t, failed) }); },
   });
+  const confirmPermission = useConfirm();
+  const togglePermission = useMutation({
+    mutationFn: (input: { agentId: string; mode: PermissionMode }) =>
+      changePermissionMode(mauApi(session.token), input.agentId, input.mode, confirmPermission, t),
+    onSuccess: (updated, input) => {
+      if (!updated) return;
+      queries.setQueryData<AgentSummary[]>(["agents", session.owner], (list) =>
+        list?.map((item) => item.agent.id === input.agentId ? { ...item, permissionMode: input.mode } : item));
+      queries.setQueryData<PartnerView[]>(["partners", session.owner], (list) =>
+        list?.map((item) => item.id === input.agentId ? { ...item, permissionMode: input.mode } : item));
+      toast({ kind: "success", title: t("permission.updated", { mode: t(input.mode === "bypass" ? "permission.bypass" : "permission.default") }) });
+      void Promise.all([agents.refetch(), partnerViews.refetch()]);
+    },
+    onError: (failed) => { if (!(failed instanceof ApiError && failed.status === 401)) toast({ kind: "error", title: failureMessage(t, failed) }); },
+  });
 
   const insertPrompt = (value: string) => { if (selected) setDrafts((values) => ({ ...values, [selected]: value })); };
   const actorAvatar = (bubble: LedgerBubble) => <PartnerAvatar seed={bubble.sender.id} fallbackName={bubble.sender.name} size={28} animated={false} {...(bubble.sender.type === "person" ? { appearance: "illustrated" as const } : {})} />;
@@ -655,14 +686,35 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
           fallback={finals.get(turn.turnId) ?? ""} onInsertPrompt={insertPrompt} controls={controlsFor(turn)} partnerLink={partnerLink} waiting={waiting} incoming={incoming} />,
       };
     };
+    let resolvedApprovals: Array<{ eventId: string; card: Card }> = [];
+    const flushResolvedApprovals = () => {
+      if (!resolvedApprovals.length) return;
+      const batch = resolvedApprovals;
+      resolvedApprovals = [];
+      const first = batch[0]!;
+      messages.push({
+        id: "approvals:" + first.eventId,
+        role: "assistant",
+        title: "",
+        body: <ApprovalProcessGroup cards={batch.map((entry) => entry.card)} onOpenPartner={openPartner} />,
+      });
+    };
     for (const item of fold.items) {
       const turn = item.turnId ? fold.turns.get(item.turnId) : undefined;
       if (thread && item.kind === "message" && item.role === "user" && !item.steer && ++rounds === 2) {
+        flushResolvedApprovals();
         if (thread.root) break;
         // Below the round the thread began with, the line a thread's replies stand under.
         if (thread.panel) messages.push({ id: "thread-replies", role: "system",
           content: <span className="mau-chat-divider mau-thread-rule">{t("threads.replies", { count: String(thread.rounds - 1) })}</span> });
       }
+      // Pending partner/operation approvals sit in the bottom ApprovalDock; resolved ones fold into a compact process row.
+      if (!thread && item.kind === "card" && isDockedApprovalCard(item.card)) {
+        if (item.card.status === "pending") continue;
+        resolvedApprovals.push({ eventId: item.eventId, card: item.card });
+        continue;
+      }
+      flushResolvedApprovals();
       // Replies and Host cards of a turn are shown inside its run surface; Router's own cards have no Host call there.
       if (turn && item.role !== "user" && (item.kind === "message" || item.kind === "card" && item.card?.source !== "router")) {
         if (!placed.has(turn.turnId)) { placed.add(turn.turnId); messages.push(turnView(turn)); }
@@ -726,6 +778,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       });
       for (const attached of turnsByInput.get(item.eventId) ?? []) messages.push(turnView(attached));
     }
+    flushResolvedApprovals();
     if (thread?.root) return messages;
     // Active turns whose input and replies are not loaded (older page) still show their run surface.
     for (const turn of fold.turns.values()) if (!placed.has(turn.turnId) && !terminalTurn.includes(turn.state)) messages.push(turnView(turn));
@@ -765,12 +818,14 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       running: [...threadFold.turns.values()].some((turn) => !terminalTurn.includes(turn.state)),
       open: sideView?.kind === "thread" && sideView.sessionId === thread.id, unread: chat.unread }];
   });
-  // On the page, a thread is the round it began with. When more followed, a line under it names the work, says how
-  // many rounds there are and how the last one stands, and opens the thread.
+  // On the page, a thread is the round it began with, never glued onto another session. Under it stands Mau's native
+  // thread entry line naming the work, its round count and latest state, opening the full thread on the right.
   const roots = threadViews.map((item) => {
-    const views = transcript(item.chat, item.view, item.fold, { root: true, rounds: item.rounds, title: item.rounds > 1 ? undefined : item.thread.title })
+    const views = transcript(item.chat, item.view, item.fold, { root: true, rounds: item.rounds })
       .map((message) => ({ ...message, id: `thread:${item.thread.id}:${message.id}` }));
-    const entry = item.rounds > 1 ? (
+    const lastLine = item.running ? t("threads.working", { count: String(item.rounds) })
+      : item.rounds > 1 && item.last ? oneLine(item.last.text) : "";
+    const entry = (
       <button type="button" className="mau-thread-entry" data-thread={item.thread.id} data-open={item.open || undefined}
         aria-expanded={item.open} onClick={() => openThread(item.thread)}>
         <span className="mau-thread-entry-title">
@@ -779,20 +834,28 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
           {item.unread && !item.open ? <i className="mau-thread-dot" role="img" aria-label={t("threads.unread")} /> : null}
           <ProductIcon name="next" size={14} />
         </span>
-        <span className="mau-thread-entry-last">
-          <span>{item.running ? t("threads.working", { count: String(item.rounds) }) : oneLine(item.last?.text ?? "")}</span>
-          {!item.running && item.last ? <time>{clock(item.last.at)}</time> : null}
-        </span>
+        {lastLine ? (
+          <span className="mau-thread-entry-last">
+            <span>{lastLine}</span>
+            {!item.running && item.last ? <time>{clock(item.last.at)}</time> : null}
+          </span>
+        ) : null}
       </button>
-    ) : null;
+    );
     const index = views.length - 1;
-    if (entry && index >= 0) views[index] = views[index]!.body ? { ...views[index]!, body: <>{views[index]!.body}{entry}</> } : { ...views[index]!, actions: entry };
+    if (index >= 0) views[index] = views[index]!.body ? { ...views[index]!, body: <>{views[index]!.body}{entry}</> } : { ...views[index]!, actions: entry };
     return { at: item.at, views };
   });
+  // Pending partner/operation approvals of the active chat sit in one focused bottom dock above the composer.
+  const pendingApprovalCards = useMemo(
+    () => (fold?.items ?? []).flatMap((item) => item.kind === "card" && isDockedApprovalCard(item.card) && item.card.status === "pending" ? [item.card] : []),
+    [fold],
+  );
+  const currentAnswers = useMemo(() => new Map((view?.answers ?? []).map((item) => [item.cardId, item])), [view]);
   // The page: the conversation, and each thread where it began.
   const conversation = current && view && fold ? transcript(current, view, fold) : [];
   const times = new Map<string, string>();
-  for (const item of fold?.items ?? []) { times.set(item.eventId, item.at); if (item.turnId && !times.has("turn:" + item.turnId)) times.set("turn:" + item.turnId, item.at); }
+  for (const item of fold?.items ?? []) { times.set(item.eventId, item.at); times.set("approvals:" + item.eventId, item.at); if (item.turnId && !times.has("turn:" + item.turnId)) times.set("turn:" + item.turnId, item.at); }
   for (const turn of fold?.turns.values() ?? []) { const at = turn.inputEventIds.map((id) => times.get(id)).find(Boolean); if (at) times.set("turn:" + turn.turnId, at); }
   let latest = "";
   const timed = conversation.map((message) => {
@@ -946,6 +1009,19 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         <span><strong>{currentEntry.title}</strong>{currentEntry.status ? <small>{currentEntry.status}</small> : null}</span>
       </button> : <span className="mau-chat-title" />}
       {current ? <div className="room-header-actions">
+        {current.kind === "dm" && currentAgent && (() => {
+          const summary = agents.data?.find(({ agent }) => agent.id === currentAgent);
+          if (!summary || summary.kind === "external") return null;
+          const mode: PermissionMode = summary.permissionMode ?? views.get(currentAgent)?.permissionMode ?? "default";
+          return <SelectMenu<PermissionMode>
+            label={t("permission.title")} value={mode} disabled={togglePermission.isPending}
+            options={[
+              { value: "default", label: t("permission.default"), description: t("permission.defaultHint") },
+              { value: "bypass", label: t("permission.bypass"), description: t("permission.bypassHint") },
+            ]}
+            onChange={value => { if (value !== mode) togglePermission.mutate({ agentId: currentAgent, mode: value }); }}
+          />;
+        })()}
         {handoffCard && handoffUrl && sideView?.kind !== "browser" ? <button type="button" className="mau-header-button" aria-label={zh ? "接管浏览器" : "Browser handoff"}
           title={zh ? "接管浏览器" : "Browser handoff"} onClick={() => { setProfile(undefined); setSideView({ kind: "browser", cardId: handoffCard.cardId }); }}><ProductIcon name="globe" /></button> : null}
         <RoomHeaderActions roomId={current.chatId} roomTitle={current.title}
@@ -1084,6 +1160,15 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
               </>}
               {...(!view.loaded ? { empty: <LoadingSurface label={t("common.loading")} /> } : {})}
               messages={messages}
+              dock={pendingApprovalCards.length ? (
+                <ApprovalDock
+                  client={client}
+                  chatId={current.chatId}
+                  cards={pendingApprovalCards}
+                  answers={currentAnswers}
+                  onOpenPartner={openPartner}
+                />
+              ) : undefined}
               {...(!canSend ? { trailing: <p className="mau-read-only-note">{zh ? "这个对话只能查看，不能在这里回复。" : "This conversation can be read here, not replied to."}</p> }
                 : room.hint(drafts[current.chatId] ?? "") ? { trailing: <p role="status" className="mau-mention-hint">{room.hint(drafts[current.chatId] ?? "")}</p> }
                 : threadHint ? { trailing: threadHint } : {})}

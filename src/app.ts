@@ -298,6 +298,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     dismissed: (owner, agentId) => externals.unpair(owner, agentId),
     assertShareable: (owner, holder, kernel) => environments.assertShareable(owner, holder, kernel),
     share: (owner, agentId, holder, duty, kernel) => environments.beginShared(owner, agentId, holder, duty, kernel),
+    permissionMode: agentId => environments.permissionMode(agentId),
     models: (owner, agentId) => modelSettings.view(owner, agentId),
     effortSetting: agentId => modelSettings.effortSetting(agentId),
     kernelModels: (owner, agentId, kernel) => { assertOwned(owner, agentId); return kernelModels(agentId, kernel); },
@@ -506,6 +507,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     kind: externals.has(id) ? "external" as const : "managed" as const,
     duty: duty(id) ?? null,
     kernel: kernel(id) ?? null,
+    permissionMode: externals.has(id) ? null : environments.permissionMode(id),
     environment: environments.summary(owner, id),
     ...(externals.has(id) ? externals.view(owner, id) : {}),
     dismissed: partners.dismissedAt(id) ?? null,
@@ -526,20 +528,25 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     if ("shareWith" in input) {
       await environments.assertShareable(owner, input.shareWith, input.kernel);
       const agent = await router.service.create(owner, input.name);
-      await environments.beginShared(owner, agent.id, input.shareWith, input.duty, input.kernel);
+      await environments.beginShared(owner, agent.id, input.shareWith, input.duty, input.kernel, input.permissionMode);
       res.status(202).json(summary(owner, agent.id)); return;
     }
     const profile = environments.profiles(owner).find(p => p.id === input.profileId);
     if (!profile) throw new RouterError("environment_profile_not_assigned", 403);
     const agent = await router.service.create(owner, input.name);
-    await environments.begin(owner, agent.id, input.profileId, input.duty);
+    await environments.begin(owner, agent.id, input.profileId, input.duty, input.permissionMode);
     res.status(202).json(summary(owner, agent.id));
   });
   product.get("/agents/:id", (req, res) => res.json(summary(res.locals.owner, String(req.params.id))));
-  product.patch("/agents/:id", (req, res) => {
+  product.patch("/agents/:id", async (req, res) => {
     const owner = res.locals.owner as string, id = String(req.params.id);
-    const { name, duty } = apiInput.partnerEdit.parse(req.body);
-    router.service.updateProfile(owner, id, { ...(name !== undefined ? { name } : {}), ...(duty !== undefined ? { description: duty } : {}) });
+    const { name, duty, permissionMode, restartPermissionSession } = apiInput.partnerEdit.parse(req.body);
+    if (permissionMode !== undefined) {
+      if (externals.has(id)) throw new RouterError("not_available_for_external_partner", 409);
+      await environments.setPermissionMode(owner, id, permissionMode, restartPermissionSession);
+    }
+    if (name !== undefined || duty !== undefined)
+      router.service.updateProfile(owner, id, { ...(name !== undefined ? { name } : {}), ...(duty !== undefined ? { description: duty } : {}) });
     res.json(summary(owner, id));
   });
   // Dismissing archives a partner: everything it has is kept, and it leaves the roster until it is restored.

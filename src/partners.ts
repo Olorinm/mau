@@ -7,7 +7,7 @@ import type { RunAdmission } from "./run-admission.js";
 import type { ModelSettingsView } from "./model-settings.js";
 import { APPROVAL_DISPLAY_LIMIT, type ApprovalDesk } from "./connector-approvals.js";
 import type { MemorySource } from "./partner-context.js";
-import { dutySchema } from "./environments.js";
+import { dutySchema, type PermissionMode } from "./environments.js";
 import { CARRIED_NOTES, EXTERNAL_PARTNERS, PARTNERS_DESCRIPTION, partnerGuide, OWNER_APPROVAL, KERNEL_KEPT, NEXT, OTHER_KERNELS, SESSION_REFUSED, SESSIONS_NOTE, WAITING_LIMIT, contextText, continuedText, externalIncoming, incoming, noticeText, resultView, returned, shortened } from "./partner-text.js";
 import { PartnerSessions, earlierContext, sessionOf, titleOf, type PartnerSession, type SessionUse } from "./partner-sessions.js";
 
@@ -177,6 +177,8 @@ export interface PartnersPort {
   /** Refuses when another partner cannot run in the holder's environment on that kernel. */
   assertShareable(owner: string, holder: string, kernel: string | undefined): Promise<void>;
   share(owner: string, agentId: string, holder: string, duty: string, kernel: string | undefined): Promise<unknown>;
+  /** The partner's current permission mode (`default` or `bypass`). */
+  permissionMode?(agentId: string): PermissionMode;
   models(owner: string, agentId: string): Promise<ModelSettingsView>;
   /** What another kernel of the agent's environment offers; nobody's selection. */
   kernelModels(owner: string, agentId: string, kernel: string): Promise<ModelSettingsView>;
@@ -392,6 +394,7 @@ export class Partners {
       const holder = this.port.environmentHolder(partner.id), recruit = recruits.get(partner.id);
       const dismissal = this.dismissed(partner.id);
       return { ...partner, ...(busy ? { status: "working" } : {}), kernel: this.port.kernel(partner.id) ?? null,
+        permissionMode: partner.external ? null : this.port.permissionMode?.(partner.id) ?? "default",
         model: typeof settings.model === "string" ? settings.model : null, effort: this.level(partner.id, settings) ?? null,
         lastActivityAt: this.store.get<{ at: string }>(ACTIVITY, partner.id)?.at ?? null,
         waiting: { messages: waiting.filter(message => message.to.agentId === partner.id).length,
@@ -500,8 +503,9 @@ export class Partners {
         throw error;
       });
     const kept = restored && partner.duty !== described.data, kernel = this.port.kernel(partner.agentId);
+    const permissionMode = this.port.permissionMode?.(partner.agentId) ?? "default";
     return { status: restored ? "restored" : "recruited",
-      partner: { name: partner.name, duty: partner.duty ?? null, kernel: kernel ?? null, model: settings.model ?? "default", effort: settings.effort ?? "default" },
+      partner: { name: partner.name, duty: partner.duty ?? null, kernel: kernel ?? null, permissionMode, model: settings.model ?? "default", effort: settings.effort ?? "default" },
       ...(kept ? { dutyKept: "This partner already had a duty, which cannot be changed. It is the one shown." } : {}),
       ...(restored && input.kernel !== undefined && input.kernel !== kernel ? { kernelKept: KERNEL_KEPT } : {}),
       ...(selection.dropped && !restored ? { effortNote: `Your effort "${selection.dropped}" is not offered for this model, so the partner uses the model's default.` } : {}),
@@ -1034,7 +1038,9 @@ export class Partners {
           choices: card.choices.map(choice => choice.choiceId), ...(shown ? { desk: `partner-card-${digest(id).slice(0, 40)}` } : {}) };
         if (!this.store.insert(CARDS, id, record) || !record.desk) continue;
         try {
-          await this.desk(message).open({ id: record.desk, summary: withoutOriginLine(card), choices: card.choices.map(choice => ({ id: choice.choiceId, label: choice.label })),
+          const parsed = splitApprovalSummary(withoutOriginLine(card));
+          await this.desk(message).open({ id: record.desk, summary: parsed.summary, ...(parsed.command ? { command: parsed.command } : {}),
+            choices: card.choices.map(choice => ({ id: choice.choiceId, label: choice.label, ...(choice.outcome ? { outcome: choice.outcome } : {}) })),
             deadlineAt: card.deadlineAt ?? iso(Date.parse(message.createdAt) + UNANSWERED_MS) });
         } catch (error) {
           // Nowhere to ask there: the card stays in the partner's own conversation.
@@ -1268,10 +1274,11 @@ export class Partners {
         const operation = card.connection === undefined ? undefined : { connection: card.connection, arguments: shownArguments(card.arguments) };
         sessions.request({ eventId: card.id, kind: "approval", title: `伙伴「${message.to.name}」请求批准`,
           text: [`处理「${message.from.name}」转来的消息时需要执行：${card.summary}`,
+            ...(card.command ? [card.command] : []),
             ...(operation ? [`连接：${operation.connection}`, `参数：${operation.arguments}`] : [])].join("\n"),
           choices: card.choices ?? [{ id: "allow", label: "批准这次操作" }, { id: "deny", label: "拒绝这次操作", style: "danger" }], expiresAt: card.deadlineAt,
           display: { partnerApproval: { partner: { id: message.to.agentId, name: message.to.name }, from: { id: message.from.agentId, name: message.from.name },
-            messageId: message.id, summary: card.summary, ...operation } },
+            messageId: message.id, summary: card.summary, ...(card.command ? { command: card.command } : {}), ...operation } },
           ...(sessions.deliveryConnections().includes(connection) ? { connectionId: connection } : {}) });
       },
       status: async id => {
@@ -1293,4 +1300,18 @@ export class Partners {
 function withoutOriginLine(card: { text: string; origin?: unknown }): string {
   const [first = "", ...rest] = card.text.split("\n");
   return card.origin && rest.length && first.startsWith("［") && first.endsWith("］") ? rest.join("\n") : card.text;
+}
+const SHELL_LINE = /^(?:\/(?:usr\/|opt\/|bin\/|sbin\/)|\$\s|(?:bash|zsh|sh|env|sudo|git|gh|npm|npx|pnpm|yarn|node|python3?|pip3?|curl|wget|docker|kubectl|bytedcli|arkcli|byted-arkcli|lark-cli|agent-browser|sqlite3|rg|grep|awk|sed|cat|ls|find|rm|cp|mv|mkdir|chmod|chown|tar|ssh|scp)\b)/;
+/** Separate a kernel approval's human reason from its raw shell command so UIs can render the command in a code block. */
+function splitApprovalSummary(text: string): { summary: string; command?: string } {
+  const lines = text.split("\n");
+  const cmdStart = lines.findIndex((line, index) => index > 0 && SHELL_LINE.test(line.trim()));
+  if (cmdStart > 0) {
+    const summary = lines.slice(0, cmdStart).join("\n").trim();
+    const command = lines.slice(cmdStart).join("\n").trim();
+    if (summary && command) return { summary, command };
+  }
+  const trimmed = text.trim();
+  if (SHELL_LINE.test(trimmed)) return { summary: "执行命令", command: trimmed };
+  return { summary: text };
 }

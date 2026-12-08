@@ -20,7 +20,7 @@ export interface ApprovalDesk {
    * `connection` and `arguments` belong to a connector operation; a card that passes on what a partner's kernel asks
    * has only its text. `choices` are the answers offered when they are not the desk's own approve and deny.
    */
-  open(card: { id: string; summary: string; deadlineAt: string; connection?: string; arguments?: unknown; choices?: Array<{ id: string; label: string }> }): Promise<void>;
+  open(card: { id: string; summary: string; command?: string; deadlineAt: string; connection?: string; arguments?: unknown; choices?: Array<{ id: string; label: string; outcome?: "approved" | "rejected" | "answered" }> }): Promise<void>;
   choice?(id: string): Promise<string | undefined>;
   status(id: string): Promise<"pending" | "approved" | "denied" | "expired">;
   withdraw(id: string): Promise<void>;
