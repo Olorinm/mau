@@ -154,6 +154,8 @@ an open dialog or form, or while an input has focus.
 
 ## Partners working together
 
+Only the owner can select a managed partner’s kernel approval mode in the console. Pending approvals from partners appear above the message composer. A session grant applies to the native session that requested it. If switching the mode requires fresh kernel sessions, the console asks before resetting the partner’s kernel context and completed run details. Chat messages are kept.
+
 Partners recruit and message one another with the `partners` tool ([Partners](native-work.md#partners)). The
 console shows that work in the conversations it belongs to.
 

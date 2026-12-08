@@ -44,7 +44,7 @@ export interface ScheduleConfirmation {
 export interface CardDisplay {
   scheduleConfirmation?: ScheduleConfirmation;
   /** `partner` asks to run an operation while it handles a message of `from`; `arguments` is JSON text. */
-  partnerApproval?: { partner: PartnerRef; from: PartnerRef; messageId: string; summary: string; connection?: string; arguments?: string };
+  partnerApproval?: { partner: PartnerRef; from: PartnerRef; messageId: string; summary: string; command?: string; connection?: string; arguments?: string };
 }
 export interface Card {
   cardId: string; agentId: string; turnId: string; claimId: string; callId: string;
@@ -1165,6 +1165,26 @@ export function cardAnswerBody(card: Pick<Card, "kind" | "source" | "native" | "
       const options = (card.native.params as { options?: Array<{ optionId?: unknown }> } | null)?.options ?? [];
       const index = options.findIndex((option) => option.optionId === (value.outcome as { optionId?: unknown } | undefined)?.optionId);
       if (index >= 0) return { choiceId: String(index) };
+    }
+    const method = card.native?.method ?? "";
+    if (method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval" ||
+        method === "item/permissions/requestApproval" || method === "approval") {
+      let choiceId: string | undefined;
+      if (method === "item/permissions/requestApproval") {
+        if (allows === false) choiceId = "1";
+        else if (allows === true) choiceId = value.scope === "session" ? "session" : "0";
+      } else {
+        const decision = method === "approval" ? value.choice : value.decision;
+        switch (decision) {
+          case "once": case "accept": choiceId = "0"; break;
+          case "deny": case "decline": choiceId = "1"; break;
+          case "session": case "acceptForSession": choiceId = "session"; break;
+          case "always": choiceId = "always"; break;
+          case "cancel": choiceId = "cancel"; break;
+        }
+      }
+      if (choiceId && card.choices.some(choice => choice.choiceId === choiceId)) return { choiceId };
+      throw new ApiError("choice_not_found", 422);
     }
     if (allows === undefined) throw new ApiError("choice_not_found", 422);
     return { choiceId: allows ? "0" : "1" };

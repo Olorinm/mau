@@ -23,7 +23,9 @@ import {
   type ConnectorAccount,
   type EnvironmentAction,
   type PartnerView,
+  type PermissionMode,
 } from "../api/client";
+import { changePermissionMode } from "./permission-mode";
 import { ApiError } from "../api/http";
 import type { Session } from "../api/session";
 import { errorMessage, failureMessage, useI18n } from "../i18n";
@@ -183,6 +185,20 @@ export function AgentDetail(props: {
   const selectModel = useMutation({
     mutationFn: (change: { model?: string; effort?: string }) => mau.selectModelSettings(agent.id, change),
     onSuccess: (view) => queries.setQueryData(["model-settings", agent.id], view),
+    onError: failed,
+  });
+  const permissionMode: PermissionMode = props.summary.permissionMode ?? props.partner?.permissionMode ?? "default";
+  const setPermission = useMutation({
+    mutationFn: (mode: PermissionMode) => changePermissionMode(mau, agent.id, mode, confirm, t),
+    onSuccess: (updated, mode) => {
+      if (!updated) return;
+      queries.setQueryData<AgentSummary[]>(["agents", props.session.owner], (list) =>
+        list?.map((item) => item.agent.id === agent.id ? { ...item, permissionMode: mode } : item));
+      queries.setQueryData<PartnerView[]>(["partners", props.session.owner], (list) =>
+        list?.map((item) => item.id === agent.id ? { ...item, permissionMode: mode } : item));
+      toast({ kind: "success", title: t("permission.updated", { mode: t(mode === "bypass" ? "permission.bypass" : "permission.default") }) });
+      void refresh();
+    },
     onError: failed,
   });
   const checks = useMutation({
@@ -385,6 +401,26 @@ export function AgentDetail(props: {
             <SettingsSection title={zh ? "运行方式" : "Runtime"}>
               <ListRow title={zh ? "内核" : "Kernel"} trailing={<span className="mau-profile-value">{kernel ?? "—"}</span>} />
               {external ? null : modelRows()}
+              {external ? null : (
+                <ListRow
+                  title={t("permission.title")}
+                  trailing={
+                    <SelectMenu
+                      label={t("permission.title")}
+                      disabled={setPermission.isPending}
+                      value={permissionMode}
+                      options={[
+                        { value: "default", label: t("permission.default") },
+                        { value: "bypass", label: t("permission.bypass"), description: t("permission.bypassHint") },
+                      ]}
+                      onChange={(value) => {
+                        const mode = value as PermissionMode;
+                        if (mode !== permissionMode && !setPermission.isPending) setPermission.mutate(mode);
+                      }}
+                    />
+                  }
+                />
+              )}
               {external ? null : sharedRow ?? <ListRow title={t("env.profile")} trailing={<span className="mau-profile-value">{profile?.label ?? "—"}</span>} />}
             </SettingsSection>
             <SettingsSection>

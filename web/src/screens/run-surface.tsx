@@ -10,6 +10,7 @@ import { blockBuildReload } from "../build-version";
 import { ApiError } from "../api/http";
 import { runApi, RunReader, type RunDetail } from "../api/runs";
 import { errorMessage, errorSentence, useI18n } from "../i18n";
+import { localizeApprovalChoices } from "./approval-dock";
 
 function sameNativeAnswer(left: unknown, right: unknown): boolean {
   if (Object.is(left, right)) return true;
@@ -149,7 +150,12 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     const interactionStatus = call.status === "completed" ? request.kind === "approval" ? chosen ? chosen.allows ? "approved" : "rejected" : "completed" : "answered" : available ? "pending" : "canceled";
     const part = projectHostInteraction(call.id, request, {status: interactionStatus, result: call.result,
       ...(available ? {} : {disabledReason: zh ? "请求已结束或过期" : "Request closed or expired"})});
-    if (part) placeHostInteraction(parts, part);
+    if (part) {
+      if (part.phase === "approval" && part.interaction?.choices?.length) {
+        part.interaction = { ...part.interaction, choices: localizeApprovalChoices(part.interaction.choices, zh) };
+      }
+      placeHostInteraction(parts, part);
+    }
   }
   const reply = async (id: string, action: string, response?: unknown) => {
     const entry = interactions.find(entry => entry.call.id === id);

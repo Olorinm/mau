@@ -299,8 +299,9 @@ it("asks the owner where the message came from when the computer's kernel wants 
   expect(pending).toMatchObject([{ cardId: own.cardId, chatId: f.chat(id), kind: "approval", origin: { kind: "delegation", reference: said.sent.messageId, sender: { kind: "agent", id: f.agent.id, name: "helper" } } }]);
   expect(own.text).toContain("rm -rf build");
   expect(own.text.split("\n")[0]).toContain("helper");
-  expect(copy).toMatchObject({ status: "pending", source: "product", choices: own.choices.map(({ choiceId, label }: any) => ({ choiceId, label })),
-    display: { partnerApproval: { partner: { id, name: "laptop-agent" }, from: { id: f.agent.id, name: "helper" }, messageId: said.sent.messageId, summary: own.text.split("\n").slice(1).join("\n") } } });
+  expect(copy).toMatchObject({ status: "pending", source: "product", choices: own.choices.map(({ label }: any, index: number) => ({ choiceId: String(index), label })),
+    display: { partnerApproval: { partner: { id, name: "laptop-agent" }, from: { id: f.agent.id, name: "helper" }, messageId: said.sent.messageId } } });
+  expect(own.choices.map((c: any) => c.label)).toEqual(["同意", "拒绝", "本次会话允许", "取消"]);
   expect(copy.display!.partnerApproval).not.toHaveProperty("connection");
   expect(copy.text.endsWith(`处理「helper」转来的消息时需要执行：${own.text.split("\n").slice(1).join("\n")}`)).toBe(true);
   // The sender is told at once that its message waits for the owner, not left waiting or told it failed.
@@ -325,7 +326,7 @@ it("passes a refusal on, and takes the copy away when the request ends or is ans
   // Refused where the message came from.
   let f = await fixture();
   let asked = await askedForApproval(f);
-  await asked.answer(f.agent.id, asked.copy.cardId, asked.own.choices.at(-1)!.choiceId);
+  await asked.answer(f.agent.id, asked.copy.cardId, asked.copy.choices.find((choice: any) => choice.label === "拒绝")!.choiceId);
   expect(await f.until(async () => (await f.answers(f.agent.id)).find(text => text.startsWith("Passing on")), "reply")).toContain("Left build alone.");
   expect(asked.record()).toMatchObject([{ status: "closed" }]);
   for (const close of cleanup.splice(0).reverse()) await close();
@@ -348,6 +349,32 @@ it("passes a refusal on, and takes the copy away when the request ends or is ans
   expect(asked.computer.turns).toHaveLength(1);
   expect(await f.answers(asked.id)).toEqual([]);
 }, 120_000);
+
+it("passes acceptForSession (本次会话允许) through Router to Host and closes both cards approved", async () => {
+  const f = await fixture();
+  const { id, computer } = await paired(f);
+  let decision: unknown;
+  computer.respond(async turn => { decision = await turn.approve("ls -la"); return "Listed."; });
+  let ready = false;
+  f.respond(async (turn: Turn) => {
+    if (turn.delivered?.results) return `Done: ${turn.delivered.results[0].answer}`;
+    const sent = await turn.call("partners", { action: "message", to: "laptop-agent", intent: "relay", text: "List files." });
+    await turn.call("partners", { action: "wait", messageIds: [sent.messageId], timeoutSeconds: 30 });
+    ready = true;
+    return "Waiting.";
+  });
+  await f.say(f.agent.id, "List files on laptop");
+  await f.until(() => ready, "sender turn settled on owner approval");
+  const cards = async (agentId: string) => (await f.events(agentId)).flatMap(event => event.kind === "card" ? [event.card] : []);
+  const own = await f.until(async () => (await cards(id))[0], "partner card");
+  const copy = await f.until(async () => (await cards(f.agent.id)).find(c => c.display?.partnerApproval), "copy card");
+  expect(copy.choices.map((c: any) => c.label)).toEqual(["同意", "拒绝", "本次会话允许", "取消"]);
+  await f.web().answerCard(f.chat(f.agent.id), copy.cardId, { idempotencyKey: newIdempotencyKey(), choiceId: copy.choices.find((choice: any) => choice.label === "本次会话允许")!.choiceId });
+  expect(await f.until(async () => (await f.answers(f.agent.id)).find(text => text.startsWith("Done:")), "session reply")).toContain("Listed.");
+  expect(decision).toEqual({ decision: "acceptForSession" });
+  expect((await cards(f.agent.id)).find(c => c.cardId === copy.cardId)?.status).toBe("approved");
+  expect((await cards(id)).find(c => c.cardId === own.cardId)?.status).toBe("approved");
+}, 60_000);
 
 it("refuses a message to a partner with no paired computer and a recruit of a dismissed one", async () => {
   const f = await fixture();

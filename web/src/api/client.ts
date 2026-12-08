@@ -18,6 +18,7 @@ export interface EnvironmentView {
   sharedBy?: string[];
 }
 export type ChannelKind = "feishu" | "weixin" | "telegram" | "grove-mail";
+export type PermissionMode = "default" | "bypass";
 export interface AgentSummary {
   agent: { id: string; owner: string; name: string; address: string; createdAt: string; status: "provisioning" | "active" };
   host: { runtimeId: string } | null;
@@ -27,6 +28,8 @@ export interface AgentSummary {
   duty: string | null;
   /** The kernel the partner itself runs on; partners in one environment can run on different ones. */
   kernel: string | null;
+  /** Permission mode for managed partners: `default` asks per runtime policy; `bypass` skips native command/file approvals. */
+  permissionMode?: PermissionMode | null;
   environment: EnvironmentView | null;
   /** `external`: it runs on the owner's own computer, which pairs with it; it has no environment. */
   kind: "managed" | "external";
@@ -43,7 +46,7 @@ export interface Pairing { code: string; expiresAt: string; command: string }
 /** A partner as it works with the others: who recruited it and what waits at it. */
 export interface PartnerView {
   id: string; name: string; duty: string | null; status: string;
-  kernel: string | null; model: string | null; effort: string | null; lastActivityAt: string | null;
+  kernel: string | null; permissionMode?: PermissionMode | null; model: string | null; effort: string | null; lastActivityAt: string | null;
   /** Messages of other partners it has not answered yet, and its operations that wait for the owner's approval. */
   waiting: { messages: number; approvals: number };
   sharesEnvironmentOf?: string; recruitedBy?: PartnerRef; recruitedAt?: string; dismissedAt?: string;
@@ -57,7 +60,7 @@ export interface PartnerThread {
   working: boolean;
 }
 /** Where a new partner runs: in an environment of its own, in another partner's (on its main kernel unless one is named), or on the owner's computer. */
-export type NewPartnerEnvironment = { profileId: string } | { shareWith: string; kernel?: string } | { kind: "external" };
+export type NewPartnerEnvironment = { profileId: string; permissionMode?: PermissionMode } | { shareWith: string; kernel?: string; permissionMode?: PermissionMode } | { kind: "external" };
 /** A partner another one can run in the environment of: it has its own, not destroyed. Sharing does not chain. */
 export const canShareEnvironment = ({ environment }: AgentSummary) =>
   !!environment && !environment.sharedFrom && !["deleting", "deleted"].includes(environment.state);
@@ -202,7 +205,7 @@ export function mauApi(token: string) {
     replyInSession: (id: string, sessionId: string, body: { text: string; key: string }) =>
       request<{ eventId: string; turnId: string }>(mau + agent(id) + "/sessions/" + encodeURIComponent(sessionId) + "/messages", { token, body }),
     /** Archive a partner (it keeps everything and leaves the roster), or bring it back. */
-    editAgent: (id: string, change: { name?: string; duty?: string | null }) =>
+    editAgent: (id: string, change: { name?: string; duty?: string | null; permissionMode?: PermissionMode; restartPermissionSession?: string }) =>
       request<AgentSummary>(mau + agent(id), { token, method: "PATCH", body: change }),
     dismissAgent: (id: string) => request<AgentSummary>(mau + agent(id) + "/dismiss", { token, body: {} }),
     restoreAgent: (id: string) => request<AgentSummary>(mau + agent(id) + "/restore", { token, body: {} }),
