@@ -151,7 +151,7 @@ it("product native and memory APIs enforce owner identity before touching the Ho
 it("has one name for the setting that turns the partner tools on: the former key is refused, not read", async () => {
   await expect(mauFixture(cleanup, {}, { nativeWork: { employeeTools: true } })).rejects.toThrow(/employeeTools/);
   const f = await mauFixture(cleanup, {}, { nativeWork: { partnerTools: true } });
-  expect((await f.api("/partners")).data).toEqual({ data: [{ id: f.agent.id, name: "helper", duty: null, kernel: null, model: null, effort: null, status: "no_environment",
+  expect((await f.api("/partners")).data).toEqual({ data: [{ id: f.agent.id, name: "helper", duty: null, kernel: null, model: null, effort: null, permissionMode: "default", status: "no_environment",
     lastActivityAt: null, waiting: { messages: 0, approvals: 0 } }] });
   expect((await f.api("/partners", undefined, "bob")).data).toEqual({ data: [] });
 });

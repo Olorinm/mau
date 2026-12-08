@@ -198,7 +198,7 @@ export async function mauFixture(cleanup: Array<() => unknown>, serving: { webRo
   let current = await open(extraOptions);
   cleanup.push(() => current.close());
   const service = current.mau.router.service;
-  const api = async (path: string, body?: unknown, owner = "alice", prefix = root, method?: "PUT") => {
+  const api = async (path: string, body?: unknown, owner = "alice", prefix = root, method?: "PUT" | "PATCH") => {
     const response = await fetch(current.base + prefix + path, {
       method: method ?? (body === undefined ? "GET" : "POST"),
       headers: {

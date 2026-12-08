@@ -2,7 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ProfileDialog } from "@olorinm/agent-ui/pages";
 import { Button, GroupPanel, ListRow, PartnerAvatar, SegmentedControl, SelectMenu, SettingsSection } from "@olorinm/agent-ui/app";
-import { canShareEnvironment, mauApi, type AgentSummary, type Pairing } from "../api/client";
+import { canShareEnvironment, mauApi, type AgentSummary, type Pairing, type PermissionMode } from "../api/client";
 import type { Session } from "../api/session";
 import { failureMessage, useI18n } from "../i18n";
 import { DeviceStatus, PairingRows } from "./device";
@@ -45,8 +45,10 @@ export function CreateAgentDialog(props: {
   const sharedProfile = hosts.find(({ agent }) => agent.id === shareWith)?.environment?.profileId;
   const kernels = profiles.find((profile) => profile.id === sharedProfile)?.kernels ?? [];
   const [picked, setPicked] = useState<string | null>(null);
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>("default");
   const kernel = picked !== null && kernels.includes(picked) ? picked : kernels[0] ?? null;
-  const environment = external ? { kind: "external" as const } : shared ? (shareWith ? { shareWith, ...(kernel && kernel !== kernels[0] ? { kernel } : {}) } : null) : profileId ? { profileId } : null;
+  const permission = permissionMode === "bypass" ? { permissionMode } : {};
+  const environment = external ? { kind: "external" as const } : shared ? (shareWith ? { shareWith, ...(kernel && kernel !== kernels[0] ? { kernel } : {}), ...permission } : null) : profileId ? { profileId, ...permission } : null;
   const create = useMutation({
     mutationFn: () => api.createAgent(name, environment!, duty.trim()),
     // The pairing code is shown here, once; the dialog closes when the owner has it.
@@ -166,6 +168,20 @@ export function CreateAgentDialog(props: {
                 }
               />
             ) : null}
+            <ListRow
+              title={t("permission.title")}
+              trailing={
+                <SelectMenu
+                  label={t("permission.title")}
+                  value={permissionMode}
+                  onChange={(value) => setPermissionMode(value as PermissionMode)}
+                  options={[
+                    { value: "default", label: t("permission.default") },
+                    { value: "bypass", label: t("permission.bypass"), description: t("permission.bypassHint") },
+                  ]}
+                />
+              }
+            />
           </GroupPanel>
         ) : options.isPending ? (
           <p className="mau-muted">{t("common.loading")}</p>
@@ -187,6 +203,24 @@ export function CreateAgentDialog(props: {
               </button>
             ))}
           </div>
+        )}
+        {external || shared ? null : (
+          <GroupPanel>
+            <ListRow
+              title={t("permission.title")}
+              trailing={
+                <SelectMenu
+                  label={t("permission.title")}
+                  value={permissionMode}
+                  onChange={(value) => setPermissionMode(value as PermissionMode)}
+                  options={[
+                    { value: "default", label: t("permission.default") },
+                    { value: "bypass", label: t("permission.bypass"), description: t("permission.bypassHint") },
+                  ]}
+                />
+              }
+            />
+          </GroupPanel>
         )}
       </SettingsSection>
     </ProfileDialog>

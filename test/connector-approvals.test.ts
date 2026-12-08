@@ -375,7 +375,10 @@ it("renders Mau's cards in Router chat and maps each button to the answer Mau re
   const cards = (await f.host.calls("run")).filter(c => c.kind === "interaction");
   const approval = interaction(cards.find(c => c.name === "approval"));
   expect(approval.text).toContain("Click buy on https://shop.example"); expect(approval.text).toContain("browser__click");
-  expect(approval.choices).toEqual([{ label: "允许一次", result: { choice: "once" } }, { label: "拒绝", result: { choice: "deny" } }]);
+  expect(approval.choices).toEqual([
+    { choiceId: "0", label: "允许一次", outcome: "approved", result: { choice: "once" } },
+    { choiceId: "1", label: "拒绝", outcome: "rejected", result: { choice: "deny" } },
+  ]);
   const handoff = interaction(cards.find(c => c.id === "mau-handoff:handoff"));
   expect(handoff.text).toContain("https://live.example/view/secret-token");
   expect(handoff.choices).toEqual([{ label: "取消接管", result: { answers: { handoff: { answers: ["取消接管"] } } } }]);

@@ -1035,6 +1035,20 @@
   overflow-wrap: anywhere;
 }
 
+.thread-activity-row.is-approval .thread-activity-row-detail {
+  margin-top: 6px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-sm);
+  background: var(--room-stream-code-bg, var(--c-surface-hover));
+  padding: 8px 10px;
+  color: var(--c-text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .thread-activity-row-toggle {
   display: grid;
   gap: 2px;
