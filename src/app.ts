@@ -145,7 +145,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     return router.service.authenticateRequest(request);
   };
   environments = new EnvironmentManager(router.connections, router.service, options.environments,
-    base, join(config.stateDir, "mau"), dependencies.environments);
+    base, join(config.stateDir, "mau"), dependencies.environments, options.nativeWork.partnerTools);
   // Refused before anything of the partner is stopped or paused: other partners still run in its environment.
   router.service.guardDelete(agentId => environments.assertUnshared(agentId));
   business.setSandboxFiles((agentId, binding) => environments.files(agentId, binding));

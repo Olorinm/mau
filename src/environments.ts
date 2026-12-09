@@ -416,6 +416,7 @@ export class EnvironmentManager {
     base: string,
     readonly directory: string,
     private readonly load?: () => Promise<Environments>,
+    private readonly partnerTools = false,
   ) {
     this.options = structuredClone(options);
     this.options.configFile = resolve(base, options.configFile);
@@ -988,7 +989,8 @@ export class EnvironmentManager {
     for (const runtime of list) {
       if (!offeredIds.has(runtime.id)) continue;
       const requested = bypassIds?.has(runtime.id);
-      // A recruiter is running on this Host when it picks a mode. Prepare supported variants while the Host is idle.
+      // A recruiter selecting a mode runs on this Host. Prepare variants for it before startup.
+      if (!requested && this.options.execution !== "native" && !this.partnerTools) continue;
       const bypassId = bypassRuntimeId(runtime.id);
       if (offeredIds.has(bypassId) || bypassId.length > 160) {
         if (requested) throw new WorkError("partner_permission_mode_unavailable", 409);
