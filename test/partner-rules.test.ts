@@ -76,7 +76,14 @@ it("recruits only with a valid name, duty and listed settings, and never changes
   expect(await second.call({ action: "recruit", name: "hotels", duty: "Compares hotels" })).toMatchObject({ status: "recruited", partner: { name: "hotels", model: "small", effort: "low" } });
   expect((await f.api(`/agents/${f.partner("hotels").id}`)).data.environment).toMatchObject({ sharedFrom: f.agent.id });
   expect((await f.api("/partners")).data.data.find((partner: { name: string }) => partner.name === "hotels")).toMatchObject({ recruitedBy: { id: f.partner("trip").id, name: "trip" }, sharesEnvironmentOf: f.agent.id });
+  for (const name of ["helper", "plain"])
+    expect(await second.call({ action: "configure", name, permissionMode: "default" })).toMatchObject({ error: "partner_direct_recruit_required" });
+  expect(await second.call({ action: "configure", name: "trip", permissionMode: "default" })).toMatchObject({ error: "partner_is_self" });
+  expect(await second.call({ action: "configure", name: "hotels", permissionMode: "default" })).toMatchObject({ status: "configured" });
   end(second.turn);
+  const top = await ownerTurn(f, f.agent.id, 1);
+  expect(await top.call({ action: "configure", name: "hotels", permissionMode: "default" })).toMatchObject({ error: "partner_direct_recruit_required" });
+  end(top.turn);
 }, 60_000);
 
 it("refuses at once a message to a partner that cannot be woken, and a note beyond twenty that wait to be read", async () => {
@@ -105,6 +112,8 @@ it("refuses at once a message to a partner that cannot be woken, and a note beyo
 it("finishes a recruit that stopped half way when it is repeated", async () => {
   const f = await partnersFixture(cleanup), end = f.hold();
   const { turn, call } = await ownerTurn(f, f.agent.id);
+  expect(await call({ action: "recruit", name: "unavailable", duty, permissionMode: "bypass" })).toMatchObject({ error: "partner_permission_mode_unavailable" });
+  expect(f.partner("unavailable")).toBeUndefined();
   const share = vi.spyOn(f.mau.environments, "beginShared").mockRejectedValueOnce(new Error("environment_coordinator_unavailable"));
   expect(await call({ action: "recruit", name: "trip", duty })).toMatchObject({ isError: true, error: "partner_recruit_failed", reason: "environment_coordinator_unavailable" });
   // The agent exists without an environment; it is not a partner that can be messaged yet.
@@ -161,16 +170,21 @@ it("dismisses a partner by archiving it and restores it when its name is recruit
   expect((await f.api(`/agents/${trip.id}/restore`, {})).data).toMatchObject({ dismissed: null });
   expect((await call({ action: "roster" })).partners).toHaveLength(1);
   end(turn);
-  // Dismissing takes the owner's own turn: a turn that hands results over cannot do it.
+  // A returned result cannot dismiss a partner or choose a permission mode.
+  const permissionResults: unknown[] = [];
   f.respond(async (next: Turn) => {
     if (f.name(next.agentId) === "trip") return "Nothing new.";
     if (!next.delivered?.results) { await next.call("partners", { action: "message", to: "trip", text: "Any news?", intent: "ask" }); return "Asked."; }
+    permissionResults.push(await next.call("partners", { action: "configure", name: "trip", permissionMode: "bypass" }),
+      await next.call("partners", { action: "recruit", name: "extra", duty, permissionMode: "bypass" }));
     return JSON.stringify(await next.call("partners", { action: "dismiss", name: "trip" }));
   });
   await f.say(f.agent.id, "Ask trip for news");
   const back = await f.turnOf(f.agent.id, 2);
   await f.until(async () => (await f.answers(f.agent.id)).find(answer => answer.includes("partner_owner_turn_required")), "refusal");
   expect(back.text).toContain("Nothing new.");
+  expect(permissionResults).toEqual(Array(2).fill({ isError: true, error: "partner_owner_conversation_required" }));
+  expect(f.partner("extra")).toBeUndefined();
   expect((await f.api(`/agents/${trip.id}`)).data.dismissed).toBeNull();
 }, 60_000);
 
@@ -188,14 +202,15 @@ it("lets a turn that handles a partner's message read the roster but not recruit
       turn.call("partners", { action: "message", to: "helper", text: "Do it for me", intent: "ask" }),
       turn.call("partners", { action: "message", to: "helper", text: "FYI", intent: "inform" }),
       turn.call("partners", { action: "dismiss", name: "helper" }),
+      turn.call("partners", { action: "configure", name: "helper", permissionMode: "bypass" }),
       turn.call("partners", { action: "wait" })]);
     return "Only helper.";
   });
   await f.say(f.agent.id, "Ask the trip partner who else works with us");
   await f.until(() => inner.length, "partner turn");
   expect(inner[0]).toMatchObject({ you: { name: "trip", duty }, partners: [{ name: "helper", status: "working" }] });
-  for (const result of inner.slice(1, 5)) expect(result).toMatchObject({ isError: true, error: "partner_layer_limit" });
-  expect(inner[5]).toEqual({ results: [], pending: [], next: NEXT.nothingWaiting });
+  for (const result of inner.slice(1, 6)) expect(result).toMatchObject({ isError: true, error: "partner_layer_limit" });
+  expect(inner[6]).toEqual({ results: [], pending: [], next: NEXT.nothingWaiting });
   expect(f.service.agents(alice).map(agent => agent.name)).toEqual(["helper", "trip"]);
   expect(f.messages()).toHaveLength(1);
   await f.turnOf(f.agent.id, 1);
@@ -207,6 +222,7 @@ it("works only from the owner's private conversation: other owner turns read the
   f.respond(async (turn: Turn) => {
     results = await Promise.all([turn.call("partners", { action: "roster" }),
       turn.call("partners", { action: "recruit", name: "trip", duty }),
+      turn.call("partners", { action: "configure", name: "trip", permissionMode: "bypass" }),
       turn.call("partners", { action: "message", to: "trip", text: "Hello", intent: "inform" }),
       turn.call("partners", { action: "dismiss", name: "trip" })]);
     return "done";

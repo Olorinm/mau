@@ -72,7 +72,7 @@ it("says every refusal of the partners tool, of dismissing and of the memory doc
   // A recruit may name another kernel of the environment: the refusal is about what the environment offers and has running.
   expect(errorMessage(zh, "partner_kernel_not_available")).toBe("这个内核不在环境提供的范围内，或者它的运行时现在不可用。");
   expect(errorMessage(en, "partner_kernel_not_available")).toBe("The kernel is not one the environment offers, or its runtime is not available there now.");
-  expect(errorMessage(en, "partner_owner_conversation_required")).toBe("Partners can be recruited, messaged and dismissed only from your private conversation with this partner.");
+  expect(errorMessage(en, "partner_owner_conversation_required")).toBe("Partners can be recruited, configured, messaged and dismissed only from your private conversation with this partner.");
   expect(errorSentence(zh, "some_new_code")).toBeUndefined();
 });
 
