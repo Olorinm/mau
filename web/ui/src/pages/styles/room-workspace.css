@@ -216,6 +216,9 @@
 }
 
 .room-composer .room-attachment-bar .opengrove-attachment[data-kind="image"] {
+  display: block;
+  flex: none;
+  height: 112px;
   padding: 0;
 }
 
