@@ -45,7 +45,7 @@ async function browser(f: Fixture, claims: Record<string, unknown> = {}) {
 }
 
 // Conversations are served by Router's owner ledger; without these flags the console has no conversation page.
-/** A partner's figure in the header row of the conversation page. */
+/** A partner's conversation in the roster. */
 const agentChip = (page: Page, agentId: string) =>
   page.locator(`.mau-roster-row[data-chat-key="agent:${agentId}"]`);
 /** The partner profile in the people panel (the former contacts detail); the current partner's figure opens it. */
@@ -113,8 +113,7 @@ it.skipIf(!built)(
       createApp.getByRole("textbox", { name: "App 名称", exact: true }),
     ).toHaveValue("");
     await createApp.getByRole("button", { name: "取消", exact: true }).click();
-    // There is no contacts page: the fixture's pre-created "helper" (without an environment) is a figure in the
-    // header row; a click opens the conversation, a second click on the current one its profile card.
+    // The roster selects the conversation. Its title opens the partner profile.
     for (const name of ["通讯录", "文件"])
       await see(page.getByRole("button", { name, exact: true })).toHaveCount(0);
     const helper = agentChip(page, f.agent.id);
@@ -123,6 +122,9 @@ it.skipIf(!built)(
     await helper.click();
     await see(helper).toHaveAttribute("aria-current", "true");
     await helper.click();
+    await see(helper).toHaveAttribute("aria-current", "true");
+    await see(profileCard(page)).toHaveCount(0);
+    await page.locator("button.mau-chat-title").click();
     const profile = profileCard(page);
     await see(profile.getByRole("heading", { name: "helper" })).toBeVisible();
     await see(profileState(page)).toContainText(
@@ -276,7 +278,7 @@ it.skipIf(!built).each(["server", "network", "rate-limit"])(
     await page.goto(f.base + "?agent=" + encodeURIComponent(f.agent.id));
     // `?agent=` opens the conversation with that partner; its channels are in the profile card.
     await see(agentChip(page, f.agent.id)).toHaveAttribute("aria-current", "true");
-    await agentChip(page, f.agent.id).click();
+    await page.locator(`button.mau-chat-title[data-chat-key="agent:${f.agent.id}"]`).click();
     await profileTab(page, "消息渠道");
     await profileCard(page)
       .locator(".agent-list-row", { hasText: "微信" })
@@ -306,7 +308,7 @@ it.skipIf(!built)("the profile lists what was written to the memory when the own
   write({ action: "replace", old_text: "Reports go out on Friday", content: "Reports go out on Monday" }, { kind: "result", partners: trip });
   const { page, errors } = await browser(f);
   await page.goto(f.base + "?agent=" + encodeURIComponent(f.agent.id));
-  await agentChip(page, f.agent.id).click();
+  await page.locator(`button.mau-chat-title[data-chat-key="agent:${f.agent.id}"]`).click();
   await profileTab(page, "文档");
   const profile = profileCard(page), changes = profile.locator(".agent-settings-section", { hasText: "记忆变更" }), rows = changes.locator(".agent-list-row");
   // Newest first: what changed, where it came from and when; the owner's own writes are not listed.
@@ -330,7 +332,7 @@ it.skipIf(!built)("the profile lists what was written to the memory when the own
   expect((await f.api(memory)).data.entries).toEqual(["Reports go out on Tuesday"]);
   // Seen changes are not listed the next time; earlier ones can be opened.
   await page.reload();
-  await agentChip(page, f.agent.id).click();
+  await page.locator(`button.mau-chat-title[data-chat-key="agent:${f.agent.id}"]`).click();
   await profileTab(page, "文档");
   await see(rows).toHaveText(["没有新的变更"]);
   await changes.getByRole("button", { name: "更早的" }).click();
@@ -353,7 +355,7 @@ it.skipIf(!built)(
     const { page, errors } = await browser(f);
     await page.goto(f.base + "?agent=" + encodeURIComponent(f.agent.id));
     await see(agentChip(page, f.agent.id)).toHaveAttribute("aria-current", "true");
-    await agentChip(page, f.agent.id).click();
+    await page.locator(`button.mau-chat-title[data-chat-key="agent:${f.agent.id}"]`).click();
     await profileTab(page, "文档");
     const profile = profileCard(page);
     // One memory document: the two-file layout's USER.md is gone.
@@ -543,6 +545,7 @@ it.skipIf(!built)(
 
     // Deleting the sharing partner says the environment stays, and leaves it and its partner as they were.
     if (await page.locator('.mau-roster[data-view="profile"]').count()) await page.locator(".mau-roster-back").click();
+    await agentChip(page, tripId).hover();
     await page.getByRole("complementary", { name: "全部对话" }).getByRole("button", { name: "伙伴资料 · trip" }).click();
     await profileTab(page, "配置");
     await profile.getByRole("button", { name: "删除伙伴" }).click();
@@ -569,7 +572,7 @@ it.skipIf(!built)(
     const list = await (await fetch(f.base + "/_mau/v1/agents", { headers: f.edgeHeaders() })).json();
     await page.route("**/_mau/v1/agents", (route) => route.request().method() === "GET" ? route.fulfill({ json: list }) : route.fallback());
     const trip = (await f.api("/agents", { name: "trip", shareWith: f.agent.id })).data.agent as { id: string };
-    await agentChip(page, f.agent.id).click();
+    await page.locator(`button.mau-chat-title[data-chat-key="agent:${f.agent.id}"]`).click();
     const profile = profileCard(page), notices = page.getByRole("region", { name: "通知" });
     await profileTab(page, "配置");
     await profile.getByRole("button", { name: "销毁环境" }).click();
@@ -635,7 +638,7 @@ it.skipIf(!built)(
     await page.goto(f.base + "?agent=" + encodeURIComponent(f.agent.id));
     // `?agent=` opens the conversation with that partner; its channels are in the profile card.
     await see(agentChip(page, f.agent.id)).toHaveAttribute("aria-current", "true");
-    await agentChip(page, f.agent.id).click();
+    await page.locator(`button.mau-chat-title[data-chat-key="agent:${f.agent.id}"]`).click();
     await profileTab(page, "消息渠道");
     await profileCard(page)
       .locator(".agent-list-row", { hasText: "微信" })
@@ -701,7 +704,7 @@ it.skipIf(!built)(
     await page.goto(f.base + "?agent=" + encodeURIComponent(f.agent.id));
     // `?agent=` opens the conversation with that partner; its channels are in the profile card.
     await see(agentChip(page, f.agent.id)).toHaveAttribute("aria-current", "true");
-    await agentChip(page, f.agent.id).click();
+    await page.locator(`button.mau-chat-title[data-chat-key="agent:${f.agent.id}"]`).click();
     await profileTab(page, "消息渠道");
     await profileCard(page)
       .locator(".agent-list-row", { hasText: "飞书" })

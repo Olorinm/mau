@@ -43,7 +43,7 @@ it.skipIf(!built)("asks the owner before replacing a used kernel session and kee
   const header = page.locator(".room-header-actions");
   await see(header.getByRole("button", { name: "搜索聊天记录" })).toBeVisible();
   await see(header.getByRole("combobox", { name: "权限模式" })).toHaveCount(0);
-  await chip(page, f.agent.id).click();
+  await page.locator(`button.mau-chat-title[data-chat-key="agent:${f.agent.id}"]`).click();
   await profileTab(page, "配置");
   const mode = profile(page).getByRole("combobox", { name: "权限模式" });
   const requestChange = async () => {
@@ -434,7 +434,7 @@ it.skipIf(!built)("a partner is dismissed and restored from its profile and the 
   const notes = (await f.api("/agents", { name: "notes", shareWith: f.agent.id, duty: long.slice(0, 200) })).data.agent as { id: string };
   const { page, errors } = await browser(f);
   await openChat(page, f, scene.trip.id);
-  await chip(page, scene.trip.id).click();
+  await page.locator(`button.mau-chat-title[data-chat-key="agent:${scene.trip.id}"]`).click();
   const card = profile(page);
   await see(card.getByRole("heading", { name: "korea-trip" })).toBeVisible();
   // The environment it runs in and who recruited it are information, each naming a partner that can be opened.
@@ -510,7 +510,7 @@ it.skipIf(!built)("a partner is dismissed and restored from its profile and the 
   await see(chip(page, scene.visa.id)).toHaveAttribute("aria-current", "true");
   await see(page.locator(".room-chat-stream")).toContainText("收到 helper 的询问");
   // Restoring from the profile; a refusal of the server is said in words.
-  await chip(page, scene.visa.id).click();
+  await page.locator(`button.mau-chat-title[data-chat-key="agent:${scene.visa.id}"]`).click();
   await see(card.locator(".mau-profile-state")).toHaveText("已解散");
   await profileTab(page, "配置");
   const gone = await fetch(`${f.base}/_mau/v1/agents/${scene.visa.id}`, { method: "DELETE", headers: { authorization: "Bearer alice" } });
@@ -521,7 +521,7 @@ it.skipIf(!built)("a partner is dismissed and restored from its profile and the 
 
   // A duty longer than three lines is folded until it is opened.
   await openChat(page, f, notes.id);
-  await chip(page, notes.id).click();
+  await page.locator(`button.mau-chat-title[data-chat-key="agent:${notes.id}"]`).click();
   const hero = card.locator(".agent-detail-hero"), duty = hero.locator("p");
   await see(duty).toHaveAttribute("data-clamped", "");
   const lines = () => duty.evaluate((element) => Math.round(element.getBoundingClientRect().height / parseFloat(getComputedStyle(element).lineHeight)));
@@ -572,7 +572,7 @@ it.skipIf(!built)("a partner sharing an environment that offers several kernels 
   await see(chip(page, writer.id)).toHaveAttribute("aria-current", "true");
   // Its profile shows the kernel it runs on, and the models of that kernel; the partner that has the environment keeps its own.
   const card = profile(page), row = (title: string) => card.locator(".agent-list-row").filter({ has: page.locator(".agent-list-row-title", { hasText: new RegExp(`^${title}$`) }) });
-  await chip(page, writer.id).click();
+  await page.locator(`button.mau-chat-title[data-chat-key="agent:${writer.id}"]`).click();
   await profileTab(page, "配置");
   await see(row("内核").locator(".mau-profile-value")).toHaveText("claude");
   await see(card.getByRole("combobox", { name: "模型", exact: true })).toContainText("Main");
@@ -614,7 +614,7 @@ it.skipIf(!built)("the English console calls them partners, in conversations, ac
   await see(results.nth(0).getByRole("button", { name: "The reply" })).toBeVisible();
   await results.nth(0).locator('[data-partner="korea-trip"]').click();
   await see(chip(page, scene.trip.id)).toHaveAttribute("aria-current", "true");
-  await chip(page, scene.trip.id).click();
+  await page.locator(`button.mau-chat-title[data-chat-key="agent:${scene.trip.id}"]`).click();
   const card = page.getByRole("complementary", { name: "Partner profile" });
   await see(card.locator(".agent-list-row-title")).toContainText(["Shared environment", "Recruited by"]);
   await card.getByRole("group", { name: "Profile sections" }).getByRole("button", { name: "Configuration", exact: true }).click();

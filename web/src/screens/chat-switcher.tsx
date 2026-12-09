@@ -61,8 +61,8 @@ export function ChatRoster({ sections, current, onPick, label, searchLabel, empt
         </span>
         {trailing ? null : <span className="mau-roster-meta"><span className="mau-roster-time">{entry.time}</span>{entry.unread ? <span className="mau-badge">{entry.unread}</span> : null}</span>}
       </button>
-      {trailing ?? (onProfile?.available(entry) ? <button type="button" className="mau-roster-info" aria-label={`${onProfile.label} · ${entry.title}`}
-        title={onProfile.label} onClick={() => onProfile.open(entry)}>i</button> : null)}
+      {trailing ?? (mode === "full" && onProfile?.available(entry) ? <button type="button" className="mau-roster-info" aria-label={`${onProfile.label} · ${entry.title}`}
+        title={onProfile.label} onClick={() => onProfile.open(entry)}><ProductIcon name="info" system="lucide" size={20} /></button> : null)}
     </div>
   );
   if (profile) return (
