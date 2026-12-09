@@ -11,11 +11,10 @@ import {
   type MessageView,
   type PartnerLinkResolver,
 } from "@olorinm/agent-ui/pages";
-import { Button, Dialog, DialogContent, DialogTitle, PartnerAvatar, EmptyState, PixelAvatarGroup, ProductIcon, SelectMenu, StatusLine, useConfirm, TextButton, useCompactLayout, useToast } from "@olorinm/agent-ui/app";
+import { Button, Dialog, DialogContent, DialogTitle, PartnerAvatar, EmptyState, PixelAvatarGroup, ProductIcon, StatusLine, TextButton, useCompactLayout, useToast } from "@olorinm/agent-ui/app";
 import { ChatMarkdown, ImagePreview } from "@olorinm/agent-ui";
 import { blockBuildReload } from "../build-version";
-import { mauApi, type AgentSummary, type PartnerThread, type PartnerView, type PermissionMode } from "../api/client";
-import { changePermissionMode } from "./permission-mode";
+import { mauApi, type PartnerThread } from "../api/client";
 import { ApiError, type PartnerRef } from "../api/http";
 import { answerInteraction } from "@olorinm/agent-host/interactions";
 import {
@@ -598,21 +597,6 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     },
     onError: (failed) => { if (!(failed instanceof ApiError && failed.status === 401)) toast({ kind: "error", title: failureMessage(t, failed) }); },
   });
-  const confirmPermission = useConfirm();
-  const togglePermission = useMutation({
-    mutationFn: (input: { agentId: string; mode: PermissionMode }) =>
-      changePermissionMode(mauApi(session.token), input.agentId, input.mode, confirmPermission, t),
-    onSuccess: (updated, input) => {
-      if (!updated) return;
-      queries.setQueryData<AgentSummary[]>(["agents", session.owner], (list) =>
-        list?.map((item) => item.agent.id === input.agentId ? { ...item, permissionMode: input.mode } : item));
-      queries.setQueryData<PartnerView[]>(["partners", session.owner], (list) =>
-        list?.map((item) => item.id === input.agentId ? { ...item, permissionMode: input.mode } : item));
-      toast({ kind: "success", title: t("permission.updated", { mode: t(input.mode === "bypass" ? "permission.bypass" : "permission.default") }) });
-      void Promise.all([agents.refetch(), partnerViews.refetch()]);
-    },
-    onError: (failed) => { if (!(failed instanceof ApiError && failed.status === 401)) toast({ kind: "error", title: failureMessage(t, failed) }); },
-  });
 
   const insertPrompt = (value: string) => { if (selected) setDrafts((values) => ({ ...values, [selected]: value })); };
   const actorAvatar = (bubble: LedgerBubble) => <PartnerAvatar seed={bubble.sender.id} fallbackName={bubble.sender.name} size={28} animated={false} {...(bubble.sender.type === "person" ? { appearance: "illustrated" as const } : {})} />;
@@ -1009,19 +993,6 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         <span><strong>{currentEntry.title}</strong>{currentEntry.status ? <small>{currentEntry.status}</small> : null}</span>
       </button> : <span className="mau-chat-title" />}
       {current ? <div className="room-header-actions">
-        {current.kind === "dm" && currentAgent && (() => {
-          const summary = agents.data?.find(({ agent }) => agent.id === currentAgent);
-          if (!summary || summary.kind === "external") return null;
-          const mode: PermissionMode = summary.permissionMode ?? views.get(currentAgent)?.permissionMode ?? "default";
-          return <SelectMenu<PermissionMode>
-            label={t("permission.title")} value={mode} disabled={togglePermission.isPending}
-            options={[
-              { value: "default", label: t("permission.default"), description: t("permission.defaultHint") },
-              { value: "bypass", label: t("permission.bypass"), description: t("permission.bypassHint") },
-            ]}
-            onChange={value => { if (value !== mode) togglePermission.mutate({ agentId: currentAgent, mode: value }); }}
-          />;
-        })()}
         {handoffCard && handoffUrl && sideView?.kind !== "browser" ? <button type="button" className="mau-header-button" aria-label={zh ? "接管浏览器" : "Browser handoff"}
           title={zh ? "接管浏览器" : "Browser handoff"} onClick={() => { setProfile(undefined); setSideView({ kind: "browser", cardId: handoffCard.cardId }); }}><ProductIcon name="globe" /></button> : null}
         <RoomHeaderActions roomId={current.chatId} roomTitle={current.title}

@@ -416,6 +416,7 @@ export class EnvironmentManager {
     base: string,
     readonly directory: string,
     private readonly load?: () => Promise<Environments>,
+    private readonly partnerTools = false,
   ) {
     this.options = structuredClone(options);
     this.options.configFile = resolve(base, options.configFile);
@@ -561,9 +562,17 @@ export class EnvironmentManager {
    * Sharing does not chain. A kernel beside the main one has to be one the profile offers, and while the environment
    * runs, a runtime its Host has available now.
    */
-  async assertShareable(owner: string, agentId: string, kernel?: string) {
-    const { record, runtime } = this.shareable(owner, agentId, kernel);
-    if (runtime.runtimeId === this.profile(record).runtimeId || record.phase !== "ready") return;
+  async assertShareable(owner: string, agentId: string, kernel?: string, mode?: PermissionMode) {
+    const { record, profile, runtime } = this.shareable(owner, agentId, kernel);
+    if (mode === "bypass") {
+      if (record.phase !== "ready") throw new WorkError("environment_not_ready", 409);
+      // Check the variant before reserving a recruit. The active recruiter shares this Host, so it cannot restart here.
+      const runtimeId = bypassRuntimeId(runtime.runtimeId);
+      if (runtimes(profile).some(item => item.runtimeId === runtimeId)) throw new WorkError("partner_permission_mode_unavailable", 409);
+      const inspected = await this.http(agentId, record.operationId).request("/v1/runtimes/inspect", { body: { runtimeId } }).catch(() => undefined);
+      if (inspected?.id !== runtimeId || inspected.available !== true) throw new WorkError("partner_permission_mode_unavailable", 409);
+    }
+    if (runtime.runtimeId === profile.runtimeId || record.phase !== "ready") return;
     let available = false;
     try { available = (await this.http(agentId, record.operationId).request("/v1/runtimes/inspect", { body: { runtimeId: runtime.runtimeId } })).available === true; }
     catch { /* A Host that does not have the runtime, or does not answer, cannot run the partner. */ }
@@ -980,7 +989,8 @@ export class EnvironmentManager {
     for (const runtime of list) {
       if (!offeredIds.has(runtime.id)) continue;
       const requested = bypassIds?.has(runtime.id);
-      if (!requested && this.options.execution !== "native") continue;
+      // A recruiter selecting a mode runs on this Host. Prepare variants for it before startup.
+      if (!requested && this.options.execution !== "native" && !this.partnerTools) continue;
       const bypassId = bypassRuntimeId(runtime.id);
       if (offeredIds.has(bypassId) || bypassId.length > 160) {
         if (requested) throw new WorkError("partner_permission_mode_unavailable", 409);

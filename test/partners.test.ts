@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { PARTNERS_DESCRIPTION, incoming, returned, partnerGuide } from "../src/partner-text.js";
+import { newIdempotencyKey } from "../web/src/api/ledger";
 import { alice } from "./fixtures/mau.js";
 import { partnersFixture, type Turn } from "./fixtures/partners.js";
 
@@ -343,16 +344,16 @@ it("continues a conversation in a new session, once nothing runs in it, when its
   expect((await f.turnOf(f.agent.id, 3)).body.sessionId).toBe(third.body.sessionId);
 }, 60_000);
 
-it("keeps permission changes on the owner API and reports the active mode after a refused switch", async () => {
+it("binds the selected recruit mode at creation and preserves owner settings and session reset checks", async () => {
   const f = await partnersFixture(cleanup, { runtimes: { "personal--bypass": { available: true } } });
   const end = f.hold();
   await f.say(f.agent.id, "Recruit an analyst");
   const first = await f.turnOf(f.agent.id);
   const recruit = { action: "recruit", name: "analyst", duty: "Analyses reports" };
-  expect(await first.call("partners", { ...recruit, permissionMode: "bypass" })).toMatchObject({ isError: true });
-  expect(await first.call("partners", recruit)).toMatchObject({ status: "recruited" });
+  expect(await first.call("partners", { ...recruit, permissionMode: "bypass" })).toMatchObject({ status: "recruited", partner: { permissionMode: "bypass" } });
   const analyst = f.partner("analyst");
-  expect(await first.call("partners", { action: "configure", name: "analyst", permissionMode: "bypass" })).toMatchObject({ isError: true });
+  expect(f.mau.router.connections.configuration(analyst)?.host?.runtimeId).toBe("personal--bypass");
+  expect(await first.call("partners", { action: "configure", name: "analyst", permissionMode: "default" })).toMatchObject({ status: "configured", partner: { permissionMode: "default" } });
   expect(f.mau.environments.permissionMode(analyst.id)).toBe("default");
   end(first);
   const set = (permissionMode: string) => f.api(`/agents/${analyst.id}`, { permissionMode }, "alice", undefined, "PATCH");
@@ -378,4 +379,40 @@ it("keeps permission changes on the owner API and reports the active mode after 
   const next = await f.turnOf(analyst.id, 1);
   expect(next.body.runtimeId).toBe("personal");
   expect(next.body.sessionId).not.toBe((await f.turnOf(analyst.id)).body.sessionId);
+}, 60_000);
+
+it("resets a direct recruit's used sessions only on the owner's confirmation in its recruiter's chat", async () => {
+  const f = await partnersFixture(cleanup, { runtimes: { "personal--bypass": { available: true } } });
+  const end = f.hold();
+  await f.say(f.agent.id, "Recruit an analyst");
+  const lead = await f.turnOf(f.agent.id);
+  expect(await lead.call("partners", { action: "recruit", name: "analyst", duty })).toMatchObject({ status: "recruited" });
+  const analyst = f.partner("analyst");
+  await f.say(analyst.id, "Remember this report");
+  end(await f.turnOf(analyst.id), "Report saved");
+  await f.until(async () => (await f.answers(analyst.id)).includes("Report saved"), "report saved");
+  const configure = () => lead.call("partners", { action: "configure", name: "analyst", permissionMode: "bypass" });
+  const cards = async () => (await f.events(f.agent.id)).filter(e => e.kind === "card").map(e => e.card).filter(c => c.status === "pending");
+  const answer = async (choiceId: string) => {
+    const pending = await cards();
+    expect(pending).toHaveLength(1);
+    return f.web().answerCard(f.chat(f.agent.id), pending[0]!.cardId, { idempotencyKey: newIdempotencyKey(), choiceId });
+  };
+  expect(await configure()).toMatchObject({ status: "awaiting_owner_confirmation" });
+  expect(await configure()).toMatchObject({ status: "awaiting_owner_confirmation" });
+  expect(f.mau.environments.permissionMode(analyst.id)).toBe("default");
+  expect(await answer("1")).toMatchObject({ status: "accepted" });
+  await f.mau.partners.tick();
+  expect(f.mau.environments.permissionMode(analyst.id)).toBe("default");
+  expect(await configure()).toMatchObject({ status: "awaiting_owner_confirmation" });
+  // Saving the active mode in the target's settings withdraws the outstanding request.
+  expect((await f.api(`/agents/${analyst.id}`, { permissionMode: "default" }, "alice", undefined, "PATCH")).status).toBe(200);
+  expect(await cards()).toHaveLength(0);
+  expect(await configure()).toMatchObject({ status: "awaiting_owner_confirmation" });
+  expect(await answer("0")).toMatchObject({ status: "accepted" });
+  await f.until(() => f.mau.environments.permissionMode(analyst.id) === "bypass", "owner-confirmed mode");
+  expect((await lead.call("partners", { action: "roster" })).partners).toMatchObject([{ name: "analyst", permissionMode: "bypass" }]);
+  expect(f.mau.environments.permissionMode(f.agent.id)).toBe("default");
+  expect(await f.answers(analyst.id)).toContain("Report saved");
+  end(lead);
 }, 60_000);

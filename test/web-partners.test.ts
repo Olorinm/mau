@@ -40,7 +40,12 @@ it.skipIf(!built)("asks the owner before replacing a used kernel session and kee
   await f.until(async () => (await f.answers(f.agent.id)).includes("Retained reply"), "reply");
   const { page } = await browser(f);
   await openChat(page, f, f.agent.id);
-  const mode = page.getByRole("combobox", { name: "权限模式" });
+  const header = page.locator(".room-header-actions");
+  await see(header.getByRole("button", { name: "搜索聊天记录" })).toBeVisible();
+  await see(header.getByRole("combobox", { name: "权限模式" })).toHaveCount(0);
+  await chip(page, f.agent.id).click();
+  await profileTab(page, "配置");
+  const mode = profile(page).getByRole("combobox", { name: "权限模式" });
   const requestChange = async () => {
     await mode.click();
     await page.getByRole("option", { name: /按需审批/ }).click();
@@ -50,6 +55,7 @@ it.skipIf(!built)("asks the owner before replacing a used kernel session and kee
   await see(mode).toContainText("Bypass");
   await (await requestChange()).getByRole("button", { name: "开始新会话并切换" }).click();
   await see(mode).toHaveText(/按需审批/);
+  expect((await f.api(`/agents/${f.agent.id}`)).data.permissionMode).toBe("default");
   await see(page.getByText("Retained reply", { exact: true }).first()).toBeVisible();
 }, 60_000);
 
