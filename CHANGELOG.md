@@ -4,6 +4,14 @@ Notable changes to Mau, newest first. Each version has a GitHub Release with the
 archives. When releasing, add the new section here in the version-bump commit; the Release notes are
 copied from it.
 
+## [0.1.0-alpha.81] - 2026-12-09
+
+- Open local image attachments with the signed-in session in conversations, the full-size viewer and the file sidebar. Images in older messages work without resending them.
+- Show sent images as 80 × 80 thumbnails and draft images as 112 × 112 thumbnails. Multiple images wrap on narrow screens. Select a sent thumbnail to see the full image at its original proportions.
+- Add the native macOS desktop app and CLI installation command. Improve chat readability, links and compact navigation, and let assistant replies use the available conversation width.
+- Let a recruiting partner select the approval mode for its direct recruits. Owners can change the mode in partner settings.
+- Recover native environment leases after host sleep and resolve symlinked workspace paths. Update Agent Kit to 0.11.0-alpha.30.
+
 ## [0.1.0-alpha.80] - 2026-12-05
 
 - Add `mau local --mode native`. Managed partners run on the kernels this machine already has, with the current user's files, credentials and network and without Docker. Each environment is one Agent Host process, started by Agent Environment's native provider from the `providers.json` Mau writes, on a free loopback port. Each environment gets a workspace, `--workspace` uses an existing project and `--host-config` imports Host runtimes. Deleting a partner keeps its workspace.

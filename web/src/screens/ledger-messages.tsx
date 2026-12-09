@@ -12,13 +12,13 @@ import {
   type PartnerLinkResolver,
 } from "@olorinm/agent-ui/pages";
 import { Button, Dialog, DialogContent, DialogTitle, PartnerAvatar, EmptyState, PixelAvatarGroup, ProductIcon, StatusLine, TextButton, useCompactLayout, useToast } from "@olorinm/agent-ui/app";
-import { ChatMarkdown, ImagePreview } from "@olorinm/agent-ui";
+import { ChatMarkdown } from "@olorinm/agent-ui";
 import { blockBuildReload } from "../build-version";
 import { mauApi, type PartnerThread } from "../api/client";
 import { ApiError, type PartnerRef } from "../api/http";
 import { answerInteraction } from "@olorinm/agent-host/interactions";
 import {
-  AttachmentDrafts, LedgerClient, attachmentKind, attachmentUrl, cardAnswerBody, foldEvents, formatBytes, ledgerApi,
+  AttachmentDrafts, LedgerClient, attachmentKind, cardAnswerBody, foldEvents, formatBytes, ledgerApi,
   type AttachmentRef, type Card, type ChatSummary, type LedgerApi, type LedgerBubble, type LedgerChatView, type LedgerFold, type LedgerSocket, type LedgerTurn,
   type MessageDisplay, type PartnerIntent, type PartnerResult, type PendingAnswer,
 } from "../api/ledger";
@@ -31,6 +31,7 @@ import { AgentDetail } from "./agent-detail";
 import { CreateAgentDialog } from "./create-agent";
 import { PurgeChatDialog } from "./purge-chat-dialog";
 import { OPEN_THREADS, newestPages, openThreads, withPage, type ThreadBook } from "./thread-paging";
+import { AttachmentImage } from "./attachment-image";
 import { liveViewUrl } from "../api/live-view";
 import { BrowserSideView, Clamped, DocumentSideView, type PartnerDocument, FileSideView, ThreadSideView } from "./side-views";
 import { ApprovalDock, ApprovalProcessGroup, isDockedApprovalCard, localizeApprovalChoices, parseApprovalCard } from "./approval-dock";
@@ -195,24 +196,6 @@ async function saveAttachment(api: LedgerApi, ref: AttachmentRef) {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-/**
- * An inline image from its same-origin attachment URL: the browser sends the Access cookie itself (edge login, no
- * bearer token), so the URL is the `<img src>`. A click opens the shared image preview.
- */
-function LedgerImage({ api, attachment, onError }: { api: LedgerApi; attachment: AttachmentRef; onError(error: unknown): void }) {
-  const { language } = useI18n(), zh = language === "zh-CN";
-  const src = attachmentUrl(attachment);
-  const [failed, setFailed] = useState(false);
-  const [previewing, setPreviewing] = useState(false);
-  useEffect(() => { setFailed(false); }, [attachment.attachmentId]);
-  if (failed) return <AttachmentChip api={api} attachment={attachment} onError={onError} detail={zh ? "图片无法显示" : "Image unavailable"} />;
-  return <>
-    <button type="button" className="mau-attachment-image" title={attachment.name} onClick={() => setPreviewing(true)}>
-      <img src={src} alt={attachment.name} loading="lazy" onError={() => setFailed(true)} />
-    </button>
-    {previewing ? <ImagePreview image={{ src, alt: attachment.name }} onClose={() => setPreviewing(false)} /> : null}
-  </>;
-}
 /** A file as a download chip (name and size). */
 const codeExtensions = /\.(?:[cm]?[jt]sx?|json|ya?ml|toml|py|go|rs|java|kt|swift|rb|php|sh|css|html?|xml|sql)$/i;
 /** "Text", "PDF", "PNG"…: the file's kind, from its type or extension. */
@@ -237,9 +220,11 @@ function AttachmentChip({ api, attachment, onError, detail, onPreview }: { api: 
 /** Message attachments: images inline, other files as download chips. */
 function LedgerAttachments({ api, attachments, onError, onPreview }: { api: LedgerApi; attachments: readonly AttachmentRef[]; onError(error: unknown): void;
   onPreview?: ((attachment: AttachmentRef) => void) | undefined }) {
+  const { language } = useI18n();
   return <div className="mau-attachments">
     {attachments.map((ref) => attachmentKind(ref.contentType) === "image"
-      ? <LedgerImage key={ref.attachmentId} api={api} attachment={ref} onError={onError} />
+      ? <AttachmentImage key={ref.attachmentId} api={api} attachment={ref} thumbnail
+        fallback={<AttachmentChip api={api} attachment={ref} onError={onError} detail={language === "zh-CN" ? "图片无法显示" : "Image unavailable"} />} />
       : <AttachmentChip key={ref.attachmentId} api={api} attachment={ref} onError={onError} onPreview={onPreview} />)}
   </div>;
 }
