@@ -23,7 +23,6 @@ export function QuestionForm(props: {
   allowSkip?: boolean;
   onAnswer(answer: QuestionAnswers): PendingActionResult;
   onDecline(): PendingActionResult;
-  onCancel(): PendingActionResult;
 }) {
   const { t } = useChatLabels();
   const questions = props.questions;
@@ -35,7 +34,7 @@ export function QuestionForm(props: {
   const [customAnswers, setCustomAnswers] = useState<Record<string, string>>(
     {},
   );
-  const [customAnswerOpen, setCustomAnswerOpen] = useState<
+  const [, setCustomAnswerOpen] = useState<
     Record<string, boolean>
   >({});
   const [resolutionPending, setResolutionPending] = useState(false);
@@ -57,7 +56,6 @@ export function QuestionForm(props: {
     ? (customAnswers[page.id] ?? (currentAnswerIsCustom ? currentAnswer : ""))
     : "";
   const currentSelections = Array.isArray(currentValue) ? currentValue : [];
-  const isCustomAnswerOpen = Boolean(page && customAnswerOpen[page.id]);
   const currentAnswered = currentAnswer.trim().length > 0;
   const hasMultipleQuestions = questions.length > 1;
   const canGoBack = pageIndex > 0;
@@ -69,9 +67,6 @@ export function QuestionForm(props: {
   ) =>
     answerPresent(nextAnswers[question.id]) ||
     Boolean(nextSkipped[question.id]);
-  const allQuestionsDone = questions.every((question) =>
-    questionIsDone(question),
-  );
   const firstIncompleteQuestionIndex = (
     nextAnswers = answers,
     nextSkipped = skippedQuestions,
@@ -196,6 +191,41 @@ export function QuestionForm(props: {
     }
     runResolution(() => props.onAnswer(nextAnswers));
   };
+  // One line takes what the owner writes instead of choosing; nothing has to be opened first. The button beside it
+  // moves on with what is written or chosen: to the next question, or to the partner after the last one.
+  const written = currentCustomAnswer.trim();
+  const moveOn = () => {
+    if (disabled || !page) return;
+    if (written) { submitCustomAnswer(); if (!page.multiSelect) return; }
+    const nextAnswers = written && page.multiSelect
+      ? { ...answers, [page.id]: currentSelections.includes(written) ? currentSelections : [...currentSelections, written] }
+      : answers;
+    if (hasMultipleQuestions && canGoForward) { setPageIndex((current) => Math.min(questions.length - 1, current + 1)); return; }
+    submitAnswers(nextAnswers);
+  };
+  const canMoveOn = Boolean(written) || currentAnswered;
+  const writeIn = (value: string) => {
+    if (!page) return;
+    if (options.length) setCustomAnswers((current) => ({ ...current, [page.id]: value }));
+    else answerCurrentQuestion(value);
+  };
+  // Skip leaves this question out where each can be left out, and otherwise declines everything that was asked.
+  const skipsOne = hasMultipleQuestions && props.allowSkip !== false;
+  const actions = props.disabledReason ? null : (
+    <span className="thread-question-actions">
+      <button
+        type="button"
+        className="thread-question-skip"
+        disabled={disabled}
+        onClick={skipsOne ? skipCurrentQuestion : () => runResolution(props.onDecline)}
+      >
+        {skipsOne || !hasMultipleQuestions ? t("activity.skip") : t("activity.skipAll")}
+      </button>
+      <Button variant="primary" disabled={!canMoveOn || disabled} onClick={moveOn}>
+        {resolutionPending ? t("activity.submitting") : canGoForward ? t("activity.continue") : t("activity.submit")}
+      </Button>
+    </span>
+  );
   return (
     <section
       className={clsx(
@@ -205,191 +235,80 @@ export function QuestionForm(props: {
       aria-busy={resolutionPending || undefined}
     >
       <div className="thread-question-card-header">
-        <div>
-          <div className="thread-question-card-title">
-            {page?.title || props.title}
-          </div>
-          {page?.description ? (
-            <div className="thread-question-card-description">
-              {page.description}
-            </div>
+        <div className="thread-question-card-title">
+          {page?.title || props.title}
+        </div>
+        <div className="thread-question-card-nav" aria-label={t("activity.questionPaginationAria")}>
+          {hasMultipleQuestions ? (
+            <>
+              <button
+                type="button"
+                disabled={!canGoBack || disabled}
+                onClick={() => setPageIndex((current) => Math.max(0, current - 1))}
+                aria-label={t("activity.prevQuestion")}
+              >
+                <ChevronLeft size={16} strokeWidth={2.1} />
+              </button>
+              <span>
+                {pageIndex + 1} / {questions.length}
+              </span>
+              <button
+                type="button"
+                disabled={!canGoForward || disabled}
+                onClick={() => setPageIndex((current) => Math.min(questions.length - 1, current + 1))}
+                aria-label={t("activity.nextQuestion")}
+              >
+                <ChevronRight size={16} strokeWidth={2.1} />
+              </button>
+            </>
           ) : null}
         </div>
-        {hasMultipleQuestions ? (
-          <div
-            className="thread-question-card-nav"
-            aria-label={t("activity.questionPaginationAria")}
-          >
-            <button
-              type="button"
-              disabled={!canGoBack || disabled}
-              onClick={() =>
-                setPageIndex((current) => Math.max(0, current - 1))
-              }
-              aria-label={t("activity.prevQuestion")}
-            >
-              <ChevronLeft size={16} strokeWidth={2.1} />
-            </button>
-            <span>
-              {pageIndex + 1} / {questions.length}
-            </span>
-            <button
-              type="button"
-              disabled={!canGoForward || disabled}
-              onClick={() =>
-                setPageIndex((current) =>
-                  Math.min(questions.length - 1, current + 1),
-                )
-              }
-              aria-label={t("activity.nextQuestion")}
-            >
-              <ChevronRight size={16} strokeWidth={2.1} />
-            </button>
-          </div>
-        ) : null}
       </div>
-      {options.length ? (
-        <div className="thread-question-options">
-          {options.map((option, index) => (
+      <div className="thread-question-options">
+        {options.map((option, index) => {
+          const value = option.value || option.label;
+          const selected = page?.multiSelect
+            ? currentSelections.includes(value)
+            : currentAnswer === option.value || currentAnswer === option.label;
+          return (
             <button
-              className={clsx(
-                "thread-question-option",
-                page?.multiSelect
-                  ? currentSelections.includes(option.value || option.label)
-                    ? "selected"
-                    : null
-                  : currentAnswer === option.value ||
-                      currentAnswer === option.label
-                    ? "selected"
-                    : null,
-              )}
+              className={clsx("thread-question-option", selected ? "selected" : null)}
               key={`${option.value}-${index}`}
               type="button"
-              aria-pressed={
-                page?.multiSelect
-                  ? currentSelections.includes(option.value || option.label)
-                  : undefined
-              }
+              aria-pressed={page?.multiSelect ? selected : undefined}
+              title={option.description || undefined}
               disabled={disabled}
               onClick={() => chooseOption(option)}
             >
-              <span className="thread-question-option-index">{index + 1}.</span>
-              <span className="thread-question-option-label">
-                {option.label}
-              </span>
-              {option.description ? (
-                <span className="thread-question-option-description">
-                  {option.description}
-                </span>
-              ) : null}
+              <span className="thread-question-option-index">{index + 1}</span>
+              <span className="thread-question-option-label">{option.label}</span>
             </button>
-          ))}
-          {page?.allowCustom === false ? null : isCustomAnswerOpen ? (
-            <div className="thread-question-custom-answer">
-              <input
-                type={page?.secret ? "password" : "text"}
-                autoComplete={page?.secret ? "new-password" : "off"}
-                autoFocus
-                value={currentCustomAnswer}
-                disabled={disabled}
-                onChange={(event) => {
-                  if (!page) return;
-                  setCustomAnswers((current) => ({
-                    ...current,
-                    [page.id]: event.target.value,
-                  }));
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-                    event.preventDefault();
-                    submitCustomAnswer();
-                  }
-                }}
-                placeholder={t("activity.customAnswerPlaceholder")}
-              />
-              <Button
-                disabled={!currentCustomAnswer.trim() || disabled}
-                onClick={submitCustomAnswer}
-              >
-                {resolutionPending
-                  ? t("activity.submitting")
-                  : page?.multiSelect
-                    ? t("activity.add")
-                    : canGoForward
-                      ? t("activity.continue")
-                      : t("activity.submit")}
-              </Button>
-              <Button
-                disabled={disabled}
-                onClick={() => {
-                  if (!page) return;
-                  setCustomAnswers((current) => ({
-                    ...current,
-                    [page.id]: "",
-                  }));
-                  setCustomAnswerOpen((current) => ({
-                    ...current,
-                    [page.id]: false,
-                  }));
-                }}
-              >
-                {t("common.cancel")}
-              </Button>
-            </div>
-          ) : (
-            <button
-              className={clsx(
-                "thread-question-option",
-                currentAnswerIsCustom ? "selected" : null,
-              )}
-              type="button"
+          );
+        })}
+        <div className="thread-question-write">
+          {options.length && page?.allowCustom !== false ? (
+            <span className="thread-question-option-index">{options.length + 1}</span>
+          ) : null}
+          {options.length && page?.allowCustom === false ? <span className="thread-question-write-rest" /> : (
+            <input
+              type={page?.secret ? "password" : "text"}
+              autoComplete={page?.secret ? "new-password" : "off"}
+              value={options.length ? currentCustomAnswer : currentAnswer}
               disabled={disabled}
-              onClick={() => {
-                if (!page) return;
-                setCustomAnswerOpen((current) => ({
-                  ...current,
-                  [page.id]: true,
-                }));
+              onChange={(event) => writeIn(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.nativeEvent.isComposing && canMoveOn) {
+                  event.preventDefault();
+                  moveOn();
+                }
               }}
-            >
-              <span className="thread-question-option-index">
-                {options.length + 1}.
-              </span>
-              <span className="thread-question-option-label">
-                {t("activity.otherOption")}
-              </span>
-              <span className="thread-question-option-description">
-                {currentAnswerIsCustom
-                  ? page?.secret
-                    ? "••••••"
-                    : currentAnswer
-                  : t("activity.ownAnswerHint")}
-              </span>
-            </button>
+              aria-label={page?.title || props.title}
+              placeholder={options.length ? t("activity.customAnswerPlaceholder") : t("activity.answerPlaceholder")}
+            />
           )}
+          {actions}
         </div>
-      ) : page?.secret ? (
-        <input
-          type="password"
-          autoComplete="new-password"
-          className="thread-approval-input"
-          value={currentAnswer}
-          disabled={disabled}
-          onChange={(event) => answerCurrentQuestion(event.target.value)}
-          aria-label={page.title}
-          placeholder={t("activity.answerPlaceholder")}
-        />
-      ) : (
-        <textarea
-          className="thread-approval-input"
-          value={currentAnswer}
-          disabled={disabled}
-          onChange={(event) => answerCurrentQuestion(event.target.value)}
-          placeholder={t("activity.answerPlaceholder")}
-          aria-label={page?.title || props.title}
-          rows={3}
-        />
-      )}
+      </div>
       {resolutionError ? (
         <div className="thread-approval-error" role="alert">
           {resolutionError}
@@ -399,103 +318,7 @@ export function QuestionForm(props: {
         <div className="thread-question-card-expired">
           {props.disabledReason}
         </div>
-      ) : (
-        <div className="thread-approval-actions compact">
-          {hasMultipleQuestions && canGoBack ? (
-            <Button
-              disabled={disabled}
-              onClick={() =>
-                setPageIndex((current) => Math.max(0, current - 1))
-              }
-            >
-              {t("activity.prevQuestion")}
-            </Button>
-          ) : null}
-          {hasMultipleQuestions &&
-          canGoForward &&
-          (!options.length || page?.multiSelect) ? (
-            <Button
-              variant="primary"
-              disabled={!currentAnswered || disabled}
-              onClick={() =>
-                setPageIndex((current) =>
-                  Math.min(questions.length - 1, current + 1),
-                )
-              }
-            >
-              {t("activity.continue")}
-            </Button>
-          ) : null}
-          {options.length &&
-          page?.multiSelect &&
-          hasMultipleQuestions &&
-          !canGoForward ? (
-            <Button
-              variant="primary"
-              disabled={!allQuestionsDone || disabled}
-              onClick={() => submitAnswers()}
-            >
-              {resolutionPending
-                ? t("activity.submitting")
-                : allQuestionsDone
-                  ? t("activity.submit")
-                  : t("activity.submitAfterAll")}
-            </Button>
-          ) : null}
-          {options.length && page?.multiSelect && !hasMultipleQuestions ? (
-            <Button
-              variant="primary"
-              disabled={!allQuestionsDone || disabled}
-              onClick={() => submitAnswers()}
-            >
-              {resolutionPending
-                ? t("activity.submitting")
-                : t("activity.submit")}
-            </Button>
-          ) : null}
-          {!options.length && !canGoForward ? (
-            <Button
-              variant="primary"
-              disabled={!allQuestionsDone || disabled}
-              onClick={() => submitAnswers()}
-            >
-              {resolutionPending
-                ? t("activity.submitting")
-                : t("activity.answer")}
-            </Button>
-          ) : null}
-          {hasMultipleQuestions && props.allowSkip !== false ? (
-            <Button disabled={disabled} onClick={skipCurrentQuestion}>
-              {resolutionPending
-                ? t("activity.submitting")
-                : t("activity.skip")}
-            </Button>
-          ) : null}
-          <Button
-            disabled={disabled}
-            onClick={() => runResolution(props.onDecline)}
-            title={
-              hasMultipleQuestions ? t("activity.declineAllTooltip") : undefined
-            }
-          >
-            {resolutionPending
-              ? hasMultipleQuestions
-                ? t("activity.cancelling")
-                : t("activity.skipping")
-              : hasMultipleQuestions
-                ? t("activity.cancelAll")
-                : t("activity.skip")}
-          </Button>
-          <Button
-            disabled={disabled}
-            onClick={() => runResolution(props.onCancel)}
-          >
-            {resolutionPending
-              ? t("activity.cancelling")
-              : t("activity.cancelRun")}
-          </Button>
-        </div>
-      )}
+      ) : null}
     </section>
   );
 }

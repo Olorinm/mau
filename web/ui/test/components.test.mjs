@@ -58,8 +58,9 @@ test("native questions cannot skip required IDs; secret fields are password inpu
     }),
   );
   assert.match(html, /type="password"/);
+  // No question can be left out on its own: the one way past them declines them all.
   assert.doesNotMatch(html, />Skip</);
-  assert.match(html, /Cancel request/);
+  assert.match(html, />Decline</);
 });
 test("native scalar forms show typed fields and preserve complex schemas in the JSON editor", () => {
   const render = (properties) => renderToStaticMarkup(h(AgentInteraction, {

@@ -22,6 +22,7 @@ import { rawDiagnosticText, useI18n, type TranslationFn } from "../presentation/
 import { ResourceCardFrame } from "./resource-card";
 import { ResourceLink } from "./resource-link";
 import { PartnerFigure, PartnerLink } from "./partner-link";
+import { useInteractionDock } from "./interaction-dock";
 import {
   artifactCardToResource,
   type ChatResourceAction,
@@ -81,11 +82,10 @@ function AssistantProcessBlock(props: {
   const shouldOpenByDefault =
     (props.openRunningByDefault && hasRunningItem) || hasPendingQuestion || hasPendingApproval || hasActiveChoiceForm;
   const { open: detailsOpen, toggle: toggleDetails } = useDisclosure({ defaultOpen: shouldOpenByDefault });
-  const completedItems = hasRunningItem ? items.filter((item) => activityItemStatus(item) !== "running") : items;
-  const summaryItems = completedItems.length ? completedItems : items;
-  const liveEntries = hasRunningItem ? props.entries.filter(({ item }) => activityItemStatus(item) === "running") : [];
+  // A group with a step in hand says that step; the finished ones are counted once it is done.
+  const summaryItems = hasRunningItem ? items.filter((item) => activityItemStatus(item) === "running") : items;
   const summary = summarizeActivityItems(summaryItems, {
-    active: hasRunningItem && !completedItems.length,
+    active: hasRunningItem,
     pendingQuestion: hasPendingQuestion,
     pendingApproval: hasPendingApproval,
     activeChoiceForm: hasActiveChoiceForm,
@@ -217,26 +217,6 @@ function AssistantProcessBlock(props: {
           />
         ) : null}
       </div>
-      {!detailsOpen && liveEntries.length ? (
-        <div className="thread-activity-live-list">
-          {liveEntries.map(({ groupKey, item }) => (
-            <ActivityItemRow
-              key={`${groupKey}:${item.key}:live`}
-              item={item}
-              choiceFormActive={groupKey === props.activeChoiceFormKey}
-              detailMode={props.detailMode}
-              pendingQuestionIds={props.pendingQuestionIds}
-              onResolveApproval={props.onResolveApproval}
-              onResolveQuestion={props.onResolveQuestion}
-              onInsertPrompt={props.onInsertPrompt}
-              onSubmitPrompt={props.onSubmitPrompt}
-              onOpenResource={props.onOpenResource}
-              resourceContext={props.resourceContext}
-              showArtifactCards={props.showArtifactCards}
-            />
-          ))}
-        </div>
-      ) : null}
     </>
   );
 }
@@ -607,12 +587,6 @@ function ActivityItemRow(props: {
             );
           }}
           onDecline={() => props.onResolveQuestion(pendingQuestionPart.questionId, "decline")}
-          onCancel={() =>
-            props.onResolveQuestion(pendingQuestionPart.questionId, "cancel", {
-              system: false,
-              reasonCode: "user_canceled",
-            })
-          }
         />
       ) : null}
       {interactivePart && !pendingQuestionPart ? (
@@ -733,6 +707,7 @@ function QuestionInteractionCard(props: {
   ): PendingActionResult;
 }) {
   const { t } = useI18n();
+  const dock = useInteractionDock();
   const status = props.part.questionStatus || "pending";
   const pending = status === "pending";
   const unavailable = Boolean(
@@ -743,7 +718,7 @@ function QuestionInteractionCard(props: {
   );
 
   if (pending) {
-    return (
+    const card = (
       <QuestionRequestCard
         part={props.part}
         disabledReason={unavailable ? t("activity.questionExpired") : ""}
@@ -751,14 +726,10 @@ function QuestionInteractionCard(props: {
           props.onResolveQuestion(props.part.questionId, "answer", buildQuestionResponse(props.part, answer))
         }
         onDecline={() => props.onResolveQuestion(props.part.questionId, "decline")}
-        onCancel={() =>
-          props.onResolveQuestion(props.part.questionId, "cancel", {
-            system: false,
-            reasonCode: "user_canceled",
-          })
-        }
       />
     );
+    // With a dock, the question waits above the composer; the run's own line already says it waits for the owner.
+    return dock ? dock(<div className="thread-question-docked" data-question-id={props.part.questionId}>{card}</div>) : card;
   }
 
   const canceled = status === "canceled";
@@ -816,7 +787,6 @@ function QuestionRequestCard(props: {
   disabledReason?: string;
   onAnswer(answer: QuestionAnswers): PendingActionResult;
   onDecline(): PendingActionResult;
-  onCancel(): PendingActionResult;
 }) {
   return (
     <SharedChatProvider>
@@ -828,7 +798,6 @@ function QuestionRequestCard(props: {
         disabledReason={props.part.interaction?.disabledReason || props.disabledReason}
         onAnswer={props.onAnswer}
         onDecline={props.onDecline}
-        onCancel={props.onCancel}
       />
     </SharedChatProvider>
   );

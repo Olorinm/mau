@@ -1790,3 +1790,93 @@
 .spin {
   animation: spin var(--motion-spin) linear infinite;
 }
+
+/* A question: its words, the choices as numbered lines, and one line to write on instead. Skip and the way onward
+   stand at the end of that line; the header pages between questions and closes them all. */
+.thread-question-card {
+  gap: 6px;
+  border: 0;
+  border-radius: 20px;
+  background: var(--c-surface);
+  box-shadow: none;
+  padding: 14px 12px 10px 16px;
+}
+.thread-question-card-header { align-items: center; padding: 0 0 4px 4px; }
+/* The question and its choices are set as the conversation is: nothing in the card is bold. */
+.thread-question-card-title { font-size: 15px; font-weight: 400; line-height: 1.45; white-space: pre-wrap; }
+.thread-question-card-nav { align-items: center; gap: 2px; color: var(--c-muted); }
+.thread-question-card-nav button {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  place-items: center;
+}
+.thread-question-card-nav button:enabled:hover { background: var(--c-surface-hover); color: var(--c-text); }
+.thread-question-card-nav button:disabled { cursor: default; opacity: 0.35; }
+.thread-question-card-nav span { font-size: var(--fs-sm); font-variant-numeric: tabular-nums; padding: 0 2px; }
+.thread-question-options { display: grid; gap: 1px; }
+.thread-question-option,
+.thread-question-write {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 36px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  padding: 5px 4px;
+}
+.thread-question-option:hover,
+.thread-question-option:focus-visible,
+.thread-question-option.selected { border: 0; background: var(--c-surface-hover); }
+.thread-question-option-index {
+  display: inline-grid;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--c-surface-hover);
+  color: var(--c-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  place-items: center;
+}
+.thread-question-option:is(:hover, .selected) .thread-question-option-index { background: var(--c-surface-active); color: var(--c-text); }
+.thread-question-option-label { font-size: 15px; font-weight: 400; white-space: normal; }
+.thread-question-write { padding-right: 0; }
+.thread-question-write input,
+.thread-question-write-rest {
+  flex: 1;
+  min-width: 0;
+}
+.thread-question-write input {
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+  font-size: 15px;
+  outline: 0;
+  padding: 0;
+}
+.thread-question-write input::placeholder { color: var(--c-muted); opacity: 0.8; }
+.thread-question-actions { display: inline-flex; flex: none; align-items: center; gap: 6px; }
+.thread-question-skip {
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--c-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 14px;
+  padding: 6px 12px;
+}
+.thread-question-skip:enabled:hover { background: var(--c-surface-hover); color: var(--c-text); }
+.thread-question-skip:disabled { cursor: default; opacity: 0.5; }
