@@ -111,3 +111,8 @@ button:active:not(:disabled):not([aria-haspopup]):not([role="option"]):not([role
 ::selection {
   background: var(--c-accent-soft);
 }
+
+:where([data-theme="dark"], [data-resolved-theme="dark"]) ::selection {
+  background-color: var(--c-accent-hover);
+  color: var(--c-bg);
+}

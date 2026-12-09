@@ -48,7 +48,8 @@ it.skipIf(!built)("starts a new chat, answers a card and purges the history from
   const session = db.prepare("SELECT session_key, window, last_seq FROM ledger_sessions WHERE kind='owner_main'").get() as { session_key: string; window: number; last_seq: number };
   const now = Date.now(), seq = Number(session.last_seq) + 1, cardId = "cd_console_retry", turnId = "t-console";
   const card = { cardId, agentId: f.agent.id, turnId, claimId: "claim-console", callId: `router-retry:${turnId}`, kind: "question", source: "router",
-    text: "这一轮执行中断，结果无法确认。要重新执行吗？", choices: [{ choiceId: "0", label: "重新执行" }, { choiceId: "1", label: "不用了" }], freeText: false, deadlineAt: null };
+    text: "这一轮执行中断，结果无法确认。要重新执行吗？", choices: [{ choiceId: "0", label: "重新执行" }, { choiceId: "1", label: "不用了" },
+      ...Array.from({ length: 10 }, (_, i) => ({ choiceId: String(i + 2), label: "选项 " + (i + 3) }))], freeText: true, deadlineAt: null };
   db.prepare("INSERT INTO ledger_turns(turn_id,session_key,window,admission,state,created_at) VALUES(?,?,?,'owner','unknown',?)").run(turnId, session.session_key, session.window, now);
   db.prepare(`INSERT INTO ledger_events(session_key,seq,event_id,window,kind,role,sender_type,sender_id,turn_id,idempotency_key,created_at,body)
     VALUES(?,?,?,?,'card','assistant','system','router',?,?,?,?)`).run(session.session_key, seq, "ev_console_card", session.window, turnId, `card:${cardId}`, now, JSON.stringify({ card }));
@@ -63,6 +64,30 @@ it.skipIf(!built)("starts a new chat, answers a card and purges the history from
   const docked = page.locator(`.thread-question-docked[data-card-id="${cardId}"]`);
   await see(shown).toContainText("要重新执行吗");
   await see(docked).toContainText("要重新执行吗");
+  await page.setViewportSize({ width: 390, height: 550 });
+  const options = docked.locator(".thread-question-options");
+  expect(await options.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  await see(composer).toBeInViewport();
+  const submit = docked.getByRole("button", { name: "提交" });
+  await see(submit).toBeInViewport({ ratio: 1 });
+  await options.getByRole("button").last().scrollIntoViewIfNeeded();
+  await see(submit).toBeInViewport({ ratio: 1 });
+
+  const attempts: unknown[] = [];
+  const answerRoute = `**/cards/${cardId}/answer`;
+  await page.route(answerRoute, route => {
+    attempts.push(route.request().postDataJSON());
+    return route.fulfill({ status: 503, json: { error: "unavailable" } });
+  });
+  const draft = docked.getByRole("textbox");
+  await draft.fill("稍后再试");
+  await submit.click();
+  await see(docked.getByRole("alert")).toBeVisible();
+  await see(draft).toHaveValue("稍后再试");
+  await docked.getByRole("button", { name: "重试" }).click();
+  await see.poll(() => attempts.length).toBe(2);
+  expect(attempts[1]).toEqual(attempts[0]);
+  await page.unroute(answerRoute);
   await docked.getByRole("button", { name: "不用了" }).click();
   await see(docked).toHaveCount(0);
   await see(shown).toHaveAttribute("data-card-status", "answered");

@@ -55,8 +55,11 @@ export async function checkUiBrowser(page) {
     page.getByRole("button", { name: "Retry action" }),
   ).toBeDisabled();
   await page.getByRole("button", { name: "questions", exact: true }).click();
-  await page.getByRole("button", { name: "1. one,two" }).click();
-  await page.getByRole("button", { name: "2. three" }).click();
+  const firstOption = page.getByRole("button", { name: /one,two/ });
+  await firstOption.click();
+  await expect(firstOption).toHaveAttribute("aria-pressed", "true");
+  await expect(firstOption.locator(".thread-question-option-check")).toBeVisible();
+  await page.getByRole("button", { name: /three$/ }).click();
   await expect(
     page.getByRole("button", { name: "Skip", exact: true }),
   ).toHaveCount(0);
@@ -66,9 +69,16 @@ export async function checkUiBrowser(page) {
     "password",
   );
   await page.getByLabel("Secret", { exact: true }).fill("fixture-answer");
-  await page.getByRole("button", { name: "Answer", exact: true }).click();
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  const notes = page.getByRole("textbox", { name: "Notes", exact: true });
+  await notes.fill("line one");
+  await notes.press("End");
+  await notes.press("Enter");
+  await notes.pressSequentially("line two");
+  await expect(notes).toHaveValue("line one\nline two");
+  await page.getByRole("button", { name: "Submit", exact: true }).click();
   await expect(page.getByLabel("Reply", { exact: true })).toHaveText(
-    '{"answers":{"paths":["one,two","three"],"secret":"fixture-answer"}}',
+    '{"answers":{"paths":["one,two","three"],"secret":"fixture-answer","notes":"line one\\nline two"}}',
   );
   await page.getByRole("button", { name: "form", exact: true }).click();
   await page.getByLabel("JSON response", { exact: true }).fill("[]");
