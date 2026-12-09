@@ -475,6 +475,8 @@ button.mau-chat-title:enabled:hover {
 }
 /* The grip follows the pointer instead of drawing the whole seam: a mark where it would land. */
 .mau-roster-grip {
+  display: none;
+  top: var(--mau-grip-y);
   position: absolute;
   left: 50%;
   width: 2px;
@@ -485,6 +487,7 @@ button.mau-chat-title:enabled:hover {
   pointer-events: none;
 }
 .mau-roster-width-badge {
+  top: calc(var(--mau-grip-y) + 18px);
   position: absolute;
   left: 14px;
   display: none;
@@ -498,17 +501,18 @@ button.mau-chat-title:enabled:hover {
   pointer-events: none;
   white-space: nowrap;
 }
-.mau-roster-resizer[data-dragging="true"] .mau-roster-width-badge { display: block; }
+.mau-roster-resizer:hover .mau-roster-grip,
+.mau-roster[data-dragging] + .mau-roster-resizer :is(.mau-roster-grip, .mau-roster-width-badge) { display: block; }
 
 /* The list answers to its width. Under 300 the time gives its place to the name and the unread count moves onto the
    avatar; below its least width it is a strip of avatars; dragged on from there it leaves for the header's avatar. */
 .mau-stage { position: relative; }
 .mau-roster { container: mau-roster / inline-size; }
-.mau-stage:not([data-roster-dragging]) > .mau-roster {
+.mau-stage > .mau-roster:not([data-dragging]) {
   transition: width 200ms cubic-bezier(0.2, 0.9, 0.3, 1), padding 200ms ease, opacity 160ms ease;
 }
 /* Held thinner than the strip, the avatars thin out with it. */
-.mau-stage[data-roster-dragging] > .mau-roster[data-mode="strip"] { opacity: calc(1 - var(--mau-roster-thin, 0) * 0.75); }
+.mau-roster[data-dragging][data-mode="strip"] { opacity: calc(1 - var(--mau-roster-thin, 0) * 0.75); }
 @container mau-roster (max-width: 300px) {
   .mau-roster[data-view="list"] .mau-roster-time { display: none; }
   .mau-roster[data-view="list"] .mau-roster-row { gap: 10px; }
@@ -522,7 +526,7 @@ button.mau-chat-title:enabled:hover {
   overflow-x: hidden;
   padding: 8px 6px 12px;
 }
-.mau-roster[data-mode="strip"] :is(.mau-roster-top, .mau-roster-text, .mau-roster-info, .mau-roster-time, .mau-roster-archive, .mau-roster-restore, .mau-roster-empty, h3 > *) {
+.mau-roster[data-mode="strip"] :is(.mau-roster-top, .mau-roster-text, .mau-roster-time, .mau-roster-archive, .mau-roster-restore, .mau-roster-empty, h3 > *) {
   display: none;
 }
 .mau-roster[data-mode="strip"][data-view="list"] h3 {
@@ -585,11 +589,8 @@ button.mau-chat-title:enabled:hover {
   transform-origin: center;
 }
 .mau-mark-eyes { translate: calc(var(--mau-cat-look, 0) * 34px) 0; transition: translate 140ms ease-out; }
-:root[data-mau-cat] .mau-mark-eyes { animation: mau-cat-blink 380ms ease-in-out; }
-@keyframes mau-cat-blink { 0%, 100% { scale: 1 1; } 45%, 55% { scale: 1 0.08; } }
 @media (prefers-reduced-motion: reduce) {
   .mau-stage > .mau-roster, .mau-mark-eyes { transition: none !important; }
-  :root[data-mau-cat] .mau-mark-eyes { animation: none; }
 }
 
 /* A profile is a page: grey, with its sections as cards. */
@@ -661,33 +662,40 @@ button.mau-chat-title:enabled:hover {
 }
 .mau-roster-info {
   position: absolute;
-  top: 50%;
-  right: 6px;
-  display: none;
-  width: 24px;
-  height: 24px;
-  transform: translateY(-50%);
-  border: 1.5px solid currentColor;
+  inset-block: 0;
+  right: 4px;
+  margin-block: auto;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
   border-radius: 50%;
   background: none;
   color: var(--c-text-secondary);
   cursor: pointer;
-  font: 600 12px/1 var(--font-sans);
-  place-items: center;
-  scale: 0.75;
+  opacity: 0;
+  pointer-events: none;
 }
-.mau-roster-item:hover .mau-roster-info,
-.mau-roster-info:focus-visible,
-.mau-roster-row[aria-current="true"] + .mau-roster-info {
-  display: grid;
+.mau-roster-info:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
 }
-.mau-roster-info:hover {
-  color: var(--c-text);
-}
-.mau-roster-item:hover:has(.mau-roster-info) .mau-roster-meta,
-.mau-roster-item:has(.mau-roster-info:focus-visible) .mau-roster-meta,
-.mau-roster-row[aria-current="true"]:has(+ .mau-roster-info) .mau-roster-meta {
+.mau-roster-item:has(> .mau-roster-info:focus-visible) .mau-roster-meta {
   visibility: hidden;
+}
+@media (any-hover: hover) {
+  .mau-roster-item:hover > .mau-roster-info {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .mau-roster-item:hover:has(> .mau-roster-info) .mau-roster-meta {
+    visibility: hidden;
+  }
+  .mau-roster-info:hover {
+    color: var(--c-text);
+  }
 }
 .mau-roster-top {
   display: flex;

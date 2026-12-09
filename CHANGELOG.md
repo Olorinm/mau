@@ -4,6 +4,12 @@ Notable changes to Mau, newest first. Each version has a GitHub Release with the
 archives. When releasing, add the new section here in the version-bump commit; the Release notes are
 copied from it.
 
+## [0.1.0-alpha.83] - 2026-12-09
+
+- Resize the conversation list smoothly in long chats. Dragging adjusts the sidebar width without rebuilding the message history on every pointer move.
+- Select a conversation from its row or avatar. Selecting the current conversation keeps it open and preserves the draft.
+- Open a partner’s profile from the conversation header or the centered info icon in the expanded list. The icon appears on hover or keyboard focus and stays out of the avatar strip.
+
 ## [0.1.0-alpha.82] - 2026-12-09
 
 - Show the current action and completed step count on one status line during a run.

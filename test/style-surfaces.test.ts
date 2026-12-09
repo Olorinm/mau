@@ -91,10 +91,58 @@ for (const mode of ["light", "dark", "system"] as const) for (const width of [39
       expect(list[2]!).toBeLessThanOrEqual(card[0]!); expect(list[1]!).toBe(card[1]!);
       const roster = page.locator(".mau-roster"); await see(roster).toBeVisible();
       await capture(page, `${prefix}-roster`);
+      const selectedRow = roster.locator('.mau-roster-row[aria-current="true"]');
+      const info = roster.getByRole("button", { name: "伙伴资料 · helper" });
+      const meta = selectedRow.locator(".mau-roster-meta");
+      await composer.hover();
+      await see(info).toHaveCSS("opacity", "0");
+      await see(info).toHaveCSS("pointer-events", "none");
+      await see(meta).toHaveCSS("visibility", "visible");
+      await selectedRow.hover();
+      await see(info).toHaveCSS("opacity", "1");
+      await see(meta).toHaveCSS("visibility", "hidden");
+      const icon = (await info.locator("svg").boundingBox())!, target = (await info.boundingBox())!, row = (await selectedRow.boundingBox())!;
+      expect(icon.x + icon.width / 2).toBeCloseTo(target.x + target.width / 2, 0);
+      expect(icon.y + icon.height / 2).toBeCloseTo(row.y + row.height / 2, 0);
+      await composer.hover();
+      await see(info).toHaveCSS("opacity", "0");
+      await selectedRow.focus();
+      await page.keyboard.press("Tab");
+      await see(info).toBeFocused();
+      await see(info).toHaveCSS("opacity", "1");
+      await page.keyboard.press("Enter");
+      const details = page.getByRole("complementary", { name: "伙伴资料" });
+      await details.getByRole("button", { name: "全部对话" }).click();
       const seam = page.getByRole("separator", { name: "调整会话列表宽度" });
       const bounds = (await seam.boundingBox())!;
       const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height / 2;
+      await page.mouse.move(x, y); await page.mouse.down();
+      await page.mouse.move(x - 180, y);
+      await see(roster).toHaveCSS("width", "160px");
+      await see(seam.locator(".mau-roster-width-badge")).toHaveText("松手成头像条");
+      // Release at a newer coordinate before the queued preview frame can run.
+      await seam.evaluate((el, { x, y }) => {
+        for (const [type, clientX] of [["pointermove", x - 190], ["pointerup", x + 20]] as const) {
+          el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, clientX, clientY: y }));
+        }
+      }, { x, y });
+      await page.mouse.up();
+      await see(roster).toHaveCSS("width", "360px");
+      await seam.dblclick();
+      await see(roster).toHaveCSS("width", "340px");
       await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x - 180, y); await page.mouse.up();
+      await see(roster).toHaveAttribute("data-mode", "strip");
+      const currentAvatar = roster.locator('.mau-roster-row[aria-current="true"]');
+      await currentAvatar.hover();
+      await see(roster.getByRole("button", { name: /^伙伴资料 · / })).toHaveCount(0);
+      await composer.fill("未发送的草稿");
+      await currentAvatar.click();
+      await see(currentAvatar).toBeVisible();
+      await see(composer).toHaveValue("未发送的草稿");
+      await page.locator("button.mau-chat-title").click();
+      const partnerProfile = page.getByRole("complementary", { name: "伙伴资料" });
+      await see(partnerProfile).toBeVisible();
+      await partnerProfile.getByRole("button", { name: "全部对话" }).click();
       await see(roster).toHaveAttribute("data-mode", "strip");
       const stripBounds = (await seam.boundingBox())!;
       const sx = stripBounds.x + stripBounds.width / 2, sy = stripBounds.y + stripBounds.height / 2;
