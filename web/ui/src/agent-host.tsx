@@ -81,11 +81,9 @@ function InteractionContent(props: HostInteractionProps) {
     return (
       <ChatProvider
         translate={(key, values) =>
-          key === "activity.cancelRun"
-            ? labels.cancel
-            : key === "activity.skip" || key === "activity.cancelAll"
-              ? labels.decline
-              : t(key, values)
+          key === "activity.skip" || key === "activity.skipAll"
+            ? labels.decline
+            : t(key, values)
         }
       >
         <QuestionForm
@@ -102,7 +100,6 @@ function InteractionContent(props: HostInteractionProps) {
           }))}
           onAnswer={(answers) => props.onReply({ answers })}
           onDecline={() => props.onReply({ action: "decline" })}
-          onCancel={() => props.onReply({ action: "cancel" })}
         />
       </ChatProvider>
     );

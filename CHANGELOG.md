@@ -4,6 +4,13 @@ Notable changes to Mau, newest first. Each version has a GitHub Release with the
 archives. When releasing, add the new section here in the version-bump commit; the Release notes are
 copied from it.
 
+## [0.1.0-alpha.82] - 2026-12-09
+
+- Show the current action and completed step count on one status line during a run.
+- Resize the conversation list to an avatar strip or collapse it into the conversation header.
+- Answer pending questions above the composer. Long option lists scroll, multi-select answers show a checkmark, and free-text questions support multiple lines. Failed card answers keep the draft and can be retried.
+- Increase text selection contrast in dark mode.
+
 ## [0.1.0-alpha.81] - 2026-12-09
 
 - Open local image attachments with the signed-in session in conversations, the full-size viewer and the file sidebar. Images in older messages work without resending them.

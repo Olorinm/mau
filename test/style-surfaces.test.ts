@@ -28,15 +28,29 @@ async function capture(page: Page, id: string) {
 }
 async function pageSurface(dialog: Locator, dark: boolean) {
   const values = await dialog.evaluate(el => {
-    const style = getComputedStyle(el);
     const rgb = document.createElement("canvas").getContext("2d")!;
-    rgb.fillStyle = style.backgroundColor; rgb.fillRect(0, 0, 1, 1);
-    return { background: [...rgb.getImageData(0, 0, 1, 1).data], token: style.getPropertyValue("--c-page").trim() };
+    const sample = (color: string) => {
+      rgb.clearRect(0, 0, 1, 1);
+      rgb.fillStyle = color; rgb.fillRect(0, 0, 1, 1);
+      return [...rgb.getImageData(0, 0, 1, 1).data];
+    };
+    const selection = getComputedStyle(el.querySelector("h2") ?? el, "::selection");
+    return { background: sample(getComputedStyle(el).backgroundColor), highlight: sample(selection.backgroundColor), ink: sample(selection.color) };
   });
   expect(values.background[3]).toBe(255);
   const brightness = Math.max(...values.background.slice(0, 3));
   if (dark) expect(brightness).toBeLessThan(90); else expect(brightness).toBeGreaterThan(230);
   if (!dark) return;
+  // A selected passage stands out from the dark panel, and its letters remain legible on the highlight.
+  const luminance = (rgba: number[]) => rgba.slice(0, 3).reduce((sum, byte, index) => {
+    const channel = byte / 255;
+    const linear = channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    return sum + linear * [0.2126, 0.7152, 0.0722][index]!;
+  }, 0);
+  const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  const highlight = luminance(values.highlight);
+  expect(contrast(highlight, luminance(values.background))).toBeGreaterThanOrEqual(3);
+  expect(contrast(highlight, luminance(values.ink))).toBeGreaterThanOrEqual(4.5);
   // A dark dialog has the page colour: the scrim behind it has to dim the page clearly.
   const scrims = await dialog.page().evaluate(() => [...document.querySelectorAll(".modal-overlay, .agent-modal-overlay")].map(el => {
     const rgb = document.createElement("canvas").getContext("2d")!;
@@ -81,13 +95,19 @@ for (const mode of ["light", "dark", "system"] as const) for (const width of [39
       const bounds = (await seam.boundingBox())!;
       const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height / 2;
       await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x - 180, y); await page.mouse.up();
+      await see(roster).toHaveAttribute("data-mode", "strip");
+      const stripBounds = (await seam.boundingBox())!;
+      const sx = stripBounds.x + stripBounds.width / 2, sy = stripBounds.y + stripBounds.height / 2;
+      await page.mouse.move(sx, sy); await page.mouse.down(); await page.mouse.move(0, sy); await page.mouse.up();
       await see(roster).toBeHidden();
       await page.locator("button.mau-chat-title").click();
       await see(roster).toBeVisible();
       // A partner's profile stands in place of the list and leaves the conversation where it is; back returns to the list.
       await page.locator("button.mau-chat-title").click();
       const profile = page.getByRole("complementary", { name: "伙伴资料" }); await see(profile).toBeVisible();
-      expect(await box(".room-main-panel")).toEqual(card); expect(await box(".mau-roster")).toEqual(list);
+      expect(await box(".mau-roster")).toEqual(list);
+      const profileCard = await box(".room-main-panel");
+      expect(profileCard[0]!).toBeGreaterThanOrEqual(list[2]!); expect(profileCard.slice(1)).toEqual(card.slice(1));
       await capture(page, `${prefix}-profile`);
       await profile.getByRole("button", { name: "全部对话" }).click();
       await see(page.getByRole("complementary", { name: "全部对话" })).toBeVisible(); await see(composer).toBeVisible();

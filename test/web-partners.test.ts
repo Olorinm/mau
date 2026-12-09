@@ -210,7 +210,7 @@ it.skipIf(!built)("an input recorded without what to show is its whole text; a l
   const stream = page.locator(".room-chat-stream");
   // The result is the first step of the reply it started, there before the reply has done anything.
   const reply = stream.locator("article.from-agent").last().locator(".og-disclosure--room-run");
-  await see(reply.locator("> .og-disclosure-row > .og-disclosure-toggle")).toHaveText("收到 notes 的回复");
+  await see(reply.locator("> .og-disclosure-row > .og-disclosure-toggle")).toHaveText("收到 notes 的回复 · 正在执行");
   await reply.locator("> .og-disclosure-row > .og-disclosure-toggle").click();
   const result = reply.locator(".room-run-group--incoming .thread-activity-row");
   await see(result.locator(".thread-activity-row-title")).toHaveText("收到 notes 的回复");
@@ -266,12 +266,13 @@ it.skipIf(!built)("a rule the Agent created waits as a card in its conversation,
   await see(card).toHaveAttribute("data-card-status", "pending");
   await see(card.locator("strong")).toHaveText("新建定时任务待确认");
   await see(card.locator("p").first()).toHaveText(["名称：晨间邮件", "时间：每天 09:00（Asia/Shanghai）", "执行内容：汇总未读邮件。\n列出需要回复的。", "可读取的连接：无", "结果发送到：对话"].join("\n"));
-  await see(card.getByRole("button")).toHaveText(["确认并启用定时任务", "拒绝这个定时任务"]);
+  const docked = page.locator(".mau-question-dock .thread-question-docked");
+  await see(docked.locator(".thread-question-option-label")).toHaveText(["确认并启用定时任务", "拒绝这个定时任务"]);
   await page.screenshot({ path: "/tmp/sec2-card.png" });
   expect(f.mau.proactive.list(alice)).toEqual([]);
-  await card.getByRole("button", { name: "确认并启用定时任务" }).click();
+  await docked.getByRole("button", { name: /确认并启用定时任务/ }).click();
   await see(card).toHaveAttribute("data-card-status", "approved");
-  await see(card.getByRole("button")).toHaveCount(0);
+  await see(docked).toHaveCount(0);
   await f.mau.proactive.tick();
   expect(f.mau.proactive.list(alice)).toMatchObject([{ name: "晨间邮件", status: "active" }]);
   expect(errors).toEqual([]);
