@@ -7,7 +7,8 @@ import { mauApi, memoryDelimiter } from "../api/client";
 import { memoryDocument, memoryEntries, memoryOperations } from "../api/memory-document";
 import type { Session } from "../api/session";
 import { ApiError } from "../api/http";
-import { attachmentKind, attachmentUrl, formatBytes, type AttachmentRef, type LedgerApi } from "../api/ledger";
+import { AttachmentImage } from "./attachment-image";
+import { attachmentKind, formatBytes, type AttachmentRef, type LedgerApi } from "../api/ledger";
 import { errorMessage, useI18n } from "../i18n";
 
 
@@ -91,7 +92,8 @@ export function FileSideView({ api, attachment, onDownload, onClose }: {
         <Button onClick={onDownload}>{zh ? "下载" : "Download"}</Button>
       </SideHead>
       <div className="mau-side-body">
-        {kind === "image" ? <img className="mau-side-image" src={attachmentUrl(attachment)} alt={attachment.name} />
+        {kind === "image" ? <AttachmentImage api={api} attachment={attachment}
+          fallback={<p className="mau-muted">{zh ? "图片无法显示" : "Image unavailable"}</p>} />
           : !text ? <p className="mau-muted">{zh ? "这种文件不能在这里预览，可以下载后查看。" : "This kind of file cannot be previewed here. Download it to view it."}</p>
           : tooLarge ? <p className="mau-muted">{zh ? "文件太大，不在这里预览，可以下载后查看。" : "The file is too large to preview here. Download it to view it."}</p>
           : content.isPending ? <p className="mau-muted" role="status">{t("common.loading")}</p>

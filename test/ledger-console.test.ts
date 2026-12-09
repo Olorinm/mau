@@ -92,7 +92,7 @@ const header = Buffer.alloc(13); header.writeUInt32BE(2, 0); header.writeUInt32B
 const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", header),
   chunk("IDAT", deflateSync(Buffer.from([0, 255, 0, 0, 0, 255, 0, 0, 0, 0, 255, 255, 255, 255]))), chunk("IEND", Buffer.alloc(0))]);
 
-it.skipIf(!built)("attaches, uploads with progress, sends and renders images inline and files as download cards", async (context) => {
+it.skipIf(!built)("with a local login uploads attachments and opens saved images and files using the session", async (context) => {
   const runs = new Map<string, Record<string, unknown>>(), media: unknown[][] = [];
   const host = (url: URL, init?: RequestInit) => {
     const method = init?.method ?? "GET", path = url.pathname;
@@ -108,15 +108,21 @@ it.skipIf(!built)("attaches, uploads with progress, sends and renders images inl
     if (run && runs.has(run)) return Response.json(runs.get(run));
     return Response.json({ error: "fixture_unknown_path" }, { status: 404 });
   };
-  const f = await mauFixture(cleanup, { webRoot, host, hostCapabilities: { runIdempotency: true } }, {});
+  const f = await mauFixture(cleanup, { webRoot, host, hostCapabilities: { runIdempotency: true } }, { edgeIdentity: undefined });
   expect((await f.api(f.path, { profileId: "cloud" })).status).toBe(202);
   expect((await f.settled()).state).toBe("ready");
 
   const instance = await chromium.launch({ headless: true });
   cleanup.push(() => instance.close());
-  const page = await (await instance.newContext({ locale: "zh-CN", reducedMotion: "reduce", viewport: { width: 1200, height: 900 },
-    extraHTTPHeaders: f.edgeHeaders() })).newPage();
+  const page = await (await instance.newContext({ locale: "zh-CN", reducedMotion: "reduce", viewport: { width: 1200, height: 900 } })).newPage();
+  // This fixture accepts the stored token "alice". Only requests made by the local console can carry it.
+  await page.addInitScript(() => sessionStorage.setItem("mau.localToken", "alice"));
   const errors: string[] = [], violations: string[] = [];
+  const imageReads: Array<{ url: string; status: number; bearer: boolean }> = [];
+  page.on("response", response => {
+    if (response.request().method() === "GET" && new URL(response.url()).pathname.startsWith("/_agent-router/v1/web/attachments/"))
+      imageReads.push({ url: response.url(), status: response.status(), bearer: response.request().headers().authorization === "Bearer alice" });
+  });
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => { if (/Content Security Policy/i.test(message.text())) violations.push(message.text()); });
   const uploads: Array<Record<string, string>> = [];
@@ -147,12 +153,22 @@ it.skipIf(!built)("attaches, uploads with progress, sends and renders images inl
 
   await composer.fill("看附件");
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
-  // The stored message renders the image inline (from its same-origin URL; the browser sends the Access session) and
+  // The stored message renders the authenticated image inline and
   // the file as a card with its kind, above the text.
   const image = page.locator(".mau-attachment-image img[alt='图.png']").first();
   await see(image).toBeVisible();
   await see.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(2);
-  expect(await image.getAttribute("src")).toMatch(/^\/_agent-router\/v1\/web\/attachments\/at_/);
+  const thumbnail = await image.getAttribute("src");
+  expect(thumbnail).toMatch(/^blob:/);
+  expect(imageReads).toEqual([{ url: expect.stringMatching(/\/attachments\/at_[A-Z0-9]+$/), status: 200, bearer: true }]);
+  expect((await fetch(imageReads[0]!.url)).status).toBe(401);
+  await image.click();
+  const preview = page.getByRole("dialog", { name: "图.png" });
+  await see(preview.locator("img")).toHaveAttribute("src", thumbnail!);
+  await see.poll(() => preview.locator("img").evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(2);
+  await page.keyboard.press("Escape");
+  await see(preview).toHaveCount(0);
+  expect(imageReads).toHaveLength(1);
   const chip = page.locator(".room-chat-stream .room-message-file", { hasText: "notes.txt" }).first();
   await see(chip).toHaveText(/notes\.txt\s*文本 · 6 B/);
   await see(chip).toHaveAttribute("title", "查看 notes.txt");
@@ -187,6 +203,13 @@ it.skipIf(!built)("attaches, uploads with progress, sends and renders images inl
   expect(uploads.length).toBe(before);
   await page.getByRole("alert").getByRole("button", { name: "移除", exact: true }).click();
   await see(page.getByText(/huge\.bin/)).toHaveCount(0);
+  // A new page has no composer File or object URL. Reopening the saved attachment must still work.
+  await page.reload();
+  await page.getByRole("button", { name: "对话", exact: true }).click();
+  await page.locator(`.mau-roster-row[data-chat-key="agent:${f.agent.id}"]`).click();
+  await see.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(2);
+  expect(await image.getAttribute("src")).not.toBe(thumbnail);
+  expect(imageReads.every(read => read.status === 200 && read.bearer)).toBe(true);
   expect(errors).toEqual([]);
   expect(violations).toEqual([]);
 }, 60_000);
