@@ -81,6 +81,7 @@ export function createActivityModel(translate: TranslationFn, options: { resolve
 
 /** Label keys of a partner action: while it runs, when it is done, when it was refused. */
 const PARTNER_ACTION_LABELS: Record<string, readonly [string, string, string]> = {
+  configure: ["activity.partnerConfiguring", "activity.partnerConfigureRequested", "activity.partnerConfigureFailed"],
   recruit: ["activity.partnerRecruiting", "activity.partnerRecruited", "activity.partnerRecruitFailed"],
   restore: ["activity.partnerRecruiting", "activity.partnerRestored", "activity.partnerRecruitFailed"],
   relay: ["activity.partnerRelaying", "activity.partnerRelayed", "activity.partnerRelayFailed"],
@@ -1239,7 +1240,7 @@ function partnerCall(
       : [];
     return { action, name: "", text: "", replies };
   }
-  if (action === "dismiss") return { action, name: stringValue(input.name), text: "", replies: [] };
+  if (action === "dismiss" || action === "configure") return { action, name: stringValue(input.name), text: "", replies: [] };
   return { action: "roster", name: "", text: "", replies: [] };
 }
 

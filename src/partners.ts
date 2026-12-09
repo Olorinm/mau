@@ -1,17 +1,19 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
+import { RouterError as WorkError } from "@agent-router/server";
 import type { OwnerRequestResult, ServiceExtension, WorkEventResult, WorkPendingCard, WorkSessions } from "@agent-router/server";
 import type { DurableStore } from "./store.js";
 import type { RunAdmission } from "./run-admission.js";
 import type { ModelSettingsView } from "./model-settings.js";
 import { APPROVAL_DISPLAY_LIMIT, type ApprovalDesk } from "./connector-approvals.js";
 import type { MemorySource } from "./partner-context.js";
-import { dutySchema, type PermissionMode } from "./environments.js";
+import { dutySchema, permissionModeSchema, type PermissionMode } from "./environments.js";
 import { CARRIED_NOTES, EXTERNAL_PARTNERS, PARTNERS_DESCRIPTION, partnerGuide, OWNER_APPROVAL, KERNEL_KEPT, NEXT, OTHER_KERNELS, SESSION_REFUSED, SESSIONS_NOTE, WAITING_LIMIT, contextText, continuedText, externalIncoming, incoming, noticeText, resultView, returned, shortened } from "./partner-text.js";
 import { PartnerSessions, earlierContext, sessionOf, titleOf, type PartnerSession, type SessionUse } from "./partner-sessions.js";
 
 const MESSAGES = "partner_messages", RETURNS = "partner_returns", CURSORS = "partner_cursors", RECRUITS = "partner_recruits",
+  PERMISSION_REQUESTS = "recruit_permission_requests",
   DISMISSALS = "partner_dismissals", ACTIVITY = "partner_activity", WAKES = "partner_failure_wakes", CARDS = "partner_cards",
   /** The roster text each session was last shown, so a turn repeats it only when it changed. */
   SENT_ROSTER = "partner_sent_roster",
@@ -70,12 +72,13 @@ const ENDED = ["completed", "failed", "cancelled", "rejected"];
 export const partnerName = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/);
 const setting = z.string().min(1).max(200);
 export const partnersInput = z.object({
-  action: z.enum(["roster", "recruit", "message", "wait", "dismiss", "sessions"]).describe(
-    "roster: the partners, their status and what waits at each. recruit: add a partner (name, duty; optionally kernel, model, effort, and a first message with intent). " +
+  action: z.enum(["roster", "recruit", "configure", "message", "wait", "dismiss", "sessions"]).describe(
+    "roster: the partners, their status and what waits at each. recruit: add a partner (name, duty; optionally kernel, model, effort, permissionMode, and a first message with intent). configure: set a direct recruit's kernel approval mode (name, permissionMode). " +
     "message: send text to a partner (to, text, intent; optionally session or title). wait: wait up to a minute for replies (optionally messageIds, timeoutSeconds). dismiss: archive a partner (name). " +
     "sessions: your own sessions, or with name the sessions you opened at that partner (optionally offset)."),
-  name: z.string().max(48).optional().describe("recruit, dismiss: the partner's name. A new name has lowercase letters, digits and hyphens, and starts with a letter. sessions: a partner's name. Empty: your own sessions."),
+  name: z.string().max(48).optional().describe("recruit, configure, dismiss: the partner's name. A new name has lowercase letters, digits and hyphens, and starts with a letter. sessions: a partner's name. Empty: your own sessions."),
   duty: z.string().max(200).optional().describe("recruit: one line saying what the partner is responsible for. The owner can update it in the partner profile."),
+  permissionMode: permissionModeSchema.optional().describe("recruit, configure: default uses normal kernel approvals; bypass skips the kernel approval prompts. A new recruit uses default when omitted."),
   kernel: setting.optional().describe("recruit: a kernel listed by roster. Empty: yours."),
   model: setting.optional().describe("recruit: a model listed by roster. Empty: yours."),
   effort: setting.optional().describe("recruit: an effort listed by roster for the model. Empty: yours."),
@@ -93,6 +96,8 @@ export const partnersInput = z.object({
   guide: z.boolean().optional().describe("roster: also what a recruit may choose, and the guide."),
 }).strict();
 type Input = z.infer<typeof partnersInput>;
+interface RecruitRecord { owner: string; name: string; by: Party; at: string; agentId?: string; createdId?: string; permissionMode?: PermissionMode }
+interface PermissionRequest { owner: string; leaderId: string; targetId: string; mode: PermissionMode; revision: string; eventId: string; expiresAt: string }
 export type Intent = "relay" | "ask" | "inform";
 
 export interface Party { agentId: string; name: string; duty?: string }
@@ -175,8 +180,9 @@ export interface PartnersPort {
   /** What ends with a dismissal beside the partner's place in the roster: the pairing of a computer. */
   dismissed(owner: string, agentId: string): Promise<void>;
   /** Refuses when another partner cannot run in the holder's environment on that kernel. */
-  assertShareable(owner: string, holder: string, kernel: string | undefined): Promise<void>;
-  share(owner: string, agentId: string, holder: string, duty: string, kernel: string | undefined): Promise<unknown>;
+  assertShareable(owner: string, holder: string, kernel: string | undefined, mode?: PermissionMode): Promise<void>;
+  share(owner: string, agentId: string, holder: string, duty: string, kernel: string | undefined, mode?: PermissionMode): Promise<unknown>;
+  setPermissionMode(owner: string, agentId: string, mode: PermissionMode, restartSession?: string): Promise<void>;
   /** The partner's current permission mode (`default` or `bypass`). */
   permissionMode?(agentId: string): PermissionMode;
   models(owner: string, agentId: string): Promise<ModelSettingsView>;
@@ -233,6 +239,7 @@ export class Partners {
   private readonly active = new Map<string, Set<string>>();
   /** When each agent's open turns were last read directly. */
   private readonly checked = new Map<string, number>();
+  private readonly recruiting = new Set<string>();
   private cleanedAt = 0;
   private retiredAt = 0;
   /** The sessions partners work in beside their conversations with the owner, and how much each session was used. */
@@ -286,7 +293,7 @@ export class Partners {
   private async conversation(admission: RunAdmission, turn: Turn): Promise<Omit<Origin, "taskId">> {
     if (turn.kind === "return") return { ...turn.batch.origin, chain: turn.batch.origin.chain + 1 };
     const refused = new PartnerError("partner_owner_conversation_required", { instruction:
-      "Partners can be recruited, messaged and dismissed only from the owner's private conversation with you, because a reply returns there. Tell the owner to ask there. action=roster works here." });
+      "Partners can be recruited, configured, messaged and dismissed only from the owner's private conversation with you, because a reply returns there. Tell the owner to ask there. action=roster works here." });
     if (turn.kind !== "owner") throw refused;
     const core = await this.port.conversations(admission.agentId), input = core?.input(admission.reference);
     if (!core || !input || input.routed || !core.isOwnerInput(input)) throw refused;
@@ -323,12 +330,28 @@ export class Partners {
     try {
       const input = partnersInput.parse(raw), turn = this.turn(admission);
       if (!turn) throw new PartnerError("partner_tool_not_authorized");
+      if (input.permissionMode !== undefined && input.action !== "recruit" && input.action !== "configure")
+        throw new PartnerError("partners_invalid_input", { instruction: "permissionMode is for recruit or configure." });
       if (input.action === "roster") return await this.roster(admission, input.includeDismissed ?? false, input.guide ?? false);
       if (input.action === "wait") return await this.wait(admission, turn, input, callId);
       if (input.action === "sessions") return await this.listSessions(admission, input.name, input.offset ?? 0);
       if (turn.kind === "message") throw new PartnerError("partner_layer_limit", { instruction:
-        "This turn handles a partner's message, so it cannot recruit, message or dismiss partners. If another partner is needed, say so in your answer; the sender decides." });
-      if (input.action === "recruit") return await this.recruit(admission, turn, input, callId);
+        "This turn handles a partner's message, so it cannot recruit, configure, message or dismiss partners. If another partner is needed, say so in your answer; the sender decides." });
+      if ((input.action === "configure" || input.permissionMode !== undefined) && turn.kind !== "owner")
+        throw new PartnerError("partner_owner_conversation_required");
+      if (input.action === "configure") {
+        if (!input.name || !input.permissionMode) throw new PartnerError("partners_invalid_input", { instruction: "configure needs name and permissionMode." });
+        await this.conversation(admission, turn);
+        const target = this.recipient(admission, input.name);
+        return await this.configure(admission, target, input.permissionMode);
+      }
+      if (input.action === "recruit") {
+        const key = JSON.stringify([admission.owner, input.name]);
+        if (this.recruiting.has(key)) throw new PartnerError("partner_name_taken", { instruction: "A recruit with this name is in progress. Check the roster after it finishes." });
+        this.recruiting.add(key);
+        try { return await this.recruit(admission, turn, input, callId); }
+        finally { this.recruiting.delete(key); }
+      }
       if (input.action === "message") return await this.message(admission, turn, input, callId);
       return await this.dismiss(admission, turn, input);
     } catch (error) {
@@ -450,6 +473,90 @@ export class Partners {
       ...(otherKernels.length ? { otherKernels, otherKernelsNote: OTHER_KERNELS } : {}),
     };
   }
+  private isDirectRecruit(owner: string, leaderId: string, targetId: string) {
+    return this.store.entries<RecruitRecord>(RECRUITS).some(({ value }) =>
+      value.owner === owner && value.agentId === targetId && value.by?.agentId === leaderId);
+  }
+
+  private async configure(admission: RunAdmission, target: Party, mode: PermissionMode) {
+    const { owner, agentId: leaderId } = admission, targetId = target.agentId;
+    const work = await this.port.sessions(owner, leaderId);
+    if (!this.isDirectRecruit(owner, leaderId, targetId) || this.dismissed(leaderId) || this.dismissed(targetId) || this.external(owner, targetId))
+      throw new PartnerError("partner_direct_recruit_required", { instruction: "Choose a managed partner whose recruitedBy is you." });
+    try {
+      await this.port.setPermissionMode(owner, targetId, mode);
+      this.cancelPermissionRequest(targetId, work);
+      return { status: "configured", partner: { name: target.name, permissionMode: mode } };
+    } catch (error) {
+      const revision = error instanceof WorkError && error.message === "permission_session_restart_required" && error.fields?.permissionSession;
+      if (typeof revision !== "string") {
+        if (error instanceof WorkError) throw new PartnerError(error.message);
+        throw error;
+      }
+      const previous = this.store.get<PermissionRequest>(PERMISSION_REQUESTS, targetId);
+      const request = previous && work.lookupRequest(previous.eventId);
+      const awaiting = request?.status === "pending" || request?.status === "answered" && request.choice === "confirm";
+      if (previous?.revision !== revision || previous.mode !== mode || previous.leaderId !== leaderId || !awaiting) {
+        this.cancelPermissionRequest(targetId, work);
+        const eventId = `recruit-permission-${randomUUID()}`, expiresAt = iso(Date.now() + 24 * 3_600_000);
+        work.request({ eventId, expiresAt, kind: "approval", title: `切换 ${target.name} 的审批模式`,
+          text: `切换到「${mode === "bypass" ? "跳过审批" : "按需审批"}」需要重置该伙伴的内核上下文和已完成任务的运行详情。聊天记录会保留。`,
+          choices: [{ id: "confirm", label: "确认切换并重置" }, { id: "cancel", label: "取消" }] });
+        this.store.set(PERMISSION_REQUESTS, targetId, { owner, leaderId, targetId, mode, revision, eventId, expiresAt } satisfies PermissionRequest);
+      }
+      return { status: "awaiting_owner_confirmation", name: target.name, requestedMode: mode,
+        instruction: "The owner has a confirmation card in this conversation. Check the roster after the owner answers." };
+    }
+  }
+
+  private cancelPermissionRequest(targetId: string, work: WorkSessions) {
+    const pending = this.store.get<PermissionRequest>(PERMISSION_REQUESTS, targetId);
+    if (pending) {
+      if (work.lookupRequest(pending.eventId)?.status === "pending") work.withdrawRequest(pending.eventId);
+      this.store.delete(PERMISSION_REQUESTS, targetId);
+    }
+  }
+
+  async clearPermissionRequest(owner: string, targetId: string) {
+    const p = this.store.get<PermissionRequest>(PERMISSION_REQUESTS, targetId);
+    if (p?.owner !== owner) return;
+    if (!this.partners(owner).some(agent => agent.id === p.leaderId)) { this.store.delete(PERMISSION_REQUESTS, targetId); return; }
+    const work = await this.port.sessions(owner, p.leaderId);
+    if (this.store.get<PermissionRequest>(PERMISSION_REQUESTS, targetId)?.eventId === p.eventId) this.cancelPermissionRequest(targetId, work);
+  }
+
+  private async settlePermissionRequests() {
+    for (const { value } of this.store.entries<PermissionRequest>(PERMISSION_REQUESTS)) {
+      try { await this.settlePermissionRequest(value); }
+      catch (error) { report("recruit_permission_settlement_failed", error); }
+    }
+  }
+
+  /** Apply only the owner's answer to the card issued for this target, mode and runtime revision. */
+  private async settlePermissionRequest(p: PermissionRequest) {
+    if (!this.partners(p.owner).some(agent => agent.id === p.leaderId)) { this.store.delete(PERMISSION_REQUESTS, p.targetId); return; }
+    const work = await this.port.sessions(p.owner, p.leaderId);
+    if (this.store.get<PermissionRequest>(PERMISSION_REQUESTS, p.targetId)?.eventId !== p.eventId) return;
+    const card = work.lookupRequest(p.eventId);
+    if (!card || card.status === "expired" || card.status === "withdrawn" || card.status === "answered" && card.choice !== "confirm"
+      || !this.isDirectRecruit(p.owner, p.leaderId, p.targetId) || this.dismissed(p.leaderId) || this.dismissed(p.targetId) || this.external(p.owner, p.targetId)) {
+      this.cancelPermissionRequest(p.targetId, work); return;
+    }
+    if (card.status === "pending") return;
+    const target = this.partners(p.owner).find(agent => agent.id === p.targetId);
+    if (!target) { this.cancelPermissionRequest(p.targetId, work); return; }
+    let text: string;
+    try {
+      await this.port.setPermissionMode(p.owner, p.targetId, p.mode, p.revision);
+      text = `${target.name} 的审批模式已切换为「${p.mode === "bypass" ? "跳过审批" : "按需审批"}」。`;
+    } catch (error) {
+      if (["permission_change_in_progress", "agent_has_active_or_unknown_run"].includes(code(error, "")) && Date.now() < Date.parse(p.expiresAt)) return;
+      text = `${target.name} 的审批模式未能切换（${code(error, "environment_unavailable")}）。请重新发起切换。`;
+    }
+    work.deliver({ eventId: `${p.eventId}-result`, targetSessionId: card.sessionId, text });
+    if (this.store.get<PermissionRequest>(PERMISSION_REQUESTS, p.targetId)?.eventId === p.eventId) this.store.delete(PERMISSION_REQUESTS, p.targetId);
+  }
+
   private async recruit(admission: RunAdmission, turn: Turn, input: Input, callId: string) {
     const origin = await this.origin(admission, turn), owner = admission.owner, self = this.self(admission);
     const existing = this.partners(owner).find(agent => agent.name === input.name);
@@ -461,32 +568,49 @@ export class Partners {
     if (input.message === undefined && input.intent) throw new PartnerError("partner_message_required", { instruction: "intent goes with a first message. Leave both out to recruit without one." });
     if (input.message !== undefined) this.checkText(input.message);
     const key = JSON.stringify([owner, name.data]);
-    const record = this.store.get<{ agentId?: string }>(RECRUITS, key);
+    const record = this.store.get<RecruitRecord>(RECRUITS, key);
+    if (record && !record.agentId && record.by?.agentId !== self.agentId) throw new PartnerError("partner_name_taken");
     if (!existing && record?.agentId) throw new PartnerError("partner_name_taken", { instruction: "The original address is reserved. Choose another name." });
     // A dismissed partner comes back as it was: on its own kernel, whatever the recruit names.
     const returning = existing && this.dismissed(existing.id) && existing.id !== self.agentId ? existing : undefined;
     if (returning && this.external(owner, returning.id)) throw new PartnerError("partner_not_recruitable", { instruction:
       `"${returning.name}" is an agent on the owner's own computer that was dismissed. The owner connects such a partner; a recruit cannot bring it back. Tell the owner to restore it.` });
+    if (returning && input.permissionMode !== undefined)
+      throw new PartnerError("partners_invalid_input", { instruction: "Restore without permissionMode to keep the saved settings. Its direct recruiter can then use configure." });
     const selection = await this.selection(admission, input, returning?.id);
     let restored = false, agent: { id: string; name: string } | undefined = existing;
     if (returning) { this.store.delete(DISMISSALS, returning.id); restored = true; }
-    else if (existing && !(record && !record.agentId)) throw new PartnerError("partner_name_taken", {
+    else if (existing && !(record && !record.agentId && record.createdId === existing.id)) throw new PartnerError("partner_name_taken", {
       partner: { name: existing.name, duty: this.port.duty(existing.id) ?? null },
       instruction: existing.id === self.agentId ? "That is your own name. Choose another." : "A partner with this name exists. Send it a message, or choose another name." });
     else {
       const holder = this.port.environmentHolder(self.agentId);
-      try { await this.port.assertShareable(owner, holder, selection.kernel); }
+      try { await this.port.assertShareable(owner, holder, selection.kernel, record?.permissionMode ?? input.permissionMode); }
       catch (error) {
+        if (code(error, "") === "partner_permission_mode_unavailable") throw new PartnerError("partner_permission_mode_unavailable", {
+          instruction: "The Host does not have this approval mode available. Choose default, or ask the owner to refresh the idle environment before retrying." });
         // The profile offers the kernel, but the environment's Host does not have its runtime available.
         if (code(error, "") === "environment_kernel_not_ready") throw new PartnerError("partner_kernel_not_available", { kernel: selection.kernel, reason: "kernel_runtime_unavailable",
           instruction: "This kernel is listed, but its runtime is not available in your environment now. Nothing was recruited. Recruit on another listed kernel, or tell the owner." });
         throw new PartnerError("partner_environment_unavailable", { reason: code(error, "environment_unavailable"), instruction: "A new partner runs in your environment, which cannot take one now. Tell the owner." });
       }
       // The intent is recorded first: a recruit that stopped half way is finished by repeating it.
-      this.store.set(RECRUITS, key, { owner, name: name.data, by: { agentId: self.agentId, name: self.name }, at: iso() });
+      if (this.partners(owner).find(candidate => candidate.name === name.data)?.id !== existing?.id || record?.createdId && record.createdId !== existing?.id)
+        throw new PartnerError("partner_name_taken");
+      const intent: RecruitRecord = record ?? { owner, name: name.data, by: { agentId: self.agentId, name: self.name }, at: iso(), permissionMode: input.permissionMode ?? "default" };
+      if (input.permissionMode && input.permissionMode !== (intent.permissionMode ?? "default"))
+        throw new PartnerError("partners_invalid_input", { instruction: "Finish the original recruit with its original mode, then use configure." });
+      if (intent.permissionMode === "bypass" && turn.kind !== "owner") throw new PartnerError("partner_owner_conversation_required");
+      this.store.set(RECRUITS, key, intent);
       try {
-        agent = await this.port.create(owner, name.data);
-        await this.port.share(owner, agent.id, holder, described.data, selection.kernel);
+        const creating = this.port.create(owner, name.data);
+        // Router reserves the ID before opening the runtime. Persist it even if opening later fails.
+        const reserved = this.partners(owner).find(candidate => candidate.name === name.data);
+        if (reserved) this.store.set(RECRUITS, key, { ...intent, createdId: reserved.id });
+        agent = await creating;
+        intent.createdId = agent.id;
+        this.store.set(RECRUITS, key, intent);
+        await this.port.share(owner, agent.id, holder, described.data, selection.kernel, intent.permissionMode);
       } catch (error) {
         throw new PartnerError(code(error, "") === "agent_limit_reached" ? "partner_limit_reached" : "partner_recruit_failed", { reason: code(error, "recruit_failed"),
           instruction: "The partner was not recruited. Tell the owner; repeating the same recruit finishes one that stopped half way." });
@@ -574,6 +698,8 @@ export class Partners {
   async archive(owner: string, agentId: string, by: string) {
     if (!this.partners(owner).some(agent => agent.id === agentId)) throw new PartnerError("partner_not_found");
     if (!this.dismissed(agentId)) this.store.set(DISMISSALS, agentId, { owner, at: iso(), by });
+    for (const { value } of this.store.entries<PermissionRequest>(PERMISSION_REQUESTS))
+      if (value.owner === owner && (value.targetId === agentId || value.leaderId === agentId)) await this.clearPermissionRequest(owner, value.targetId);
     await this.port.dismissed(owner, agentId);
   }
   restore(owner: string, agentId: string) {
@@ -900,7 +1026,7 @@ export class Partners {
     for (const collection of [CURSORS, DISMISSALS, ACTIVITY, WAKES]) this.store.delete(collection, agentId);
     this.sessions.forget(agentId);
     this.active.delete(agentId);
-    for (const { id, value } of this.store.entries<{ agentId?: string; owner: string }>(RECRUITS)) if (value.owner === owner && value.agentId === agentId) this.store.delete(RECRUITS, id);
+    for (const { id, value } of this.store.entries<RecruitRecord>(RECRUITS)) if (value.owner === owner && (value.agentId === agentId || value.createdId === agentId)) this.store.delete(RECRUITS, id);
     for (const { id, value } of this.store.entries<ReturnBatch>(RETURNS)) if (value.agentId === agentId) this.store.delete(RETURNS, id);
     for (const { id, value: message } of this.store.entries<PartnerMessage>(MESSAGES)) {
       if (message.from.agentId === agentId) this.store.delete(MESSAGES, id);
@@ -962,7 +1088,7 @@ export class Partners {
       result: { ...result, settledAt: iso(at), durationMs: Math.max(0, at - Date.parse(current.createdAt)) } }));
   }
   private async cycle() {
-    for (const step of [() => this.rotate(), () => this.retireWhenDue(), () => this.resume(), () => this.expire(), () => this.readSettlements(), () => this.passCards(), () => this.handOver(), () => this.cleanUp()]) {
+    for (const step of [() => this.rotate(), () => this.retireWhenDue(), () => this.resume(), () => this.expire(), () => this.readSettlements(), () => this.passCards(), () => this.settlePermissionRequests(), () => this.handOver(), () => this.cleanUp()]) {
       if (this.closed) return;
       try { await step(); } catch (error) { report("partner_delivery_failed", error); }
     }
