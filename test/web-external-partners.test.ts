@@ -63,7 +63,7 @@ it.skipIf(!built)("creates a partner on the owner's computer, shows its pairing 
   await see(stream.locator(".room-chat-thinking")).toHaveText("等待配对");
 
   // Its profile: a device where the others have an environment, and neither capabilities nor documents.
-  await chip(page, laptop.id).click();
+  await page.locator(`button.mau-chat-title[data-chat-key="agent:${laptop.id}"]`).click();
   const card = profile(page), row = (title: string) => card.locator(".agent-list-row").filter({ has: page.locator(".agent-list-row-title", { hasText: new RegExp(`^${title}$`) }) });
   await see(card.getByRole("heading", { name: "laptop" })).toBeVisible();
   await see(tabs(page)).toHaveCount(3);
