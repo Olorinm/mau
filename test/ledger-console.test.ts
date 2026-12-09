@@ -48,7 +48,8 @@ it.skipIf(!built)("starts a new chat, answers a card and purges the history from
   const session = db.prepare("SELECT session_key, window, last_seq FROM ledger_sessions WHERE kind='owner_main'").get() as { session_key: string; window: number; last_seq: number };
   const now = Date.now(), seq = Number(session.last_seq) + 1, cardId = "cd_console_retry", turnId = "t-console";
   const card = { cardId, agentId: f.agent.id, turnId, claimId: "claim-console", callId: `router-retry:${turnId}`, kind: "question", source: "router",
-    text: "这一轮执行中断，结果无法确认。要重新执行吗？", choices: [{ choiceId: "0", label: "重新执行" }, { choiceId: "1", label: "不用了" }], freeText: false, deadlineAt: null };
+    text: "这一轮执行中断，结果无法确认。要重新执行吗？", choices: [{ choiceId: "0", label: "重新执行" }, { choiceId: "1", label: "不用了" },
+      ...Array.from({ length: 10 }, (_, i) => ({ choiceId: String(i + 2), label: "选项 " + (i + 3) }))], freeText: true, deadlineAt: null };
   db.prepare("INSERT INTO ledger_turns(turn_id,session_key,window,admission,state,created_at) VALUES(?,?,?,'owner','unknown',?)").run(turnId, session.session_key, session.window, now);
   db.prepare(`INSERT INTO ledger_events(session_key,seq,event_id,window,kind,role,sender_type,sender_id,turn_id,idempotency_key,created_at,body)
     VALUES(?,?,?,?,'card','assistant','system','router',?,?,?,?)`).run(session.session_key, seq, "ev_console_card", session.window, turnId, `card:${cardId}`, now, JSON.stringify({ card }));
@@ -59,9 +60,36 @@ it.skipIf(!built)("starts a new chat, answers a card and purges the history from
   db.prepare("UPDATE ledger_sessions SET last_seq=? WHERE session_key=?").run(seq, session.session_key);
   await page.reload();
   await page.getByRole("button", { name: "对话", exact: true }).click();
-  const shown = page.locator(`[data-card-id="${cardId}"]`);
+  const shown = page.locator(`.mau-ledger-card[data-card-id="${cardId}"]`);
+  const docked = page.locator(`.thread-question-docked[data-card-id="${cardId}"]`);
   await see(shown).toContainText("要重新执行吗");
-  await shown.getByRole("button", { name: "不用了" }).click();
+  await see(docked).toContainText("要重新执行吗");
+  await page.setViewportSize({ width: 390, height: 550 });
+  const options = docked.locator(".thread-question-options");
+  expect(await options.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  await see(composer).toBeInViewport();
+  const submit = docked.getByRole("button", { name: "提交" });
+  await see(submit).toBeInViewport({ ratio: 1 });
+  await options.getByRole("button").last().scrollIntoViewIfNeeded();
+  await see(submit).toBeInViewport({ ratio: 1 });
+
+  const attempts: unknown[] = [];
+  const answerRoute = `**/cards/${cardId}/answer`;
+  await page.route(answerRoute, route => {
+    attempts.push(route.request().postDataJSON());
+    return route.fulfill({ status: 503, json: { error: "unavailable" } });
+  });
+  const draft = docked.getByRole("textbox");
+  await draft.fill("稍后再试");
+  await submit.click();
+  await see(docked.getByRole("alert")).toBeVisible();
+  await see(draft).toHaveValue("稍后再试");
+  await docked.getByRole("button", { name: "重试" }).click();
+  await see.poll(() => attempts.length).toBe(2);
+  expect(attempts[1]).toEqual(attempts[0]);
+  await page.unroute(answerRoute);
+  await docked.getByRole("button", { name: "不用了" }).click();
+  await see(docked).toHaveCount(0);
   await see(shown).toHaveAttribute("data-card-status", "answered");
   await see(shown).toContainText("已回答");
   expect(db.prepare("SELECT status, answer_surface FROM ledger_cards WHERE card_id=?").get(cardId)).toMatchObject({ status: "answered", answer_surface: "web" });
@@ -377,7 +405,8 @@ it.skipIf(!built)("a running reply keeps one working line below its content and 
       const reply = [...document.querySelectorAll(".room-chat-message.from-agent")].at(-1);
       if (!reply) return;
       const stack = reply.querySelector(".room-chat-agent-stack"), last = stack?.lastElementChild;
-      const state = `${reply.textContent?.includes("正在执行") ? last?.classList.contains("room-chat-thinking-row") ? "working-last" : "working-elsewhere" : "idle"}|${reply.querySelector(".room-chat-bubble")?.textContent ?? ""}|${reply.textContent}`;
+      const thinking = reply.querySelector(".room-chat-thinking-row");
+      const state = `${thinking ? last === thinking ? "working-last" : "working-elsewhere" : "idle"}|${reply.querySelector(".room-chat-bubble")?.textContent ?? ""}|${reply.textContent}`;
       if (w.states.at(-1) !== state) w.states.push(state);
     }).observe(document.body, { subtree: true, childList: true, characterData: true });
   });
@@ -390,10 +419,11 @@ it.skipIf(!built)("a running reply keeps one working line below its content and 
   const tool = { type: "dynamicToolCall", id: "exec-1", namespace: null, tool: "connected_apps", arguments: { action: "tools" } };
   emit({ type: "native.tool", callId: "exec-1", tool: "connected_apps", phase: "started", native: { ...tool, status: "inProgress" } });
   await settle();
-  // Mid-run with a process row: the working line is still the last thing in the reply, not the process summary.
-  const working = page.locator(".room-chat-message.from-agent").last().locator(".room-chat-agent-stack > :last-child");
-  await see(working).toHaveClass(/room-chat-thinking-row/);
-  await see(working).toHaveText("正在执行");
+  // Mid-run with a process row: the active process summary itself carries the live state without a duplicate thinking row below it.
+  const activeProcess = page.locator(".room-chat-message.from-agent").last().locator(".room-chat-agent-stack > :last-child");
+  await see(activeProcess).toHaveClass(/og-disclosure--room-run/);
+  await see(activeProcess).toHaveAttribute("data-active", "true");
+  await see(page.locator(".room-chat-message.from-agent").last().locator(".room-chat-thinking-row")).toHaveCount(0);
   emit({ type: "native.tool", callId: "exec-1", tool: "connected_apps", phase: "finished",
     native: { ...tool, status: "completed", contentItems: [{ type: "inputText", text: JSON.stringify({ status: "completed", tools: [{ name: "gmail" }] }) }] } });
   note("item/started", { item: { type: "agentMessage", id: "m2", phase: "final_answer", text: "" } });

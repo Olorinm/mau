@@ -25,7 +25,7 @@ import {
 import { beforeAccessReloadEvent, reloadDrafts, reloadReplyKeys, saveReloadDrafts, saveReloadReplyKeys, type Session } from "../api/session";
 import { errorMessage, errorSentence, failureMessage, useI18n, type Translate } from "../i18n";
 import { TaskSurface, WorkingSurface, type RunControls, type TaskLike } from "./run-surface";
-import { PartnerFigureProvider, type PartnerFigureResolver, type RunIncoming } from "@olorinm/agent-ui/pages";
+import { InteractionDockProvider, PartnerFigureProvider, useInteractionDock, type PartnerFigureResolver, type RunIncoming } from "@olorinm/agent-ui/pages";
 import { LedgerCreateGroupDialog, LedgerGroupMembersDialog, useLedgerGroup } from "./ledger-group";
 import { AgentDetail } from "./agent-detail";
 import { CreateAgentDialog } from "./create-agent";
@@ -36,6 +36,7 @@ import { liveViewUrl } from "../api/live-view";
 import { BrowserSideView, Clamped, DocumentSideView, type PartnerDocument, FileSideView, ThreadSideView } from "./side-views";
 import { ApprovalDock, ApprovalProcessGroup, isDockedApprovalCard, localizeApprovalChoices, parseApprovalCard } from "./approval-dock";
 import { ChatRoster, type ChatEntry, type ChatSection } from "./chat-switcher";
+import { ROSTER_DEFAULT, ROSTER_MAX, ROSTER_MIN, useRosterSeam } from "./roster-seam";
 import { MauMark } from "../mau-mark";
 import { openSettings } from "../settings/route";
 
@@ -128,13 +129,54 @@ function LedgerCardView({ client, api, chatId, card, answer }: {
     queryFn: ({ signal }) => api.card(chatId, card.cardId, signal), retry: false, refetchOnWindowFocus: false });
   const [draft, setDraft] = useState("");
   const busy = answer?.state === "sending";
-  const send = (body: { choiceId: string } | { text: string }) => void client.answerCard(chatId, card.cardId, body).catch(() => undefined);
+  const send = (body: PendingAnswer["body"]) => void client.answerCard(chatId, card.cardId, body).catch(() => undefined);
   const request = card.source === "product", [heading, ...rest] = request ? requestText(t, card) : [];
   const approval = isDockedApprovalCard(card) ? parseApprovalCard(t, card) : undefined;
   const closed = request ? requestStatusKeys[card.status as keyof typeof requestStatusKeys] : undefined;
   // A partner's request is answered by approving or rejecting, in that order.
   const labels = card.display?.partnerApproval?.connection !== undefined ? [t("card.partnerApproval.approve"), t("card.partnerApproval.reject")]
     : card.display?.scheduleConfirmation ? [t("card.schedule.confirm"), t("card.schedule.reject")] : [];
+  const dock = useInteractionDock();
+  const answerError = answer && (answer.state === "failed" || answer.state === "rejected") ? (
+    <p role="alert" className="thread-approval-error">{errorMessage(t, answer.error ?? "request_failed")}
+      {answer.state === "failed" ? <Button onClick={() => send(answer.body)}>{t("common.retry")}</Button> : null}
+      <Button onClick={() => client.dismissAnswer(chatId, card.cardId)}>{zh ? "放弃" : "Dismiss"}</Button>
+    </p>
+  ) : null;
+  // A question that waits for the owner is asked above the composer, in the form every question takes there; the
+  // messages keep one line for it. Sensitive input and the handed-over browser stay where they are.
+  if (dock && pending && !approval && card.kind !== "sensitive" && card.source !== "mau-handoff" && answer?.state !== "stale" && (card.choices.length || card.freeText)) {
+    const choices = localizeApprovalChoices(card.choices.map((choice, index) => ({ ...choice, label: labels[index] ?? choice.label })), zh);
+    const prompt = request ? (rest.length ? rest.join("\n\n") : heading ?? "") : card.text;
+    return <>
+      <div className="mau-ledger-card" data-density="compact" data-card-id={card.cardId} data-card-status={card.status} data-card-source={card.source}>
+        {request ? <div className="mau-card-text">{rest.length ? <strong>{heading}</strong> : null}<p>{prompt}</p></div> : <ChatMarkdown markdown={card.text} />}
+        <p className="mau-muted mau-card-status">{zh ? "等待你的回答" : "Waiting for your answer"}</p>
+      </div>
+      {dock(<div className="thread-question-docked" data-card-id={card.cardId}><section className="thread-question-card" aria-busy={busy || undefined}>
+        <div className="thread-question-card-header"><div className="thread-question-card-title">{prompt}</div></div>
+        <div className="thread-question-options">
+          {choices.map((choice, index) => <button key={choice.choiceId} type="button" className="thread-question-option" data-style={choice.style} disabled={busy}
+            onClick={() => send({ choiceId: choice.choiceId })}>
+            <span className="thread-question-option-index">{index + 1}</span><span className="thread-question-option-label">{choice.label}</span>
+          </button>)}
+        </div>
+        {card.freeText ? <form className="thread-question-write" onSubmit={(event) => {
+          event.preventDefault();
+          if (!busy && draft.trim()) send({ text: draft.trim() });
+        }}>
+          {choices.length ? <>
+            <span className="thread-question-option-index">{choices.length + 1}</span>
+            <input disabled={busy} aria-label={zh ? "回答" : "Answer"} value={draft} onChange={(event) => setDraft(event.target.value)}
+              placeholder={zh ? "其他（直接写下你的回答）" : "Other (write your answer)"} />
+          </> : <textarea rows={3} disabled={busy} aria-label={zh ? "回答" : "Answer"} value={draft} onChange={(event) => setDraft(event.target.value)}
+            placeholder={zh ? "输入回答" : "Write your answer"} />}
+          <span className="thread-question-actions"><Button type="submit" variant="primary" disabled={busy || !draft.trim()}>{zh ? "提交" : "Submit"}</Button></span>
+        </form> : null}
+        {answerError}
+      </section></div>)}
+    </>;
+  }
   return <div className="mau-ledger-card" data-density="compact" data-card-id={card.cardId} data-card-status={card.status} data-card-source={card.source}>
     {approval ? (
       <div className="mau-card-text">
@@ -150,16 +192,14 @@ function LedgerCardView({ client, api, chatId, card, answer }: {
         onClick={() => send({ choiceId: choice.choiceId })}>{choice.label}</TextButton>)}
     </div> : null}
     {pending && card.kind !== "sensitive" && card.freeText ? <form className="mau-card-reply" onSubmit={(event) => {
-      event.preventDefault(); if (draft.trim()) { send({ text: draft.trim() }); setDraft(""); } }}>
-      <input aria-label={zh ? "回答" : "Answer"} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={zh ? "输入回答…" : "Type an answer…"} />
+      event.preventDefault(); if (draft.trim()) send({ text: draft.trim() }); }}>
+      <input disabled={busy} aria-label={zh ? "回答" : "Answer"} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={zh ? "输入回答…" : "Type an answer…"} />
       <Button type="submit" disabled={busy || !draft.trim()}>{zh ? "回答" : "Answer"}</Button>
     </form> : null}
     {card.status !== "pending" ? <p className="mau-muted mau-card-status"><StatusLine tone={card.status === "approved" ? "success" : "neutral"}>
       {closed ? t(closed) : cardStatusNames[card.status]?.[zh ? 0 : 1] ?? card.status}</StatusLine></p> : null}
     {answer?.state === "stale" ? <p className="mau-muted">{t("card.answeredElsewhere")}</p> : null}
-    {answer && (answer.state === "failed" || answer.state === "rejected") ? <p role="alert">{errorMessage(t, answer.error ?? "request_failed")}
-      {answer.state === "failed" ? <Button onClick={() => send(answer.body as { choiceId: string } | { text: string })}>{t("common.retry")}</Button> : null}
-      <Button onClick={() => client.dismissAnswer(chatId, card.cardId)}>{zh ? "放弃" : "Dismiss"}</Button></p> : null}
+    {answerError}
   </div>;
 }
 
@@ -277,22 +317,6 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const dismissedHandoff = useRef<string | undefined>(undefined);
   const [grouping, setGrouping] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
-  // The list beside the conversation: dragged by its seam, and dismissed entirely when it is too narrow to read.
-  const [rosterWidth, setRosterWidth] = useState(() => {
-    try { const saved = Number(localStorage.getItem("mau.rosterWidth")); return saved >= 240 && saved <= 460 ? saved : 340; } catch { return 340; }
-  });
-  const [rosterCollapsed, setRosterCollapsed] = useState(() => {
-    try { return localStorage.getItem("mau.rosterCollapsed") === "1"; } catch { return false; }
-  });
-  const [rosterDragging, setRosterDragging] = useState(false);
-  const [rosterPointerY, setRosterPointerY] = useState<number | null>(null);
-  const rosterDrag = useRef<{ startX: number; startWidth: number } | null>(null);
-  useEffect(() => {
-    try {
-      localStorage.setItem("mau.rosterWidth", String(rosterWidth));
-      localStorage.setItem("mau.rosterCollapsed", rosterCollapsed ? "1" : "0");
-    } catch { /* kept for this page only */ }
-  }, [rosterWidth, rosterCollapsed]);
   // Text kept across an Access re-login reload ("重新登录") is restored once.
   const [drafts, setDrafts] = useState<Record<string, string>>(() => reloadDrafts());
   const latestDrafts = useRef(drafts);
@@ -516,7 +540,13 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   };
   // The name in a conversation's header leads to who is in it: the partner's profile, or the members of a group.
   const currentEntry = [...allEntries, ...dismissedEntries].find((entry) => entry.key === currentKey);
-  const rosterHidden = !compact && !!currentEntry && !!view && rosterCollapsed;
+  // The list beside the conversation: resized by its seam, a strip of avatars below what its rows read at, and kept
+  // behind the header's avatar when dragged on from there. A profile always has the room it needs.
+  // What waits for the owner is kept above the composer: approvals, and the questions of a run or of Router.
+  const [interactionSlot, setInteractionSlot] = useState<HTMLElement | null>(null);
+  const seam = useRosterSeam(!compact && !!currentEntry && !!view);
+  const rosterMode = compact || profile ? "full" : seam.mode, rosterHidden = rosterMode === "away";
+  const awayUnread = rosterHidden ? allEntries.reduce((sum, entry) => sum + (entry.key === currentKey ? 0 : entry.unread ?? 0), 0) : 0;
   const about = !current ? undefined : current.kind === "group" ? () => setMembersOpen(true)
     : currentAgent && known.has(currentAgent) ? () => setProfile((open) => open === currentAgent ? undefined : currentAgent) : undefined;
   // The current conversation's row again does the same.
@@ -971,10 +1001,11 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       {currentEntry ? <button type="button" className="mau-chat-title" data-chat-key={currentEntry.key} title={currentEntry.title} disabled={!about && !rosterHidden}
         onClick={() => {
           // With the list dismissed, this avatar is how it comes back.
-          if (rosterHidden) { setRosterCollapsed(false); return; }
+          if (rosterHidden) { seam.comeBack(); return; }
           about?.();
-        }}>
-        {currentEntry.avatar(32)}
+        }}
+        {...(rosterHidden ? { "data-roster-away": "", "aria-label": zh ? "展开会话列表" : "Show conversations" } : {})}>
+        <span className="mau-chat-figure">{currentEntry.avatar(32)}{awayUnread ? <span className="mau-badge">{awayUnread}</span> : null}</span>
         <span><strong>{currentEntry.title}</strong>{currentEntry.status ? <small>{currentEntry.status}</small> : null}</span>
       </button> : <span className="mau-chat-title" />}
       {current ? <div className="room-header-actions">
@@ -1000,10 +1031,10 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
           notice={failure} />
       ) : (
         <div className="mau-stage" data-page={page} data-read-only={current && !canSend ? "" : undefined}
-          data-roster-collapsed={rosterHidden ? "true" : undefined}
-          style={{ "--mau-roster-width": `${rosterWidth}px` } as CSSProperties}
+          ref={seam.stage} data-roster-mode={rosterMode} data-roster-dragging={seam.dragging ? "" : undefined}
+          style={{ "--mau-roster-width": `${profile && !compact ? Math.max(seam.width, ROSTER_DEFAULT) : seam.drawn}px`, "--mau-roster-squeeze": seam.squeeze, "--mau-roster-thin": seam.thin } as CSSProperties}
           {...(page === "chat" || page === "profile" ? { "data-app-page": "" } : {})}>
-          <ChatRoster sections={sections} current={currentKey} onPick={pick}
+          <ChatRoster sections={sections} current={currentKey} onPick={pick} mode={rosterMode}
             label={zh ? "全部对话" : "All conversations"} searchLabel={zh ? "搜索" : "Search"} emptyLabel={zh ? "没有找到" : "Nothing found"}
             {...(compact ? { lead: <div className="mau-roster-lead">
               <MauMark size={30} />
@@ -1019,43 +1050,12 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
                 partners={agents.data ?? []} partner={views.get(profileSummary.agent.id)} onPartner={setProfile}
                 document={sideView?.kind === "document" && sideView.agentId === profileSummary.agent.id ? sideView.name : undefined}
                 onDocument={(name) => setSideView(name ? { kind: "document", agentId: profileSummary.agent.id, name } : undefined)} /> } : undefined} />
-          {!compact && !rosterHidden ? (
-            <div className="mau-roster-resizer" role="separator" aria-orientation="vertical" aria-valuemin={240} aria-valuemax={460} aria-valuenow={rosterWidth} tabIndex={0}
-              aria-label={zh ? "调整会话列表宽度" : "Resize conversations"}
-              data-dragging={rosterDragging ? "true" : undefined}
-              onDoubleClick={() => { setRosterWidth(340); setRosterCollapsed(false); }}
-              onKeyDown={(event) => {
-                if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-                event.preventDefault();
-                setRosterWidth((width) => Math.min(460, Math.max(240, width + (event.key === "ArrowLeft" ? -16 : 16))));
-              }}
-              onPointerEnter={(event) => setRosterPointerY(event.clientY - event.currentTarget.getBoundingClientRect().top)}
-              onPointerLeave={() => { if (!rosterDrag.current) setRosterPointerY(null); }}
-              onPointerDown={(event) => {
-                event.currentTarget.setPointerCapture(event.pointerId);
-                rosterDrag.current = { startX: event.clientX, startWidth: rosterWidth };
-                setRosterPointerY(event.clientY - event.currentTarget.getBoundingClientRect().top);
-                setRosterDragging(true);
-              }}
-              onPointerMove={(event) => {
-                setRosterPointerY(event.clientY - event.currentTarget.getBoundingClientRect().top);
-                const drag = rosterDrag.current;
-                if (!drag) return;
-                const next = Math.round(drag.startWidth + (event.clientX - drag.startX));
-                if (next < 200 && currentEntry && view) {
-                  // Dragged past the minimum: step aside, and come back at the width it had before the drag.
-                  rosterDrag.current = null;
-                  setRosterDragging(false);
-                  setRosterWidth(Math.max(240, drag.startWidth));
-                  setRosterCollapsed(true);
-                  return;
-                }
-                setRosterWidth(Math.max(240, Math.min(460, next)));
-              }}
-              onPointerUp={() => { rosterDrag.current = null; setRosterDragging(false); setRosterPointerY(null); }}
-              onPointerCancel={() => { rosterDrag.current = null; setRosterDragging(false); setRosterPointerY(null); }}>
-              {rosterPointerY != null ? <span className="mau-roster-grip" style={{ top: `${rosterPointerY}px` }} /> : null}
-              <span className="mau-roster-width-badge" style={{ top: `${(rosterPointerY ?? 0) + 18}px` }}>{rosterWidth}</span>
+          {!compact && !rosterHidden && !profile ? (
+            <div className="mau-roster-resizer" role="separator" aria-orientation="vertical" aria-valuemin={ROSTER_MIN} aria-valuemax={ROSTER_MAX} aria-valuenow={seam.width} tabIndex={0}
+              aria-label={zh ? "调整会话列表宽度" : "Resize conversations"} {...seam.seam}>
+              {seam.pointerY != null ? <span className="mau-roster-grip" style={{ top: `${seam.pointerY}px` }} /> : null}
+              <span className="mau-roster-width-badge" style={{ top: `${(seam.pointerY ?? 0) + 18}px` }}>
+                {seam.landing === "away" ? (zh ? "松手收起" : "Let go to put away") : seam.landing === "strip" ? (zh ? "松手成头像条" : "Let go for avatars") : Math.max(ROSTER_MIN, seam.drawn)}</span>
             </div>
           ) : null}
           <ListDetailLayout list={null} detailOpen onBack={() => undefined}
@@ -1097,7 +1097,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
                   event.preventDefault(); setUploadError(undefined); uploads.add(current.chatId, dropped);
                 },
               } : {})}>
-            <PartnerFigureProvider value={partnerFigure}><Conversation conversationId={current.chatId}
+            <InteractionDockProvider slot={interactionSlot}><PartnerFigureProvider value={partnerFigure}><Conversation conversationId={current.chatId}
               {...(pageEarlier ? { onReachStart: pageEarlier } : {})}
               header={header}
               notice={<>
@@ -1116,7 +1116,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
               </>}
               {...(!view.loaded ? { empty: <LoadingSurface label={t("common.loading")} /> } : {})}
               messages={messages}
-              dock={pendingApprovalCards.length ? (
+              dock={<><div className="mau-question-dock" ref={setInteractionSlot} />{pendingApprovalCards.length ? (
                 <ApprovalDock
                   client={client}
                   chatId={current.chatId}
@@ -1124,7 +1124,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
                   answers={currentAnswers}
                   onOpenPartner={openPartner}
                 />
-              ) : undefined}
+              ) : null}</>}
               {...(!canSend ? { trailing: <p className="mau-read-only-note">{zh ? "这个对话只能查看，不能在这里回复。" : "This conversation can be read here, not replied to."}</p> }
                 : room.hint(drafts[current.chatId] ?? "") ? { trailing: <p role="status" className="mau-mention-hint">{room.hint(drafts[current.chatId] ?? "")}</p> }
                 : threadHint ? { trailing: threadHint } : {})}
@@ -1149,7 +1149,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
                 ...(commands ? { commands } : {}),
                 ...(runningTurn ? { running: true, onStop: () => void client.cancelTurn(current.chatId, runningTurn.turnId).catch(setUploadError) } : {}),
                 onSend,
-              }} /></PartnerFigureProvider>
+              }} /></PartnerFigureProvider></InteractionDockProvider>
             </div>
           ) : (
             <>

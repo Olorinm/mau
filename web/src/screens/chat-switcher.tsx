@@ -30,7 +30,9 @@ export interface ChatSection {
  * The conversations, one row each, with the last message and what is unread; or one partner's profile on top of
  * them, with the way back. It is the side of a wide window and the first page of a narrow one.
  */
-export function ChatRoster({ sections, current, onPick, label, searchLabel, emptyLabel, lead, profile, onProfile, onBack }: {
+export function ChatRoster({ sections, current, onPick, label, searchLabel, emptyLabel, lead, profile, onProfile, onBack, mode = "full" }: {
+  /** `strip`: avatars only. `away`: kept out of sight, and out of reach of the keyboard. */
+  mode?: "full" | "strip" | "away";
   sections: readonly ChatSection[]; current: string | undefined; onPick(entry: ChatEntry): void;
   label: string; searchLabel: string; emptyLabel: string;
   /** What stands above the search of the list: the mark and the account on a narrow screen. */
@@ -57,7 +59,7 @@ export function ChatRoster({ sections, current, onPick, label, searchLabel, empt
           <span className="mau-roster-name">{entry.title}</span>
           <span className="mau-roster-preview">{entry.note ? <span className="mau-roster-note">{entry.note}</span> : entry.preview ?? entry.status}</span>
         </span>
-        {trailing ? null : <span className="mau-roster-meta">{entry.time}{entry.unread ? <span className="mau-badge">{entry.unread}</span> : null}</span>}
+        {trailing ? null : <span className="mau-roster-meta"><span className="mau-roster-time">{entry.time}</span>{entry.unread ? <span className="mau-badge">{entry.unread}</span> : null}</span>}
       </button>
       {trailing ?? (onProfile?.available(entry) ? <button type="button" className="mau-roster-info" aria-label={`${onProfile.label} · ${entry.title}`}
         title={onProfile.label} onClick={() => onProfile.open(entry)}>i</button> : null)}
@@ -72,7 +74,7 @@ export function ChatRoster({ sections, current, onPick, label, searchLabel, empt
     </aside>
   );
   return (
-    <aside className="mau-roster" data-view="list" aria-label={label}>
+    <aside className="mau-roster" data-view="list" data-mode={mode} aria-label={label} inert={mode === "away"}>
       {lead}
       <div className="mau-roster-top">
         <SearchField value={search} onChange={setSearch} placeholder={searchLabel} />

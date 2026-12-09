@@ -16,7 +16,8 @@ export function MauMark({ size, weight }: { size?: number; weight?: number }) {
       {/* The head: down each side, up each ear and across the top in steps. */}
       <path d="M227 603V502H260V261H300V301H340V341H380V381H420V421H604V381H644V341H684V301H724V261H764V502H797V603" />
       {/* The eyes, then three whiskers on each side. */}
-      <path d="M393.5 553V670M630.5 553V670M161 666H260M263 701H306M174 739H263M757 664H859M714 703H754M757 739H846" />
+      <path className="mau-mark-eyes" d="M393.5 553V670M630.5 553V670" />
+      <path d="M161 666H260M263 701H306M174 739H263M757 664H859M714 703H754M757 739H846" />
     </svg>
   );
 }

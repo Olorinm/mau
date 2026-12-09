@@ -44,6 +44,7 @@ function Fixture() {
               options: [{ label: "one,two" }, { label: "three" }],
             },
             { id: "secret", title: "Secret", secret: true },
+            { id: "notes", title: "Notes" },
           ],
         }
       : mode === "form"
