@@ -59,9 +59,12 @@ it.skipIf(!built)("starts a new chat, answers a card and purges the history from
   db.prepare("UPDATE ledger_sessions SET last_seq=? WHERE session_key=?").run(seq, session.session_key);
   await page.reload();
   await page.getByRole("button", { name: "对话", exact: true }).click();
-  const shown = page.locator(`[data-card-id="${cardId}"]`);
+  const shown = page.locator(`.mau-ledger-card[data-card-id="${cardId}"]`);
+  const docked = page.locator(`.thread-question-docked[data-card-id="${cardId}"]`);
   await see(shown).toContainText("要重新执行吗");
-  await shown.getByRole("button", { name: "不用了" }).click();
+  await see(docked).toContainText("要重新执行吗");
+  await docked.getByRole("button", { name: "不用了" }).click();
+  await see(docked).toHaveCount(0);
   await see(shown).toHaveAttribute("data-card-status", "answered");
   await see(shown).toContainText("已回答");
   expect(db.prepare("SELECT status, answer_surface FROM ledger_cards WHERE card_id=?").get(cardId)).toMatchObject({ status: "answered", answer_surface: "web" });
@@ -377,7 +380,8 @@ it.skipIf(!built)("a running reply keeps one working line below its content and 
       const reply = [...document.querySelectorAll(".room-chat-message.from-agent")].at(-1);
       if (!reply) return;
       const stack = reply.querySelector(".room-chat-agent-stack"), last = stack?.lastElementChild;
-      const state = `${reply.textContent?.includes("正在执行") ? last?.classList.contains("room-chat-thinking-row") ? "working-last" : "working-elsewhere" : "idle"}|${reply.querySelector(".room-chat-bubble")?.textContent ?? ""}|${reply.textContent}`;
+      const thinking = reply.querySelector(".room-chat-thinking-row");
+      const state = `${thinking ? last === thinking ? "working-last" : "working-elsewhere" : "idle"}|${reply.querySelector(".room-chat-bubble")?.textContent ?? ""}|${reply.textContent}`;
       if (w.states.at(-1) !== state) w.states.push(state);
     }).observe(document.body, { subtree: true, childList: true, characterData: true });
   });
@@ -390,10 +394,11 @@ it.skipIf(!built)("a running reply keeps one working line below its content and 
   const tool = { type: "dynamicToolCall", id: "exec-1", namespace: null, tool: "connected_apps", arguments: { action: "tools" } };
   emit({ type: "native.tool", callId: "exec-1", tool: "connected_apps", phase: "started", native: { ...tool, status: "inProgress" } });
   await settle();
-  // Mid-run with a process row: the working line is still the last thing in the reply, not the process summary.
-  const working = page.locator(".room-chat-message.from-agent").last().locator(".room-chat-agent-stack > :last-child");
-  await see(working).toHaveClass(/room-chat-thinking-row/);
-  await see(working).toHaveText("正在执行");
+  // Mid-run with a process row: the active process summary itself carries the live state without a duplicate thinking row below it.
+  const activeProcess = page.locator(".room-chat-message.from-agent").last().locator(".room-chat-agent-stack > :last-child");
+  await see(activeProcess).toHaveClass(/og-disclosure--room-run/);
+  await see(activeProcess).toHaveAttribute("data-active", "true");
+  await see(page.locator(".room-chat-message.from-agent").last().locator(".room-chat-thinking-row")).toHaveCount(0);
   emit({ type: "native.tool", callId: "exec-1", tool: "connected_apps", phase: "finished",
     native: { ...tool, status: "completed", contentItems: [{ type: "inputText", text: JSON.stringify({ status: "completed", tools: [{ name: "gmail" }] }) }] } });
   note("item/started", { item: { type: "agentMessage", id: "m2", phase: "final_answer", text: "" } });

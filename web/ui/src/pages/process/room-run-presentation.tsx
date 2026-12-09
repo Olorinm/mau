@@ -34,7 +34,7 @@ export interface RunIncoming {
 type RoomPartGroup = AssistantPartGroup;
 type RoomReplyPreview = { text: string; senderName?: string };
 export function createRoomRunPresentation(model: ReturnType<typeof createActivityModel>, run: ReturnType<typeof createRunModel>, presentation: ReturnType<typeof createActivityPresentation>) {
-const { choiceFormFromItem, summarizeActivityItems } = model;
+const { choiceFormFromItem, summarizeActivityItems, activityItemStatus } = model;
 const { processGroupsToActivityEntries, processGroupsHaveRunningActivity, isNativeAgentCommentaryNote, isConnectorProcessNote } = run;
 const { AssistantProcessBlock, ApprovalInteractionCard, QuestionInteractionCard, renderActivitySummary } = presentation;
 function RoomTextBubble(props: {
@@ -276,7 +276,8 @@ function RoomAgentMessageBody(props: {
           onOpenResource={props.onOpenResource}
           resourceContext={props.resourceContext}
           agentPresentation={props.agentPresentation}
-          live={false}
+          cancel={props.cancel}
+          live={props.status === "running"}
         />
       ) : null}
       {props.answerGroups.map((group) =>
@@ -321,8 +322,9 @@ function RoomAgentMessageBody(props: {
           resourceContext={props.resourceContext}
         />
       ) : null}
-      {/* One place for "working": below everything the run has shown so far, process or text. */}
-      {props.status === "running" ? (
+      {/* One place for "working": the process row above the reply says what is being done. Only a run that has
+          shown no process yet keeps its own line. */}
+      {props.status === "running" && !(visibleProcessGroups.length || props.incoming?.length || props.placeholder) ? (
         <div className="room-chat-thinking-row">
           <RoomRunLeadingControl presentation={props.agentPresentation} cancel={props.cancel} />
           <div
@@ -470,12 +472,22 @@ function RoomRunDetailsBlock(props: {
   const live = props.live ?? (props.status === "running" || hasRunningActivity);
   const shouldOpenByDefault = hasPendingQuestion || hasPendingApproval || hasActiveChoiceForm;
   const incoming = props.incoming ?? [];
+  // While the run works, the line names the step in hand and how many are behind it; a run that waits for the
+  // owner says so instead.
+  const runningItems = items.filter((item) => activityItemStatus(item) === "running");
+  const doneCount = items.length - runningItems.length;
+  const liveAction = hasPendingQuestion || hasPendingApproval || props.agentPresentation?.state === "listening"
+    ? props.agentPresentation?.label ?? t("rooms.statusRunning")
+    : runningItems.length
+      ? summarizeActivityItems(runningItems, { active: true })
+      : props.agentPresentation?.label ?? t("rooms.thinking");
+  const liveSummary = doneCount > 0 && runningItems.length ? `${liveAction} · ${t("activity.doneSteps", { count: doneCount })}` : liveAction;
   // The collapsed line says who wrote in first, then what the reply did, or how it stands when it did not finish.
   const settled = props.status !== "failed" && props.status !== "interrupted";
   const summaryText = [
     ...incoming.map((row) => row.summary),
     ...(live
-      ? [t("rooms.statusRunning")]
+      ? [liveSummary]
       : (items.length || incoming.length) && settled
         ? [
             items.length

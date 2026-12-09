@@ -469,6 +469,8 @@ button.mau-chat-title:enabled:hover {
   margin: 0 -6px;
   cursor: col-resize;
   touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
   outline: none;
 }
 /* The grip follows the pointer instead of drawing the whole seam: a mark where it would land. */
@@ -498,8 +500,97 @@ button.mau-chat-title:enabled:hover {
 }
 .mau-roster-resizer[data-dragging="true"] .mau-roster-width-badge { display: block; }
 
-/* Dragged below its minimum, the list steps aside entirely and the avatar in the header brings it back. */
-.mau-stage[data-roster-collapsed="true"] .mau-roster { display: none; }
+/* The list answers to its width. Under 300 the time gives its place to the name and the unread count moves onto the
+   avatar; below its least width it is a strip of avatars; dragged on from there it leaves for the header's avatar. */
+.mau-stage { position: relative; }
+.mau-roster { container: mau-roster / inline-size; }
+.mau-stage:not([data-roster-dragging]) > .mau-roster {
+  transition: width 200ms cubic-bezier(0.2, 0.9, 0.3, 1), padding 200ms ease, opacity 160ms ease;
+}
+/* Held thinner than the strip, the avatars thin out with it. */
+.mau-stage[data-roster-dragging] > .mau-roster[data-mode="strip"] { opacity: calc(1 - var(--mau-roster-thin, 0) * 0.75); }
+@container mau-roster (max-width: 300px) {
+  .mau-roster[data-view="list"] .mau-roster-time { display: none; }
+  .mau-roster[data-view="list"] .mau-roster-row { gap: 10px; }
+  .mau-roster[data-view="list"] .mau-roster-meta { position: absolute; top: 3px; left: 36px; visibility: visible !important; }
+}
+/* Giving way under a drag: the words fade as the list is pressed below what they can be read at. */
+.mau-stage[data-roster-mode="full"] .mau-roster[data-view="list"] :is(.mau-roster-text, .mau-roster-top, h3) {
+  opacity: calc(1 - var(--mau-roster-squeeze, 0) * 0.85);
+}
+.mau-roster[data-mode="strip"] {
+  overflow-x: hidden;
+  padding: 8px 6px 12px;
+}
+.mau-roster[data-mode="strip"] :is(.mau-roster-top, .mau-roster-text, .mau-roster-info, .mau-roster-time, .mau-roster-archive, .mau-roster-restore, .mau-roster-empty, h3 > *) {
+  display: none;
+}
+.mau-roster[data-mode="strip"][data-view="list"] h3 {
+  height: 1px;
+  margin: 8px 14px;
+  background: var(--c-panel-line, color-mix(in srgb, currentColor 14%, transparent));
+}
+.mau-roster[data-mode="strip"] section:first-of-type h3 { visibility: hidden; margin: 2px 0; }
+.mau-roster[data-mode="strip"] .mau-roster-row,
+.mau-roster[data-mode="strip"] .mau-roster-item[data-trailing] .mau-roster-row {
+  justify-content: center;
+  padding: 7px 0;
+}
+.mau-roster[data-mode="strip"] .mau-roster-meta { position: absolute; top: 1px; right: 4px; visibility: visible !important; }
+/* Away: closed underneath while its copy flies to where it is kept. */
+.mau-roster[data-mode="away"] {
+  width: 0;
+  margin-right: -12px;
+  opacity: 0;
+  overflow: hidden;
+  padding-inline: 0;
+  pointer-events: none;
+  /* It closes at once: its copy is what is seen leaving, and it lands where the header has come to rest. */
+  transition: none !important;
+}
+.mau-roster-ghost {
+  position: absolute;
+  z-index: 60;
+  margin: 0 !important;
+  overflow: hidden;
+  pointer-events: none;
+  transform-origin: center;
+  transition: none !important;
+  will-change: transform, opacity;
+}
+/* The header's avatar keeps the list: two more faces show behind it, with what is unread there. */
+.mau-chat-figure { position: relative; display: grid; flex: none; isolation: isolate; }
+.mau-chat-figure > .mau-badge { position: absolute; top: -6px; right: -8px; }
+.mau-chat-title[data-roster-away] .mau-chat-figure::before,
+.mau-chat-title[data-roster-away] .mau-chat-figure::after {
+  position: absolute;
+  z-index: -1;
+  top: 3px;
+  bottom: 3px;
+  width: 26px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--c-text) 22%, transparent);
+  content: "";
+  transition: translate 260ms cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+.mau-chat-title[data-roster-away] .mau-chat-figure::before { left: 0; translate: -7px 0; }
+.mau-chat-title[data-roster-away] .mau-chat-figure::after { left: 0; translate: -13px 0; opacity: 0.55; scale: 0.86; }
+.mau-chat-title[data-roster-away]:hover .mau-chat-figure::before { translate: -11px 0; }
+.mau-chat-title[data-roster-away]:hover .mau-chat-figure::after { translate: -20px 0; }
+.mau-chat-title[data-roster-away] { padding-left: 16px; }
+
+/* The Mau mark watches the seam: its eyes follow the drag, and it blinks when the list changes what it is. */
+.mau-mark-eyes {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.mau-mark-eyes { translate: calc(var(--mau-cat-look, 0) * 34px) 0; transition: translate 140ms ease-out; }
+:root[data-mau-cat] .mau-mark-eyes { animation: mau-cat-blink 380ms ease-in-out; }
+@keyframes mau-cat-blink { 0%, 100% { scale: 1 1; } 45%, 55% { scale: 1 0.08; } }
+@media (prefers-reduced-motion: reduce) {
+  .mau-stage > .mau-roster, .mau-mark-eyes { transition: none !important; }
+  :root[data-mau-cat] .mau-mark-eyes { animation: none; }
+}
 
 /* A profile is a page: grey, with its sections as cards. */
 .mau-roster[data-view="profile"] {
@@ -1068,6 +1159,11 @@ button.mau-chat-title:enabled:hover {
   -webkit-backdrop-filter: var(--glass-filter);
   backdrop-filter: var(--glass-filter);
 }
+/* The composer and what is asked above it are flat panels: no ring of light and no drop shadow around them. */
+.mau-stage .room-composer .opengrove-composer,
+.mau-stage .room-composer .opengrove-composer:focus-within {
+  box-shadow: none;
+}
 .mau-stage .room-composer .opengrove-primary.opengrove-send:not(:disabled) {
   color: var(--c-on-accent);
 }
@@ -1337,3 +1433,15 @@ button.mau-chat-title:enabled:hover {
   align-items: center;
   gap: 8px;
 }
+
+/* What waits for the owner is asked above the composer, in one form: a question of a run, a question of Router.
+   The messages keep one line that says the partner is waiting. */
+.mau-question-dock {
+  display: grid;
+  gap: 8px;
+  width: min(820px, calc(100% - 56px));
+  margin: 0 auto 6px;
+}
+.mau-question-dock:empty { display: none; }
+.mau-question-dock .thread-question-docked { animation: slide-up var(--dur-normal, 220ms) var(--ease-entrance, ease-out); }
+.mau-question-dock .thread-question-card { margin: 0; border-radius: 24px; background: var(--room-workspace-composer-surface-bg, var(--c-glass)); }

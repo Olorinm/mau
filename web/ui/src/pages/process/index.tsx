@@ -56,5 +56,6 @@ export type { ActivityItem, ActivityEntry, ActivityArtifactCard } from "./activi
 
 export type {ResourceOperations} from "./resource-operations";
 export { PartnerFigureProvider } from "./partner-link";
+export { InteractionDockProvider, useInteractionDock } from "./interaction-dock";
 export type { PartnerLinkResolver, PartnerFigureResolver } from "./partner-link";
 export type { RunIncoming } from "./room-run-presentation";
