@@ -534,6 +534,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   }, [client, unreadHead, unreadHead ? client.view(unreadHead).events.length : 0]);
   const threadsLoading = threadList.some((item) => { const read = client.view(item.chatId); return !read.error && !stalled.has(item.chatId) && (!read.loaded || read.hasOlder); });
   const show = (entry: Entry) => {
+    if (entry.key === currentKey) return;
     setProfile(undefined);
     if (entry.chat) setSelected(entry.chat.chatId);
     else if (entry.agentId) start.mutate(entry.agentId);
@@ -544,13 +545,11 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   // behind the header's avatar when dragged on from there. A profile always has the room it needs.
   // What waits for the owner is kept above the composer: approvals, and the questions of a run or of Router.
   const [interactionSlot, setInteractionSlot] = useState<HTMLElement | null>(null);
-  const seam = useRosterSeam(!compact && !!currentEntry && !!view);
+  const seam = useRosterSeam(!compact && !!currentEntry && !!view, zh);
   const rosterMode = compact || profile ? "full" : seam.mode, rosterHidden = rosterMode === "away";
   const awayUnread = rosterHidden ? allEntries.reduce((sum, entry) => sum + (entry.key === currentKey ? 0 : entry.unread ?? 0), 0) : 0;
   const about = !current ? undefined : current.kind === "group" ? () => setMembersOpen(true)
     : currentAgent && known.has(currentAgent) ? () => setProfile((open) => open === currentAgent ? undefined : currentAgent) : undefined;
-  // The current conversation's row again does the same.
-  const pick = (entry: Entry) => entry.key === currentKey && about ? about() : show(entry);
   const page = !compact ? undefined : profileSummary ? "profile" : selected ? "chat" : "list";
   // Another partner named in a conversation (the sender of a message, a recruit, the one that asks for approval)
   // leads to the conversation with it.
@@ -1031,10 +1030,10 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
           notice={failure} />
       ) : (
         <div className="mau-stage" data-page={page} data-read-only={current && !canSend ? "" : undefined}
-          ref={seam.stage} data-roster-mode={rosterMode} data-roster-dragging={seam.dragging ? "" : undefined}
-          style={{ "--mau-roster-width": `${profile && !compact ? Math.max(seam.width, ROSTER_DEFAULT) : seam.drawn}px`, "--mau-roster-squeeze": seam.squeeze, "--mau-roster-thin": seam.thin } as CSSProperties}
+          ref={seam.stage} data-roster-mode={rosterMode}
+          style={{ "--mau-roster-width": `${profile && !compact ? Math.max(seam.width, ROSTER_DEFAULT) : seam.drawn}px` } as CSSProperties}
           {...(page === "chat" || page === "profile" ? { "data-app-page": "" } : {})}>
-          <ChatRoster sections={sections} current={currentKey} onPick={pick} mode={rosterMode}
+          <ChatRoster sections={sections} current={currentKey} onPick={show} mode={rosterMode}
             label={zh ? "全部对话" : "All conversations"} searchLabel={zh ? "搜索" : "Search"} emptyLabel={zh ? "没有找到" : "Nothing found"}
             {...(compact ? { lead: <div className="mau-roster-lead">
               <MauMark size={30} />
@@ -1053,9 +1052,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
           {!compact && !rosterHidden && !profile ? (
             <div className="mau-roster-resizer" role="separator" aria-orientation="vertical" aria-valuemin={ROSTER_MIN} aria-valuemax={ROSTER_MAX} aria-valuenow={seam.width} tabIndex={0}
               aria-label={zh ? "调整会话列表宽度" : "Resize conversations"} {...seam.seam}>
-              {seam.pointerY != null ? <span className="mau-roster-grip" style={{ top: `${seam.pointerY}px` }} /> : null}
-              <span className="mau-roster-width-badge" style={{ top: `${(seam.pointerY ?? 0) + 18}px` }}>
-                {seam.landing === "away" ? (zh ? "松手收起" : "Let go to put away") : seam.landing === "strip" ? (zh ? "松手成头像条" : "Let go for avatars") : Math.max(ROSTER_MIN, seam.drawn)}</span>
+              <span className="mau-roster-grip" />
+              <span className="mau-roster-width-badge" ref={seam.badge} />
             </div>
           ) : null}
           <ListDetailLayout list={null} detailOpen onBack={() => undefined}
