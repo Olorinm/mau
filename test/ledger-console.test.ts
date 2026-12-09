@@ -147,6 +147,7 @@ it.skipIf(!built)("with a local login uploads attachments and opens saved images
   const drafts = page.locator(".room-composer");
   await see(drafts.getByText(/notes\.txt\s*6 B/)).toBeVisible();
   await see(drafts.getByText(/上传中/)).toHaveCount(0);
+  expect(await drafts.locator('[data-kind="image"]').boundingBox()).toMatchObject({ width: 112, height: 112 });
   expect(uploads.map((headers) => [headers["content-type"], headers["x-file-name"]])).toEqual([
     ["image/png", "UTF-8''%E5%9B%BE.png"], ["text/plain", "UTF-8''notes.txt"]]);
   expect(uploads.every((headers) => /^[0-9a-f]{64}$/.test(headers["x-sha256"] ?? ""))).toBe(true);
@@ -158,6 +159,8 @@ it.skipIf(!built)("with a local login uploads attachments and opens saved images
   const image = page.locator(".mau-attachment-image img[alt='图.png']").first();
   await see(image).toBeVisible();
   await see.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(2);
+  expect(await image.locator("..").boundingBox()).toMatchObject({ width: 80, height: 80 });
+  await see(image).toHaveCSS("object-fit", "cover");
   const thumbnail = await image.getAttribute("src");
   expect(thumbnail).toMatch(/^blob:/);
   expect(imageReads).toEqual([{ url: expect.stringMatching(/\/attachments\/at_[A-Z0-9]+$/), status: 200, bearer: true }]);
@@ -165,6 +168,7 @@ it.skipIf(!built)("with a local login uploads attachments and opens saved images
   await image.click();
   const preview = page.getByRole("dialog", { name: "图.png" });
   await see(preview.locator("img")).toHaveAttribute("src", thumbnail!);
+  await see(preview.locator("img")).toHaveCSS("object-fit", "contain");
   await see.poll(() => preview.locator("img").evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(2);
   await page.keyboard.press("Escape");
   await see(preview).toHaveCount(0);
