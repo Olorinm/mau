@@ -1849,14 +1849,15 @@
   place-items: center;
 }
 .thread-question-option:is(:hover, .selected) .thread-question-option-index { background: var(--c-surface-active); color: var(--c-text); }
+.thread-question-option-check { flex: none; margin-inline-start: auto; color: var(--c-accent); }
 .thread-question-option-label { font-size: 15px; font-weight: 400; white-space: normal; }
 .thread-question-write { padding-right: 0; }
-.thread-question-write input,
+.thread-question-write :is(input, textarea),
 .thread-question-write-rest {
   flex: 1;
   min-width: 0;
 }
-.thread-question-write input {
+.thread-question-write :is(input, textarea) {
   border: 0;
   background: none;
   box-shadow: none;
@@ -1866,7 +1867,8 @@
   outline: 0;
   padding: 0;
 }
-.thread-question-write input::placeholder { color: var(--c-muted); opacity: 0.8; }
+.thread-question-write textarea { resize: vertical; max-height: 18dvh; }
+.thread-question-write :is(input, textarea)::placeholder { color: var(--c-muted); opacity: 0.8; }
 .thread-question-actions { display: inline-flex; flex: none; align-items: center; gap: 6px; }
 .thread-question-skip {
   border: 0;

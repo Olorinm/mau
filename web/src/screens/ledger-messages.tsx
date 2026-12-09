@@ -129,7 +129,7 @@ function LedgerCardView({ client, api, chatId, card, answer }: {
     queryFn: ({ signal }) => api.card(chatId, card.cardId, signal), retry: false, refetchOnWindowFocus: false });
   const [draft, setDraft] = useState("");
   const busy = answer?.state === "sending";
-  const send = (body: { choiceId: string } | { text: string }) => void client.answerCard(chatId, card.cardId, body).catch(() => undefined);
+  const send = (body: PendingAnswer["body"]) => void client.answerCard(chatId, card.cardId, body).catch(() => undefined);
   const request = card.source === "product", [heading, ...rest] = request ? requestText(t, card) : [];
   const approval = isDockedApprovalCard(card) ? parseApprovalCard(t, card) : undefined;
   const closed = request ? requestStatusKeys[card.status as keyof typeof requestStatusKeys] : undefined;
@@ -137,6 +137,12 @@ function LedgerCardView({ client, api, chatId, card, answer }: {
   const labels = card.display?.partnerApproval?.connection !== undefined ? [t("card.partnerApproval.approve"), t("card.partnerApproval.reject")]
     : card.display?.scheduleConfirmation ? [t("card.schedule.confirm"), t("card.schedule.reject")] : [];
   const dock = useInteractionDock();
+  const answerError = answer && (answer.state === "failed" || answer.state === "rejected") ? (
+    <p role="alert" className="thread-approval-error">{errorMessage(t, answer.error ?? "request_failed")}
+      {answer.state === "failed" ? <Button onClick={() => send(answer.body)}>{t("common.retry")}</Button> : null}
+      <Button onClick={() => client.dismissAnswer(chatId, card.cardId)}>{zh ? "放弃" : "Dismiss"}</Button>
+    </p>
+  ) : null;
   // A question that waits for the owner is asked above the composer, in the form every question takes there; the
   // messages keep one line for it. Sensitive input and the handed-over browser stay where they are.
   if (dock && pending && !approval && card.kind !== "sensitive" && card.source !== "mau-handoff" && answer?.state !== "stale" && (card.choices.length || card.freeText)) {
@@ -154,15 +160,20 @@ function LedgerCardView({ client, api, chatId, card, answer }: {
             onClick={() => send({ choiceId: choice.choiceId })}>
             <span className="thread-question-option-index">{index + 1}</span><span className="thread-question-option-label">{choice.label}</span>
           </button>)}
-          {card.freeText ? <form className="thread-question-write" onSubmit={(event) => {
-            event.preventDefault(); if (draft.trim()) { send({ text: draft.trim() }); setDraft(""); } }}>
-            {choices.length ? <span className="thread-question-option-index">{choices.length + 1}</span> : null}
-            <input aria-label={zh ? "回答" : "Answer"} value={draft} onChange={(event) => setDraft(event.target.value)}
-              placeholder={choices.length ? (zh ? "其他（直接写下你的回答）" : "Other (write your answer)") : (zh ? "输入回答" : "Write your answer")} />
-            <span className="thread-question-actions"><Button type="submit" variant="primary" disabled={busy || !draft.trim()}>{zh ? "提交" : "Submit"}</Button></span>
-          </form> : null}
         </div>
-        {answer && (answer.state === "failed" || answer.state === "rejected") ? <div className="thread-approval-error" role="alert">{errorMessage(t, answer.error ?? "request_failed")}</div> : null}
+        {card.freeText ? <form className="thread-question-write" onSubmit={(event) => {
+          event.preventDefault();
+          if (!busy && draft.trim()) send({ text: draft.trim() });
+        }}>
+          {choices.length ? <>
+            <span className="thread-question-option-index">{choices.length + 1}</span>
+            <input disabled={busy} aria-label={zh ? "回答" : "Answer"} value={draft} onChange={(event) => setDraft(event.target.value)}
+              placeholder={zh ? "其他（直接写下你的回答）" : "Other (write your answer)"} />
+          </> : <textarea rows={3} disabled={busy} aria-label={zh ? "回答" : "Answer"} value={draft} onChange={(event) => setDraft(event.target.value)}
+            placeholder={zh ? "输入回答" : "Write your answer"} />}
+          <span className="thread-question-actions"><Button type="submit" variant="primary" disabled={busy || !draft.trim()}>{zh ? "提交" : "Submit"}</Button></span>
+        </form> : null}
+        {answerError}
       </section></div>)}
     </>;
   }
@@ -181,16 +192,14 @@ function LedgerCardView({ client, api, chatId, card, answer }: {
         onClick={() => send({ choiceId: choice.choiceId })}>{choice.label}</TextButton>)}
     </div> : null}
     {pending && card.kind !== "sensitive" && card.freeText ? <form className="mau-card-reply" onSubmit={(event) => {
-      event.preventDefault(); if (draft.trim()) { send({ text: draft.trim() }); setDraft(""); } }}>
-      <input aria-label={zh ? "回答" : "Answer"} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={zh ? "输入回答…" : "Type an answer…"} />
+      event.preventDefault(); if (draft.trim()) send({ text: draft.trim() }); }}>
+      <input disabled={busy} aria-label={zh ? "回答" : "Answer"} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={zh ? "输入回答…" : "Type an answer…"} />
       <Button type="submit" disabled={busy || !draft.trim()}>{zh ? "回答" : "Answer"}</Button>
     </form> : null}
     {card.status !== "pending" ? <p className="mau-muted mau-card-status"><StatusLine tone={card.status === "approved" ? "success" : "neutral"}>
       {closed ? t(closed) : cardStatusNames[card.status]?.[zh ? 0 : 1] ?? card.status}</StatusLine></p> : null}
     {answer?.state === "stale" ? <p className="mau-muted">{t("card.answeredElsewhere")}</p> : null}
-    {answer && (answer.state === "failed" || answer.state === "rejected") ? <p role="alert">{errorMessage(t, answer.error ?? "request_failed")}
-      {answer.state === "failed" ? <Button onClick={() => send(answer.body as { choiceId: string } | { text: string })}>{t("common.retry")}</Button> : null}
-      <Button onClick={() => client.dismissAnswer(chatId, card.cardId)}>{zh ? "放弃" : "Dismiss"}</Button></p> : null}
+    {answerError}
   </div>;
 }
 
