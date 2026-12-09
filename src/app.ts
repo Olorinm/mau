@@ -145,7 +145,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     return router.service.authenticateRequest(request);
   };
   environments = new EnvironmentManager(router.connections, router.service, options.environments,
-    base, join(config.stateDir, "mau"), dependencies.environments);
+    base, join(config.stateDir, "mau"), dependencies.environments, options.nativeWork.partnerTools);
   // Refused before anything of the partner is stopped or paused: other partners still run in its environment.
   router.service.guardDelete(agentId => environments.assertUnshared(agentId));
   business.setSandboxFiles((agentId, binding) => environments.files(agentId, binding));
@@ -296,8 +296,9 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     kernels: agentId => environments.kernels(agentId),
     presence: (owner, agentId) => externals.presence(agentId) ?? environmentPresence(environments.summary(owner, agentId)?.state),
     dismissed: (owner, agentId) => externals.unpair(owner, agentId),
-    assertShareable: (owner, holder, kernel) => environments.assertShareable(owner, holder, kernel),
-    share: (owner, agentId, holder, duty, kernel) => environments.beginShared(owner, agentId, holder, duty, kernel),
+    assertShareable: (owner, holder, kernel, mode) => environments.assertShareable(owner, holder, kernel, mode),
+    share: (owner, agentId, holder, duty, kernel, mode) => environments.beginShared(owner, agentId, holder, duty, kernel, mode),
+    setPermissionMode: (owner, agentId, mode, restart) => environments.setPermissionMode(owner, agentId, mode, restart),
     permissionMode: agentId => environments.permissionMode(agentId),
     models: (owner, agentId) => modelSettings.view(owner, agentId),
     effortSetting: agentId => modelSettings.effortSetting(agentId),
@@ -544,6 +545,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     if (permissionMode !== undefined) {
       if (externals.has(id)) throw new RouterError("not_available_for_external_partner", 409);
       await environments.setPermissionMode(owner, id, permissionMode, restartPermissionSession);
+      await partners.clearPermissionRequest(owner, id);
     }
     if (name !== undefined || duty !== undefined)
       router.service.updateProfile(owner, id, { ...(name !== undefined ? { name } : {}), ...(duty !== undefined ? { description: duty } : {}) });

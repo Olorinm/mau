@@ -180,11 +180,12 @@ it("the owner creates a partner on another kernel of a partner's environment, an
   expect(f.creates).toBe(1);
 }, 60_000);
 
-it("an environment with one kernel is set up, bound and offered exactly as before", async () => {
+it("prepares both approval modes for recruiters while keeping the single kernel binding and roster", async () => {
   const f = await partnersFixture(cleanup), operationId = await operation(f);
   const instance = [...f.cloud.values()][0]!, directory = "/home/user/.agent-host-service";
-  // The Host configuration reaches the sandbox byte for byte, with the hash the Host checks before it starts.
-  const config = Buffer.from(JSON.stringify({ ...JSON.parse(readFileSync(f.hostConfigFile, "utf8")), interactionTimeoutMs: 600000 }));
+  // An active recruiter can select either mode without restarting the shared Host. Its own binding stays on the base runtime.
+  const source = JSON.parse(readFileSync(f.hostConfigFile, "utf8")), [base] = source.runtimes;
+  const config = Buffer.from(JSON.stringify({ ...source, runtimes: [base, { ...base, id: "personal--bypass", thread: { approvalPolicy: "never" } }], interactionTimeoutMs: 600000 }));
   expect(Buffer.from(instance.files.get(`${directory}/host.json`) as string).equals(config)).toBe(true);
   const token = instance.files.get(`${directory}/token`) as string;
   expect(instance.files.get(`${directory}/ready.json`)).toBe(JSON.stringify({ version: 1, configSha256: sha256(config), tokenSha256: sha256(token) }));
