@@ -239,10 +239,8 @@ export function ledgerApi(token: string, base = ledgerBase) {
       onProgress?.(file.size, file.size);
       return ref;
     },
-    /**
-     * Bytes of an attachment from its same-origin URL. Before the edge identity (phase 6) the URL needs the bearer
-     * header, so the console fetches it and shows it through `URL.createObjectURL`.
-     */
+    /** An img can load the URL directly with an edge session. A local session needs the bearer header on download. */
+    directImageUrl: (attachmentId: string) => token ? undefined : attachmentUrl(attachmentId, base),
     async downloadAttachment(attachment: string | Pick<AttachmentRef, "attachmentId">, signal?: AbortSignal): Promise<Blob> {
       const response = await fetch(attachmentUrl(attachment, base), {
         credentials: "same-origin", redirect: "error", headers: token ? { Authorization: `Bearer ${token}` } : {}, ...signalOf(signal),
