@@ -32,7 +32,7 @@ const openChat = async (page: Page, f: PartnersFixture, agentId: string) => {
 };
 
 it.skipIf(!built)("asks the owner before replacing a used kernel session and keeps the transcript", async () => {
-  const f = await partnersFixture(cleanup, { webRoot, runtimes: { "personal--bypass": { available: true } } });
+  const f = await partnersFixture(cleanup, { webRoot, runtimes: { "personal--ask": { available: true, permissionVariant: { mode: "ask", baseId: "personal" } }, "personal--auto": { available: true, permissionVariant: { mode: "auto", baseId: "personal" } }, "personal--bypass": { available: true, permissionVariant: { mode: "bypass", baseId: "personal" } } } });
   const set = await f.api(`/agents/${f.agent.id}`, { permissionMode: "bypass" }, "alice", undefined, "PATCH");
   expect(set.status).toBe(200);
   f.respond(async () => "Retained reply");
@@ -48,14 +48,15 @@ it.skipIf(!built)("asks the owner before replacing a used kernel session and kee
   const mode = profile(page).getByRole("combobox", { name: "权限模式" });
   const requestChange = async () => {
     await mode.click();
-    await page.getByRole("option", { name: /按需审批/ }).click();
+    await see(page.getByRole("option")).toHaveText(["按需审批", "自动审批", "跳过审批"]);
+    await page.getByRole("option", { name: "自动审批", exact: true }).click();
     return page.getByRole("dialog", { name: /开始新内核会话/ });
   };
   await (await requestChange()).getByRole("button", { name: "取消" }).click();
-  await see(mode).toContainText("Bypass");
+  await see(mode).toHaveText("跳过审批");
   await (await requestChange()).getByRole("button", { name: "开始新会话并切换" }).click();
-  await see(mode).toHaveText(/按需审批/);
-  expect((await f.api(`/agents/${f.agent.id}`)).data.permissionMode).toBe("default");
+  await see(mode).toHaveText("自动审批");
+  expect((await f.api(`/agents/${f.agent.id}`)).data.permissionMode).toBe("auto");
   await see(page.getByText("Retained reply", { exact: true }).first()).toBeVisible();
 }, 60_000);
 

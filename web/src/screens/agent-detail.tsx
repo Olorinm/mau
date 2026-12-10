@@ -25,7 +25,7 @@ import {
   type PartnerView,
   type PermissionMode,
 } from "../api/client";
-import { changePermissionMode } from "./permission-mode";
+import { changePermissionMode, permissionOptions, permissionLabel } from "./permission-mode";
 import { ApiError } from "../api/http";
 import type { Session } from "../api/session";
 import { errorMessage, failureMessage, useI18n } from "../i18n";
@@ -187,16 +187,20 @@ export function AgentDetail(props: {
     onSuccess: (view) => queries.setQueryData(["model-settings", agent.id], view),
     onError: failed,
   });
+  const liveModes = useQuery({
+    queryKey: ["permission-modes", agent.id], queryFn: () => mau.permissionModes(agent.id), enabled: tab === "config" && !external,
+  });
+  const availableModes = liveModes.data?.[kernel ?? ""] ?? [];
   const permissionMode: PermissionMode = props.summary.permissionMode ?? props.partner?.permissionMode ?? "default";
   const setPermission = useMutation({
-    mutationFn: (mode: PermissionMode) => changePermissionMode(mau, agent.id, mode, confirm, t),
+    mutationFn: (mode: PermissionMode) => changePermissionMode(mau, agent.id, mode, confirm, t, kernel),
     onSuccess: (updated, mode) => {
       if (!updated) return;
       queries.setQueryData<AgentSummary[]>(["agents", props.session.owner], (list) =>
         list?.map((item) => item.agent.id === agent.id ? { ...item, permissionMode: mode } : item));
       queries.setQueryData<PartnerView[]>(["partners", props.session.owner], (list) =>
         list?.map((item) => item.id === agent.id ? { ...item, permissionMode: mode } : item));
-      toast({ kind: "success", title: t("permission.updated", { mode: t(mode === "bypass" ? "permission.bypass" : "permission.default") }) });
+      toast({ kind: "success", title: t("permission.updated", { mode: permissionLabel(t, mode, kernel) }) });
       void refresh();
     },
     onError: failed,
@@ -408,11 +412,10 @@ export function AgentDetail(props: {
                     <SelectMenu
                       label={t("permission.title")}
                       disabled={setPermission.isPending}
-                      value={permissionMode}
-                      options={[
-                        { value: "default", label: t("permission.default") },
-                        { value: "bypass", label: t("permission.bypass"), description: t("permission.bypassHint") },
-                      ]}
+                      value={availableModes.some(mode => mode === permissionMode) ? permissionMode : null}
+                      placeholder={permissionMode !== "default" && liveModes.isSuccess && !availableModes.includes(permissionMode) ? t("permission.unavailable") : permissionLabel(t, permissionMode, kernel)}
+                      readOnly={!availableModes.length && permissionMode === "default"}
+                      options={permissionOptions(t, availableModes.length ? availableModes : ["default"], kernel)}
                       onChange={(value) => {
                         const mode = value as PermissionMode;
                         if (mode !== permissionMode && !setPermission.isPending) setPermission.mutate(mode);

@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
+import { configSchema as hostConfig } from "@olorinm/agent-host/server";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DurableStore } from "../src/store.js";
@@ -54,7 +55,7 @@ it("a Codex partner recruits a Claude partner into its environment; the message 
   const hub = await f.turnOf(f.agent.id), writer = await f.until(() => f.partner("writer"), "recruit"), work = await f.turnOf(writer.id);
   const operationId = await operation(f);
   // The roster lists the environment's kernels; what the other one offers stands beside the recruiter's own choices.
-  expect(seen.roster.recruit).toEqual({ kernels: ["codex", "claude"],
+  expect(seen.roster.recruit).toEqual({ kernels: ["codex", "claude"], permissionModes: { codex: [], claude: [] },
     models: [{ id: "large", label: "Large", efforts: ["low", "high"] }, { id: "small", label: "Small", efforts: ["low"] }], efforts: ["low", "high"],
     yours: { kernel: "codex", model: "large", effort: "default" },
     otherKernels: [{ kernel: "claude", models: [{ id: "claude-main", label: "Main", efforts: ["low", "high", "max"] }, { id: "claude-small", label: "Small", efforts: ["low"] }],
@@ -103,7 +104,7 @@ it("a Codex partner recruits a Claude partner into its environment; the message 
   expect((await f.api(`/agents/${f.agent.id}`)).data).toMatchObject({ kernel: "codex", host: { runtimeId: "personal" } });
   expect((await f.api(`/agents/${writer.id}/model-settings`)).data).toMatchObject({ kernel: "claude", defaultModel: "claude-main", selection: { model: "claude-small" },
     models: [{ id: "claude-main" }, { id: "claude-small" }] });
-  expect((await f.api("/options")).data.environments).toEqual([{ id: "cloud", label: "Cloud", kernel: "codex", kernels: ["codex", "claude"] }]);
+  expect((await f.api("/options")).data.environments).toEqual([{ id: "cloud", label: "Cloud", kernel: "codex", kernels: ["codex", "claude"], permissionModes: { codex: ["ask", "auto", "bypass"], claude: ["ask", "auto", "bypass"] } }]);
   // Background observers are told each partner's runtime and kernel; the relay of native wake-ups takes the Codex ones.
   expect(f.mau.environments.readyBindings()).toEqual([{ agentId: f.agent.id, operationId, kernel: "codex", runtimeId: "personal" },
     { agentId: writer.id, operationId, kernel: "claude", runtimeId: "claude" }]);
@@ -180,13 +181,16 @@ it("the owner creates a partner on another kernel of a partner's environment, an
   expect(f.creates).toBe(1);
 }, 60_000);
 
-it("prepares both approval modes for recruiters while keeping the single kernel binding and roster", async () => {
+it("prepares native permission modes for recruiters while keeping the base binding", async () => {
   const f = await partnersFixture(cleanup), operationId = await operation(f);
   const instance = [...f.cloud.values()][0]!, directory = "/home/user/.agent-host-service";
   // An active recruiter can select either mode without restarting the shared Host. Its own binding stays on the base runtime.
   const source = JSON.parse(readFileSync(f.hostConfigFile, "utf8")), [base] = source.runtimes;
-  const config = Buffer.from(JSON.stringify({ ...source, runtimes: [base, { ...base, id: "personal--bypass", thread: { approvalPolicy: "never" } }], interactionTimeoutMs: 600000 }));
+  const config = Buffer.from(JSON.stringify({ ...source, runtimes: [{ ...base, permissionRuntimeIds: { ask: "personal--ask", auto: "personal--auto", bypass: "personal--bypass" } }], interactionTimeoutMs: 600000 }));
   expect(Buffer.from(instance.files.get(`${directory}/host.json`) as string).equals(config)).toBe(true);
+  const installed = hostConfig.parse(JSON.parse(config.toString())).runtimes;
+  expect(installed).toMatchObject([{ id: "personal" }, { id: "personal--ask" }, { id: "personal--auto", thread: { approvalsReviewer: "auto_review" } }, { id: "personal--bypass", permissionVariant: { mode: "bypass", baseId: "personal" },
+    thread: { approvalPolicy: "never", sandbox: "danger-full-access" } }]);
   const token = instance.files.get(`${directory}/token`) as string;
   expect(instance.files.get(`${directory}/ready.json`)).toBe(JSON.stringify({ version: 1, configSha256: sha256(config), tokenSha256: sha256(token) }));
   expect([...instance.files.keys()].sort()).toEqual([`${directory}/host.json`, `${directory}/ready.json`, `${directory}/token`]);
@@ -203,7 +207,8 @@ it("prepares both approval modes for recruiters while keeping the single kernel 
   // The roster offers what it offered: one kernel, and no member about other kernels.
   const end = f.hold(), first = await ownerTurn(f, f.agent.id);
   const roster = await first.call({ action: "roster", guide: true });
-  expect(Object.keys(roster.recruit)).toEqual(["kernels", "models", "efforts", "yours"]);
+  expect(Object.keys(roster.recruit)).toEqual(["kernels", "permissionModes", "models", "efforts", "yours"]);
+  expect(roster.recruit.permissionModes).toEqual({ codex: [] });
   expect(roster.recruit.kernels).toEqual(["codex"]);
   expect(await first.call({ action: "recruit", name: "trip", duty: "Plans the trip" })).toMatchObject({ status: "recruited", partner: { kernel: "codex" } });
   expect(JSON.parse(readFileSync(join(f.mau.router.connections.agentDirectory(f.partner("trip").id), "channels.json"), "utf8")).agents[0].host).toMatchObject({ runtimeId: "personal", binding: operationId });
@@ -240,11 +245,14 @@ it("sets up an environment with one kernel with the shared model services and th
   f.provider.writeFile = async (id, path, data) => { log.push(["write", path, /token|ready/.test(path) ? "" : sha256(data)]); return writeFile(id, path, data); };
   expect((await f.api(f.path, { profileId: "cloud" })).status).toBe(202);
   const { operationId } = await f.settled();
+  const hostConfig = JSON.parse(readFileSync(f.hostConfigFile, "utf8"));
+  hostConfig.runtimes[0].permissionRuntimeIds = { ask: "personal--ask", auto: "personal--auto", bypass: "personal--bypass" };
+  hostConfig.interactionTimeoutMs = 600000;
   expect(log).toEqual([
     ["exec", "mkdir", "-p", "--", directory], ["exec", "chmod", "--", "700", directory],
     ["exec", "mkdir", "-p", "--", "/home/user/.codex"], ["exec", "chmod", "--", "700", "/home/user/.codex"],
     ["write", "/home/user/.codex/auth.json", sha256(readFileSync(source))], ["exec", "chmod", "--", "600", "/home/user/.codex/auth.json"],
-    ["write", `${directory}/host.json.upload`, sha256(JSON.stringify({ ...JSON.parse(readFileSync(f.hostConfigFile, "utf8")), interactionTimeoutMs: 600000 }))], ["write", `${directory}/token.upload`, ""],
+    ["write", `${directory}/host.json.upload`, sha256(JSON.stringify(hostConfig))], ["write", `${directory}/token.upload`, ""],
     ["exec", "chmod", "--", "600", `${directory}/host.json.upload`, `${directory}/token.upload`],
     ["exec", "mv", "--", `${directory}/host.json.upload`, `${directory}/host.json`], ["exec", "mv", "--", `${directory}/token.upload`, `${directory}/token`],
     ["write", `${directory}/ready.json.upload`, ""], ["exec", "mv", "--", `${directory}/ready.json.upload`, `${directory}/ready.json`]]);
@@ -327,7 +335,7 @@ it("offers Antigravity beside Codex: its Google model service, its owner's model
   expect(JSON.parse(work.body.input).from).toEqual({ partner: "helper" });
   expect(work.body.settings).toEqual({ model: "gemini-3.8-flash", effort: "low" });
   expect((await f.api(`/agents/${partner.id}`)).data).toMatchObject({ kernel: "agy", host: { runtimeId: "agy" }, environment: { sharedFrom: f.agent.id } });
-  expect((await f.api("/options")).data.environments).toEqual([{ id: "cloud", label: "Cloud", kernel: "codex", kernels: ["codex", "agy"] }]);
+  expect((await f.api("/options")).data.environments).toEqual([{ id: "cloud", label: "Cloud", kernel: "codex", kernels: ["codex", "agy"], permissionModes: { codex: ["ask", "auto", "bypass"], agy: ["ask", "auto", "bypass"] } }]);
   await f.until(async () => (await f.answers(f.agent.id)).length === 2, "answer to the owner");
   expect((await f.api(f.path + "/pause", {})).status).toBe(202);
   expect((await f.settled()).state).toBe("paused");

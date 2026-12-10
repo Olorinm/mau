@@ -145,7 +145,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     return router.service.authenticateRequest(request);
   };
   environments = new EnvironmentManager(router.connections, router.service, options.environments,
-    base, join(config.stateDir, "mau"), dependencies.environments, options.nativeWork.partnerTools);
+    base, join(config.stateDir, "mau"), dependencies.environments);
   // Refused before anything of the partner is stopped or paused: other partners still run in its environment.
   router.service.guardDelete(agentId => environments.assertUnshared(agentId));
   business.setSandboxFiles((agentId, binding) => environments.files(agentId, binding));
@@ -300,6 +300,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     share: (owner, agentId, holder, duty, kernel, mode) => environments.beginShared(owner, agentId, holder, duty, kernel, mode),
     setPermissionMode: (owner, agentId, mode, restart) => environments.setPermissionMode(owner, agentId, mode, restart),
     permissionMode: agentId => environments.permissionMode(agentId),
+    permissionModes: (owner, agentId) => environments.liveModes(owner, agentId),
     models: (owner, agentId) => modelSettings.view(owner, agentId),
     effortSetting: agentId => modelSettings.effortSetting(agentId),
     kernelModels: (owner, agentId, kernel) => { assertOwned(owner, agentId); return kernelModels(agentId, kernel); },
@@ -500,8 +501,8 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     res.json(result);
   });
   product.get("/options", (_req, res) => res.json({
-    environments: environments.profiles(res.locals.owner).map(({ id, label, kernel, otherKernels }) =>
-      ({ id, label, kernel, kernels: [kernel, ...otherKernels.map(other => other.kernel)] })),
+    environments: environments.profiles(res.locals.owner).map(profile =>
+      ({ id: profile.id, label: profile.label, kernel: profile.kernel, kernels: [profile.kernel, ...profile.otherKernels.map(other => other.kernel)], permissionModes: environments.plannedModes(profile) })),
   }));
   const summary = (owner: string, id: string) => ({
     ...router.connections.summary(router.service.owned(id, owner)),
@@ -538,6 +539,8 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     await environments.begin(owner, agent.id, input.profileId, input.duty, input.permissionMode);
     res.status(202).json(summary(owner, agent.id));
   });
+  product.get("/agents/:id/permission-modes", async (req, res) =>
+    res.json(await environments.liveModes(res.locals.owner, String(req.params.id))));
   product.get("/agents/:id", (req, res) => res.json(summary(res.locals.owner, String(req.params.id))));
   product.patch("/agents/:id", async (req, res) => {
     const owner = res.locals.owner as string, id = String(req.params.id);
