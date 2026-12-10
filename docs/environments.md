@@ -82,6 +82,8 @@ mau env reconcile helper
 mau env destroy helper --yes
 ```
 
+Agent Host advertises each kernel’s native manual approval, automatic approval, and bypass modes. Mau shows the modes available in a running environment. An existing base binding follows its environment configuration until the owner selects a mode. After upgrading Mau and the Host, reconcile a running environment to refresh its runtime configuration. Codex bypass uses full native sandbox access and skips approval prompts. On Pi the option disables the optional Host tool-approval hook.
+
 Environment bootstrap binds the Host and keeps the Agent's channel connections. The owner's built-in chat
 is the console's conversation, served by Router's ledger; it needs no channel connection.
 

@@ -24,6 +24,9 @@ export async function nativeConfig(existing: Map<string, Buffer>, owner: string,
   if (!input.runtimes?.length) throw new DeployError("native_runtimes_missing", "No Agent Host kernels were found on this machine.", "Install a kernel or use --host-config FILE.");
   const { configSchema } = await import("@olorinm/agent-host/server");
   const config = configSchema.parse(input);
+  // Host expands permission variants on parse. Persist only base profiles so the environment can
+  // allocate the variant IDs and Host can expand them once at launch.
+  config.runtimes = config.runtimes.filter(runtime => !runtime.permissionVariant);
   const folder = (path: string) => { const dir = realpathSync(path); if (!statSync(dir).isDirectory()) throw new DeployError("invalid_native_workspace", dir); return dir; };
   for (const runtime of config.runtimes) {
     if (workspace) runtime.cwd = folder(workspace);

@@ -24,6 +24,8 @@ mau env pause helper
 mau env resume helper
 ```
 
+Mau 按当前 Host 支持的内核档位展示「按需审批」「自动审批」「跳过审批」。原有伙伴沿用环境配置，直到用户主动切换。升级 Mau 和 Agent Host 后，可用 `mau env reconcile NAME` 同步已有环境的权限配置。Codex 的 Bypass 会关闭原生沙箱和审批。Pi 的「使用 Pi 原生工具权限」只关闭 Host 添加的工具审批。
+
 `MAU_STATE/router/` 保存通信状态，`MAU_STATE/mau/` 保存环境日志和 Host token，由部署负责复制和备份；原生会话与工作区在执行环境里，需单独持久保存。暂停、销毁会先停止投递 worker，存在活动或未知结果的任务时拒绝操作；恢复复用原环境和会话绑定。
 
 中断或结果不确定的操作使用 `mau env reconcile NAME` 核对，不盲目重新购买环境。`--no-wait` 返回持久化进度；退出 CLI 不取消开通。续期连续三次失败后进入待处理状态；明确检测到环境已停止时立即处理。手动生命周期操作会等待已开始的续期完成，云端到期行为取决于方案。

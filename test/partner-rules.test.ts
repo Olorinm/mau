@@ -110,7 +110,8 @@ it("refuses at once a message to a partner that cannot be woken, and a note beyo
 }, 60_000);
 
 it("finishes a recruit that stopped half way when it is repeated", async () => {
-  const f = await partnersFixture(cleanup), end = f.hold();
+  // A legacy Host can offer this ID without the full native bypass policy.
+  const f = await partnersFixture(cleanup, { runtimes: { "personal--bypass": { available: true } } }), end = f.hold();
   const { turn, call } = await ownerTurn(f, f.agent.id);
   expect(await call({ action: "recruit", name: "unavailable", duty, permissionMode: "bypass" })).toMatchObject({ error: "partner_permission_mode_unavailable" });
   expect(f.partner("unavailable")).toBeUndefined();
