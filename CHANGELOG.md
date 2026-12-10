@@ -4,6 +4,11 @@ Notable changes to Mau, newest first. Each version has a GitHub Release with the
 archives. When releasing, add the new section here in the version-bump commit; the Release notes are
 copied from it.
 
+## [0.1.0-alpha.84] - 2026-12-10
+
+- Choose manual approval, automatic approval, or bypass according to the native modes supported by the partner’s kernel. The Chinese permission menu uses short labels.
+- Agent Host owns the native settings and Mau verifies the selected runtime. Codex distinguishes its user reviewer, automatic reviewer, and full-access sandbox. DeepSeek Harness uses its native sandbox and approval preset.
+
 ## [0.1.0-alpha.83] - 2026-12-09
 
 - Resize the conversation list smoothly in long chats. Dragging adjusts the sidebar width without rebuilding the message history on every pointer move.

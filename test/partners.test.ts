@@ -345,7 +345,7 @@ it("continues a conversation in a new session, once nothing runs in it, when its
 }, 60_000);
 
 it("binds the selected recruit mode at creation and preserves owner settings and session reset checks", async () => {
-  const f = await partnersFixture(cleanup, { runtimes: { "personal--bypass": { available: true } } });
+  const f = await partnersFixture(cleanup, { runtimes: { "personal--bypass": { available: true, permissionVariant: { mode: "bypass", baseId: "personal" } } } });
   const end = f.hold();
   await f.say(f.agent.id, "Recruit an analyst");
   const first = await f.turnOf(f.agent.id);
@@ -382,7 +382,7 @@ it("binds the selected recruit mode at creation and preserves owner settings and
 }, 60_000);
 
 it("resets a direct recruit's used sessions only on the owner's confirmation in its recruiter's chat", async () => {
-  const f = await partnersFixture(cleanup, { runtimes: { "personal--bypass": { available: true } } });
+  const f = await partnersFixture(cleanup, { runtimes: { "personal--bypass": { available: true, permissionVariant: { mode: "bypass", baseId: "personal" } } } });
   const end = f.hold();
   await f.say(f.agent.id, "Recruit an analyst");
   const lead = await f.turnOf(f.agent.id);

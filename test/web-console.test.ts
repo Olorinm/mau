@@ -459,9 +459,10 @@ it.skipIf(!built)(
     await form.kind("与伙伴共用").click();
     await see(form.partner).toContainText("helper");
     await see(form.dialog.getByRole("group", { name: "环境方案" })).toHaveCount(0);
-    // The partner and permission controls are available. The profile offers a single kernel.
+    // This Host has one kernel and advertises no permission variants.
     await see(form.dialog.getByRole("combobox", { name: "内核" })).toHaveCount(0);
-    await see(form.dialog.getByRole("combobox", { name: "权限模式" })).toBeVisible();
+    await see(form.dialog.getByText("环境默认", { exact: true })).toBeVisible();
+    await see(form.dialog.getByRole("combobox", { name: "权限模式" })).toHaveCount(0);
     await see.poll(gaps).toEqual([20, 20, 10]);
     // Escape closes the open menu, not the dialog around it.
     await form.partner.click(); await see(page.getByRole("option", { name: "helper", exact: true })).toBeVisible();

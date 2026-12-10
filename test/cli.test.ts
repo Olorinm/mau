@@ -45,7 +45,7 @@ it("drives a Mau service behind its edge: partners, chat, memory, connectors and
   expect((await builtCli(cleanup, { CF_ACCESS_TOKEN: "stranger" })("login", edge)).error).toMatchObject({ httpStatus: 401 });
   expect(await ok("login", edge)).toEqual({ owner: alice, url: edge });
   expect(await ok("whoami")).toMatchObject({ owner: alice, via: "edge", email: "alice@example.test" });
-  expect((await ok("profiles")).environments).toEqual([{ id: "cloud", label: "Cloud", kernel: "codex", kernels: ["codex"] }]);
+  expect((await ok("profiles")).environments).toEqual([{ id: "cloud", label: "Cloud", kernel: "codex", kernels: ["codex"], permissionModes: { codex: ["ask", "auto", "bypass"] } }]);
 
   // Partners: one with an environment of its own (waits until it is ready), one in another partner's environment.
   expect((await ok("partner", "list")).data.map((item: any) => item.agent.name)).toEqual(["helper"]);

@@ -1,3 +1,4 @@
+import { permissionOptions } from "./permission-mode";
 import { useState, type FormEvent } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ProfileDialog } from "@olorinm/agent-ui/pages";
@@ -45,9 +46,16 @@ export function CreateAgentDialog(props: {
   const sharedProfile = hosts.find(({ agent }) => agent.id === shareWith)?.environment?.profileId;
   const kernels = profiles.find((profile) => profile.id === sharedProfile)?.kernels ?? [];
   const [picked, setPicked] = useState<string | null>(null);
-  const [permissionMode, setPermissionMode] = useState<PermissionMode>("default");
+  const [chosenMode, setPermissionMode] = useState<PermissionMode>("default");
   const kernel = picked !== null && kernels.includes(picked) ? picked : kernels[0] ?? null;
-  const permission = permissionMode === "bypass" ? { permissionMode } : {};
+  const permissionKernel = shared ? kernel : profiles.find(profile => profile.id === profileId)?.kernel;
+  const liveModes = useQuery({
+    queryKey: ["permission-modes", shareWith], queryFn: () => api.permissionModes(shareWith!), enabled: shared && !!shareWith,
+  });
+  const catalog = shared ? liveModes.data : profiles.find(profile => profile.id === profileId)?.permissionModes;
+  const modes = catalog?.[permissionKernel ?? ""] ?? [];
+  const permissionMode = chosenMode !== "default" && modes.includes(chosenMode) ? chosenMode : "default";
+  const permission = permissionMode !== "default" ? { permissionMode } : {};
   const environment = external ? { kind: "external" as const } : shared ? (shareWith ? { shareWith, ...(kernel && kernel !== kernels[0] ? { kernel } : {}), ...permission } : null) : profileId ? { profileId, ...permission } : null;
   const create = useMutation({
     mutationFn: () => api.createAgent(name, environment!, duty.trim()),
@@ -173,12 +181,11 @@ export function CreateAgentDialog(props: {
               trailing={
                 <SelectMenu
                   label={t("permission.title")}
-                  value={permissionMode}
+                  value={permissionMode === "default" ? null : permissionMode}
+                  placeholder={t("permission.default")}
+                  readOnly={!modes.length}
                   onChange={(value) => setPermissionMode(value as PermissionMode)}
-                  options={[
-                    { value: "default", label: t("permission.default") },
-                    { value: "bypass", label: t("permission.bypass"), description: t("permission.bypassHint") },
-                  ]}
+                  options={permissionOptions(t, modes, permissionKernel)}
                 />
               }
             />
@@ -211,12 +218,11 @@ export function CreateAgentDialog(props: {
               trailing={
                 <SelectMenu
                   label={t("permission.title")}
-                  value={permissionMode}
+                  value={permissionMode === "default" ? null : permissionMode}
+                  placeholder={t("permission.default")}
+                  readOnly={!modes.length}
                   onChange={(value) => setPermissionMode(value as PermissionMode)}
-                  options={[
-                    { value: "default", label: t("permission.default") },
-                    { value: "bypass", label: t("permission.bypass"), description: t("permission.bypassHint") },
-                  ]}
+                  options={permissionOptions(t, modes, permissionKernel)}
                 />
               }
             />

@@ -18,7 +18,9 @@ export interface EnvironmentView {
   sharedBy?: string[];
 }
 export type ChannelKind = "feishu" | "weixin" | "telegram" | "grove-mail";
-export type PermissionMode = "default" | "bypass";
+export type NativePermissionMode = "ask" | "auto" | "bypass";
+export type PermissionMode = "default" | NativePermissionMode;
+export type KernelPermissionModes = Record<string, NativePermissionMode[]>;
 export interface AgentSummary {
   agent: { id: string; owner: string; name: string; address: string; createdAt: string; status: "provisioning" | "active" };
   host: { runtimeId: string } | null;
@@ -65,7 +67,7 @@ export type NewPartnerEnvironment = { profileId: string; permissionMode?: Permis
 export const canShareEnvironment = ({ environment }: AgentSummary) =>
   !!environment && !environment.sharedFrom && !["deleting", "deleted"].includes(environment.state);
 /** `kernels` are the kernels a partner in an environment of this profile can run on, its main one (`kernel`) first. */
-export interface EnvironmentProfile { id: string; label: string; kernel: string; kernels: string[] }
+export interface EnvironmentProfile { id: string; label: string; kernel: string; kernels: string[]; permissionModes?: KernelPermissionModes }
 /** A partner's memory: one document (MEMORY.md) of entries. */
 export interface MemoryFile { file: string; entries: string[]; usage: { used: number; limit: number } }
 /** Entries of the memory are separated by this line; the server stores and counts them joined with it. */
@@ -173,6 +175,7 @@ export function mauApi(token: string) {
     agentInstructions: (id: string) => request<{ text: string }>(mau + agent(id) + "/instructions", { token }),
     /** The models and efforts the partner's kernel offers and its runtime allows, with the owner's choice. */
     nativeCommands: (id: string) => request<{ commands: Array<{ name: string; description: string }> }>(mau + agent(id) + "/native/commands", { token }),
+    permissionModes: (id: string) => request<KernelPermissionModes>(mau + agent(id) + "/permission-modes", { token }),
     modelSettings: (id: string) => request<ModelSettings>(mau + agent(id) + "/model-settings", { token, timeoutMs: 45_000 }),
     /** `null` returns a choice to the runtime's default. */
     selectModelSettings: (id: string, change: { model?: string; effort?: string }) =>

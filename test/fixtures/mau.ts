@@ -123,7 +123,7 @@ export async function mauFixture(cleanup: Array<() => unknown>, serving: { webRo
         return Response.json({ id: runtimeId, cwd: "/home/user/workspace", available: true, ...(runtimeId === "personal" ? serving.runtime : serving.runtimes![runtimeId]) });
       }
       if (url.pathname.endsWith("/runtimes"))
-        return Response.json({ runtimes: [{ id: "personal" }] });
+        return Response.json({ runtimes: [{ id: "personal" }, ...Object.entries(serving.runtimes ?? {}).map(([id, runtime]) => ({ id, ...runtime }))] });
       if (serving.host) return serving.host(url, init);
       return Response.json({ error: "fixture_unknown_path" }, { status: 404 });
     },
@@ -134,7 +134,7 @@ export async function mauFixture(cleanup: Array<() => unknown>, serving: { webRo
     stateDirectory: "state",
     runtimes: serving.hostConfigRuntimes ?? [
       { id: "personal", kernel: "codex", cwd: "/home/user/workspace" },
-      ...Object.entries(serving.runtimes ?? {}).map(([id, runtime]) => ({ id, kernel: runtime.kernel, cwd: "/home/user/workspace" })),
+      ...Object.entries(serving.runtimes ?? {}).filter(([, runtime]) => !runtime.permissionVariant).map(([id, runtime]) => ({ id, kernel: runtime.kernel, cwd: "/home/user/workspace" })),
     ],
   });
   const access = await accessIssuer(cleanup);
