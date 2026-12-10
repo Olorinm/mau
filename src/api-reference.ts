@@ -89,6 +89,7 @@ export const mauApiReference: ApiRoute[] = [
   route("POST", agent + "/dismiss", "Archive a partner: it keeps everything and leaves the roster.", apiInput.empty, "manage"),
   route("POST", agent + "/restore", "Bring a dismissed partner back.", apiInput.empty, "manage"),
   route("GET", agent + "/instructions", "The partner's fixed instructions."),
+  route("GET", agent + "/permission-modes", "The permission modes available for each kernel on the running Host."),
   route("GET", agent + "/model-settings", "The models and efforts the partner's kernel offers, and the owner's selection."),
   route("PUT", agent + "/model-settings", "Select the partner's model and effort; null returns one to the runtime's default.", modelSelectionInput, "manage"),
   route("GET", agent + "/connectors", "The connector connections the partner can use, and the partner it inherits them from when it has none of its own."),

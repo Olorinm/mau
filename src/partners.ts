@@ -12,6 +12,7 @@ import { dutySchema, permissionModeSchema, type PermissionMode } from "./environ
 import { CARRIED_NOTES, EXTERNAL_PARTNERS, PARTNERS_DESCRIPTION, partnerGuide, OWNER_APPROVAL, KERNEL_KEPT, NEXT, OTHER_KERNELS, SESSION_REFUSED, SESSIONS_NOTE, WAITING_LIMIT, contextText, continuedText, externalIncoming, incoming, noticeText, resultView, returned, shortened } from "./partner-text.js";
 import { PartnerSessions, earlierContext, sessionOf, titleOf, type PartnerSession, type SessionUse } from "./partner-sessions.js";
 
+const permissionLabel = { default: "环境默认", ask: "按需审批", auto: "自动审批", bypass: "跳过审批" } as const;
 const MESSAGES = "partner_messages", RETURNS = "partner_returns", CURSORS = "partner_cursors", RECRUITS = "partner_recruits",
   PERMISSION_REQUESTS = "recruit_permission_requests",
   DISMISSALS = "partner_dismissals", ACTIVITY = "partner_activity", WAKES = "partner_failure_wakes", CARDS = "partner_cards",
@@ -78,7 +79,7 @@ export const partnersInput = z.object({
     "sessions: your own sessions, or with name the sessions you opened at that partner (optionally offset)."),
   name: z.string().max(48).optional().describe("recruit, configure, dismiss: the partner's name. A new name has lowercase letters, digits and hyphens, and starts with a letter. sessions: a partner's name. Empty: your own sessions."),
   duty: z.string().max(200).optional().describe("recruit: one line saying what the partner is responsible for. The owner can update it in the partner profile."),
-  permissionMode: permissionModeSchema.optional().describe("recruit, configure: default uses normal kernel approvals; bypass skips the kernel approval prompts. A new recruit uses default when omitted."),
+  permissionMode: permissionModeSchema.optional().describe("recruit, configure: default uses the environment configuration. ask, auto and bypass select supported native modes. A new recruit uses default when omitted."),
   kernel: setting.optional().describe("recruit: a kernel listed by roster. Empty: yours."),
   model: setting.optional().describe("recruit: a model listed by roster. Empty: yours."),
   effort: setting.optional().describe("recruit: an effort listed by roster for the model. Empty: yours."),
@@ -185,6 +186,7 @@ export interface PartnersPort {
   setPermissionMode(owner: string, agentId: string, mode: PermissionMode, restartSession?: string): Promise<void>;
   /** The partner's current permission mode (`default` or `bypass`). */
   permissionMode?(agentId: string): PermissionMode;
+  permissionModes?(owner: string, agentId: string): Promise<Record<string, PermissionMode[]>>;
   models(owner: string, agentId: string): Promise<ModelSettingsView>;
   /** What another kernel of the agent's environment offers; nobody's selection. */
   kernelModels(owner: string, agentId: string, kernel: string): Promise<ModelSettingsView>;
@@ -454,6 +456,7 @@ export class Partners {
     let options: ModelSettingsView | undefined;
     try { options = await this.port.models(owner, agentId); } catch { /* Listed as unavailable below. */ }
     const kernel = this.port.kernel(agentId), others = this.port.kernels(agentId).filter(name => name !== kernel);
+    const permissionModes = await this.port.permissionModes?.(owner, agentId).catch(() => ({}));
     const choices = (view: ModelSettingsView | undefined) => ({
       models: view?.models.map(({ id, label, description, efforts, defaultEffort }) => ({ id, label, ...(description ? { description } : {}), efforts, ...(defaultEffort ? { defaultEffort } : {}) })) ?? [],
       efforts: view?.efforts ?? [] });
@@ -467,6 +470,7 @@ export class Partners {
     }
     return {
       kernels: kernel ? [kernel, ...others] : others,
+      permissionModes: permissionModes ?? {},
       ...choices(options),
       yours: { kernel: kernel ?? null, model: options?.selection.model ?? options?.defaultModel ?? "default", effort: options?.selection.effort ?? "default" },
       ...(options && options.source !== "none" ? {} : { unavailable: "The model list could not be read now. Recruit without model and effort, or call roster again later." }),
@@ -500,7 +504,7 @@ export class Partners {
         this.cancelPermissionRequest(targetId, work);
         const eventId = `recruit-permission-${randomUUID()}`, expiresAt = iso(Date.now() + 24 * 3_600_000);
         work.request({ eventId, expiresAt, kind: "approval", title: `切换 ${target.name} 的审批模式`,
-          text: `切换到「${mode === "bypass" ? "跳过审批" : "按需审批"}」需要重置该伙伴的内核上下文和已完成任务的运行详情。聊天记录会保留。`,
+          text: `切换到「${permissionLabel[mode]}」需要重置该伙伴的内核上下文和已完成任务的运行详情。聊天记录会保留。`,
           choices: [{ id: "confirm", label: "确认切换并重置" }, { id: "cancel", label: "取消" }] });
         this.store.set(PERMISSION_REQUESTS, targetId, { owner, leaderId, targetId, mode, revision, eventId, expiresAt } satisfies PermissionRequest);
       }
@@ -548,7 +552,7 @@ export class Partners {
     let text: string;
     try {
       await this.port.setPermissionMode(p.owner, p.targetId, p.mode, p.revision);
-      text = `${target.name} 的审批模式已切换为「${p.mode === "bypass" ? "跳过审批" : "按需审批"}」。`;
+      text = `${target.name} 的审批模式已切换为「${permissionLabel[p.mode]}」。`;
     } catch (error) {
       if (["permission_change_in_progress", "agent_has_active_or_unknown_run"].includes(code(error, "")) && Date.now() < Date.parse(p.expiresAt)) return;
       text = `${target.name} 的审批模式未能切换（${code(error, "environment_unavailable")}）。请重新发起切换。`;
@@ -600,7 +604,7 @@ export class Partners {
       const intent: RecruitRecord = record ?? { owner, name: name.data, by: { agentId: self.agentId, name: self.name }, at: iso(), permissionMode: input.permissionMode ?? "default" };
       if (input.permissionMode && input.permissionMode !== (intent.permissionMode ?? "default"))
         throw new PartnerError("partners_invalid_input", { instruction: "Finish the original recruit with its original mode, then use configure." });
-      if (intent.permissionMode === "bypass" && turn.kind !== "owner") throw new PartnerError("partner_owner_conversation_required");
+      if (intent.permissionMode !== undefined && intent.permissionMode !== "default" && turn.kind !== "owner") throw new PartnerError("partner_owner_conversation_required");
       this.store.set(RECRUITS, key, intent);
       try {
         const creating = this.port.create(owner, name.data);

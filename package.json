@@ -1,6 +1,6 @@
 {
   "name": "@olorinm/mau",
-  "version": "0.1.0-alpha.83",
+  "version": "0.1.0-alpha.84",
   "private": true,
   "description": "Mau: an agent product built on Agent Kit (Router, Host, Connectors, Environment).",
   "type": "module",
@@ -34,7 +34,7 @@
     "docs"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json && cp src/ssh-environment.mjs dist/ssh-environment.mjs",
+    "build": "tsc -p tsconfig.json && cp src/ssh-environment.mjs dist/ssh-environment.mjs && node --input-type=module -e \"import { copyFileSync } from 'node:fs'; copyFileSync(new URL(import.meta.resolve('@olorinm/agent-host/permission-profiles')), 'dist/host-permission-profiles.js')\"",
     "build:web": "npm --prefix web run build",
     "build:macos": "bash macos/build.sh --no-install",
     "install:macos": "npm run build && node dist/cli.js macos install --open",
@@ -66,9 +66,9 @@
     "vitest": "^4.1.11"
   },
   "peerDependencies": {
-    "@agent-router/server": "0.11.0-alpha.30",
-    "@olorinm/agent-connectors": "0.11.0-alpha.30",
-    "@olorinm/agent-environment": "0.11.0-alpha.30"
+    "@agent-router/server": "0.11.0-alpha.31",
+    "@olorinm/agent-connectors": "0.11.0-alpha.31",
+    "@olorinm/agent-environment": "0.11.0-alpha.31"
   },
   "allowScripts": {
     "@larksuite/cli@1.0.100": true,
