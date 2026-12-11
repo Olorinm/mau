@@ -19,6 +19,7 @@
 :root[data-resolved-theme="dark"] .agent-pixel-avatar .k,
 :root[data-theme="dark"] .agent-pixel-avatar .k,
 [data-resolved-theme="dark"] .agent-pixel-avatar .k { fill: oklch(40% 0.02 280); }
+.agent-pixel-avatar .d { fill: oklch(40% 0.05 50); }
 .agent-pixel-avatar .t { fill: oklch(74% 0.17 60); }
 .agent-pixel-avatar .p { fill: oklch(82% 0.1 5); }
 .agent-pixel-avatar .eyes {

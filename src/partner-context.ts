@@ -220,7 +220,7 @@ export class PartnerContext {
   private receipt(entries: string[], replaced: string[], removed: string[]) {
     return { success: true, done: true, usage: usage(entries),
       entry_count: entries.length, ...(replaced.length ? { replaced } : {}), ...(removed.length ? { removed } : {}),
-      note: "Write saved. Do not repeat it. This session's initial memory snapshot remains unchanged." };
+      note: "Saved (applies in new sessions)." };
   }
   private match(entries: string[], old: string) {
     const exact = entries.flatMap((entry, i) => entry === old ? [i] : []);

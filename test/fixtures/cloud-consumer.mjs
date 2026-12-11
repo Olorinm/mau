@@ -199,40 +199,46 @@ try {
     await new Promise(resolve => setTimeout(resolve, 50));
   }
   assert.ok(orchestrated, "owner orchestration did not complete");
-  // The owner's turn recruited a partner into its own environment, sent it work and read the reply with wait.
+  // The owner's turn recruited a partner into its own environment, sent it work and receives the reply asynchronously.
   // The answer of a finished turn is recorded in the conversation by the channel loop, a moment after the task ends.
-  const answered = async (text) => {
+  const answered = async (matches) => {
     for (let n = 0; n < 400; n++) {
       const found = (await web(`/chats/${encodeURIComponent(chat.chatId)}/events?limit=200`)).events
-        .find(event => event.kind === "message" && event.role === "assistant" && event.text.includes(text));
+        .find(event => event.kind === "message" && event.role === "assistant" && matches(event.text));
       if (found) return found;
       await new Promise(resolve => setTimeout(resolve, 50));
     }
   };
-  const told = JSON.parse((await answered("recruited")).text);
+  const told = JSON.parse((await answered(text => text.includes('"recruited"'))).text);
   assert.deepEqual(told.roster, { partners: [], kernels: ["codex"] });
-  assert.equal(told.recruited.status, "recruited"); assert.equal(told.recruited.message.status, "sent");
-  assert.equal(told.waited.results[0].status, "completed"); assert.deepEqual(told.waited.pending, []);
-  assert.equal(told.waited.results[0].answer, "Delegated fixture: child fixture work");
+  assert.equal(told.recruited.status, "recruited"); assert.equal(told.sent.status, "sent");
+  const partnerReply = messageId => answered(text => {
+    const prefix = "Delegated fixture: ";
+    if (!text.startsWith(prefix)) return false;
+    return JSON.parse(text.slice(prefix.length)).results?.some(result => result.messageId === messageId);
+  });
+  const firstReturned = await partnerReply(told.sent.messageId);
+  assert.ok(firstReturned, "the partner's first async reply did not come back");
   const scout = service.agents(owner).find(candidate => candidate.name === "scout");
   assert.equal(mau.environments.summary(owner, scout.id).sharedFrom, agent.id); assert.equal(count(), 1);
   // The partner handled the message in a session of its own, where the owner finds it as sent by the other partner;
   // nothing of it stands in the partner's conversation with the owner.
   const [thread] = mau.partners.threads(owner, scout.id).data;
-  assert.equal(thread.id, told.recruited.message.session); assert.equal(thread.startedBy.id, agent.id); assert.equal(thread.working, false);
+  assert.equal(thread.id, told.sent.session); assert.equal(thread.startedBy.id, agent.id); assert.equal(thread.working, false);
   const messagesOf = async chatId => (await web(`/chats/${encodeURIComponent(chatId)}/events?limit=200`)).events.filter(event => event.kind === "message");
   assert.deepEqual((await messagesOf(thread.chatId)).map(event => [event.role, event.sender.type, event.sender.id]), [["user", "agent", agent.id], ["assistant", "agent", scout.id]]);
   assert.deepEqual(await messagesOf((await web("/chats/dm", { agentId: scout.id })).chatId), []);
-  // A reply that was not waited for comes back as a turn of the sender, whose answer goes to the owner's conversation.
+  // A second message also returns asynchronously as a turn of the sender, whose answer goes to the owner's conversation.
   await web(`/chats/${encodeURIComponent(chat.chatId)}/messages`, { idempotencyKey: "fixture-owner-message-2", text: "partner-orchestrate-later" });
   // The answer of the turn that sent the message names the work too (the new session's title); the result is the one from the partner.
-  const returned = await answered('"from":{"partner":"scout"}');
+  const receipt = JSON.parse((await answered(text => text.startsWith('{"sent":') && text.includes("later fixture work"))).text);
+  const returned = await partnerReply(receipt.sent.messageId);
   assert.ok(returned, "the partner's reply did not come back to the owner's conversation");
   assert.match(returned.text, /^Delegated fixture: \{"from":\{"partner":"scout"\},"results":\[\{/);
   assert.match(returned.text, /"to":"scout"/); assert.match(returned.text, /"answer":"Delegated fixture: [^"]*later fixture work"/);
   // The hand-over is recorded as done when the ending of its turn has been read from Router's settlement feed.
   for (let n = 0; n < 200 && mau.partners.messages(owner)[0].status !== "returned"; n++) await new Promise(resolve => setTimeout(resolve, 50));
-  assert.deepEqual(mau.partners.messages(owner).map(message => [message.intent, message.status, message.deliveredBy]), [["ask", "returned", "turn"], ["relay", "collected", "wait"]]);
+  assert.deepEqual(mau.partners.messages(owner).map(message => [message.intent, message.status, message.deliveredBy]), [["relay", "returned", "turn"], ["relay", "returned", "turn"]]);
   const fork = await sessions.fork(incoming.conversationId, "restricted-fork");
   assert.equal(fork.parentSessionId, incoming.conversationId);
   const forked = await sessions.submit({ eventId: "restricted-followup", sessionId: "restricted-fork", input: "fork fixture work",
@@ -296,7 +302,7 @@ try {
   assert.deepEqual(mau.partners.messages(owner).map(message => message.to.name), []);
   assert.equal((await cli("env", "destroy", "helper", "--yes")).state, "deleted");
   console.log(
-    "PASS: independent Mau/Router/Environment/Host archives, CLI setup, restart/resume, owner tool -> recruited partner in the same environment -> message -> wait, a reply returned as a turn that answers the owner, narrowed fork, native skills/memory, frozen bounded memory, schedule held during manual pause -> explicit resume -> native toolOutput with current read-only memory -> stable outbox, trigger deduplication, and explicit destruction. Cloud lifecycle and Codex protocol are fixtures; no cloud/model acceptance is implied.",
+    "PASS: independent Mau/Router/Environment/Host archives, CLI setup, restart/resume, owner tool -> recruited partner in the same environment -> async message, a reply returned as a turn that answers the owner, narrowed fork, native skills/memory, frozen bounded memory, schedule held during manual pause -> explicit resume -> native toolOutput with current read-only memory -> stable outbox, trigger deduplication, and explicit destruction. Cloud lifecycle and Codex protocol are fixtures; no cloud/model acceptance is implied.",
   );
 } finally {
   clearInterval(partnerTimer);

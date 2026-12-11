@@ -133,10 +133,9 @@ it.skipIf(!built)(
 
     // A new partner is created from the "+" of the 伙伴 section in the full list of conversations.
     if (await page.locator('.mau-roster[data-view="profile"]').count()) await page.locator(".mau-roster-back").click();
-    await page
-      .getByRole("complementary", { name: "全部对话" })
-      .getByRole("button", { name: "新建伙伴", exact: true })
-      .click();
+    // One "+" at the top of the list adds a partner or a group.
+    await page.getByRole("complementary", { name: "全部对话" }).getByRole("button", { name: "新建", exact: true }).click();
+    await page.getByRole("menuitem", { name: "新建伙伴", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "新建伙伴" });
     await dialog.getByLabel("名称").fill("Writer");
     await see(dialog.getByRole("button", { name: "创建" })).toBeDisabled();
@@ -414,7 +413,8 @@ it.skipIf(!built)(
 async function newPartnerDialog(page: Page) {
   if (!(await page.getByRole("complementary", { name: "全部对话" }).isVisible()))
     if (await page.locator('.mau-roster[data-view="profile"]').count()) await page.locator(".mau-roster-back").click();
-  await page.getByRole("complementary", { name: "全部对话" }).getByRole("button", { name: "新建伙伴", exact: true }).click();
+  await page.getByRole("complementary", { name: "全部对话" }).getByRole("button", { name: "新建", exact: true }).click();
+  await page.getByRole("menuitem", { name: "新建伙伴", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "新建伙伴" });
   return { dialog, kind: (name: string) => dialog.getByRole("group", { name: "环境类型" }).getByRole("button", { name, exact: true }),
     partner: dialog.getByRole("combobox", { name: "伙伴", exact: true }), create: dialog.getByRole("button", { name: "创建" }) };
@@ -799,10 +799,9 @@ it.skipIf(!built)(
     await page.screenshot({ path: "/tmp/mau-neutral-messages.png" });
     // Groups are Router groups created with the OpenGrove dialog, and send intentional mentions.
     if (await page.locator('.mau-roster[data-view="profile"]').count()) await page.locator(".mau-roster-back").click();
-    await page
-      .getByRole("complementary", { name: "全部对话" })
-      .getByRole("button", { name: "新建群聊", exact: true })
-      .click();
+    // One "+" at the top of the list adds a partner or a group.
+    await page.getByRole("complementary", { name: "全部对话" }).getByRole("button", { name: "新建", exact: true }).click();
+    await page.getByRole("menuitem", { name: "新建群聊", exact: true }).click();
     const group = page.getByRole("dialog", { name: "新建群聊" });
     await group.getByRole("textbox").fill("发布组");
     await group.getByRole("checkbox").first().check();

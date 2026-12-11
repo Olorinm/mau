@@ -109,11 +109,12 @@ it.skipIf(!built)("creates a Router group, sends resolved mentions, shows addres
   await page.goto(f.base);
   await page.getByRole("button", { name: "对话", exact: true }).click();
 
-  // "新建群聊" replaces Matrix group creation and reuses the OpenGrove group form. It is the "+" of the 群聊
-  // section in the full list of conversations.
+  // "新建群聊" replaces Matrix group creation and reuses the OpenGrove group form. It is in the menu of the one "+"
+  // at the top of the full list of conversations.
   if (await page.locator('.mau-roster[data-view="profile"]').count()) await page.locator(".mau-roster-back").click();
   const roster = page.getByRole("complementary", { name: "全部对话" });
-  await roster.getByRole("button", { name: "新建群聊", exact: true }).click();
+  await roster.getByRole("button", { name: "新建", exact: true }).click();
+  await page.getByRole("menuitem", { name: "新建群聊", exact: true }).click();
   await see(roster).toHaveCount(0);
   const dialog = page.getByRole("dialog", { name: "新建群聊" });
   await dialog.getByRole("textbox").fill("周报小组");
@@ -173,7 +174,9 @@ it.skipIf(!built)("creates a Router group, sends resolved mentions, shows addres
 
   // Matrix group creation is gone and no Matrix room was created.
   if (await page.locator('.mau-roster[data-view="profile"]').count()) await page.locator(".mau-roster-back").click();
-  await see(roster.getByRole("region", { name: "群聊" }).getByRole("button", { name: "新建群聊", exact: true })).toBeVisible();
+  await roster.getByRole("button", { name: "新建", exact: true }).click();
+  await see(page.getByRole("menuitem", { name: "新建群聊", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
   await see(page.getByRole("button", { name: "发起群聊" })).toHaveCount(0);
   await see(page.getByRole("menuitem", { name: "发起群聊" })).toHaveCount(0);
   expect(matrix).toEqual([]);

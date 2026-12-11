@@ -29,6 +29,9 @@ Talk to them from the web, the command line or your chat apps; they can recruit 
 
 - 🧑‍🤝‍🧑 **Partners, not one chatbot.** Each has a name, a duty, its own memory and conversation. A partner can recruit
   another, hand work over and wait for the answer.
+- 🧵 **Threads for work that takes a while.** Open a thread with a partner, on any message, or let the partner take
+  a piece of work out of your conversation itself. Each thread has its own context and a title you find it by, and
+  the conversation stays short.
 - 📦 **A real sandbox per partner.** A native agent (Codex by default) works in its own container with
   files and a shell. Idle sandboxes pause; a message wakes them.
 - 💻 **Your own computer, too.** An agent already installed on your machine pairs with a code and becomes a

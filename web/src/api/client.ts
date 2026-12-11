@@ -28,6 +28,8 @@ export interface AgentSummary {
   connections: Array<{ id: string; kind: ChannelKind | "bark" | "web" | "room" }>;
   /** One line saying what the partner is responsible for; fixed when it is created. */
   duty: string | null;
+  /** The pixel figure the owner chose for it; null: the one its id gives. */
+  figure?: string | null;
   /** The kernel the partner itself runs on; partners in one environment can run on different ones. */
   kernel: string | null;
   /** Permission mode for managed partners: `default` asks per runtime policy; `bypass` skips native command/file approvals. */
@@ -54,12 +56,19 @@ export interface PartnerView {
   sharesEnvironmentOf?: string; recruitedBy?: PartnerRef; recruitedAt?: string; dismissedAt?: string;
 }
 /**
- * A session a partner works in beside its conversation with the owner: one piece of work another partner sent it, and
- * what followed on it. The console shows it as a thread of that partner's page; `chatId` is the chat its events are read from.
+ * A session a partner works in beside its conversation with the owner: a thread. The owner opened it (`startedBy.id`
+ * is empty), the partner opened it itself, or another partner sent the work. `chatId` is the chat its events are read from.
  */
 export interface PartnerThread {
   id: string; chatId: string; title: string; startedBy: PartnerRef; createdAt: string; lastAt: string; turns: number; tokens?: number;
   working: boolean;
+  /** The owner's last words in it: what the owner remembers it by. */
+  ownerLast?: string;
+  /** A partner's work runs in it, or the owner wrote in it within two hours: shown under its partner in the list, as is one with a reply running, a card waiting or something unread. */
+  hot?: boolean;
+  /** The threads this one sent work to, and the one it was sent from. */
+  delegated?: Array<{ agentId: string; sessionId: string; chatId: string }>;
+  parent?: { agentId: string; sessionId: string; chatId: string };
 }
 /** Where a new partner runs: in an environment of its own, in another partner's (on its main kernel unless one is named), or on the owner's computer. */
 export type NewPartnerEnvironment = { profileId: string; permissionMode?: PermissionMode } | { shareWith: string; kernel?: string; permissionMode?: PermissionMode } | { kind: "external" };
@@ -204,11 +213,14 @@ export function mauApi(token: string) {
     sessions: (id: string, page: { before?: string; limit?: number } = {}) =>
       request<{ data: PartnerThread[]; earlier: string | null; active?: PartnerThread[] }>(mau + agent(id) + "/sessions"
         + (page.before ? `?before=${encodeURIComponent(page.before)}${page.limit ? `&limit=${page.limit}` : ""}` : ""), { token }),
+    /** Open a thread with a partner as the owner, on a message when `quote` carries one. The same key is the same thread. */
+    openSession: (id: string, body: { text: string; key: string; quote?: { by: string; text: string } }) =>
+      request<{ id: string; chatId: string; title: string; eventId: string; turnId: string }>(mau + agent(id) + "/sessions", { token, body }),
     /** Write in one of a partner's sessions as the owner. The same key is the same turn. */
     replyInSession: (id: string, sessionId: string, body: { text: string; key: string }) =>
       request<{ eventId: string; turnId: string }>(mau + agent(id) + "/sessions/" + encodeURIComponent(sessionId) + "/messages", { token, body }),
     /** Archive a partner (it keeps everything and leaves the roster), or bring it back. */
-    editAgent: (id: string, change: { name?: string; duty?: string | null; permissionMode?: PermissionMode; restartPermissionSession?: string }) =>
+    editAgent: (id: string, change: { name?: string; duty?: string | null; permissionMode?: PermissionMode; restartPermissionSession?: string; figure?: string | null }) =>
       request<AgentSummary>(mau + agent(id), { token, method: "PATCH", body: change }),
     dismissAgent: (id: string) => request<AgentSummary>(mau + agent(id) + "/dismiss", { token, body: {} }),
     restoreAgent: (id: string) => request<AgentSummary>(mau + agent(id) + "/restore", { token, body: {} }),

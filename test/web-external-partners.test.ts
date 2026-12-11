@@ -36,7 +36,8 @@ it.skipIf(!built)("creates a partner on the owner's computer, shows its pairing 
   await page.goto(f.base + "?agent=" + encodeURIComponent(f.agent.id));
   await see(chip(page, f.agent.id)).toHaveAttribute("aria-current", "true");
   if (await page.locator('.mau-roster[data-view="profile"]').count()) await page.locator(".mau-roster-back").click();
-  await roster(page).getByRole("button", { name: "新建伙伴", exact: true }).click();
+  await roster(page).getByRole("button", { name: "新建", exact: true }).click();
+  await page.getByRole("menuitem", { name: "新建伙伴", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "新建伙伴" });
   await dialog.getByLabel("名称").fill("laptop");
   await dialog.getByLabel("职责").fill("在我的笔记本上整理文件");
@@ -56,6 +57,7 @@ it.skipIf(!built)("creates a partner on the owner's computer, shows its pairing 
   await pairing.getByRole("button", { name: "完成" }).click();
   const laptop = f.partner("laptop");
   await see(chip(page, laptop.id)).toHaveAttribute("aria-current", "true");
+  await see(page.locator("[data-new-thread]")).toHaveCount(0);
   // A message written before a computer is paired waits, and the conversation says for what.
   await page.getByRole("textbox").last().fill("在吗？");
   await page.keyboard.press("Enter");

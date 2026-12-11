@@ -16,8 +16,9 @@ it("puts a partner's approval card in the conversation its message came from, wh
   const f = await partnersFixture(cleanup), end = f.hold();
   await f.say(f.agent.id, "Have trip send the booking form");
   const turn = await f.turnOf(f.agent.id), admission = await f.admission(turn);
-  const sent = await f.mau.partners.execute(admission, { action: "recruit", name: "trip", duty: "Plans the trip", message: "Send the booking form.", intent: "relay" }, "call-1") as any;
-  const trip = f.partner("trip"), id = sent.message.messageId as string;
+  await f.mau.partners.execute(admission, { action: "recruit", name: "trip", duty: "Plans the trip" }, "call-1");
+  const sent = await f.mau.partners.execute(admission, { action: "message", to: "trip", text: "Send the booking form." }, "call-2") as any;
+  const trip = f.partner("trip"), id = sent.messageId as string;
   const work = await f.turnOf(trip.id);
   // The turn that handles the message may ask; other admissions get nothing.
   const partnerTurn = { kind: "delegation" as const, owner: alice, agentId: trip.id, reference: id, toolGrants: { connectedApps: { connections: [] } } };

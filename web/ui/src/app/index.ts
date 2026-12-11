@@ -14,6 +14,8 @@ export {
   PixelAvatar,
   PixelAvatarGroup,
   pixelAvatarFor,
+  choosePixelAvatar,
+  PIXEL_AVATAR_FIGURES,
   PIXEL_AVATAR_SPECIES,
   type PixelAvatarSpecies,
   type PixelAvatarState,

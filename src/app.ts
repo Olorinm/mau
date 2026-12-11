@@ -319,6 +319,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     },
     closeApprovals: async (agentId, runId, withdraw) => { if (connectorAccounts.configured) await closeRunApprovals(businessStore, connectorAccounts, agentId, runId, withdraw); },
     opening: (owner, agentId, contextId) => history.opening(owner, agentId, contextId),
+    rounds: (owner, agentId, contextId, count) => history.last(owner, agentId, contextId, count),
   });
   business.setAdmissionValidator(admission => {
     const partner = partners.allows(admission);
@@ -347,6 +348,8 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   if (serving.webRoot) app.use(webConsole(serving.webRoot));
   const product = express.Router();
   product.use(rateLimit({ windowMs: 60_000, limit: 600, standardHeaders: "draft-8", legacyHeaders: false }));
+  // What the owner writes in a thread is as long as a message in a partner's conversation may be, and a thread opened on a message carries that message.
+  product.use(/^\/agents\/[^/]+\/sessions(\/[^/]+\/messages)?$/, express.json({ limit: "64kb" }));
   product.use(express.json({ limit: "16kb" }));
   product.use((_req, res, next) => { res.set("Cache-Control", "no-store"); next(); });
   product.get("/info", (req, res) => res.json(edgeIdentity ? { login: "edge", logoutUrl: "/cdn-cgi/access/logout" } : {
@@ -508,6 +511,8 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     ...router.connections.summary(router.service.owned(id, owner)),
     kind: externals.has(id) ? "external" as const : "managed" as const,
     duty: duty(id) ?? null,
+    // The figure the owner chose for it in the console, which knows the figures there are.
+    figure: businessStore.get<{ figure: string }>("partner_figures", id)?.figure ?? null,
     kernel: kernel(id) ?? null,
     permissionMode: externals.has(id) ? null : environments.permissionMode(id),
     environment: environments.summary(owner, id),
@@ -544,11 +549,15 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   product.get("/agents/:id", (req, res) => res.json(summary(res.locals.owner, String(req.params.id))));
   product.patch("/agents/:id", async (req, res) => {
     const owner = res.locals.owner as string, id = String(req.params.id);
-    const { name, duty, permissionMode, restartPermissionSession } = apiInput.partnerEdit.parse(req.body);
+    const { name, duty, permissionMode, restartPermissionSession, figure } = apiInput.partnerEdit.parse(req.body);
     if (permissionMode !== undefined) {
       if (externals.has(id)) throw new RouterError("not_available_for_external_partner", 409);
       await environments.setPermissionMode(owner, id, permissionMode, restartPermissionSession);
       await partners.clearPermissionRequest(owner, id);
+    }
+    if (figure !== undefined) {
+      router.service.owned(id, owner);
+      if (figure === null) businessStore.delete("partner_figures", id); else businessStore.set("partner_figures", id, { figure });
     }
     if (name !== undefined || duty !== undefined)
       router.service.updateProfile(owner, id, { ...(name !== undefined ? { name } : {}), ...(duty !== undefined ? { description: duty } : {}) });
@@ -592,6 +601,15 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     const owner = res.locals.owner as string;
     const page = z.object({ before: z.string().max(160).optional(), limit: z.coerce.number().int().min(1).max(200).optional() }).parse(req.query);
     res.json(partners.threads(owner, router.service.owned(String(req.params.id), owner).id, page));
+  });
+  product.post("/agents/:id/sessions", async (req, res) => {
+    const { text, key, quote } = apiInput.sessionOpen.parse(req.body);
+    const owner = res.locals.owner as string, id = router.service.owned(String(req.params.id), owner).id;
+    try { res.status(202).json(await partners.open(owner, id, text, key, quote)); }
+    catch (error) {
+      if (!(error instanceof PartnerError)) throw error;
+      throw new RouterError(error.message, error.message === "partner_not_found" ? 404 : 400);
+    }
   });
   product.post("/agents/:id/sessions/:sessionId/messages", async (req, res) => {
     const { text, key } = apiInput.sessionMessage.parse(req.body);
