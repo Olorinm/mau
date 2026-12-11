@@ -174,7 +174,7 @@ export function AgentDetail(props: {
     mutationFn: () => mau.deleteAgent(agent.id),
     onSuccess: () => {
       toast({ kind: "success", title: t("agents.deleted", { name: agent.name }) });
-      void refresh();
+      return Promise.all([refresh(), queries.invalidateQueries({ queryKey: ["ledger-chats", props.session.token] })]);
     },
     onError: failed,
   });
