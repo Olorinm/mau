@@ -805,11 +805,10 @@ export class Partners {
     const id = `ps-${digest([owner, self.agentId, admission.reference, "own"]).slice(0, 32)}`, eventId = `po-${digest([owner, self.agentId, id, "open"]).slice(0, 32)}`;
     const source = core!.ledger.contextFor(origin.sessionId) ?? origin.sessionId;
     const existing = this.sessions.get(id);
-    const quotes = existing || !input.quote ? [] : this.quoted((this.port.rounds?.(owner, self.agentId, source, input.quote) ?? [])
+    const submitted = work.lookup(eventId);
+    const quotes = submitted || !input.quote ? [] : this.quoted((this.port.rounds?.(owner, self.agentId, source, input.quote) ?? [])
       .flatMap(round => [{ by: round.by, text: round.asked }, { by: "you", text: round.answered }]), asked);
-    const session = existing ?? this.sessions.open({ id, owner, agentId: self.agentId, title, startedBy: { agentId: self.agentId, name: self.name } });
-    if (!existing) {
-      this.sessions.said(id, asked);
+    if (!submitted) {
       await work.submit({ eventId, sessionId: id, input: threadOpening({ title, source, by: "you", quotes, asked }),
         // What the owner is shown as the thread's beginning: who opened it, what it took along, and the owner's own words.
         display: { threadOpening: { by: { id: self.agentId, name: self.name }, source, quotes, asked } },
@@ -817,6 +816,8 @@ export class Partners {
           ...(admission.toolGrants ? { toolGrants: admission.toolGrants } : {}), ...(admission.expiresAt ? { expiresAt: admission.expiresAt } : {}),
           ...(admission.maxToolCalls ? { maxToolCalls: admission.maxToolCalls } : {}) } });
     }
+    const session = existing ?? this.sessions.open({ id, owner, agentId: self.agentId, title, startedBy: { agentId: self.agentId, name: self.name } });
+    if (!submitted || !existing) this.sessions.said(id, asked);
     return { status: "opened", session: session.id, title: session.title, ...(input.quote ? { quotedRounds: Math.ceil(quotes.length / 2) } : {}), next: THREAD_OPENED };
   }
   /** A partner names the thread its turn runs in: the owner finds a thread by its title. */
@@ -1127,13 +1128,12 @@ export class Partners {
     const id = `ps-${digest([owner, agentId, "owner", key]).slice(0, 32)}`, eventId = `po-${digest([owner, agentId, id, key]).slice(0, 32)}`;
     const work = await this.port.sessions(owner, agentId), core = await this.port.conversations(agentId), conversation = work.openOwnerConversation().sessionId;
     const title = titleOf(asked), quotes = quote ? this.quoted([{ by: quote.by.trim().slice(0, 80) || "owner", text: quote.text }], asked) : [];
-    const session = this.sessions.get(id) ?? this.sessions.open({ id, owner, agentId, title, startedBy: { ...OWNER_STARTED } });
-    if (session.owner !== owner || session.agentId !== agentId) throw new PartnerError("partner_session_not_found");
     const source = core?.ledger.contextFor(conversation) ?? conversation;
     const event = await work.submit({ eventId, sessionId: id, input: threadOpening({ title, source, by: "owner", quotes, asked }),
       // What the owner is shown as the thread's beginning: the owner's own words, and the message they were written on.
       display: { threadOpening: { source, quotes, asked } }, admission: { kind: "owner", owner, agentId, reference: eventId } });
-    this.sessions.said(id, asked);
+    const session = this.sessions.get(id) ?? this.sessions.open({ id, owner, agentId, title, startedBy: { ...OWNER_STARTED } });
+    if (!session.ownerLast) this.sessions.said(id, asked);
     return { id, chatId: `obs:${agentId}:${id}`, title: session.title, eventId, turnId: event.taskId };
   }
 

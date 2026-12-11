@@ -39,19 +39,18 @@ it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: i
   const main = page.locator(".mau-dropzone:not([data-thread-page]) .room-chat-stream"), panel = page.locator(`[data-thread-page="${sessionId}"]`), entry = main.locator(".mau-thread-entry");
   const listed = page.locator(`.mau-roster [data-thread-row="${sessionId}"]`), back = panel.getByRole("button", { name: "回到对话", exact: true });
 
-  // One round: it stands on the page where it began, with one line underneath that names the work and opens the
-  // thread. It was read, and nothing runs in it: it is not listed under the partner in the roster.
-  // What the other partner wrote and what this one answered are in the thread, not laid out here.
+  // Only the link is visible in the main conversation. The reply stays unread until its thread opens.
   await see(entry).toHaveCount(1);
   await see(main.locator("article.from-agent").filter({ has: page.locator(".mau-thread-entry") }).locator(".room-chat-author")).toHaveText("helper");
   await see(main).not.toContainText("明洞站前酒店");
   await see(entry.locator(".mau-thread-entry-title strong")).toHaveText(title);
-  await see(entry.locator(".mau-thread-mark, .mau-thread-dot")).toHaveCount(0);
+  await see(entry.locator(".mau-thread-dot")).toHaveCount(1);
+  await see(listed).toBeVisible();
+  await entry.click();
+  await see(panel).toContainText("明洞站前酒店");
+  await back.click();
+  await see(entry.locator(".mau-thread-dot")).toHaveCount(0);
   await see(listed).toHaveCount(0);
-  await see(page.locator(".mau-roster-row")).toHaveCount(3);
-  await see(page.locator(".mau-roster").getByText("其他渠道")).toHaveCount(0);
-  // Reading the page read it.
-  await see(chip(page, scene.trip.id).locator(".mau-roster-unread, [data-unread]")).toHaveCount(0);
 
   // The sender goes on in the same session: the work is a thread now. Its second round is not laid out on the page.
   let before = f.turns.length;
@@ -223,5 +222,29 @@ it.skipIf(!built)("a long thread is read from its first round, and the page load
   await entry.click();
   await see(panel.locator(".mau-chat-title small")).toHaveText("trip · helper 发起 · 共 16 轮");
   await see(panel).toContainText("找三家首尔的酒店。"); await see(panel).toContainText("回复：第 2 轮的问题"); await see(panel).toContainText("回复：第 16 轮的问题");
+  await panel.getByRole("button", { name: "回到对话", exact: true }).click();
+  await page.locator(".room-header-search-button").click();
+  await page.locator(".room-message-search-field input").fill("回复：第 2 轮的问题");
+  await page.locator(".room-message-search-results button").first().click();
+  await see(panel.getByText("回复：第 2 轮的问题", { exact: true }).last()).toBeInViewport();
   expect(errors).toEqual([]);
 }, 120_000);
+
+it.skipIf(!built)("branches from the assistant's answer and quotes it in the new thread", async () => {
+  const f = await partnersFixture(cleanup, { webRoot });
+  const answer = "把搜索框放到首页顶部。";
+  f.respond(() => answer);
+  await f.say(f.agent.id, "怎么改首页？");
+  const { page } = await browser(f);
+  await openChat(page, f, f.agent.id);
+  const reply = page.locator("article.from-agent").filter({ hasText: answer }).last();
+  await reply.click({ button: "right" });
+  await page.getByText("从这条消息开话题", { exact: true }).click();
+  const draft = page.locator('[data-thread-page="draft"]');
+  await see(draft).toContainText(answer);
+  await draft.locator("textarea").fill("继续讨论位置");
+  await draft.locator("textarea").press("Enter");
+  const thread = page.locator('[data-thread-page^="ps-"]');
+  await see(thread).toContainText("继续讨论位置");
+  await see(thread.locator("blockquote")).toContainText(answer);
+}, 30_000);

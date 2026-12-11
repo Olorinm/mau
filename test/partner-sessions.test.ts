@@ -373,7 +373,12 @@ it("a partner lists, searches, and reads conversation history with Lark-CLI-styl
   // A long text is clipped cleanly at 4000 characters.
   const one = await search({ action: "read", sessionId: session, fromTurn: 1, toTurn: 1 });
   expect(one.turns).toEqual([{ turn: 1, at, by: "helper", asked: "Find three hotels in Seoul.\nFive nights in May.",
-    answered: `${long.slice(0, 4000)}\n[cut: ${long.length - 4000} more characters]` }]);
+    answered: long.slice(0, 4000), nextOffset: { answered: 4000 } }]);
+  const tail = await search({ action: "read", sessionId: session, fromTurn: 1, toTurn: 1, part: "answered", textOffset: one.turns[0].nextOffset.answered });
+  expect(one.turns[0].answered + tail.turns[0].answered).toBe(long);
+  // A resumed session may still have the pre-upgrade tool schema.
+  expect(await search({ query: "pool" })).toMatchObject({ sessions: [{ id: session, places: 2 }] });
+  expect(await search({ sessionId: session, fromTurn: 1, toTurn: 1, part: "answered", textOffset: 4000 })).toMatchObject({ turns: [{ answered: long.slice(4000) }] });
   // A turn the session does not have is not answered with another one.
   expect(await search({ action: "read", sessionId: session, fromTurn: 5, toTurn: 5 })).toEqual({ session: named, showing: { of: 4 }, turns: [] });
   expect(await search({ action: "read", sessionId: session, fromTurn: 5 })).toEqual({ session: named, showing: { of: 4 }, turns: [] });
