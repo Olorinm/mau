@@ -15,6 +15,14 @@ afterEach(async () => {
 });
 const fixture = () => mauFixture(cleanup);
 
+it("persists and clears a partner figure as a standalone profile change", async () => {
+  const f = await mauFixture(cleanup), path = `/agents/${f.agent.id}`;
+  for (const figure of ["cat:0", null]) {
+    expect((await f.api(path, { figure }, "alice", undefined, "PATCH")).status).toBe(200);
+    expect((await f.api(path)).data.figure).toBe(figure);
+  }
+});
+
 it("owner-scoped durable allocation publishes verified bootstrap once and binds a private Host", async () => {
   const f = await fixture();
   expect((await f.api("/options", undefined, "bob")).data.environments).toEqual(

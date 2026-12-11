@@ -30,11 +30,28 @@ export const sessionQuery = z.object({
   end: z.string().max(40).optional().describe("search: latest timestamp (ISO 8601)."),
   fromTurn: z.number().int().min(1).optional().describe("read: first turn number to return (omit for the latest turns)."),
   toTurn: z.number().int().min(1).optional().describe("read: last turn number to return."),
+  part: z.enum(["asked", "answered"]).optional().describe("read: which text to continue, with fromTurn=toTurn and textOffset from nextOffset."),
+  textOffset: z.number().int().min(0).optional().describe("read: offset for part within a single turn. Follow nextOffset until absent."),
   concise: z.boolean().optional().describe("read: true returns compact one-line previews (up to 50 turns); false/omitted returns full turns (last 3 by default, up to 10)."),
   limit: z.number().int().min(1).max(50).optional().describe("list, search: max items to return (default: 20 for list, 10 for search)."),
   offset: z.number().int().min(0).max(10_000).optional().describe("list, search: items to skip for pagination."),
 }).strict();
 export type SessionQuery = z.infer<typeof sessionQuery>;
+
+// Existing native sessions keep their original strict tool catalog across upgrades.
+const legacyQuery = sessionQuery.pick({ query: true, sessionId: true, fromTurn: true, toTurn: true, part: true,
+  textOffset: true, limit: true, offset: true }).extend({
+  show: z.enum(["sessions", "text"]).optional(), view: z.enum(["lines", "full"]).optional(),
+}).strict().refine(input => input.query !== undefined || input.sessionId !== undefined);
+
+export function parseSessionQuery(raw: unknown): SessionQuery & { legacy?: true; grouped?: boolean } {
+  if (raw && typeof raw === "object" && !("action" in raw)) {
+    const { show, view, ...input } = legacyQuery.parse(raw);
+    return { ...input, action: input.query ? "search" : "read", concise: view === "lines", legacy: true,
+      grouped: !!input.query && !input.sessionId && show !== "text" };
+  }
+  return sessionQuery.parse(raw);
+}
 
 /** Turns one read returns, and how much of each text. */
 const READ_TURNS = 3, FULL_TURNS = 10, LINE_TURNS = 50, TEXT_CHARACTERS = 4000, LINE_CHARACTERS = 100, EXCERPT_CHARACTERS = 600;
@@ -146,23 +163,39 @@ export class SessionHistory {
    * Read a session by its turns. `concise`: compact one-line previews (up to 50 turns). Default: full text (last 3
    * turns, or up to 10 turns in a range).
    */
-  read(owner: string, agent: string, input: Pick<SessionQuery, "fromTurn" | "toTurn" | "concise"> & { sessionId: string }) {
+  read(owner: string, agent: string, input: Pick<SessionQuery, "fromTurn" | "toTurn" | "concise" | "part" | "textOffset"> & { sessionId: string }) {
     this.assertOwned(owner, agent);
     const { turns } = this.turns(owner, agent, input.sessionId), total = turns.length, concise = input.concise === true, most = concise ? LINE_TURNS : FULL_TURNS;
     // A turn the session does not have is not answered with another one: `of` says how many there are.
     if (!total || (input.fromTurn ?? 1) > total || (input.toTurn ?? total) < (input.fromTurn ?? 1)) return { turns: [], showing: { of: total } };
     const last = Math.min(total, input.toTurn ?? (input.fromTurn === undefined ? total : input.fromTurn + most - 1));
     const first = Math.max(1, Math.min(last, input.fromTurn ?? last - (concise ? LINE_TURNS : READ_TURNS) + 1), last - most + 1);
-    const clipText = (text: string) => {
-      const taken = piece(text, 0, TEXT_CHARACTERS);
-      return taken.more ? `${taken.text}\n[cut: ${taken.more} more characters]` : taken.text;
-    };
     const shown = turns.slice(first - 1, last).map(turn => {
       const asked = said(turn.role, this.text(turn.asked) ?? ""), answered = this.text(turn.answered) ?? "";
       if (concise) return { turn: turn.turn, at: turn.at, by: asked.by, asked: firstLine(asked.text).text, answered: firstLine(answered).text };
-      return { turn: turn.turn, at: turn.at, by: asked.by, asked: clipText(asked.text), answered: clipText(answered) };
+      const texts: { asked?: string; answered?: string } = {}, nextOffset: { asked?: number; answered?: number } = {};
+      for (const part of ["asked", "answered"] as const) {
+        if (input.part && input.part !== part) continue;
+        const text = part === "asked" ? asked.text : answered;
+        const offset = part === (input.part ?? "answered") ? input.textOffset ?? 0 : 0;
+        const chunk = piece(text, offset, TEXT_CHARACTERS);
+        texts[part] = chunk.text;
+        if (chunk.more) nextOffset[part] = text.length - chunk.more;
+      }
+      return { turn: turn.turn, at: turn.at, by: asked.by, ...texts, ...(Object.keys(nextOffset).length ? { nextOffset } : {}) };
     });
     return { showing: { fromTurn: first, toTurn: last, of: total }, turns: shown };
+  }
+  /** Which sessions say a text, and how often: the session that said it last first. */
+  mentions(owner: string, agent: string, input: Pick<SessionQuery, "limit" | "offset"> & { query: string }) {
+    this.assertOwned(owner, agent);
+    const long = Array.from(input.query).length >= 3, limit = input.limit ?? 10, offset = input.offset ?? 0;
+    const pattern = long ? `"${input.query.replaceAll('"', '""')}"` : `%${input.query.replace(/[\\%_]/g, "\\$&")}%`;
+    const rows = this.store.db.prepare(`SELECT h.session AS id, COUNT(*) AS places, MAX(h.created) AS lastAt
+      FROM memory_history h ${long ? "JOIN memory_history_fts f ON f.rowid=h.rowid" : ""}
+      WHERE h.owner=? AND h.agent=? AND ${long ? "memory_history_fts MATCH ?" : "h.text LIKE ? ESCAPE '\\'"}
+      GROUP BY h.session ORDER BY MAX(h.rowid) DESC LIMIT ? OFFSET ?`).all(owner, agent, pattern, limit + 1, offset) as Array<{ id: string; places: number; lastAt: string }>;
+    return { sessions: rows.slice(0, limit), ...(rows.length > limit ? { nextOffset: offset + limit } : {}) };
   }
   /** Each place a text is said, the latest first: the session, the turn, who spoke, when, and an excerpt around the match. */
   places(owner: string, agent: string, input: Pick<SessionQuery, "sessionId" | "start" | "end" | "limit" | "offset"> & { query: string }) {

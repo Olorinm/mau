@@ -187,3 +187,37 @@ it("forwards the owner's words and sourceSession automatically so text is option
   expect(await threadTurn.call("partners", { action: "dismiss", name: "dev" })).toEqual({ status: "dismissed", name: "dev" });
   end(threadTurn, "Asked dev and dismissed.");
 }, 90_000);
+
+it("opens one thread for a full-sized owner message and reads the whole question and answer", async () => {
+  const f = await partnersFixture(cleanup), end = f.hold();
+  const asked = "问".repeat(3999) + "🌱" + "文".repeat(3985);
+  const answered = "答".repeat(3999) + "🌳" + "完".repeat(4200);
+  await f.say(f.agent.id, asked);
+  const owner = await f.turnOf(f.agent.id);
+  const open = () => owner.call("partners", { action: "thread", title: "长消息" });
+  const admission = await f.admission(owner);
+  const work = (await f.service.runtime(f.agent.id)).extension!.sessions!;
+  vi.spyOn(work, "submit").mockRejectedValueOnce(new Error("submission unavailable"));
+  await expect(f.mau.partners.execute(admission, { action: "thread", title: "长消息" }, "attempt")).rejects.toThrow("submission unavailable");
+  expect((await f.api(`/agents/${f.agent.id}/sessions`)).data.data).toEqual([]);
+  const thread = await open();
+  expect(thread.status).toBe("opened");
+  const first = await f.turnOf(f.agent.id, 1);
+  expect(first.text).toBe(asked);
+  expect(await open()).toMatchObject({ session: thread.session });
+  end(first, answered); end(owner);
+  await f.until(async () => { await f.mau.completedTurns.tick(); return (await f.api(`/agents/${f.agent.id}/sessions`)).data.active[0]?.turns === 1; }, "indexed");
+  await f.api(`/agents/${f.agent.id}/sessions/${thread.session}/messages`, { key: "read", text: "Read it" });
+  const next = await f.turnOf(f.agent.id, 2);
+  for (const [part, original] of [["asked", asked], ["answered", answered]] as const) {
+    let cursor = 0, text = "";
+    do {
+      const page = await next.call("session_search", { action: "read", sessionId: thread.session, fromTurn: 1, toTurn: 1, part, textOffset: cursor });
+      const row = page.turns[0];
+      text += row[part];
+      cursor = row.nextOffset?.[part];
+    } while (cursor);
+    expect(text).toBe(original);
+  }
+  end(next);
+}, 60_000);

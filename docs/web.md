@@ -168,7 +168,7 @@ console shows that work in the conversations it belongs to.
   that opening under the partner's figure. In the conversation a thread is one line, its title and its mark, under
   the message it grew from: the owner's own words for one the owner opened, the owner's message that asked for it
   for one the partner opened, and the figure of the partner that sent it for work another partner sent, whose
-  message and answer are read in the thread. The list of conversations
+  message and answer are read in the thread. A reply stays unread until the owner opens the thread. The list of conversations
   shows a partner's threads under its row while they are in sight: a partner's work runs there, a reply runs, a
   card waits, something is unread, or the owner wrote there within two hours. The server decides the first and the
   last (`hot`), the console the others; nobody puts a thread away by hand, and a thread that left the list is found

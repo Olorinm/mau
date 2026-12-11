@@ -199,20 +199,25 @@ try {
     await new Promise(resolve => setTimeout(resolve, 50));
   }
   assert.ok(orchestrated, "owner orchestration did not complete");
-  // The owner's turn recruited a partner into its own environment, sent it work and read the reply with wait.
+  // The owner's turn recruited a partner into its own environment, sent it work and receives the reply asynchronously.
   // The answer of a finished turn is recorded in the conversation by the channel loop, a moment after the task ends.
-  const answered = async (text) => {
+  const answered = async (matches) => {
     for (let n = 0; n < 400; n++) {
       const found = (await web(`/chats/${encodeURIComponent(chat.chatId)}/events?limit=200`)).events
-        .find(event => event.kind === "message" && event.role === "assistant" && event.text.includes(text));
+        .find(event => event.kind === "message" && event.role === "assistant" && matches(event.text));
       if (found) return found;
       await new Promise(resolve => setTimeout(resolve, 50));
     }
   };
-  const told = JSON.parse((await answered("recruited")).text);
+  const told = JSON.parse((await answered(text => text.includes('"recruited"'))).text);
   assert.deepEqual(told.roster, { partners: [], kernels: ["codex"] });
   assert.equal(told.recruited.status, "recruited"); assert.equal(told.sent.status, "sent");
-  const firstReturned = await answered("child fixture work");
+  const partnerReply = messageId => answered(text => {
+    const prefix = "Delegated fixture: ";
+    if (!text.startsWith(prefix)) return false;
+    return JSON.parse(text.slice(prefix.length)).results?.some(result => result.messageId === messageId);
+  });
+  const firstReturned = await partnerReply(told.sent.messageId);
   assert.ok(firstReturned, "the partner's first async reply did not come back");
   const scout = service.agents(owner).find(candidate => candidate.name === "scout");
   assert.equal(mau.environments.summary(owner, scout.id).sharedFrom, agent.id); assert.equal(count(), 1);
@@ -226,7 +231,8 @@ try {
   // A second message also returns asynchronously as a turn of the sender, whose answer goes to the owner's conversation.
   await web(`/chats/${encodeURIComponent(chat.chatId)}/messages`, { idempotencyKey: "fixture-owner-message-2", text: "partner-orchestrate-later" });
   // The answer of the turn that sent the message names the work too (the new session's title); the result is the one from the partner.
-  const returned = await answered("later fixture work");
+  const receipt = JSON.parse((await answered(text => text.startsWith('{"sent":') && text.includes("later fixture work"))).text);
+  const returned = await partnerReply(receipt.sent.messageId);
   assert.ok(returned, "the partner's reply did not come back to the owner's conversation");
   assert.match(returned.text, /^Delegated fixture: \{"from":\{"partner":"scout"\},"results":\[\{/);
   assert.match(returned.text, /"to":"scout"/); assert.match(returned.text, /"answer":"Delegated fixture: [^"]*later fixture work"/);
@@ -296,7 +302,7 @@ try {
   assert.deepEqual(mau.partners.messages(owner).map(message => message.to.name), []);
   assert.equal((await cli("env", "destroy", "helper", "--yes")).state, "deleted");
   console.log(
-    "PASS: independent Mau/Router/Environment/Host archives, CLI setup, restart/resume, owner tool -> recruited partner in the same environment -> message -> wait, a reply returned as a turn that answers the owner, narrowed fork, native skills/memory, frozen bounded memory, schedule held during manual pause -> explicit resume -> native toolOutput with current read-only memory -> stable outbox, trigger deduplication, and explicit destruction. Cloud lifecycle and Codex protocol are fixtures; no cloud/model acceptance is implied.",
+    "PASS: independent Mau/Router/Environment/Host archives, CLI setup, restart/resume, owner tool -> recruited partner in the same environment -> async message, a reply returned as a turn that answers the owner, narrowed fork, native skills/memory, frozen bounded memory, schedule held during manual pause -> explicit resume -> native toolOutput with current read-only memory -> stable outbox, trigger deduplication, and explicit destruction. Cloud lifecycle and Codex protocol are fixtures; no cloud/model acceptance is implied.",
   );
 } finally {
   clearInterval(partnerTimer);

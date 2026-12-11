@@ -70,9 +70,11 @@ export const QUOTED_ROUNDS = 10, QUOTED_TEXT_BYTES = 4_000, OPENING_BYTES = 22_0
  * opened the thread chose the title and how many rounds, and wrote none of it.
  */
 export function threadOpening(input: { title: string; source: string; by: "owner" | "you"; quotes: Array<{ by: string; text: string }>; asked: string }): string {
-  return [`This is the first turn of the thread ${JSON.stringify(input.title)}, which ${input.by === "owner" ? "the owner opened" : "you opened"} from session ${input.source}. Nothing else of that session is here; session_search reads it when you need more. The owner reads and answers in this thread, and your answers stay here.`,
+  const opening = [`This is the first turn of the thread ${JSON.stringify(input.title)}, which ${input.by === "owner" ? "the owner opened" : "you opened"} from session ${input.source}. Nothing else of that session is here; session_search reads it when you need more. The owner reads and answers in this thread, and your answers stay here.`,
     ...(input.quotes.length ? ["", "Taken along from there, word for word:", ...input.quotes.map(quote => `${quote.by === "owner" ? "The owner" : quote.by === "you" ? "You" : quote.by}: ${JSON.stringify(quote.text)}`)] : []),
     "", "The owner asked:", input.asked].join("\n");
+  // A full-sized owner message already fills Router's input. Keep it verbatim.
+  return Buffer.byteLength(opening) <= 24_000 ? opening : input.asked;
 }
 /** What a thread opened by its partner answers the call with. */
 export const THREAD_OPENED = "The thread is open and you are already working in it with the owner's words. End this turn now: tell the owner in one line that the work goes on in that thread, and do nothing of it here.";

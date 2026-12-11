@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { PartnerTools } from "./business-tools.js";
 import type { RunAdmission } from "./run-admission.js";
 import { PartnerContext, MemoryError, memoryInput, memoryToolSchema } from "./partner-context.js";
-import { parseTimeBound, sessionQuery, type SessionHistory, type SessionQuery } from "./session-history.js";
+import { parseSessionQuery, parseTimeBound, sessionQuery, type SessionHistory } from "./session-history.js";
 import { ProactiveWork, proactiveRuleInput, type ProactiveRule, type RuleProposal } from "./proactive.js";
 import { PartnerError, partnersInput, type Partners } from "./partners.js";
 import { PARTNERS_DESCRIPTION, SESSION_SEARCH_DESCRIPTION } from "./partner-text.js";
@@ -21,7 +21,7 @@ export class NativePartnerTools implements PartnerTools {
   readonly definitions;
   constructor(private readonly owner: string, private readonly agentId: string, private readonly partners: Partners,
     private readonly facts: PartnerContext, private readonly proactive: ProactiveWork, private readonly enabled: boolean,
-    private readonly options: { history?: Pick<SessionHistory, "read" | "places">;
+    private readonly options: { history?: Pick<SessionHistory, "read" | "places" | "mentions">;
       reminders?: (admission: RunAdmission, sessionId: string) => string } = {}) {
     this.definitions = enabled ? [
       { name: "partners", description: PARTNERS_DESCRIPTION, inputSchema: z.toJSONSchema(partnersInput), timeoutMs: 30_000 },
@@ -68,25 +68,34 @@ export class NativePartnerTools implements PartnerTools {
     if (name === "session_search") {
       const history = this.options.history;
       if (!history) throw new Error("session_search_unavailable");
-      let input: SessionQuery;
-      try { input = sessionQuery.parse(raw); }
+      let input: ReturnType<typeof parseSessionQuery>;
+      try { input = parseSessionQuery(raw); }
       catch (error) { if (error instanceof z.ZodError) return { isError: true, error: "session_search_invalid_input", issues: error.issues }; throw error; }
       const { action, query, sessionId } = input;
       // Another partner of the same owner, when the call names one or reads one of its sessions. In what comes back,
       // "you" is then that partner.
       let other: { agentId: string; name: string } | undefined;
-      try { other = await this.partners.reads(admission, { partner: input.partner, sessionId }); }
-      catch (error) { if (error instanceof PartnerError) return { isError: true, error: error.message, ...error.details }; throw error; }
+      if (!input.legacy) {
+        try { other = await this.partners.reads(admission, { partner: input.partner, sessionId }); }
+        catch (error) { if (error instanceof PartnerError) return { isError: true, error: error.message, ...error.details }; throw error; }
+      }
       if (action === "list") {
         try { return await this.partners.listSessions(admission, other?.name, input.offset ?? 0, input.limit); }
         catch (error) { if (error instanceof PartnerError) return { isError: true, error: error.message, ...error.details }; throw error; }
       }
       const agentId = other?.agentId ?? this.agentId, of = other ? { partner: other.name, note: `These are the sessions of "${other.name}": where a text is by "you", that partner said it.` } : {};
+      if (input.grouped && query) {
+        const found = history.mentions(this.owner, agentId, { ...input, query });
+        const known = await this.partners.contexts(this.owner, agentId, found.sessions.map(session => session.id));
+        return { ...found, sessions: found.sessions.map(session => ({ ...session, ...known.get(session.id) })) };
+      }
       if (action === "read") {
+        if (input.textOffset !== undefined && (!input.fromTurn || input.fromTurn !== input.toTurn || input.concise))
+          return { isError: true, error: "session_search_invalid_input", instruction: "Continue one full turn with fromTurn=toTurn, part and textOffset." };
         if (!sessionId) return { isError: true, error: "session_search_invalid_input", instruction: "action=read requires sessionId." };
         const known = await this.partners.contexts(this.owner, agentId, [sessionId]);
         const session = { id: sessionId, ...known.get(sessionId) };
-        const read = history.read(this.owner, agentId, { sessionId, fromTurn: input.fromTurn, toTurn: input.toTurn, concise: input.concise });
+        const read = history.read(this.owner, agentId, { ...input, sessionId });
         return read.showing.of ? { ...of, session, ...read } : { isError: true, error: "session_not_found", instruction: "Nothing was said in a session with that id. Call session_search with action=list to see available sessions." };
       }
       if (!query) return { isError: true, error: "session_search_invalid_input", instruction: "action=search requires query." };

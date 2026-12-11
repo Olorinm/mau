@@ -43,7 +43,7 @@ export const apiInput = {
   partnerEdit: z.object({ name: agentProfileName.optional(), duty: dutySchema.nullable().optional(), permissionMode: permissionModeSchema.optional(), restartPermissionSession: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     figure: z.string().regex(/^[a-z]{1,24}:\d{1,2}$/).nullable().optional() }).strict()
     .refine(value => !value.restartPermissionSession || value.permissionMode !== undefined)
-    .refine(value => value.name !== undefined || value.duty !== undefined || value.permissionMode !== undefined),
+    .refine(value => value.name !== undefined || value.duty !== undefined || value.permissionMode !== undefined || value.figure !== undefined),
   sshKey: z.object({ publicKey: z.string().max(128) }).strict(),
   environment: z.object({ profileId }).strict(),
   environmentReplace: z.object({ profileId, expectedOperationId: z.uuid() }).strict(),

@@ -384,12 +384,6 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const room = useLedgerGroup({ token: session.token, chat: current, view, agents: agents.data ?? [] });
   const agentName = (agentId: string) => room.group ? room.nameOf(agentId) : names.get(agentId) ?? current?.title ?? agentId;
 
-  // Read up to the newest event while the chat is on screen.
-  useEffect(() => {
-    if (!selected || !view?.loaded || view.lastSeq <= view.readSeq || document.visibilityState !== "visible") return;
-    void client.markRead(selected, view.lastSeq).catch(() => undefined);
-  }, [client, selected, view?.loaded, view?.lastSeq, view?.readSeq]);
-
   const open = (summary: ChatSummary) => { client.updateSummary(summary); setSelected(summary.chatId); };
   const start = useMutation({
     mutationFn: (agentId: string) => api.openDm(agentId),
@@ -487,7 +481,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   // A dismissed partner keeps its conversation and is put away from the list.
   const activeAgents = (agents.data ?? []).filter((item) => !item.dismissed);
   // Each partner's hot threads stand under its row in the list, whichever conversation is on screen.
-  const hotLists = useQueries({ queries: activeAgents.map(({ agent }) => ({ queryKey: ["partner-threads-hot", session.owner, agent.id],
+  const managed = activeAgents.filter(item => item.kind !== "external");
+  const hotLists = useQueries({ queries: managed.map(({ agent }) => ({ queryKey: ["partner-threads-hot", session.owner, agent.id],
     queryFn: () => mauApi(session.token).sessions(agent.id), retry: false, refetchInterval: 15_000 })) });
   const summaries = new Map(list.map((chat) => [chat.chatId, chat]));
   // How a thread stands, from what is known of it: a reply runs, an approval or a question waits for the owner, something is unread.
@@ -505,7 +500,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     wantThread.current = want;
     setSelected(chat.chatId);
   };
-  const threadRows = new Map(activeAgents.map(({ agent }, index) => {
+  const threadRows = new Map(managed.map(({ agent }, index) => {
     const page = hotLists[index]?.data, seen = new Set<string>();
     const rows = [...page?.active ?? [], ...page?.data ?? []].flatMap((thread): ThreadRow[] => {
       if (seen.has(thread.id)) return [];
@@ -539,7 +534,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const profileSummary = profile ? agents.data?.find(({ agent }) => agent.id === profile) : undefined;
   // The sessions the partner on screen works in beside this conversation. Each is a thread of this page: its first
   // round stands in the conversation where it began, and the rest opens beside it.
-  const threadAgent = current?.kind === "dm" && currentAgent && known.has(currentAgent) ? currentAgent : undefined;
+  const threadAgent = current?.kind === "dm" && currentAgent && agents.data?.some(item => item.agent.id === currentAgent && item.kind !== "external") ? currentAgent : undefined;
+  const canOpenThread = managed.some(item => item.agent.id === threadAgent);
   // The threads of each partner the page has been given, page by page: the list is the server's, which keeps it however long it grows.
   const [books, setBooks] = useState<Record<string, ThreadBook<PartnerThread>>>({});
   const given = useRef(books);
@@ -695,6 +691,12 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
    * as a thread of its page. Its first round stands on the page as any reply does (`root`); in the panel beside it
    * (`panel`) what the other partner asked is a message of that partner, so that the thread reads as the two of them.
    */
+  const branchAction = (who: string, text: string) => ({
+    id: "thread", label: t("threads.openHere"), onSelect: () => {
+      setProfile(undefined); setSideView(undefined);
+      setDraftThread({ quote: { who, text } });
+    },
+  });
   const transcript = (current: ChatSummary, view: LedgerChatView, fold: LedgerFold, thread?: ThreadMode): MessageView[] => {
     const answers = new Map(view.answers.map((item) => [item.cardId, item]));
     const redactions = new Map(view.redactions.map((item) => [item.eventId, item]));
@@ -730,7 +732,9 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       const name = agentName(turn.agentId), partner = agents.data?.find(({ agent }) => agent.id === turn.agentId);
       // A partner on the owner's computer starts the turn when that computer is paired and connected.
       const waiting = partner?.kind === "external" && partner.connection !== "online" ? t(`device.${partner.connection ?? "pairing"}`) : undefined;
+      const answer = finals.get(turn.turnId);
       return {
+        ...(!thread && canOpenThread && answer && terminalTurn.includes(turn.state) ? { menuActions: [branchAction(name, answer)] } : {}),
         id: "turn:" + turn.turnId, role: "assistant", title: name,
         avatar: <PartnerAvatar seed={turn.agentId} fallbackName={name} size={28} animated={false} />,
         copyText: finals.get(turn.turnId) ?? "",
@@ -828,8 +832,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
             ...(canRedact(item) && !withdrawal ? [{ id: "redact", label: zh ? "撤回" : "Withdraw",
               onSelect: () => setWithdrawing({ chatId: current.chatId, eventId: item.eventId }) }] : []),
             // A thread opened on a message begins with that message, word for word.
-            ...(!thread && threadAgent && text && !item.redacted && !withdrawal ? [{ id: "thread", label: t("threads.openHere"),
-              onSelect: () => { setProfile(undefined); setSideView(undefined); setDraftThread({ quote: { who: item.sender.name ?? "", text } }); } }] : []),
+            ...(!thread && canOpenThread && text && !item.redacted && !withdrawal ? [branchAction(item.sender.name ?? "", text)] : []),
           ];
           return actions.length ? { menuActions: actions } : {};
         })(),
@@ -951,10 +954,19 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   // The thread open beside the conversation: all of it, and a place to write in it.
   const opened = sideView?.kind === "thread" ? threadViews.find((item) => item.thread.id === sideView.sessionId) : undefined;
   const openedMessages = opened ? grouped(transcript(opened.chat, opened.view, opened.fold, { panel: true, rounds: opened.rounds })) : [];
+  // A read receipt belongs to the transcript actually on screen.
+  const readingMain = !draftThread && sideView?.kind !== "thread" && view?.loaded;
+  const reading = compact && profile ? undefined : opened ? { chatId: opened.chat.chatId, view: opened.view }
+    : readingMain && current ? { chatId: current.chatId, view } : undefined;
   useEffect(() => {
-    if (!opened || opened.view.lastSeq <= opened.view.readSeq || document.visibilityState !== "visible") return;
-    void client.markRead(opened.chat.chatId, opened.view.lastSeq).catch(() => undefined);
-  }, [client, opened?.chat.chatId, opened?.view.lastSeq, opened?.view.readSeq]);
+    if (!reading || reading.view.lastSeq <= reading.view.readSeq) return;
+    const mark = () => {
+      if (document.visibilityState === "visible") void client.markRead(reading.chatId, reading.view.lastSeq).catch(() => undefined);
+    };
+    mark();
+    document.addEventListener("visibilitychange", mark);
+    return () => document.removeEventListener("visibilitychange", mark);
+  }, [client, reading?.chatId, reading?.view.lastSeq, reading?.view.readSeq]);
   const draftKeys = useRef(new Map<string, { text: string; key: string }>());
   const openNewThread = useMutation({
     mutationFn: (input: { agentId: string; draftKey: string; text: string; key: string; quote?: { by: string; text: string } }) =>
@@ -984,23 +996,24 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       void threads.refetch();
     },
   });
-  // A thread of one round stands whole on the page: reading the page reads it.
-  const shownWhole = threadViews.filter((item) => item.rounds === 1 && item.view.lastSeq > item.view.readSeq).map((item) => `${item.chat.chatId} ${item.view.lastSeq}`).join("\n");
-  useEffect(() => {
-    if (!shownWhole || document.visibilityState !== "visible") return;
-    for (const line of shownWhole.split("\n")) { const [chatId, seq] = line.split(" "); void client.markRead(chatId!, Number(seq)).catch(() => undefined); }
-  }, [client, shownWhole]);
   // The search of a conversation reaches into its threads: a match there opens the thread.
   const threadSearch = threadViews.flatMap((item) => item.fold.items.filter((bubble) => bubble.kind === "message" && !bubble.redacted && bubble.text)
     .map((bubble) => ({ id: `thread:${item.thread.id}:${bubble.role !== "user" && bubble.turnId ? "turn:" + bubble.turnId : bubble.eventId}`,
       sender: bubble.sender.name, text: bubble.display?.partnerMessage?.text ?? bubble.text })));
+  const [searchTarget, setSearchTarget] = useState<{ thread: string; message: string }>();
+  useEffect(() => {
+    if (!searchTarget || opened?.thread.id !== searchTarget.thread) return;
+    const target = document.querySelector(`[data-thread-page="${CSS.escape(searchTarget.thread)}"] [data-room-message-id="${CSS.escape(searchTarget.message)}"]`);
+    if (target) target.scrollIntoView({ block: "center" });
+    setSearchTarget(undefined);
+  }, [searchTarget, opened?.thread.id]);
   const locate = (id: string) => {
     const found = /^thread:([^:]+):(.+)$/.exec(id), inPage = document.querySelector(`[data-room-message-id="${CSS.escape(id)}"]`);
     if (inPage || !found) return inPage?.scrollIntoView({ block: "center", behavior: "smooth" });
     const thread = threadViews.find((item) => item.thread.id === found[1])?.thread;
     if (!thread) return;
+    setSearchTarget({ thread: thread.id, message: found[2]! });
     openThread(thread);
-    setTimeout(() => document.querySelector(`.mau-thread-view [data-room-message-id="${CSS.escape(found[2]!)}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" }), 300);
   };
 
   const canSend = !!current && !current.readOnly && (current.kind === "dm" || current.kind === "group");
@@ -1134,7 +1147,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
             // The same words sent again after a failure open the same thread.
             const kept = draftKeys.current.get(draftKey), key = kept?.text === text ? kept.key : crypto.randomUUID();
             draftKeys.current.set(draftKey, { text, key });
-            openNewThread.mutate({ agentId: threadAgent, draftKey, text, key, ...(draftThread.quote ? { quote: { by: draftThread.quote.who, text: draftThread.quote.text } } : {}) });
+            openNewThread.mutate({ agentId: threadAgent, draftKey, text, key, ...(draftThread.quote ? { quote: { by: draftThread.quote.who.slice(0, 80), text: Array.from(draftThread.quote.text).slice(0, 4001).join("") } } : {}) });
           },
         }} /></PartnerFigureProvider>
     </div>
@@ -1166,7 +1179,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       {current ? <div className="room-header-actions">
         {handoffCard && handoffUrl && sideView?.kind !== "browser" ? <button type="button" className="mau-header-button" aria-label={zh ? "接管浏览器" : "Browser handoff"}
           title={zh ? "接管浏览器" : "Browser handoff"} onClick={() => { setProfile(undefined); setSideView({ kind: "browser", cardId: handoffCard.cardId }); }}><ProductIcon name="globe" /></button> : null}
-        {threadAgent ? <button type="button" className="mau-header-button" data-new-thread aria-label={t("threads.new")} title={t("threads.new")}
+        {canOpenThread ? <button type="button" className="mau-header-button" data-new-thread aria-label={t("threads.new")} title={t("threads.new")}
           onClick={() => { setProfile(undefined); setSideView(undefined); setDraftThread({}); }}><ProductIcon name="add" /></button> : null}
         <RoomHeaderActions roomId={current.chatId} roomTitle={current.title}
           messages={[...conversation.flatMap((message) => message.copyText ? [{ id: message.id, sender: String(message.title ?? ""), text: message.copyText }] : []), ...threadSearch]}
