@@ -422,6 +422,74 @@ it.skipIf(!built)("a partner's request is worded in the interface's language fro
   expect(errors).toEqual([]);
 }, 90_000);
 
+it.skipIf(!built).each([1200, 390])("removes a deleted partner from the current chat and other channels at %i px", async (width) => {
+  const f = await partnersFixture(cleanup, { webRoot });
+  const id = (await f.api("/agents", { name: "retiring", shareWith: f.agent.id })).data.agent.id;
+  const kept = await f.web().openDm(f.agent.id), removed = await f.web().openDm(id);
+  const channel = (dm: typeof kept) => ({ ...dm, kind: "observed", readOnly: true,
+    chatId: `obs:${dm.agentIds[0]}:feishu:group:1234`, title: "feishu:group:1234" });
+  const { page, errors } = await browser(f);
+  await page.setViewportSize({ width, height: 900 });
+  // Keep serving the pre-deletion index, including an external session for each partner.
+  await page.route("**/_agent-router/v1/web/chats?*", route => route.fulfill({ json: {
+    data: [removed, kept, channel(removed), channel(kept)], next: null,
+  } }));
+  await page.goto(f.base + "?agent=" + encodeURIComponent(id));
+  await page.locator(`button.mau-chat-title[data-chat-key="agent:${id}"]`).click();
+  await profileTab(page, "配置");
+  await profile(page).getByRole("button", { name: "删除伙伴", exact: true }).click();
+  await page.getByRole("dialog", { name: "删除伙伴 retiring？" }).getByRole("button", { name: "删除伙伴", exact: true }).click();
+  await see(notices(page)).toContainText("已删除 retiring");
+  const checkList = async () => {
+    await see(roster(page)).toBeVisible();
+    await see(chip(page, id)).toHaveCount(0);
+    await see(roster(page).getByRole("region", { name: "其他渠道" }).locator(".mau-roster-row"))
+      .toHaveAttribute("data-chat-key", "chat:" + channel(kept).chatId);
+    if (width > 900) await see(page.locator("button.mau-chat-title")).toHaveAttribute("data-chat-key", "agent:" + f.agent.id);
+    else await see(page.locator("button.mau-chat-title")).toHaveCount(0);
+  };
+  await checkList();
+  await page.reload();
+  await checkList();
+  expect(errors).toEqual([]);
+}, 60_000);
+
+it.skipIf(!built)("centers every figure in its button and keeps both outer columns inside the picker", async () => {
+  const f = await partnersFixture(cleanup, { webRoot });
+  const { page, errors } = await browser(f);
+  await openChat(page, f, f.agent.id);
+  await page.locator(`button.mau-chat-title[data-chat-key="agent:${f.agent.id}"]`).click();
+  const trigger = profile(page).locator("[data-figure-choice]");
+  for (const width of [1200, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await trigger.click();
+    const grid = page.locator(".mau-figures"), items = grid.getByRole("menuitem");
+    await see(grid.locator('[aria-current="true"]')).toHaveCount(1);
+    const layout = await items.evaluateAll(buttons => {
+      const grid = buttons[0]!.parentElement!;
+      const bounds = grid.getBoundingClientRect();
+      const rects = buttons.map(button => button.getBoundingClientRect());
+      const centered = buttons.every((button, i) => {
+        const icon = button.querySelector("svg")!.getBoundingClientRect(), box = rects[i]!;
+        return Math.abs((icon.left + icon.right) - (box.left + box.right)) <= 1
+          && Math.abs((icon.top + icon.bottom) - (box.top + box.bottom)) <= 1;
+      });
+      return { centered, left: rects[0]!.left - bounds.left, right: bounds.left + grid.clientWidth - rects[4]!.right,
+        overflow: grid.scrollWidth - grid.clientWidth };
+    });
+    expect(layout.centered).toBe(true);
+    expect(layout.overflow).toBe(0);
+    expect(layout.left).toBeGreaterThanOrEqual(0);
+    expect(Math.abs(layout.left - layout.right)).toBeLessThanOrEqual(1);
+    await items.last().click();
+    await see(grid).toHaveCount(0);
+    await trigger.click();
+    await see(items.last()).toHaveAttribute("aria-current", "true");
+    await page.keyboard.press("Escape");
+  }
+  expect(errors).toEqual([]);
+}, 60_000);
+
 it.skipIf(!built)("a partner is dismissed and restored from its profile and the list, which keeps dismissed partners out of sight", async () => {
   const f = await partnersFixture(cleanup, { webRoot });
   const scene = await partnerConversations(f);
