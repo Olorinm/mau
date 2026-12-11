@@ -16,6 +16,8 @@ import {
   TextButton,
   ObjectSettingsSection,
   PIXEL_AVATAR_SPECIES,
+  PIXEL_AVATAR_FIGURES,
+  choosePixelAvatar,
   PixelAvatar,
   PixelAvatarGroup,
   pixelAvatarFor,
@@ -54,12 +56,19 @@ test("partner avatars are pixel animals by default and keep the illustrated face
   const pixel = renderToStaticMarkup(h(PartnerAvatar, { seed: "agent-1", size: 40, state: "working" }));
   assert.match(pixel, /class="agent-pixel-avatar"[^>]*data-state="working"/);
   assert.match(pixel, /width:40px;height:40px/);
-  assert.match(pixel, /<svg viewBox="0 0 10 10"/);
+  assert.match(pixel, /<svg viewBox="0 0 12 12"/);
   // The same seed always gives the same animal and colour; a chosen animal keeps its own palette.
   assert.deepEqual(pixelAvatarFor("agent-1"), pixelAvatarFor("agent-1"));
   assert.ok(PIXEL_AVATAR_SPECIES.includes(pixelAvatarFor("agent-1").species));
   assert.equal(pixelAvatarFor("agent-1", "panda").species, "panda");
-  assert.equal(PIXEL_AVATAR_SPECIES.length, 20);
+  assert.equal(PIXEL_AVATAR_SPECIES.length, 26);
+  // A figure is an animal in one of its colours; one that was chosen for a seed is the one that seed shows.
+  assert.equal(new Set(PIXEL_AVATAR_FIGURES.map((figure) => figure.id)).size, PIXEL_AVATAR_FIGURES.length);
+  const chosen = PIXEL_AVATAR_FIGURES.find((figure) => figure.species === "tuxedo");
+  assert.match(renderToStaticMarkup(h(PixelAvatar, { seed: "x", figure: chosen.id })), /data-species="tuxedo"/);
+  choosePixelAvatar("agent-chosen", chosen.id);
+  assert.match(renderToStaticMarkup(h(PixelAvatar, { seed: "agent-chosen" })), /data-species="tuxedo"/);
+  choosePixelAvatar("agent-chosen");
   assert.ok(new Set(Array.from({ length: 200 }, (_, index) => pixelAvatarFor("agent-" + index).species)).size >= 18);
   for (const species of PIXEL_AVATAR_SPECIES)
     assert.match(renderToStaticMarkup(h(PixelAvatar, { seed: "x", species })), new RegExp(`data-species="${species}"`));

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type DragEvent } from "react";
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CollectionEmptyState,
   Conversation,
@@ -11,7 +11,7 @@ import {
   type MessageView,
   type PartnerLinkResolver,
 } from "@olorinm/agent-ui/pages";
-import { Button, Dialog, DialogContent, DialogTitle, PartnerAvatar, EmptyState, PixelAvatarGroup, ProductIcon, StatusLine, TextButton, useCompactLayout, useToast } from "@olorinm/agent-ui/app";
+import { Button, Dialog, DialogContent, DialogTitle, PartnerAvatar, choosePixelAvatar, EmptyState, PixelAvatarGroup, ProductIcon, StatusLine, TextButton, useCompactLayout, useToast } from "@olorinm/agent-ui/app";
 import { ChatMarkdown } from "@olorinm/agent-ui";
 import { blockBuildReload } from "../build-version";
 import { mauApi, type PartnerThread } from "../api/client";
@@ -33,9 +33,9 @@ import { PurgeChatDialog } from "./purge-chat-dialog";
 import { OPEN_THREADS, newestPages, openThreads, withPage, type ThreadBook } from "./thread-paging";
 import { AttachmentImage } from "./attachment-image";
 import { liveViewUrl } from "../api/live-view";
-import { BrowserSideView, Clamped, DocumentSideView, type PartnerDocument, FileSideView, ThreadSideView } from "./side-views";
+import { BrowserSideView, Clamped, DocumentSideView, type PartnerDocument, FileSideView } from "./side-views";
 import { ApprovalDock, ApprovalProcessGroup, isDockedApprovalCard, localizeApprovalChoices, parseApprovalCard } from "./approval-dock";
-import { ChatRoster, type ChatEntry, type ChatSection } from "./chat-switcher";
+import { ChatRoster, type ChatEntry, type ChatSection, type ThreadRow, ThreadMark } from "./chat-switcher";
 import { ROSTER_DEFAULT, ROSTER_MAX, ROSTER_MIN, useRosterSeam } from "./roster-seam";
 import { MauMark } from "../mau-mark";
 import { openSettings } from "../settings/route";
@@ -304,6 +304,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   useEffect(() => { client.connect(); return () => client.disconnect(); }, [client]);
   const chats = useQuery({ queryKey: ["ledger-chats", session.token], queryFn: ({ signal }) => client.loadChats(signal), retry: false });
   const names = new Map(agents.data?.map(({ agent }) => [agent.id, agent.name]) ?? []);
+  // Each partner is drawn with the figure the owner chose for it, wherever it appears.
+  useEffect(() => { for (const item of agents.data ?? []) choosePixelAvatar(item.agent.id, item.figure ?? undefined); }, [agents.data]);
 
   const [selected, setSelected] = useState<string>();
   // The partner whose profile stands in place of the list of conversations, and the new-partner dialog.
@@ -369,7 +371,16 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     if (handoffCard && handoffUrl && dismissedHandoff.current !== handoffCard.cardId) { setProfile(undefined); setSideView({ kind: "browser", cardId: handoffCard.cardId }); }
     else if (!handoffCard) setSideView((view) => view?.kind === "browser" ? undefined : view);
   }, [handoffCard?.cardId, handoffUrl]);
-  useEffect(() => { setSideView((view) => view?.kind === "file" || view?.kind === "document" || view?.kind === "thread" ? undefined : view); }, [current?.chatId]);
+  // A thread picked in the list under another partner: it opens once that partner's conversation is the one on screen.
+  const wantThread = useRef<{ agentId: string; sessionId: string; chatId: string } | undefined>(undefined);
+  // A thread the owner is about to open here: nothing exists until its first words are sent.
+  const [draftThread, setDraftThread] = useState<{ quote?: { who: string; text: string } }>();
+  useEffect(() => {
+    const want = wantThread.current;
+    wantThread.current = undefined;
+    setDraftThread(undefined);
+    setSideView((view) => want ? { kind: "thread", ...want } : view?.kind === "file" || view?.kind === "document" || view?.kind === "thread" ? undefined : view);
+  }, [current?.chatId]);
   const room = useLedgerGroup({ token: session.token, chat: current, view, agents: agents.data ?? [] });
   const agentName = (agentId: string) => room.group ? room.nameOf(agentId) : names.get(agentId) ?? current?.title ?? agentId;
 
@@ -470,10 +481,44 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       status: dismissed ? t("partners.dismissedState") : waiting?.approvals ? t("partners.waitingApproval") : working ? (zh ? "正在处理" : "Working") : t(device ? `device.${device}` : `state.${state}`),
       preview: preview(latest), time: clock(latest?.lastEvent?.at), unread: (chat?.unread ?? 0) + sessions.reduce((sum, item) => sum + item.unread, 0), chat, agentId: agent.id,
       ...(waiting?.approvals ? { note: t("partners.waitingApproval") } : {}),
+      threads: dismissed ? undefined : threadRows.get(agent.id),
       avatar: (size) => <PartnerAvatar seed={agent.id} fallbackName={agent.name} size={size} state={figure} /> };
   };
   // A dismissed partner keeps its conversation and is put away from the list.
   const activeAgents = (agents.data ?? []).filter((item) => !item.dismissed);
+  // Each partner's hot threads stand under its row in the list, whichever conversation is on screen.
+  const hotLists = useQueries({ queries: activeAgents.map(({ agent }) => ({ queryKey: ["partner-threads-hot", session.owner, agent.id],
+    queryFn: () => mauApi(session.token).sessions(agent.id), retry: false, refetchInterval: 15_000 })) });
+  const summaries = new Map(list.map((chat) => [chat.chatId, chat]));
+  // How a thread stands, from what is known of it: a reply runs, an approval or a question waits for the owner, something is unread.
+  const threadState = (thread: PartnerThread, chat: Pick<ChatSummary, "activeTurns" | "pendingCards" | "unread"> | undefined): ThreadRow["state"] =>
+    chat?.pendingCards ? "approval" : thread.working || chat?.activeTurns ? "running"
+      : chat?.unread ? "unread" : "idle";
+  const stateLabel = (state: ThreadRow["state"]) => state === "idle" || state === "unread" ? "" : state === "approval" ? t("partners.waitingApproval") : t(`threads.state.${state}`);
+  const openRosterThread = (agentId: string, thread: { id: string; chatId: string }) => {
+    const want = { agentId, sessionId: thread.id, chatId: thread.chatId };
+    setProfile(undefined);
+    setDraftThread(undefined);
+    if (current?.kind === "dm" && current.agentIds[0] === agentId) { setSideView({ kind: "thread", ...want }); return; }
+    const chat = dms.get(agentId);
+    if (!chat) return;
+    wantThread.current = want;
+    setSelected(chat.chatId);
+  };
+  const threadRows = new Map(activeAgents.map(({ agent }, index) => {
+    const page = hotLists[index]?.data, seen = new Set<string>();
+    const rows = [...page?.active ?? [], ...page?.data ?? []].flatMap((thread): ThreadRow[] => {
+      if (seen.has(thread.id)) return [];
+      seen.add(thread.id);
+      const chat = summaries.get(thread.chatId), state = threadState(thread, chat);
+      // The thread on screen stays in the list while it is open: a row does not vanish under the hand that opened it.
+      const open = sideView?.kind === "thread" && sideView.sessionId === thread.id;
+      const shown = thread.hot || open || state === "running" || state === "approval" || !!chat?.unread;
+      return shown ? [{ id: thread.id, title: thread.title, last: thread.ownerLast, state, stateLabel: stateLabel(state), unread: !!chat?.unread,
+        current: open, open: () => openRosterThread(agent.id, thread) }] : [];
+    });
+    return [agent.id, rows] as const;
+  }));
   const agentEntries: Entry[] = activeAgents.map(partnerEntry);
   const dismissedEntries: Entry[] = (agents.data ?? []).filter((item) => item.dismissed).map(partnerEntry);
   const chatEntry = (chat: ChatSummary): Entry => ({ key: "chat:" + chat.chatId, title: titleOf(chat), preview: preview(chat),
@@ -550,6 +595,15 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const awayUnread = rosterHidden ? allEntries.reduce((sum, entry) => sum + (entry.key === currentKey ? 0 : entry.unread ?? 0), 0) : 0;
   const about = !current ? undefined : current.kind === "group" ? () => setMembersOpen(true)
     : currentAgent && known.has(currentAgent) ? () => setProfile((open) => open === currentAgent ? undefined : currentAgent) : undefined;
+  // From a thread, a row of the list leads back to a conversation: the partner's own row to its own.
+  const pick = (entry: Entry) => {
+    if (sideView?.kind === "thread" || draftThread) {
+      setSideView((view) => view?.kind === "thread" ? undefined : view);
+      setDraftThread(undefined);
+      if (entry.key === currentKey) return;
+    }
+    show(entry);
+  };
   const page = !compact ? undefined : profileSummary ? "profile" : selected ? "chat" : "list";
   // Another partner named in a conversation (the sender of a message, a recruit, the one that asks for approval)
   // leads to the conversation with it.
@@ -702,9 +756,6 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       if (thread && item.kind === "message" && item.role === "user" && !item.steer && ++rounds === 2) {
         flushResolvedApprovals();
         if (thread.root) break;
-        // Below the round the thread began with, the line a thread's replies stand under.
-        if (thread.panel) messages.push({ id: "thread-replies", role: "system",
-          content: <span className="mau-chat-divider mau-thread-rule">{t("threads.replies", { count: String(thread.rounds - 1) })}</span> });
       }
       // Pending partner/operation approvals sit in the bottom ApprovalDock; resolved ones fold into a compact process row.
       if (!thread && item.kind === "card" && isDockedApprovalCard(item.card)) {
@@ -716,6 +767,19 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       // Replies and Host cards of a turn are shown inside its run surface; Router's own cards have no Host call there.
       if (turn && item.role !== "user" && (item.kind === "message" || item.kind === "card" && item.card?.source !== "router")) {
         if (!placed.has(turn.turnId)) { placed.add(turn.turnId); messages.push(turnView(turn)); }
+        continue;
+      }
+      // A thread the owner or the partner itself opened begins with the owner's words, and with what it took along as
+      // a quote. The partner's own opening stands under its figure; the text written for the model is not shown.
+      const opening = item.kind === "message" && item.role === "user" && !item.redacted ? item.display?.threadOpening : undefined;
+      if (opening) {
+        const who = (by: string) => by === "owner" ? t("threads.you") : by === "you" ? opening.by?.name ?? names.get(current.agentIds[0] ?? "") ?? current.title : by;
+        const quoted = (by: string, text: string) => `> **${who(by)}**：${text.trim().replace(/\n/g, "\n> ")}`;
+        const quotes = opening.quotes.map((quote) => quoted(quote.by, quote.text));
+        const markdown = opening.by ? [...quotes, quoted("owner", opening.asked)].join("\n>\n") : [...quotes, opening.asked].join("\n\n");
+        messages.push({ id: item.eventId, role: opening.by ? "assistant" : "user", copyText: opening.asked, content: <ChatMarkdown markdown={markdown} />,
+          ...(opening.by ? partnerAuthor(opening.by) : { title: item.sender.name, avatar: actorAvatar(item) }) });
+        for (const attached of turnsByInput.get(item.eventId) ?? []) messages.push(turnView(attached));
         continue;
       }
       // What partners sent each other is recorded as an input no person wrote, with what to show of it beside the text
@@ -731,7 +795,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
           id: `${item.eventId}:${index}`, role: "assistant", ...partnerAuthor(result.partner),
           ...(result.answer ? { copyText: result.answer, content: <ChatMarkdown markdown={result.answer} /> } : {}), ...resultStatus(result) }));
         else if (sent) messages.push({ id: item.eventId, role: "assistant", copyText: sent.text,
-          content: thread?.panel ? <Clamped more={t("threads.more")} less={t("threads.less")}><ChatMarkdown markdown={sent.text} /></Clamped> : <ChatMarkdown markdown={sent.text} />,
+          content: thread?.panel && sent.from.id !== current.agentIds[0] ? <Clamped more={t("threads.more")} less={t("threads.less")}><ChatMarkdown markdown={sent.text} /></Clamped> : <ChatMarkdown markdown={sent.text} />,
           ...partnerAuthor(sent.from), subtitle: t(`partners.intent.${sent.intent}`) });
         else messages.push({ id: item.eventId, role: "assistant", copyText: item.text, content: item.text,
           ...(item.sender.type === "agent" ? partnerAuthor(item.sender) : { title: t("partners.results"), avatar: actorAvatar(item) }) });
@@ -759,8 +823,16 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         content: item.kind === "card" && item.card ? <LedgerCardView client={client} api={api} chatId={current.chatId} card={item.card} answer={answers.get(item.card.cardId)} />
           : item.redacted ? <p className="mau-muted mau-redacted">{item.sender.type === "person" ? (zh ? "消息已撤回" : "Message withdrawn") : (zh ? "消息已删除" : "Message deleted")}</p>
           : text ? <ChatMarkdown markdown={text} /> : undefined,
-        ...(canRedact(item) && !withdrawal ? { menuActions: [{ id: "redact", label: zh ? "撤回" : "Withdraw",
-          onSelect: () => setWithdrawing({ chatId: current.chatId, eventId: item.eventId }) }] } : {}),
+        ...(() => {
+          const actions = [
+            ...(canRedact(item) && !withdrawal ? [{ id: "redact", label: zh ? "撤回" : "Withdraw",
+              onSelect: () => setWithdrawing({ chatId: current.chatId, eventId: item.eventId }) }] : []),
+            // A thread opened on a message begins with that message, word for word.
+            ...(!thread && threadAgent && text && !item.redacted && !withdrawal ? [{ id: "thread", label: t("threads.openHere"),
+              onSelect: () => { setProfile(undefined); setSideView(undefined); setDraftThread({ quote: { who: item.sender.name ?? "", text } }); } }] : []),
+          ];
+          return actions.length ? { menuActions: actions } : {};
+        })(),
         // A state keeps the line visible; a stateless status is a hover-only timestamp.
         ...(addressed && !withdrawal ? { state: "addressed", status: <span className="mau-addressed">{addressed}</span> } : {}),
         ...(withdrawal ? {
@@ -819,30 +891,27 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   // On the page, a thread is the round it began with, never glued onto another session. Under it stands Mau's native
   // thread entry line naming the work, its round count and latest state, opening the full thread on the right.
   const roots = threadViews.map((item) => {
-    const views = transcript(item.chat, item.view, item.fold, { root: true, rounds: item.rounds })
-      .map((message) => ({ ...message, id: `thread:${item.thread.id}:${message.id}` }));
-    const lastLine = item.running ? t("threads.working", { count: String(item.rounds) })
-      : item.rounds > 1 && item.last ? oneLine(item.last.text) : "";
+    // A thread is one line in the conversation, under what it grew from. One the owner opened shows the owner's first
+    // words there; one the partner opened itself hangs under the owner's message that asked for it; work another
+    // partner sent stands under that partner's figure, since its message is no part of this conversation.
+    const own = item.thread.startedBy.id === threadAgent, mine = !known.has(item.thread.startedBy.id);
+    const round = mine ? transcript(item.chat, item.view, item.fold, { root: true, rounds: item.rounds }).map((message) => ({ ...message, id: `thread:${item.thread.id}:${message.id}` })) : [];
+    const views: MessageView[] = own ? [] : mine ? round.filter((message) => message.role === "user").slice(0, 1)
+      : [{ id: `thread:${item.thread.id}:sent`, role: "assistant", ...partnerAuthor({ id: item.thread.startedBy.id, name: names.get(item.thread.startedBy.id) ?? item.thread.startedBy.name }) }];
+    const mark = threadState(item.thread, item.chat), state = stateLabel(mark);
     const entry = (
       <button type="button" className="mau-thread-entry" data-thread={item.thread.id} data-open={item.open || undefined}
         aria-expanded={item.open} onClick={() => openThread(item.thread)}>
         <span className="mau-thread-entry-title">
           <strong>{item.thread.title}</strong>
-          <span>{t("threads.rounds", { count: String(item.rounds) })}</span>
-          {item.unread && !item.open ? <i className="mau-thread-dot" role="img" aria-label={t("threads.unread")} /> : null}
+          <ThreadMark state={mark} label={mark === "unread" ? t("threads.unread") : state} />
           <ProductIcon name="next" size={14} />
         </span>
-        {lastLine ? (
-          <span className="mau-thread-entry-last">
-            <span>{lastLine}</span>
-            {!item.running && item.last ? <time>{clock(item.last.at)}</time> : null}
-          </span>
-        ) : null}
       </button>
     );
     const index = views.length - 1;
     if (index >= 0) views[index] = views[index]!.body ? { ...views[index]!, body: <>{views[index]!.body}{entry}</> } : { ...views[index]!, actions: entry };
-    return { at: item.at, views };
+    return { at: item.at, views, ...(own ? { entry } : {}) };
   });
   // Pending partner/operation approvals of the active chat sit in one focused bottom dock above the composer.
   const pendingApprovalCards = useMemo(
@@ -861,6 +930,11 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     if (at > latest) latest = at;
     return { at: latest, message };
   });
+  for (const root of roots) {
+    if (!root.entry) continue;
+    const host = timed.findLast((item) => item.at <= root.at && item.message.role === "user");
+    if (host) host.message = host.message.body ? { ...host.message, body: <>{host.message.body}{root.entry}</> } : { ...host.message, actions: <>{host.message.actions}{root.entry}</> };
+  }
   // The page shows the conversation and its threads from one moment on, and what is before it once the reader comes
   // to the top: the oldest message read so far while the conversation has earlier ones, and after that the threads
   // that are open. A thread that began within what is read of the conversation is opened without being asked for.
@@ -881,11 +955,26 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     if (!opened || opened.view.lastSeq <= opened.view.readSeq || document.visibilityState !== "visible") return;
     void client.markRead(opened.chat.chatId, opened.view.lastSeq).catch(() => undefined);
   }, [client, opened?.chat.chatId, opened?.view.lastSeq, opened?.view.readSeq]);
+  const draftKeys = useRef(new Map<string, { text: string; key: string }>());
+  const openNewThread = useMutation({
+    mutationFn: (input: { agentId: string; draftKey: string; text: string; key: string; quote?: { by: string; text: string } }) =>
+      mauApi(session.token).openSession(input.agentId, { text: input.text, key: input.key, ...(input.quote ? { quote: input.quote } : {}) }),
+    onSuccess: async (opened, input) => {
+      draftKeys.current.delete(input.draftKey);
+      setDrafts((values) => ({ ...values, [input.draftKey]: "" }));
+      await Promise.all([queries.invalidateQueries({ queryKey: ["partner-sessions", session.owner] }), queries.invalidateQueries({ queryKey: ["partner-threads-hot", session.owner] })]);
+      setDraftThread(undefined);
+      setSideView({ kind: "thread", agentId: input.agentId, sessionId: opened.id, chatId: opened.chatId });
+    },
+    onError: (failed) => { if (!(failed instanceof ApiError && failed.status === 401)) toast({ kind: "error", title: failureMessage(t, failed) }); },
+  });
   const replyInThread = useMutation({
     mutationFn: (input: { agentId: string; sessionId: string; chatId: string; text: string; key: string }) =>
       mauApi(session.token).replyInSession(input.agentId, input.sessionId, { text: input.text, key: input.key }),
     onSuccess: (_sent, input) => {
       if (replyKeys.current.get(input.chatId)?.key === input.key) replyKeys.current.delete(input.chatId);
+      // The owner's words are the thread's line under the partner at once.
+      void queries.invalidateQueries({ queryKey: ["partner-threads-hot", session.owner] });
       return queries.invalidateQueries({ queryKey: ["partner-sessions", session.owner] });
     },
     // What was written is not lost: it goes back into the box.
@@ -901,14 +990,6 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     if (!shownWhole || document.visibilityState !== "visible") return;
     for (const line of shownWhole.split("\n")) { const [chatId, seq] = line.split(" "); void client.markRead(chatId!, Number(seq)).catch(() => undefined); }
   }, [client, shownWhole]);
-  // Threads with something new that are not open: one line above the box says which, and opens it.
-  const unreadThreads = threadViews.filter((item) => item.rounds > 1 && item.unread > 0 && !item.open);
-  const threadHint = unreadThreads.length ? (
-    <div className="mau-thread-hint"><button type="button" onClick={() => openThread(unreadThreads.at(-1)!.thread)}>
-      <i className="mau-thread-dot" aria-hidden="true" />
-      {unreadThreads.length > 1 ? t("threads.newReplies", { count: String(unreadThreads.length) }) : t("threads.newReply", { title: unreadThreads[0]!.thread.title })}
-    </button></div>
-  ) : null;
   // The search of a conversation reaches into its threads: a match there opens the thread.
   const threadSearch = threadViews.flatMap((item) => item.fold.items.filter((bubble) => bubble.kind === "message" && !bubble.redacted && bubble.text)
     .map((bubble) => ({ id: `thread:${item.thread.id}:${bubble.role !== "user" && bubble.turnId ? "turn:" + bubble.turnId : bubble.eventId}`,
@@ -984,6 +1065,81 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       .then(room.record, () => undefined);
   };
 
+  // A thread takes the place of the conversation it belongs to: the same partner, in the thread's own context.
+  const gotoThread = (target: { agentId: string; sessionId: string; chatId: string }) => openRosterThread(target.agentId, { id: target.sessionId, chatId: target.chatId });
+  const leaveThread = () => { setSideView((value) => value?.kind === "thread" ? undefined : value); setDraftThread(undefined); };
+  const threadPage = sideView?.kind === "thread" && opened ? (() => {
+    const { thread, chat } = opened;
+    return (
+      <div className="mau-dropzone" data-thread-page={thread.id}>
+        <PartnerFigureProvider value={partnerFigure}><Conversation key={thread.id} conversationId={chat.chatId}
+          header={(
+            <header className="room-header mau-chat-header">
+              <button type="button" className="mau-header-button" aria-label={t("threads.back")} title={t("threads.back")} onClick={leaveThread}><ProductIcon name="back" /></button>
+              <div className="mau-chat-title">
+                {currentEntry?.avatar(32)}
+                <span>
+                  <strong>{thread.title}</strong>
+                  <small>
+                    {t("threads.detail", { partner: names.get(sideView.agentId) ?? "", starter: thread.startedBy.id ? names.get(thread.startedBy.id) ?? thread.startedBy.name : t("threads.you"), count: String(opened.rounds) })}
+                    {thread.parent ? <> · <button type="button" className="mau-thread-link" onClick={() => gotoThread(thread.parent!)}>{t("threads.from", { partner: names.get(thread.parent.agentId) ?? "" })}</button></> : null}
+                    {(thread.delegated ?? []).map((item) => <span key={item.sessionId}> · <button type="button" className="mau-thread-link" onClick={() => gotoThread(item)}>
+                      {t("threads.sentTo", { partner: names.get(item.agentId) ?? "" })}</button></span>)}
+                  </small>
+                </span>
+              </div>
+            </header>
+          )}
+          messages={openedMessages}
+          composer={{
+            value: drafts[chat.chatId] ?? "",
+            onChange: (value) => setDrafts((values) => ({ ...values, [chat.chatId]: value })),
+            placeholder: t("threads.reply"),
+            onSend: () => {
+              const text = (drafts[chat.chatId] ?? "").trim(), chatId = chat.chatId;
+              if (!text) return;
+              const held = replyKeys.current.get(chatId), key = held?.text === text ? held.key : crypto.randomUUID();
+              replyKeys.current.set(chatId, { text, key });
+              clearDraft(chatId);
+              replyInThread.mutate({ agentId: sideView.agentId, sessionId: thread.id, chatId, text, key });
+            },
+          }} /></PartnerFigureProvider>
+      </div>
+    );
+  })() : undefined;
+  // A thread about to be opened: a box for its first words, and the message it is opened on, quoted as a reply quotes one.
+  const draftKey = current ? "draft:" + current.chatId : "";
+  const draftPage = draftThread && threadAgent && current ? (
+    <div className="mau-dropzone" data-thread-page="draft">
+      <PartnerFigureProvider value={partnerFigure}><Conversation conversationId={draftKey}
+        header={(
+          <header className="room-header mau-chat-header">
+            <button type="button" className="mau-header-button" aria-label={t("threads.back")} title={t("threads.back")} onClick={leaveThread}><ProductIcon name="back" /></button>
+            <div className="mau-chat-title">
+              {currentEntry?.avatar(32)}
+              <span><strong>{t("threads.new")}</strong><small>{current.title}</small></span>
+            </div>
+          </header>
+        )}
+        messages={[]}
+        composer={{
+          value: drafts[draftKey] ?? "",
+          onChange: (value) => setDrafts((values) => ({ ...values, [draftKey]: value })),
+          placeholder: t("threads.first"),
+          ...(draftThread.quote ? { reply: { title: draftThread.quote.who, text: draftThread.quote.text, onCancel: () => setDraftThread({}) } } : {}),
+          disabled: openNewThread.isPending,
+          onSend: () => {
+            const text = (drafts[draftKey] ?? "").trim();
+            if (!text || openNewThread.isPending) return;
+            // The same words sent again after a failure open the same thread.
+            const kept = draftKeys.current.get(draftKey), key = kept?.text === text ? kept.key : crypto.randomUUID();
+            draftKeys.current.set(draftKey, { text, key });
+            openNewThread.mutate({ agentId: threadAgent, draftKey, text, key, ...(draftThread.quote ? { quote: { by: draftThread.quote.who, text: draftThread.quote.text } } : {}) });
+          },
+        }} /></PartnerFigureProvider>
+    </div>
+  ) : undefined;
+
   const sections: ChatSection[] = [
     { id: "agents", title: zh ? "伙伴" : "Partners", entries: agentEntries,
       action: { label: t("agents.create"), onSelect: () => setCreating(true) },
@@ -1010,6 +1166,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       {current ? <div className="room-header-actions">
         {handoffCard && handoffUrl && sideView?.kind !== "browser" ? <button type="button" className="mau-header-button" aria-label={zh ? "接管浏览器" : "Browser handoff"}
           title={zh ? "接管浏览器" : "Browser handoff"} onClick={() => { setProfile(undefined); setSideView({ kind: "browser", cardId: handoffCard.cardId }); }}><ProductIcon name="globe" /></button> : null}
+        {threadAgent ? <button type="button" className="mau-header-button" data-new-thread aria-label={t("threads.new")} title={t("threads.new")}
+          onClick={() => { setProfile(undefined); setSideView(undefined); setDraftThread({}); }}><ProductIcon name="add" /></button> : null}
         <RoomHeaderActions roomId={current.chatId} roomTitle={current.title}
           messages={[...conversation.flatMap((message) => message.copyText ? [{ id: message.id, sender: String(message.title ?? ""), text: message.copyText }] : []), ...threadSearch]}
           onLocateMessage={locate}
@@ -1033,8 +1191,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
           ref={seam.stage} data-roster-mode={rosterMode}
           style={{ "--mau-roster-width": `${profile && !compact ? Math.max(seam.width, ROSTER_DEFAULT) : seam.drawn}px` } as CSSProperties}
           {...(page === "chat" || page === "profile" ? { "data-app-page": "" } : {})}>
-          <ChatRoster sections={sections} current={currentKey} onPick={show} mode={rosterMode}
-            label={zh ? "全部对话" : "All conversations"} searchLabel={zh ? "搜索" : "Search"} emptyLabel={zh ? "没有找到" : "Nothing found"}
+          <ChatRoster sections={sections} current={threadPage || draftPage ? undefined : currentKey} onPick={pick} mode={rosterMode}
+            label={zh ? "全部对话" : "All conversations"} searchLabel={zh ? "搜索" : "Search"} emptyLabel={zh ? "没有找到" : "Nothing found"} addLabel={zh ? "新建" : "New"}
             {...(compact ? { lead: <div className="mau-roster-lead">
               <MauMark size={30} />
               <button type="button" className="mau-roster-account" aria-label={zh ? "设置" : "Settings"} title={zh ? "设置" : "Settings"} onClick={() => openSettings({ section: null })}>
@@ -1062,27 +1220,10 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
             ) } : sideView?.kind === "file" ? { inspector: (
               <FileSideView key={sideView.attachment.attachmentId} api={api} attachment={sideView.attachment} onClose={() => setSideView(undefined)}
                 onDownload={() => void saveAttachment(api, sideView.attachment).catch(setUploadError)} />
-            ) } : sideView?.kind === "thread" && opened ? { inspector: (
-              <PartnerFigureProvider value={partnerFigure}><ThreadSideView key={opened.thread.id} chatId={opened.chat.chatId} title={opened.thread.title}
-                detail={t("threads.detail", { partner: names.get(sideView.agentId) ?? "", starter: names.get(opened.thread.startedBy.id) ?? opened.thread.startedBy.name, count: String(opened.rounds) })}
-                messages={openedMessages} onClose={() => setSideView(undefined)}
-                composer={{
-                  value: drafts[opened.chat.chatId] ?? "",
-                  onChange: (value) => setDrafts((values) => ({ ...values, [opened.chat.chatId]: value })),
-                  placeholder: t("threads.reply"),
-                  onSend: () => {
-                    const text = (drafts[opened.chat.chatId] ?? "").trim(), chatId = opened.chat.chatId;
-                    if (!text) return;
-                    const kept = replyKeys.current.get(chatId), key = kept?.text === text ? kept.key : crypto.randomUUID();
-                    replyKeys.current.set(chatId, { text, key });
-                    clearDraft(chatId);
-                    replyInThread.mutate({ agentId: sideView.agentId, sessionId: opened.thread.id, chatId, text, key });
-                  },
-                }} /></PartnerFigureProvider>
             ) } : sideView?.kind === "document" ? { inspector: (
               <DocumentSideView key={sideView.agentId + sideView.name} session={session} agentId={sideView.agentId} name={sideView.name} onClose={() => setSideView(undefined)} />
             ) } : {})}
-            detail={current && view ? (
+            detail={threadPage ? threadPage : draftPage ? draftPage : current && view ? (
             // Files dropped anywhere on the conversation are attached (the composer handles its button and paste).
             <div className="mau-dropzone" data-dragging={dragging || undefined}
               {...(attachable ? {
@@ -1124,8 +1265,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
                 />
               ) : null}</>}
               {...(!canSend ? { trailing: <p className="mau-read-only-note">{zh ? "这个对话只能查看，不能在这里回复。" : "This conversation can be read here, not replied to."}</p> }
-                : room.hint(drafts[current.chatId] ?? "") ? { trailing: <p role="status" className="mau-mention-hint">{room.hint(drafts[current.chatId] ?? "")}</p> }
-                : threadHint ? { trailing: threadHint } : {})}
+                : room.hint(drafts[current.chatId] ?? "") ? { trailing: <p role="status" className="mau-mention-hint">{room.hint(drafts[current.chatId] ?? "")}</p> } : {})}
               composer={{
                 value: drafts[current.chatId] ?? "",
                 onChange: (value) => setDrafts((values) => ({ ...values, [current.chatId]: value })),

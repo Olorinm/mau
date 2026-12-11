@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from "node:crypto";
-import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { RouterError as WorkError } from "@agent-router/server";
 import type { OwnerRequestResult, ServiceExtension, WorkEventResult, WorkPendingCard, WorkSessions } from "@agent-router/server";
@@ -9,8 +8,8 @@ import type { ModelSettingsView } from "./model-settings.js";
 import { APPROVAL_DISPLAY_LIMIT, type ApprovalDesk } from "./connector-approvals.js";
 import type { MemorySource } from "./partner-context.js";
 import { dutySchema, permissionModeSchema, type PermissionMode } from "./environments.js";
-import { CARRIED_NOTES, EXTERNAL_PARTNERS, PARTNERS_DESCRIPTION, partnerGuide, OWNER_APPROVAL, KERNEL_KEPT, NEXT, OTHER_KERNELS, SESSION_REFUSED, SESSIONS_NOTE, WAITING_LIMIT, contextText, continuedText, externalIncoming, incoming, noticeText, resultView, returned, shortened } from "./partner-text.js";
-import { PartnerSessions, earlierContext, sessionOf, titleOf, type PartnerSession, type SessionUse } from "./partner-sessions.js";
+import { EXTERNAL_PARTNERS, PARTNERS_DESCRIPTION, OWNER_APPROVAL, KERNEL_KEPT, NEXT, OTHER_KERNELS, OPENING_BYTES, QUOTED_ROUNDS, QUOTED_TEXT_BYTES, SESSION_REFUSED, SESSIONS_NOTE, THREAD_OPENED, THREAD_REFUSED, WAITING_LIMIT, contextText, continuedText, externalIncoming, incoming, noticeText, returned, shortened, threadOpening } from "./partner-text.js";
+import { HOT_MS, OWNER_STARTED, PartnerSessions, earlierContext, sessionOf, titleOf, type PartnerSession, type SessionUse } from "./partner-sessions.js";
 
 const permissionLabel = { default: "环境默认", ask: "按需审批", auto: "自动审批", bypass: "跳过审批" } as const;
 const MESSAGES = "partner_messages", RETURNS = "partner_returns", CURSORS = "partner_cursors", RECRUITS = "partner_recruits",
@@ -22,8 +21,8 @@ const MESSAGES = "partner_messages", RETURNS = "partner_returns", CURSORS = "par
   ROTATIONS = "partner_rotations";
 /** How often the contexts that have grown large and cold are looked for. */
 const RETIRE_MS = 5 * 60_000;
-/** The sessions one call of action=sessions lists. */
-const LISTED_SESSIONS = 20;
+/** The sessions one call of session_search lists by default, and how many recent sessions roster shows per partner. */
+const LISTED_SESSIONS = 20, RECENT_SESSIONS = 3;
 /** A partner's threads one page of the owner's list holds, and how many of the ones something happened in last come with the first. */
 const THREAD_PAGE = 60, ACTIVE_THREADS = 60;
 /** Results handed to a sender in one turn. */
@@ -47,8 +46,6 @@ const UNANSWERED_MS = UNDELIVERED_MS;
 const UNKNOWN_GRACE_MS = 2 * 60_000;
 /** How often a turn that the settlement feed has not reported is read directly. */
 const DIRECT_CHECK_MS = 15_000;
-/** Informs that may wait for one partner's next turn. A further one is refused. */
-const NOTE_LIMIT = 20;
 /** Environment states in which a partner cannot be woken by a message. */
 const UNREACHABLE = ["paused", "pausing", "deleting", "deleted", "needs_action"];
 /**
@@ -73,28 +70,26 @@ const ENDED = ["completed", "failed", "cancelled", "rejected"];
 export const partnerName = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/);
 const setting = z.string().min(1).max(200);
 export const partnersInput = z.object({
-  action: z.enum(["roster", "recruit", "configure", "message", "wait", "dismiss", "sessions"]).describe(
-    "roster: the partners, their status and what waits at each. recruit: add a partner (name, duty; optionally kernel, model, effort, permissionMode, and a first message with intent). configure: set a direct recruit's kernel approval mode (name, permissionMode). " +
-    "message: send text to a partner (to, text, intent; optionally session or title). wait: wait up to a minute for replies (optionally messageIds, timeoutSeconds). dismiss: archive a partner (name). " +
-    "sessions: your own sessions, or with name the sessions you opened at that partner (optionally offset)."),
-  name: z.string().max(48).optional().describe("recruit, configure, dismiss: the partner's name. A new name has lowercase letters, digits and hyphens, and starts with a letter. sessions: a partner's name. Empty: your own sessions."),
-  duty: z.string().max(200).optional().describe("recruit: one line saying what the partner is responsible for. The owner can update it in the partner profile."),
-  permissionMode: permissionModeSchema.optional().describe("recruit, configure: default uses the environment configuration. ask, auto and bypass select supported native modes. A new recruit uses default when omitted."),
-  kernel: setting.optional().describe("recruit: a kernel listed by roster. Empty: yours."),
-  model: setting.optional().describe("recruit: a model listed by roster. Empty: yours."),
-  effort: setting.optional().describe("recruit: an effort listed by roster for the model. Empty: yours."),
-  message: z.string().max(24_000).optional().describe("recruit: a first message for the new partner. Needs intent."),
-  to: z.string().max(48).optional().describe("message: the name of the partner to send to."),
-  text: z.string().max(24_000).optional().describe("message: what the partner is to read."),
-  session: z.string().max(160).optional().describe("message: the id of a session of that partner to continue. Empty: a new session."),
-  title: z.string().max(200).optional().describe("message, recruit: a few words naming the work of a new session. Empty: the first line of the message."),
-  intent: z.enum(["relay", "ask", "inform"]).optional().describe(
-    "relay: you pass on what the owner asked for. ask: you need an answer for your own work. inform: for the partner to know; no reply comes and nobody is woken: the partner reads it at the start of its next turn."),
-  messageIds: z.array(z.string().max(64)).min(1).max(BATCH).optional().describe("wait: the messages to wait for. Empty: every message of yours that waits for a reply."),
-  timeoutSeconds: z.number().int().min(1).max(60).optional().describe("wait: how long to wait, at most 60. Empty: 30."),
-  offset: z.number().int().min(0).max(10_000).optional().describe("sessions: how many sessions to skip, to read further down the list."),
+  action: z.enum(["roster", "recruit", "configure", "message", "thread", "rename", "dismiss"]).describe(
+    "roster: partners, status, recent sessions and pending replies (pass options=true to also inspect available kernels, models, efforts and permissionModes). " +
+    "recruit: create or restore a partner (name, duty; optionally kernel, model, effort, permissionMode). " +
+    "configure: change a direct recruit's approval mode (name, permissionMode). " +
+    "message: send work asynchronously to another partner (to; optionally text, session or title). " +
+    "thread: move multi-round work from your main web conversation into your own thread (title; optionally quote). " +
+    "rename: rename the thread this turn runs in (title). dismiss: archive a partner (name)."),
+  name: z.string().max(48).optional().describe("recruit, configure, dismiss: partner name. New names use lowercase letters, digits and hyphens, starting with a letter."),
+  duty: z.string().max(200).optional().describe("recruit: one line stating what the partner is responsible for."),
+  permissionMode: permissionModeSchema.optional().describe("recruit, configure: default, ask, auto or bypass (must be supported by the kernel; defaults to default on recruit; prompts owner confirmation if a used session must reset)."),
+  kernel: setting.optional().describe("recruit: kernel id (omit to inherit yours; check roster with options=true for supported kernels)."),
+  model: setting.optional().describe("recruit: model id (omit to inherit yours or the chosen kernel's default; check roster with options=true)."),
+  effort: setting.optional().describe("recruit: effort level for the model (omit to inherit yours or default; check roster with options=true)."),
+  to: z.string().max(48).optional().describe("message: target partner name."),
+  text: z.string().max(24_000).optional().describe("message: optional brief note (scope, instructions, or follow-up). Leave empty to forward the owner's words of this turn as-is; required when no owner message started this turn."),
+  session: z.string().max(160).optional().describe("message: existing session id you opened at that partner to continue; omit to start a new thread."),
+  title: z.string().max(200).optional().describe("message: short title for a new thread (defaults to first line of message). thread, rename: short title for the thread."),
+  quote: z.number().int().min(1).max(QUOTED_ROUNDS).optional().describe("thread: how many recent rounds before this turn to carry along verbatim (1-10). Omit if none matter."),
   includeDismissed: z.boolean().optional().describe("roster: also list dismissed partners."),
-  guide: z.boolean().optional().describe("roster: also what a recruit may choose, and the guide."),
+  options: z.boolean().optional().describe("roster: also list available kernels, models, efforts and permissionModes for recruiting or configuring."),
 }).strict();
 type Input = z.infer<typeof partnersInput>;
 interface RecruitRecord { owner: string; name: string; by: Party; at: string; agentId?: string; createdId?: string; permissionMode?: PermissionMode }
@@ -122,6 +117,10 @@ type Status = "queued" | "sending" | "running" | "settled" | "returning" | "retu
 export interface PartnerMessage {
   id: string; owner: string; from: Party; to: Party; intent: Intent; text: string; status: Status; createdAt: string;
   origin: Origin;
+  /** The sender's execution context id when sent: where the recipient reads earlier turns via `session_search`. */
+  sourceSession?: string;
+  /** The owner's verbatim words of the turn that sent this message, when sent from an owner turn. */
+  ownerAsked?: string;
   /**
    * The recipient's session the message runs in (`PartnerSession`). Absent: the recipient's conversation with the
    * owner, where an agent on the owner's computer works and where every message ran before sessions were kept apart.
@@ -197,6 +196,8 @@ export interface PartnersPort {
   connections(owner: string, agentId: string): string[];
   /** Answer a card of the partner's own conversation with what the owner chose where the card was copied to. */
   answerCard(owner: string, agentId: string, cardId: string, answer: { key: string; by: string | null; surface: "web" | "channel"; choiceId: string }): Promise<unknown>;
+  /** The last turns that ended in a context of a partner, the earliest first, whole: who asked, what, and the answer. */
+  rounds?(owner: string, agentId: string, contextId: string, count: number): Array<{ by: string; asked: string; answered: string }>;
   /** How one context of a partner began, from the record of what was said in it: who asked first, how that begins, and when. */
   opening?(owner: string, agentId: string, contextId: string): { by: string; first: string; at: string; turns: number } | undefined;
   /** Withdraw the owner cards a finished run left open. */
@@ -291,25 +292,46 @@ export class Partners {
     if (turn?.kind === "return") return { write: turn.batch.authorization.write, tool: "partners" };
     return undefined;
   }
-  /** The owner conversation a turn runs in, or a refusal: partners are messaged only from there. */
-  private async conversation(admission: RunAdmission, turn: Turn): Promise<Omit<Origin, "taskId">> {
+  /**
+   * The thread of the partner a turn of the owner's runs in: what the owner wrote there (`open`, `reply`), or what the
+   * partner took there from its conversation (`openOwn`). Only Mau submits such a turn, for an authenticated owner.
+   */
+  private async threadOf(admission: RunAdmission): Promise<PartnerSession | undefined> {
+    if (admission.kind !== "owner") return undefined;
+    const event = (await this.port.sessions(admission.owner, admission.agentId)).lookup(admission.reference);
+    const session = event ? this.sessions.get(sessionOf(event.sessionId)) : undefined;
+    return session?.owner === admission.owner && session.agentId === admission.agentId ? session : undefined;
+  }
+  /**
+   * Where a turn of the owner's runs, or a refusal: partners are worked with only from the owner's private
+   * conversation with the partner, and with `threads` from a thread of it the owner wrote in, because a reply returns
+   * where its message was sent from. A thread is on the web only.
+   */
+  private async conversation(admission: RunAdmission, turn: Turn, threads = false): Promise<Omit<Origin, "taskId">> {
     if (turn.kind === "return") return { ...turn.batch.origin, chain: turn.batch.origin.chain + 1 };
     const refused = new PartnerError("partner_owner_conversation_required", { instruction:
-      "Partners can be recruited, configured, messaged and dismissed only from the owner's private conversation with you, because a reply returns there. Tell the owner to ask there. action=roster works here." });
+      "Partners can be recruited, configured, messaged and dismissed only from the owner's private conversation with you or an owner thread, not where other people take part. Tell the owner to ask there. action=roster works here." });
     if (turn.kind !== "owner") throw refused;
     const core = await this.port.conversations(admission.agentId), input = core?.input(admission.reference);
-    if (!core || !input || input.routed || !core.isOwnerInput(input)) throw refused;
+    if (!core) throw refused;
+    if (!input) {
+      const thread = threads ? await this.threadOf(admission) : undefined;
+      if (!thread) throw refused;
+      return { sessionId: thread.id, connectionId: "web", chain: 0 };
+    }
+    if (input.routed || !core.isOwnerInput(input)) throw refused;
     const { sessionId } = (await this.port.sessions(admission.owner, admission.agentId)).openOwnerConversation();
     if (input.conversationId !== sessionId) throw refused;
     return { sessionId, connectionId: input.connectionId, chain: 0 };
   }
-  /** Router's task of the running turn. An owner's channel turn is admitted under its task id. */
+  /** Router's task of the running turn. An owner's channel turn is admitted under its task id, a turn in a thread under its event. */
   private async task(admission: RunAdmission, turn: Turn): Promise<string | undefined> {
-    if (turn.kind === "owner") return admission.reference;
-    return (await this.port.sessions(admission.owner, admission.agentId)).lookup(turn.kind === "return" ? turn.batch.id : turn.message.id)?.taskId;
+    const work = await this.port.sessions(admission.owner, admission.agentId);
+    if (turn.kind === "owner") return work.lookup(admission.reference)?.taskId ?? admission.reference;
+    return work.lookup(turn.kind === "return" ? turn.batch.id : turn.message.id)?.taskId;
   }
   private async origin(admission: RunAdmission, turn: Turn): Promise<Origin> {
-    const conversation = await this.conversation(admission, turn), taskId = await this.task(admission, turn);
+    const conversation = await this.conversation(admission, turn, true), taskId = await this.task(admission, turn);
     if (!taskId) throw new PartnerError("partner_tool_unavailable");
     return { ...conversation, taskId };
   }
@@ -334,16 +356,18 @@ export class Partners {
       if (!turn) throw new PartnerError("partner_tool_not_authorized");
       if (input.permissionMode !== undefined && input.action !== "recruit" && input.action !== "configure")
         throw new PartnerError("partners_invalid_input", { instruction: "permissionMode is for recruit or configure." });
-      if (input.action === "roster") return await this.roster(admission, input.includeDismissed ?? false, input.guide ?? false);
-      if (input.action === "wait") return await this.wait(admission, turn, input, callId);
-      if (input.action === "sessions") return await this.listSessions(admission, input.name, input.offset ?? 0);
+      if (input.quote !== undefined && input.action !== "thread")
+        throw new PartnerError("partners_invalid_input", { instruction: "quote is for action=thread." });
+      if (input.action === "roster") return await this.roster(admission, input.includeDismissed ?? false, input.options ?? false);
+      if (input.action === "thread") return await this.openOwn(admission, turn, input);
+      if (input.action === "rename") return await this.rename(admission, turn, input);
       if (turn.kind === "message") throw new PartnerError("partner_layer_limit", { instruction:
         "This turn handles a partner's message, so it cannot recruit, configure, message or dismiss partners. If another partner is needed, say so in your answer; the sender decides." });
       if ((input.action === "configure" || input.permissionMode !== undefined) && turn.kind !== "owner")
         throw new PartnerError("partner_owner_conversation_required");
       if (input.action === "configure") {
         if (!input.name || !input.permissionMode) throw new PartnerError("partners_invalid_input", { instruction: "configure needs name and permissionMode." });
-        await this.conversation(admission, turn);
+        await this.conversation(admission, turn, true);
         const target = this.recipient(admission, input.name);
         return await this.configure(admission, target, input.permissionMode);
       }
@@ -351,7 +375,7 @@ export class Partners {
         const key = JSON.stringify([admission.owner, input.name]);
         if (this.recruiting.has(key)) throw new PartnerError("partner_name_taken", { instruction: "A recruit with this name is in progress. Check the roster after it finishes." });
         this.recruiting.add(key);
-        try { return await this.recruit(admission, turn, input, callId); }
+        try { return await this.recruit(admission, turn, input); }
         finally { this.recruiting.delete(key); }
       }
       if (input.action === "message") return await this.message(admission, turn, input, callId);
@@ -428,27 +452,47 @@ export class Partners {
         ...(recruit ? { recruitedBy: { id: recruit.by.agentId, name: names.get(recruit.by.agentId) ?? recruit.by.name }, recruitedAt: recruit.at } : {}), ...(dismissal ? { dismissedAt: dismissal.at } : {}) };
     }));
   }
-  /** Who the partners are, how each one is doing and what waits; with `guide`, also what a recruit may choose and the guide. */
-  private async roster(admission: RunAdmission, includeDismissed: boolean, guide: boolean) {
-    const self = this.self(admission), owner = admission.owner;
+  /** Who the partners are, how each one is doing and what waits; with `options`, also available kernels, models, efforts and permissionModes. */
+  private async roster(admission: RunAdmission, includeDismissed: boolean, options: boolean) {
+    const self = this.self(admission), owner = admission.owner, working = this.working(owner);
     const names = new Map(this.partners(owner).map(agent => [agent.id, agent.name]));
     const mine = this.outstanding(owner, ["sending", "running", "settled", "returning"]).filter(message => message.from.agentId === self.agentId);
     const asked = new Set(this.openCards(owner).map(card => card.messageId));
     const partners = (await this.list(owner, includeDismissed)).filter(partner => partner.id !== self.agentId);
+    const recentFor = (partnerId: string) => {
+      const seen = new Map<string, PartnerSession>();
+      const openedByMe = (id: string) => {
+        const s = this.sessions.get(id);
+        return s?.owner === owner && s.agentId === partnerId && s.startedBy.agentId === self.agentId ? s : undefined;
+      };
+      for (const id of working) { const s = openedByMe(id); if (s && seen.size < RECENT_SESSIONS) seen.set(s.id, s); }
+      for (const u of this.sessions.uses(partnerId, 50)) { const s = openedByMe(sessionOf(u.sessionId)); if (s && seen.size < RECENT_SESSIONS) seen.set(s.id, s); }
+      if (seen.size < RECENT_SESSIONS) {
+        for (const s of this.sessions.began(owner, partnerId, RECENT_SESSIONS, { startedBy: self.agentId })) {
+          if (seen.size >= RECENT_SESSIONS) break;
+          seen.set(s.id, s);
+        }
+      }
+      return [...seen.values()].map(s => ({ id: s.id, title: s.title, state: working.has(s.id) ? "working" : "idle" }));
+    };
     return {
       you: { name: self.name, duty: self.duty ?? null },
-      partners: partners.map(({ id: _id, sharesEnvironmentOf, ...partner }) => ({ ...partner,
-        // The model reads names. Each member keeps its place, so a roster reads as it did before.
-        ...(partner.recruitedBy ? { recruitedBy: partner.recruitedBy.name } : {}),
-        model: partner.model ?? "default", effort: partner.effort ?? "default",
-        ...(sharesEnvironmentOf ? { sharesEnvironmentOf: names.get(sharesEnvironmentOf) ?? "another partner" } : {}) })),
-      waitingForReplies: mine.map(message => ({ messageId: message.id, to: message.to.name, intent: message.intent, sentAt: message.createdAt,
+      partners: partners.map(({ id, sharesEnvironmentOf, ...partner }) => {
+        const recent = partner.external || partner.status === "dismissed" ? [] : recentFor(id);
+        return { ...partner,
+          // The model reads names. Each member keeps its place, so a roster reads as it did before.
+          ...(partner.recruitedBy ? { recruitedBy: partner.recruitedBy.name } : {}),
+          model: partner.model ?? "default", effort: partner.effort ?? "default",
+          ...(sharesEnvironmentOf ? { sharesEnvironmentOf: names.get(sharesEnvironmentOf) ?? "another partner" } : {}),
+          ...(recent.length ? { recentSessions: recent } : {}) };
+      }),
+      waitingForReplies: mine.map(message => ({ messageId: message.id, to: message.to.name, sentAt: message.createdAt,
         state: message.status === "settled" || message.status === "returning" ? "answered, on its way to you"
           : asked.has(message.id) ? "waiting for the owner's approval" : "not answered yet" })),
       ...(asked.size ? { ownerApprovalNote: OWNER_APPROVAL } : {}),
       ...(partners.some(partner => partner.external) ? { externalNote: EXTERNAL_PARTNERS } : {}),
       limits: { waitingMessages: WAITING_LIMIT },
-      ...(guide ? { recruit: await this.recruitChoices(owner, self.agentId), guide: partnerGuide() } : {}),
+      ...(options ? { recruit: await this.recruitChoices(owner, self.agentId) } : {}),
     };
   }
   /** The kernels, models and efforts a recruit of this partner may name. */
@@ -561,16 +605,16 @@ export class Partners {
     if (this.store.get<PermissionRequest>(PERMISSION_REQUESTS, p.targetId)?.eventId === p.eventId) this.store.delete(PERMISSION_REQUESTS, p.targetId);
   }
 
-  private async recruit(admission: RunAdmission, turn: Turn, input: Input, callId: string) {
-    const origin = await this.origin(admission, turn), owner = admission.owner, self = this.self(admission);
+  private async recruit(admission: RunAdmission, turn: Turn, input: Input) {
+    await this.origin(admission, turn);
+    const owner = admission.owner, self = this.self(admission);
     const existing = this.partners(owner).find(agent => agent.name === input.name);
     const name = existing ? { success: true as const, data: existing.name } : partnerName.safeParse(input.name);
     if (!name.success) throw new PartnerError("partner_name_invalid", { instruction: "name: lowercase letters, digits and hyphens, starting with a letter, at most 48 characters." });
     const described = dutySchema.safeParse(input.duty);
     if (!described.success) throw new PartnerError("partner_duty_invalid", { instruction: "duty: one line of plain text, at most 200 characters, saying what the partner is responsible for." });
-    if (input.message !== undefined && !input.intent) throw new PartnerError("partner_intent_required", { instruction: "A first message needs intent: relay, ask or inform." });
-    if (input.message === undefined && input.intent) throw new PartnerError("partner_message_required", { instruction: "intent goes with a first message. Leave both out to recruit without one." });
-    if (input.message !== undefined) this.checkText(input.message);
+    if (input.title !== undefined || input.to !== undefined || input.text !== undefined || input.session !== undefined)
+      throw new PartnerError("partners_invalid_input", { instruction: "recruit only creates or restores a partner. Send work separately with action=message." });
     const key = JSON.stringify([owner, name.data]);
     const record = this.store.get<RecruitRecord>(RECRUITS, key);
     if (record && !record.agentId && record.by?.agentId !== self.agentId) throw new PartnerError("partner_name_taken");
@@ -625,11 +669,6 @@ export class Partners {
     const settings = await this.applySelection(owner, partner.agentId,
       restored ? { ...(input.model !== undefined && selection.model ? { model: selection.model } : {}), ...(input.effort !== undefined && selection.effort ? { effort: selection.effort } : {}) }
         : { ...(selection.model ? { model: selection.model } : {}), ...(selection.effort ? { effort: selection.effort } : {}) }, restored);
-    const sent = input.message === undefined ? undefined
-      : await this.send(admission, turn, origin, callId, partner, input.intent!, input.message, { title: input.title }).catch((error: unknown) => {
-        if (error instanceof PartnerError) return { isError: true as const, error: error.message, ...error.details };
-        throw error;
-      });
     const kept = restored && partner.duty !== described.data, kernel = this.port.kernel(partner.agentId);
     const permissionMode = this.port.permissionMode?.(partner.agentId) ?? "default";
     return { status: restored ? "restored" : "recruited",
@@ -637,9 +676,7 @@ export class Partners {
       ...(kept ? { dutyKept: "This partner already had a duty, which cannot be changed. It is the one shown." } : {}),
       ...(restored && input.kernel !== undefined && input.kernel !== kernel ? { kernelKept: KERNEL_KEPT } : {}),
       ...(selection.dropped && !restored ? { effortNote: `Your effort "${selection.dropped}" is not offered for this model, so the partner uses the model's default.` } : {}),
-      ...(sent ? { message: sent } : {}),
-      ...(restored || !sent || "isError" in sent ? { next: [...(restored ? [NEXT.restored(partner.name)] : []),
-        ...(sent && !("isError" in sent) ? [] : [sent ? NEXT.firstMessageFailed : NEXT.noFirstMessage])].join(" ") } : {}) };
+      ...(restored ? { next: NEXT.restored(partner.name) } : {}) };
   }
   /**
    * kernel, model and effort of a recruit, and only values the roster lists. On the recruiter's kernel what is left
@@ -691,7 +728,7 @@ export class Partners {
   }
   private async dismiss(admission: RunAdmission, turn: Turn, input: Input) {
     if (turn.kind !== "owner") throw new PartnerError("partner_owner_turn_required", { instruction: "A partner is dismissed only in a turn the owner started. Ask the owner first." });
-    await this.conversation(admission, turn);
+    await this.conversation(admission, turn, true);
     const partners = this.partners(admission.owner), found = partners.find(agent => agent.name === input.name);
     if (!input.name || !found) throw new PartnerError("partner_not_found", { partners: partners.filter(agent => agent.id !== admission.agentId).map(agent => agent.name) });
     if (found.id === admission.agentId) throw new PartnerError("partner_is_self", { instruction: "A partner cannot dismiss itself." });
@@ -711,25 +748,92 @@ export class Partners {
     this.store.delete(DISMISSALS, agentId);
   }
   private checkText(text: string, external: () => boolean = () => false) {
-    if (!text.trim()) throw new PartnerError("partner_message_empty", { instruction: "Write the message: the partner sees nothing else of this conversation." });
+    if (!text.trim()) throw new PartnerError("partner_message_empty", { instruction: "Write text when no owner message started this turn." });
     if (Buffer.byteLength(text) > MESSAGE_BYTES) throw new PartnerError("partner_message_too_large", { limitBytes: MESSAGE_BYTES,
       instruction: external() ? "Shorten the message, or send it in parts: this partner is on the owner's own computer and cannot read files of your environment."
         : "Shorten the message, or put long material in a file in the shared environment and name the file." });
   }
+  /** The owner's verbatim words of the turn that started this call, when an owner turn started it. */
+  private async ownerWords(admission: RunAdmission, turn: Turn, origin: Origin): Promise<string | undefined> {
+    if (turn.kind !== "owner") return undefined;
+    const core = await this.port.conversations(admission.agentId);
+    if (!core) return undefined;
+    const direct = core.input(admission.reference)?.source.text.trim();
+    if (direct) return direct;
+    const event = core.ledger.eventByKey(origin.sessionId, `work:${admission.reference}`);
+    const body = event?.body as { text?: unknown; display?: { threadOpening?: { asked?: unknown } } } | undefined;
+    const opened = typeof body?.display?.threadOpening?.asked === "string" ? body.display.threadOpening.asked.trim() : "";
+    if (opened) return opened;
+    return typeof body?.text === "string" ? body.text.trim() || undefined : undefined;
+  }
   private async message(admission: RunAdmission, turn: Turn, input: Input, callId: string) {
-    if (!input.intent || input.text === undefined || !input.to) throw new PartnerError("partners_invalid_input", { instruction: "action=message needs to, text and intent." });
-    const { text, to } = input;
-    this.checkText(text, () => this.external(admission.owner, this.recipient(admission, to).agentId));
+    if (!input.to) throw new PartnerError("partners_invalid_input", { instruction: "action=message needs to (text is optional when forwarding the owner's words of this turn)." });
     const origin = await this.origin(admission, turn);
-    return this.send(admission, turn, origin, callId, this.recipient(admission, to), input.intent, text, { session: input.session, title: input.title });
+    const to = this.recipient(admission, input.to);
+    const ownerAsked = await this.ownerWords(admission, turn, origin);
+    const intent: Intent = ownerAsked ? "relay" : "ask";
+    const rawText = input.text ?? "";
+    if (!ownerAsked) this.checkText(rawText, () => this.external(admission.owner, to.agentId));
+    else if (rawText.trim()) this.checkText(rawText, () => this.external(admission.owner, to.agentId));
+    return this.send(admission, turn, origin, callId, to, intent, rawText.trim() ? rawText : "", { session: input.session, title: input.title, ownerAsked });
+  }
+  /** What a thread takes along from where it was opened, within the size a first turn may have: the latest rounds, each text cut where it is too long. */
+  private quoted(rounds: Array<{ by: string; text: string }>, asked: string) {
+    const quotes = rounds.filter(round => round.text.trim()).map(round => { const cut = shortened(round.text.trim(), QUOTED_TEXT_BYTES); return { by: round.by, text: cut.cut ? `${cut.text}…` : cut.text }; });
+    while (quotes.length && Buffer.byteLength(JSON.stringify(quotes)) + Buffer.byteLength(asked) > OPENING_BYTES) quotes.shift();
+    return quotes;
+  }
+  /**
+   * A partner takes a piece of work out of its conversation with the owner into a thread of its own (action=message
+   * to its own name). The thread begins with the owner's words of the turn that opened it and, when the partner asks
+   * for them, the rounds before it as they were said: Mau writes that first turn from the record, and the partner
+   * writes none of it. It runs as the owner's own turn, with what the turn that opened it could use, so the partner can
+   * ask the owner and send work to partners there; its answers stay in the thread, and nothing returns to the
+   * conversation. Only from a turn the owner started in that conversation on the web. One turn opens one thread.
+   */
+  private async openOwn(admission: RunAdmission, turn: Turn, input: Input) {
+    const place = new PartnerError("partner_thread_not_available", { instruction: THREAD_REFUSED.place });
+    if (input.to !== undefined || input.text !== undefined || input.session !== undefined)
+      throw new PartnerError("partners_invalid_input", { instruction: THREAD_REFUSED.text });
+    const title = titleOf(input.title ?? "");
+    if (!title) throw new PartnerError("partners_invalid_input", { instruction: THREAD_REFUSED.title });
+    if (turn.kind !== "owner") throw place;
+    const origin = await this.conversation(admission, turn).catch(() => { throw place; });
+    const core = await this.port.conversations(admission.agentId), asked = core?.input(admission.reference)?.source.text.trim();
+    if (origin.connectionId !== "web" || !asked) throw place;
+    const owner = admission.owner, self = this.self(admission), work = await this.port.sessions(owner, self.agentId);
+    const id = `ps-${digest([owner, self.agentId, admission.reference, "own"]).slice(0, 32)}`, eventId = `po-${digest([owner, self.agentId, id, "open"]).slice(0, 32)}`;
+    const source = core!.ledger.contextFor(origin.sessionId) ?? origin.sessionId;
+    const existing = this.sessions.get(id);
+    const quotes = existing || !input.quote ? [] : this.quoted((this.port.rounds?.(owner, self.agentId, source, input.quote) ?? [])
+      .flatMap(round => [{ by: round.by, text: round.asked }, { by: "you", text: round.answered }]), asked);
+    const session = existing ?? this.sessions.open({ id, owner, agentId: self.agentId, title, startedBy: { agentId: self.agentId, name: self.name } });
+    if (!existing) {
+      this.sessions.said(id, asked);
+      await work.submit({ eventId, sessionId: id, input: threadOpening({ title, source, by: "you", quotes, asked }),
+        // What the owner is shown as the thread's beginning: who opened it, what it took along, and the owner's own words.
+        display: { threadOpening: { by: { id: self.agentId, name: self.name }, source, quotes, asked } },
+        admission: { kind: "owner", owner, agentId: self.agentId, reference: eventId,
+          ...(admission.toolGrants ? { toolGrants: admission.toolGrants } : {}), ...(admission.expiresAt ? { expiresAt: admission.expiresAt } : {}),
+          ...(admission.maxToolCalls ? { maxToolCalls: admission.maxToolCalls } : {}) } });
+    }
+    return { status: "opened", session: session.id, title: session.title, ...(input.quote ? { quotedRounds: Math.ceil(quotes.length / 2) } : {}), next: THREAD_OPENED };
+  }
+  /** A partner names the thread its turn runs in: the owner finds a thread by its title. */
+  private async rename(admission: RunAdmission, turn: Turn, input: Input) {
+    const title = titleOf(input.title ?? "");
+    if (!title) throw new PartnerError("partners_invalid_input", { instruction: THREAD_REFUSED.title });
+    const session = turn.kind === "message" ? (turn.message.sessionId ? this.sessions.get(turn.message.sessionId) : undefined)
+      : turn.kind === "return" ? this.sessions.get(sessionOf(turn.batch.origin.sessionId)) : await this.threadOf(admission);
+    if (!session || session.owner !== admission.owner || session.agentId !== admission.agentId) throw new PartnerError("partner_session_not_available", { instruction: THREAD_REFUSED.rename });
+    return { status: "renamed", session: session.id, title: this.sessions.rename(session.id, title)!.title };
   }
   /**
    * The session of the recipient a message runs in: the one it names, when the sender opened it, or a new one. `undefined`: the recipient's conversation with the owner (an agent on the owner's
-   * computer), or none at all (an inform starts no turn).
+   * computer).
    */
-  private place(owner: string, from: Party, to: Party, intent: Intent, into: { session?: string | undefined; title?: string | undefined }): { existing?: PartnerSession; title?: string } | undefined {
+  private place(owner: string, from: Party, to: Party, into: { session?: string | undefined; title?: string | undefined }): { existing?: PartnerSession; title?: string } | undefined {
     const named = into.session !== undefined || into.title !== undefined;
-    if (intent === "inform") { if (named) throw new PartnerError("partner_session_not_available", { instruction: SESSION_REFUSED.inform }); return undefined; }
     if (this.external(owner, to.agentId)) { if (named) throw new PartnerError("partner_session_not_available", { instruction: SESSION_REFUSED.external }); return undefined; }
     if (into.session === undefined) return { ...(into.title?.trim() ? { title: titleOf(into.title) } : {}) };
     const existing = this.sessions.get(sessionOf(into.session));
@@ -738,33 +842,37 @@ export class Partners {
     return { existing };
   }
   private async send(admission: RunAdmission, turn: Turn, origin: Origin, callId: string, to: Party, intent: Intent, text: string,
-    into: { session?: string | undefined; title?: string | undefined } = {}) {
+    into: { session?: string | undefined; title?: string | undefined; ownerAsked?: string | undefined } = {}) {
     const owner = admission.owner, from = this.self(admission);
-    if (intent !== "inform") {
-      if (origin.chain >= CHAIN_LIMIT) throw new PartnerError("partner_chain_limit", { instruction:
-        "Too many rounds of messages have followed one request of the owner. Tell the owner where things stand and wait for the owner's next message." });
-      const waiting = this.outstanding(owner, ["sending", "running"]).filter(message => message.from.agentId === from.agentId);
-      if (waiting.length >= WAITING_LIMIT) throw new PartnerError("partner_message_limit_reached", { waiting: waiting.map(message => ({ messageId: message.id, to: message.to.name })),
-        instruction: `${WAITING_LIMIT} of your messages are waiting for replies, which is the limit. Nothing was queued. End this turn; send this one after a reply has come back.` });
-    }
+    if (origin.chain >= CHAIN_LIMIT) throw new PartnerError("partner_chain_limit", { instruction:
+      "Too many rounds of messages have followed one request of the owner. Tell the owner where things stand and wait for the owner's next message." });
+    const waiting = this.outstanding(owner, ["sending", "running"]).filter(message => message.from.agentId === from.agentId);
+    if (waiting.length >= WAITING_LIMIT) throw new PartnerError("partner_message_limit_reached", { waiting: waiting.map(message => ({ messageId: message.id, to: message.to.name })),
+      instruction: `${WAITING_LIMIT} of your messages are waiting for replies, which is the limit. Nothing was queued. End this turn; send this one after a reply has come back.` });
     const presence = this.port.presence(owner, to.agentId);
     if (presence?.external && !presence.reachable) throw new PartnerError("partner_unavailable", { device: presence.state,
       instruction: `"${to.name}" is an agent on the owner's own computer, and no computer is paired with it now. Nothing was sent. Tell the owner to pair it again.` });
     if (!presence?.reachable) throw new PartnerError("partner_unavailable", { environment: presence?.state ?? "none",
       instruction: `"${to.name}" cannot be woken by a message now: its environment is ${presence?.state ?? "missing"}. Nothing was sent. Tell the owner.` });
-    if (intent === "inform" && this.outstanding(owner, ["queued"]).filter(message => message.to.agentId === to.agentId).length >= NOTE_LIMIT)
-      throw new PartnerError("partner_note_limit_reached", { instruction: `${NOTE_LIMIT} notes already wait for "${to.name}" to read. Nothing was recorded. Send what matters as a message with intent ask or relay.` });
     const sender = this.authorization(admission, turn), theirs = this.port.connections(owner, to.agentId);
     const grants: Authorization = { ...sender, connections: sender.connections.filter(id => theirs.includes(id)) };
     const id = `pm-${digest([owner, from.agentId, admission.reference, callId]).slice(0, 32)}`;
-    const place = this.place(owner, from, to, intent, into), sessionId = place && (place.existing?.id ?? `ps-${digest([owner, to.agentId, id]).slice(0, 32)}`);
-    const message: PartnerMessage = { id, owner, from, to, intent, text, status: intent === "inform" ? "queued" : "sending", createdAt: iso(), origin, sender, grants,
+    const place = this.place(owner, from, to, into), sessionId = place && (place.existing?.id ?? `ps-${digest([owner, to.agentId, id]).slice(0, 32)}`);
+    const core = await this.port.conversations(from.agentId);
+    const sourceSession = !presence.external ? (core?.ledger.contextFor(origin.sessionId) ?? origin.sessionId) : undefined;
+    const ownerAsked = into.ownerAsked ?? await this.ownerWords(admission, turn, origin);
+    const message: PartnerMessage = { id, owner, from, to, intent, text, status: "sending", createdAt: iso(), origin, sender, grants,
+      ...(sourceSession ? { sourceSession } : {}), ...(ownerAsked ? { ownerAsked } : {}),
       ...(sessionId ? { sessionId } : {}) };
     if (!this.store.insert(MESSAGES, id, message)) return this.receipt(this.store.get<PartnerMessage>(MESSAGES, id)!);
-    if (sessionId && !place?.existing) this.sessions.open({ id: sessionId, owner, agentId: to.agentId, title: place?.title ?? titleOf(text), startedBy: { agentId: from.agentId, name: from.name } });
+    if (sessionId && !place?.existing) {
+      // Work sent out of a thread: either thread names the other, so the owner can go from one to the other.
+      const parent = this.sessions.get(sessionOf(origin.sessionId)), link = parent?.owner === owner && parent.agentId === from.agentId ? { agentId: from.agentId, sessionId: parent.id } : undefined;
+      this.sessions.open({ id: sessionId, owner, agentId: to.agentId, title: place?.title ?? titleOf(text || ownerAsked || ""), startedBy: { agentId: from.agentId, name: from.name }, ...(link ? { from: link } : {}) });
+      if (link) this.sessions.sentTo(link.sessionId, { agentId: to.agentId, sessionId });
+    }
     // An owner's own turn starts a new line of work; what failed before it no longer counts against the sender.
     if (origin.chain === 0) this.store.delete(WAKES, from.agentId);
-    if (intent === "inform") return this.receipt(message);
     try { await this.submit(message); }
     catch (error) {
       // The sender is told now, so nothing comes back later.
@@ -777,59 +885,20 @@ export class Partners {
   }
   private receipt(message: PartnerMessage) {
     const session = message.sessionId ? this.sessions.get(message.sessionId) : undefined;
-    const base = { status: message.intent === "inform" ? "recorded" : "sent", messageId: message.id, to: message.to.name, intent: message.intent,
+    const base = { status: "sent", messageId: message.id, to: message.to.name,
       ...(session ? { session: session.id, title: session.title } : {}) };
     const presence = this.port.presence(message.owner, message.to.agentId);
-    if (message.intent === "inform") return { ...base, expectsReply: false };
     return { ...base, expectsReply: true, ...(presence?.external && presence.state !== "ready" ? { next: NEXT.offline } : {}) };
-  }
-  private async wait(admission: RunAdmission, turn: Turn, input: Input, callId: string) {
-    const owner = admission.owner, self = admission.agentId, task = await this.task(admission, turn);
-    const ids = input.messageIds ?? this.outstanding(owner, ["sending", "running", "settled"]).filter(message => message.from.agentId === self).map(message => message.id).slice(0, BATCH);
-    const read = () => ids.map(id => {
-      const message = this.store.get<PartnerMessage>(MESSAGES, id);
-      if (!message || message.owner !== owner || message.from.agentId !== self || !expectsReply(message)) throw new PartnerError("partner_message_not_found", { messageId: id,
-        instruction: "Use the messageId a message action returned to you. An inform has no reply to wait for." });
-      return message;
-    });
-    const deadline = Date.now() + (input.timeoutSeconds ?? 30) * 1000;
-    let messages = read();
-    // A turn that asks the owner does not end within a wait: the call returns as soon as one does.
-    const asked = () => new Set(this.openCards(owner).map(card => card.messageId));
-    while (messages.some(message => ["sending", "running"].includes(message.status)) && !messages.some(message => asked().has(message.id)) && Date.now() < deadline && !this.closed) {
-      await sleep(Math.min(250, Math.max(1, deadline - Date.now())));
-      messages = read();
-    }
-    const approval = asked();
-    // A result the sending turn reads here is not handed over a second time, once this call's answer has reached that
-    // turn (`delivered`). A result of an earlier turn's message is only read: it is on its way as a turn of its own.
-    const own = (message: PartnerMessage) => message.status === "settled" && message.origin.taskId === task;
-    for (const message of messages) if (own(message))
-      this.transition(message.id, ["settled"], current => ({ ...current, delivery: { ...current.delivery!, readBy: callId } }));
-    const waiting = messages.filter(message => ["sending", "running"].includes(message.status));
-    const results = messages.filter(message => message.result).map(message => ({ ...resultView(message),
-      ...(message.status === "returning" || message.status === "settled" && !own(message) ? { alsoArriving: "This result also reaches you as a turn of its own." } : {}) }));
-    return { results, pending: waiting.map(message => ({ messageId: message.id, to: message.to.name, sentAt: message.createdAt,
-        ...(approval.has(message.id) ? { waitingFor: "owner_approval" } : {}) })),
-      ...(waiting.some(message => approval.has(message.id)) ? { ownerApprovalNote: OWNER_APPROVAL } : {}),
-      ...(!results.length && !waiting.length ? { next: NEXT.nothingWaiting } : {}) };
-  }
-  /** The answer of a partners call has reached the Host: what that call's wait returned to the sending turn counts as read. */
-  delivered(admission: RunAdmission, callId: string) {
-    for (const message of this.outstanding(admission.owner, ["settled"]))
-      if (message.from.agentId === admission.agentId && message.delivery?.readBy === callId)
-        this.transition(message.id, ["settled"], current => ({ ...current, status: "collected", delivery: { ...current.delivery!, via: "wait" } }));
   }
 
   // ---- What each turn is shown ----
 
   /**
-   * What a turn is told beside its input: for a turn in the owner conversation (the owner's own, or one that hands
-   * results over) who the other partners are, when its session has the tool to work with them, and only when the
-   * session has not already read the same text; and for every such turn and every turn that handles a message, the
-   * informs left for the partner.
+   * What a turn is told beside its input: for a turn in the owner conversation or an owner thread (the owner's own, or
+   * one that hands results over) who the other partners are, when its session has the tool to work with them, and only
+   * when the session has not already read the same text.
    */
-  async turnContext(admission: RunAdmission, roster: boolean, sessionKey?: string): Promise<{ partners?: string; partnerNotes?: string; continues?: string }> {
+  async turnContext(admission: RunAdmission, roster: boolean, sessionKey?: string): Promise<{ partners?: string; continues?: string }> {
     const turn = this.turn(admission);
     if (!turn) return {};
     const owner = admission.owner, self = admission.agentId;
@@ -837,13 +906,10 @@ export class Partners {
     const session = await this.sessionOfTurn(admission, turn).catch(() => undefined);
     const continued = session ? this.sessions.continuation(self, session, admission.reference) : undefined;
     const continues = continued ? { continues: continuedText(continued.earlier, this.sessions.get(continued.sessionId)?.title) } : {};
-    try { if (turn.kind === "owner") await this.conversation(admission, turn); } catch { return continues; }
-    const notes = this.outstanding(owner, ["queued"]).filter(message => message.to.agentId === self).slice(0, 10);
-    for (const note of notes) this.transition(note.id, ["queued"], current => ({ ...current, offeredTo: admission.reference }));
+    try { if (turn.kind === "owner") await this.conversation(admission, turn, true); } catch { return continues; }
     const context = contextText({
       you: this.partners(owner).find(agent => agent.id === self)?.name ?? "",
       roster: turn.kind === "message" || !roster ? undefined : this.summary(owner, false).filter(partner => partner.id !== self).map(({ name, duty, external }) => ({ name, duty, ...(external ? { external } : {}) })),
-      notes: notes.map(note => ({ from: note.from.name, sentAt: note.createdAt, text: note.text })),
     });
     // Names and duties change when the owner adds, removes or re-pairs a partner. A session reads them on its first
     // turn and again when they change; how each partner is doing and what waits is what the roster action answers.
@@ -861,11 +927,9 @@ export class Partners {
     if (turn.kind === "message") return turn.message.sessionId ?? work.lookup(turn.message.id)?.sessionId;
     return (await this.port.conversations(admission.agentId))?.input(admission.reference)?.conversationId ?? work.lookup(admission.reference)?.sessionId;
   }
-  /** A completed turn has read the informs its context carried, and where the earlier part of its session is. */
+  /** A completed turn has read where the earlier part of its session is. */
   turnCompleted(admission: RunAdmission) {
     this.sessions.told(admission.agentId, admission.reference);
-    for (const note of this.outstanding(admission.owner, ["queued"]))
-      if (note.to.agentId === admission.agentId && note.offeredTo === admission.reference) this.transition(note.id, ["queued"], current => ({ ...current, status: "seen" }));
   }
   /** A run seen at a partner's Host: who is working now, and when a partner was last active. */
   observe(agentId: string, run: { id: string; status: string }) {
@@ -886,41 +950,41 @@ export class Partners {
   /**
    * The caller's own sessions, or with a name the ones it opened at that partner, the one that began last first. Its
    * own are listed by context, the one used last first: a session that went on in a new context is two entries, the
-   * earlier one closed. Either list is `LISTED_SESSIONS` a call, from `offset` on.
+   * earlier one closed. Either list is `limit` (default `LISTED_SESSIONS`) a call, from `offset` on.
    */
-  private async listSessions(admission: RunAdmission, name: string | undefined, offset: number) {
+  async listSessions(admission: RunAdmission, name: string | undefined, offset = 0, limit = LISTED_SESSIONS) {
     const self = this.self(admission), owner = admission.owner, working = this.working(owner);
     const names = new Map(this.partners(owner).map(agent => [agent.id, agent.name]));
     if (name !== undefined && name !== self.name) {
       const partner = this.recipient(admission, name);
-      const opened = this.sessions.began(owner, partner.agentId, LISTED_SESSIONS + 1, { offset, startedBy: self.agentId });
-      return { partner: partner.name, note: SESSIONS_NOTE.theirs, sessions: opened.slice(0, LISTED_SESSIONS).map(session =>
+      const opened = this.sessions.began(owner, partner.agentId, limit + 1, { offset, startedBy: self.agentId });
+      return { partner: partner.name, note: SESSIONS_NOTE.theirs, sessions: opened.slice(0, limit).map(session =>
         ({ id: session.id, title: session.title, ...this.used(session), state: working.has(session.id) ? "working" : "idle" })),
-        ...(opened.length > LISTED_SESSIONS ? { nextOffset: offset + LISTED_SESSIONS } : {}) };
+        ...(opened.length > limit ? { nextOffset: offset + limit } : {}) };
     }
     const core = await this.port.conversations(self.agentId), current = (session: string) => core?.ledger.contextFor(session) ?? session;
     const task = (id: string) => { const session = this.sessions.get(id); return session?.owner === owner && session.agentId === self.agentId ? session : undefined; };
     const own = (id: string) => task(id) !== undefined || core?.ledger.session(id)?.kind === "owner_main";
     // The contexts turns ended in, the one used last first, as far as this call lists them. The partner's other
     // sessions (a group chat, a scheduled rule's) are not its conversation and nobody's work: they are passed over.
-    const wanted = offset + LISTED_SESSIONS + 1, uses: SessionUse[] = [];
+    const wanted = offset + limit + 1, uses: SessionUse[] = [];
     for (let from = 0, chunk = this.sessions.uses(self.agentId, 200); uses.length < wanted && chunk.length; chunk = chunk.length < 200 ? [] : this.sessions.uses(self.agentId, 200, from += 200))
       uses.push(...chunk.filter(use => own(sessionOf(use.sessionId))));
     // A context no turn has ended in yet: a new session's, or the one a session went on in. It stands where its session
     // was used last, before the part it continues.
-    const sessions = new Map(this.sessions.began(owner, self.agentId, LISTED_SESSIONS).map(session => [session.id, session.createdAt]));
+    const sessions = new Map(this.sessions.began(owner, self.agentId, limit).map(session => [session.id, session.createdAt]));
     for (const use of [...uses].reverse()) sessions.set(sessionOf(use.sessionId), use.lastAt);
     const fresh: SessionUse[] = [...sessions].filter(([id]) => !this.sessions.use(self.agentId, current(id)))
       .map(([id, lastAt]) => ({ owner, agentId: self.agentId, sessionId: current(id), turns: 0, lastAt }));
     const contexts = [...fresh, ...uses].sort((a, b) => b.lastAt.localeCompare(a.lastAt));
-    return { sessions: contexts.slice(offset, offset + LISTED_SESSIONS).map(use => {
+    return { sessions: contexts.slice(offset, offset + limit).map(use => {
       const id = sessionOf(use.sessionId), session = task(id), opening = this.port.opening?.(owner, self.agentId, use.sessionId), now = current(id), earlier = earlierContext(use.sessionId);
-      return { id: use.sessionId, title: session?.title ?? SESSIONS_NOTE.conversation, startedBy: session ? names.get(session.startedBy.agentId) ?? session.startedBy.name : "the owner",
+      return { id: use.sessionId, title: session?.title ?? SESSIONS_NOTE.conversation, startedBy: session?.startedBy.agentId ? names.get(session.startedBy.agentId) ?? session.startedBy.name : "the owner",
         ...(opening ? { first: opening.first } : {}), turns: use.turns, ...(use.tokens !== undefined ? { tokens: use.tokens } : {}),
         from: opening?.at ?? session?.createdAt ?? use.lastAt, to: use.lastAt,
         ...(use.sessionId !== now ? { state: "closed", continuedIn: now } : { state: session && working.has(id) ? "working" : "idle" }),
         ...(earlier ? { continues: earlier } : {}) };
-    }), ...(contexts.length > offset + LISTED_SESSIONS ? { nextOffset: offset + LISTED_SESSIONS } : {}) };
+    }), ...(contexts.length > offset + limit ? { nextOffset: offset + limit } : {}) };
   }
   /** What a context of the partner is, for what is read of it: the title of its session, who started it, and whether it is the one in use. */
   async contexts(owner: string, agentId: string, contextIds: string[]) {
@@ -929,9 +993,35 @@ export class Partners {
       const id = sessionOf(contextId), task = this.sessions.get(id), mine = task?.owner === owner && task.agentId === agentId;
       if (!mine && core?.ledger.session(id)?.kind !== "owner_main") return [contextId, undefined] as const;
       const now = core?.ledger.contextFor(id) ?? id;
-      return [contextId, { title: mine ? task.title : SESSIONS_NOTE.conversation, startedBy: mine ? names.get(task.startedBy.agentId) ?? task.startedBy.name : "the owner",
+      return [contextId, { title: mine ? task.title : SESSIONS_NOTE.conversation, startedBy: mine && task.startedBy.agentId ? names.get(task.startedBy.agentId) ?? task.startedBy.name : "the owner",
         ...(contextId !== now ? { state: "closed", continuedIn: now } : {}) }] as const;
     }));
+  }
+  /**
+   * Whose sessions a search or a read is about, when not the caller's own: the partner a name says, or the partner a
+   * thread belongs to. The owner's partners all work for the owner and may read what was said to each other, but only
+   * in a turn nobody else takes part in: the owner's private conversation or a thread, or work that came from one.
+   */
+  async reads(admission: RunAdmission, target: { partner?: string | undefined; sessionId?: string | undefined }): Promise<{ agentId: string; name: string } | undefined> {
+    const partners = this.partners(admission.owner);
+    const key = target.sessionId ? sessionOf(target.sessionId) : undefined;
+    const thread = key ? this.sessions.get(key) : undefined;
+    let found = target.partner !== undefined ? partners.find(agent => agent.name === target.partner)
+      : thread?.owner === admission.owner ? partners.find(agent => agent.id === thread.agentId) : undefined;
+    if (target.partner !== undefined && !found) throw new PartnerError("partner_not_found", { partners: partners.filter(agent => agent.id !== admission.agentId).map(agent => agent.name) });
+    if (!found && target.partner === undefined && key !== undefined
+      && (await this.port.conversations(admission.agentId))?.ledger.session(key)?.kind !== "owner_main") {
+      for (const agent of partners) {
+        if (agent.id === admission.agentId) continue;
+        if ((await this.port.conversations(agent.id))?.ledger.session(key)?.kind === "owner_main") { found = agent; break; }
+      }
+    }
+    if (!found || found.id === admission.agentId) return undefined;
+    const turn = this.turn(admission);
+    if (!turn) throw new PartnerError("partner_tool_not_authorized");
+    if (turn.kind === "owner") await this.conversation(admission, turn, true).catch(() => { throw new PartnerError("partner_owner_conversation_required", { instruction:
+      "Another partner's sessions are read only in the owner's private conversation with you or in a thread, not where other people take part." }); });
+    return { agentId: found.id, name: found.name };
   }
   private async retireWhenDue(now = Date.now()) {
     if (now - this.retiredAt < RETIRE_MS) return;
@@ -961,7 +1051,8 @@ export class Partners {
         // Only the context the session's next turn would run in: an earlier one is already behind a divider.
         if (!core || core.ledger.contextFor(session) !== use.sessionId) continue;
         if (this.sessions.get(session)) {
-          if (sending.has(session)) continue;
+          // Results on their way to the thread would arrive in a context that never sent their messages.
+          if (sending.has(session) || this.outstanding(use.owner, ["sending", "running", "settled", "returning"]).some(message => expectsReply(message) && sessionOf(message.origin.sessionId) === session)) continue;
           const moved = core.ledger.atomic(() => {
             const busy = core.ledger.busy(session);
             if (busy.activeTurns.length || busy.queuedInputs.length) return false;
@@ -987,14 +1078,23 @@ export class Partners {
    */
   threads(owner: string, agentId: string, page: { before?: string | undefined; limit?: number | undefined } = {}) {
     const working = this.working(owner), names = new Map(this.partners(owner).map(agent => [agent.id, agent.name])), limit = page.limit ?? THREAD_PAGE;
+    const now = Date.now(), other = (link: { agentId: string; sessionId: string }) => ({ ...link, chatId: `obs:${link.agentId}:${link.sessionId}` });
     const view = (session: PartnerSession) => ({ id: session.id, chatId: `obs:${agentId}:${session.id}`, title: session.title,
       startedBy: { id: session.startedBy.agentId, name: names.get(session.startedBy.agentId) ?? session.startedBy.name },
-      createdAt: session.createdAt, ...this.used(session), working: working.has(session.id) });
+      createdAt: session.createdAt, ...this.used(session), working: working.has(session.id),
+      // In sight under the partner while a partner's work runs in it or the owner wrote in it a moment ago. What the
+      // console knows of the chat itself (a turn that runs, a card that waits, something unread) keeps it there too.
+      hot: working.has(session.id) || (session.ownerLast !== undefined && now - Date.parse(session.ownerLast.at) < HOT_MS),
+      ...(session.ownerLast ? { ownerLast: session.ownerLast.text } : {}),
+      ...(session.from && names.has(session.from.agentId) ? { parent: other(session.from) } : {}),
+      ...(session.sent?.some(link => names.has(link.agentId)) ? { delegated: session.sent.filter(link => names.has(link.agentId)).map(other) } : {}) });
     const began = this.sessions.began(owner, agentId, limit + 1, { before: page.before }), data = began.slice(0, limit).reverse();
     if (page.before !== undefined) return { data: data.map(view), earlier: began.length > limit ? data[0]!.id : null };
     // Something happened in a session when a turn ended in one of its contexts. Contexts of the partner's other sessions are passed over.
+    // A thread the owner wrote in a moment ago is among them before its first turn has ended.
     const active = new Map<string, PartnerSession>(), mine = (id: string) => { const session = this.sessions.get(id); return session?.owner === owner && session.agentId === agentId ? session : undefined; };
     for (const id of working) { const session = mine(id); if (session && active.size < ACTIVE_THREADS) active.set(id, session); }
+    for (const session of began) if (session.ownerLast && now - Date.parse(session.ownerLast.at) < HOT_MS && active.size < ACTIVE_THREADS) active.set(session.id, session);
     for (let from = 0, chunk = this.sessions.uses(agentId, 200); active.size < ACTIVE_THREADS && chunk.length; chunk = chunk.length < 200 ? [] : this.sessions.uses(agentId, 200, from += 200))
       for (const use of chunk) { const session = mine(sessionOf(use.sessionId)); if (session && active.size < ACTIVE_THREADS) active.set(session.id, session); }
     return { data: data.map(view), earlier: began.length > limit ? data[0]!.id : null, active: [...active.values()].map(view) };
@@ -1007,10 +1107,34 @@ export class Partners {
   async reply(owner: string, agentId: string, sessionId: string, text: string, key: string) {
     const session = this.sessions.get(sessionId);
     if (!session || session.owner !== owner || session.agentId !== agentId) throw new PartnerError("partner_session_not_found");
-    this.checkText(text);
+    // The owner's own words: as long as Router admits for one input, like a message in the partner's conversation.
+    if (!text.trim()) throw new PartnerError("partner_message_empty");
     const eventId = `po-${digest([owner, agentId, sessionId, key]).slice(0, 32)}`;
     const event = await (await this.port.sessions(owner, agentId)).submit({ eventId, sessionId, input: text, admission: { kind: "owner", owner, agentId, reference: eventId } });
+    this.sessions.said(sessionId, text);
     return { eventId, turnId: event.taskId };
+  }
+  /**
+   * The owner opens a thread with a partner: with what the owner writes, and when it is opened on a message, with that
+   * message as it stands. It is a session of the partner beside its conversation, which begins by being told where it
+   * was opened from; the owner's first words name it until the partner does. The same key always opens the same thread.
+   */
+  async open(owner: string, agentId: string, text: string, key: string, quote?: { by: string; text: string }) {
+    if (!this.partners(owner).some(agent => agent.id === agentId) || this.dismissed(agentId)) throw new PartnerError("partner_not_found");
+    if (this.external(owner, agentId)) throw new PartnerError("partner_session_not_available");
+    const asked = text.trim();
+    if (!asked) throw new PartnerError("partner_message_empty");
+    const id = `ps-${digest([owner, agentId, "owner", key]).slice(0, 32)}`, eventId = `po-${digest([owner, agentId, id, key]).slice(0, 32)}`;
+    const work = await this.port.sessions(owner, agentId), core = await this.port.conversations(agentId), conversation = work.openOwnerConversation().sessionId;
+    const title = titleOf(asked), quotes = quote ? this.quoted([{ by: quote.by.trim().slice(0, 80) || "owner", text: quote.text }], asked) : [];
+    const session = this.sessions.get(id) ?? this.sessions.open({ id, owner, agentId, title, startedBy: { ...OWNER_STARTED } });
+    if (session.owner !== owner || session.agentId !== agentId) throw new PartnerError("partner_session_not_found");
+    const source = core?.ledger.contextFor(conversation) ?? conversation;
+    const event = await work.submit({ eventId, sessionId: id, input: threadOpening({ title, source, by: "owner", quotes, asked }),
+      // What the owner is shown as the thread's beginning: the owner's own words, and the message they were written on.
+      display: { threadOpening: { source, quotes, asked } }, admission: { kind: "owner", owner, agentId, reference: eventId } });
+    this.sessions.said(id, asked);
+    return { id, chatId: `obs:${agentId}:${id}`, title: session.title, eventId, turnId: event.taskId };
   }
 
   /** The owner's messages between partners, newest first. */
@@ -1018,7 +1142,8 @@ export class Partners {
     return this.store.newest<PartnerMessage>(MESSAGES, [{ members: ["owner"], value: owner },
       ...(filter.agentId ? [{ members: ["from.agentId", "to.agentId"], value: filter.agentId }] : [])], filter.limit ?? 50)
       .map(entry => entry.value).map(message => ({ id: message.id, from: { id: message.from.agentId, name: message.from.name }, to: { id: message.to.agentId, name: message.to.name },
-        intent: message.intent, text: message.text, status: message.status, createdAt: message.createdAt, connectionId: message.origin.connectionId,
+        intent: message.intent, text: message.text || message.ownerAsked || "", status: message.status, createdAt: message.createdAt, connectionId: message.origin.connectionId,
+        ...(message.sourceSession ? { sourceSession: message.sourceSession } : {}), ...(message.ownerAsked ? { ownerAsked: message.ownerAsked } : {}),
         ...(message.sentTo ? { sentTo: message.sentTo } : {}), ...(message.result ? { result: message.result } : {}),
         ...(message.delivery?.via ? { deliveredBy: message.delivery.via } : {}), ...(message.delivery?.reason ? { reason: message.delivery.reason } : {}) }));
   }
@@ -1057,35 +1182,23 @@ export class Partners {
     const work = await this.port.sessions(message.owner, message.to.agentId);
     // A message recorded with its session before the session was: the call that sent it was interrupted in between.
     const session = message.sessionId ? this.sessions.get(message.sessionId) ?? this.sessions.open({ id: message.sessionId, owner: message.owner, agentId: message.to.agentId,
-      title: titleOf(message.text), startedBy: { agentId: message.from.agentId, name: message.from.name } }) : undefined;
+      title: titleOf(message.text || message.ownerAsked || ""), startedBy: { agentId: message.from.agentId, name: message.from.name } }) : undefined;
     const sessionId = session?.id ?? work.openOwnerConversation().sessionId;
     const settings = work.defaultSettings(), grants = message.grants;
     const sentTo = { kernel: this.port.kernel(message.to.agentId) ?? null,
       model: typeof settings.model === "string" ? settings.model : this.port.defaultModel(message.to.agentId) ?? null,
       effort: this.level(message.to.agentId, settings) ?? null };
     await work.submit({ eventId: message.id, sessionId,
-      input: JSON.stringify(this.external(message.owner, message.to.agentId) ? externalIncoming(message, this.carried(message)) : incoming(message)), json: true,
+      input: JSON.stringify(this.external(message.owner, message.to.agentId) ? externalIncoming(message) : incoming(message)), json: true,
       sender: { kind: "agent", id: message.from.agentId, name: message.from.name },
-      // What the owner is shown in the recipient's conversation: the message as its sender wrote it.
-      display: { partnerMessage: { id: message.id, intent: message.intent, from: { id: message.from.agentId, name: message.from.name }, text: message.text,
+      // What the owner is shown in the recipient's conversation: the message as its sender wrote it, or the forwarded owner text.
+      display: { partnerMessage: { id: message.id, intent: message.intent, from: { id: message.from.agentId, name: message.from.name }, text: message.text || message.ownerAsked || "",
         ...(session ? { session: { id: session.id, title: session.title } } : {}) } },
       context: { partnerMessage: { id: message.id, intent: message.intent, from: message.from.name } },
       admission: { kind: "delegation", owner: message.owner, agentId: message.to.agentId, reference: message.id,
         toolGrants: { feishu: grants.feishu, connectedApps: { connections: grants.connections, ...(grants.operations ? { operations: grants.operations } : {}) } },
         ...(grants.expiresAt ? { expiresAt: grants.expiresAt } : {}), ...(grants.maxToolCalls ? { maxToolCalls: grants.maxToolCalls } : {}) } });
     this.transition(message.id, ["sending"], current => ({ ...current, status: "running", sentTo }));
-  }
-  /**
-   * The informs a message takes along to an agent on the owner's computer: those left before it that no message still
-   * on its way carries. They are marked before the message is submitted, so that the same message always carries the same.
-   */
-  private carried(message: PartnerMessage) {
-    const notes = this.outstanding(message.owner, ["queued"]).filter(note => note.to.agentId === message.to.agentId && note.createdAt <= message.createdAt);
-    const free = (note: PartnerMessage) => !note.offeredTo || !["sending", "running"].includes(this.store.get<PartnerMessage>(MESSAGES, note.offeredTo)?.status ?? "");
-    const taken = notes.filter(note => note.offeredTo === message.id);
-    for (const note of notes.filter(free).slice(0, CARRIED_NOTES - taken.length))
-      taken.push(this.transition(note.id, ["queued"], current => ({ ...current, offeredTo: message.id })) ?? note);
-    return taken.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
   private settle(message: PartnerMessage, result: { status: NonNullable<PartnerMessage["result"]>["status"]; answer: string; error?: string }, at = Date.now()) {
     return this.transition(message.id, ["sending", "running"], current => ({ ...current, status: "settled", delivery: { attempts: 0, nextAttemptAt: iso(at) },
@@ -1286,9 +1399,6 @@ export class Partners {
     const message = event.eventId.startsWith("pm-") ? this.store.get<PartnerMessage>(MESSAGES, event.eventId) : undefined;
     if (message) {
       this.settle(message, { status, answer: event.answer, ...(event.error ? { error: event.error } : status === "unknown" ? { error: "outcome_unknown" } : {}) }, at);
-      // A completed turn has read the informs its message carried.
-      if (status === "completed") for (const note of this.outstanding(message.owner, ["queued"]))
-        if (note.offeredTo === message.id) this.transition(note.id, ["queued"], current => ({ ...current, status: "seen" }));
       // Repeated after a crash: the cards the run left open are closed whichever reading settled the message.
       if (event.runId) await this.port.closeApprovals(message.to.agentId, event.runId, id => this.desk(message).withdraw(id)).catch(() => undefined);
       return;
@@ -1345,7 +1455,8 @@ export class Partners {
         const work = await this.port.sessions(owner, from.agentId);
         const wakes = this.store.get<number>(WAKES, from.agentId) ?? 0, failures = ready.every(failed);
         const connected = work.deliveryConnections().includes(origin.connectionId);
-        if (failures && wakes >= FAILURE_WAKES) {
+        // A thread is read on the web: a result returns there as a turn, and there is no line apart from it.
+        if (failures && wakes >= FAILURE_WAKES && !this.sessions.get(sessionOf(origin.sessionId))) {
           // The sender was woken for failures often enough. The owner gets a line; the results stay readable.
           work.deliver({ eventId: `partner-notice-${digest(ready.map(message => message.id)).slice(0, 32)}`, targetSessionId: origin.sessionId, text: noticeText(ready),
             ...(connected ? { connectionId: origin.connectionId } : {}) });
@@ -1389,7 +1500,8 @@ export class Partners {
       }) },
       // One partner's results are that partner's; several partners' are the system's.
       ...(senders.size === 1 ? { sender: { kind: "agent" as const, id: [...senders.keys()][0]!, name: [...senders.values()][0]! } } : {}),
-      reply: batch.reply, context: { partnerResults: batch.messageIds },
+      // Router answers the owner on a channel only from the owner conversation; in a thread the answer stays in the thread.
+      ...(this.sessions.get(sessionOf(batch.origin.sessionId)) ? {} : { reply: batch.reply }), context: { partnerResults: batch.messageIds },
       admission: { kind: "delegation", owner: batch.owner, agentId: batch.agentId, reference: batch.id,
         toolGrants: { feishu: authorization.feishu, connectedApps: { connections: authorization.connections, ...(authorization.operations ? { operations: authorization.operations } : {}) } } } });
   }

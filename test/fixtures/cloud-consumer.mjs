@@ -211,28 +211,28 @@ try {
   };
   const told = JSON.parse((await answered("recruited")).text);
   assert.deepEqual(told.roster, { partners: [], kernels: ["codex"] });
-  assert.equal(told.recruited.status, "recruited"); assert.equal(told.recruited.message.status, "sent");
-  assert.equal(told.waited.results[0].status, "completed"); assert.deepEqual(told.waited.pending, []);
-  assert.equal(told.waited.results[0].answer, "Delegated fixture: child fixture work");
+  assert.equal(told.recruited.status, "recruited"); assert.equal(told.sent.status, "sent");
+  const firstReturned = await answered("child fixture work");
+  assert.ok(firstReturned, "the partner's first async reply did not come back");
   const scout = service.agents(owner).find(candidate => candidate.name === "scout");
   assert.equal(mau.environments.summary(owner, scout.id).sharedFrom, agent.id); assert.equal(count(), 1);
   // The partner handled the message in a session of its own, where the owner finds it as sent by the other partner;
   // nothing of it stands in the partner's conversation with the owner.
   const [thread] = mau.partners.threads(owner, scout.id).data;
-  assert.equal(thread.id, told.recruited.message.session); assert.equal(thread.startedBy.id, agent.id); assert.equal(thread.working, false);
+  assert.equal(thread.id, told.sent.session); assert.equal(thread.startedBy.id, agent.id); assert.equal(thread.working, false);
   const messagesOf = async chatId => (await web(`/chats/${encodeURIComponent(chatId)}/events?limit=200`)).events.filter(event => event.kind === "message");
   assert.deepEqual((await messagesOf(thread.chatId)).map(event => [event.role, event.sender.type, event.sender.id]), [["user", "agent", agent.id], ["assistant", "agent", scout.id]]);
   assert.deepEqual(await messagesOf((await web("/chats/dm", { agentId: scout.id })).chatId), []);
-  // A reply that was not waited for comes back as a turn of the sender, whose answer goes to the owner's conversation.
+  // A second message also returns asynchronously as a turn of the sender, whose answer goes to the owner's conversation.
   await web(`/chats/${encodeURIComponent(chat.chatId)}/messages`, { idempotencyKey: "fixture-owner-message-2", text: "partner-orchestrate-later" });
   // The answer of the turn that sent the message names the work too (the new session's title); the result is the one from the partner.
-  const returned = await answered('"from":{"partner":"scout"}');
+  const returned = await answered("later fixture work");
   assert.ok(returned, "the partner's reply did not come back to the owner's conversation");
   assert.match(returned.text, /^Delegated fixture: \{"from":\{"partner":"scout"\},"results":\[\{/);
   assert.match(returned.text, /"to":"scout"/); assert.match(returned.text, /"answer":"Delegated fixture: [^"]*later fixture work"/);
   // The hand-over is recorded as done when the ending of its turn has been read from Router's settlement feed.
   for (let n = 0; n < 200 && mau.partners.messages(owner)[0].status !== "returned"; n++) await new Promise(resolve => setTimeout(resolve, 50));
-  assert.deepEqual(mau.partners.messages(owner).map(message => [message.intent, message.status, message.deliveredBy]), [["ask", "returned", "turn"], ["relay", "collected", "wait"]]);
+  assert.deepEqual(mau.partners.messages(owner).map(message => [message.intent, message.status, message.deliveredBy]), [["relay", "returned", "turn"], ["relay", "returned", "turn"]]);
   const fork = await sessions.fork(incoming.conversationId, "restricted-fork");
   assert.equal(fork.parentSessionId, incoming.conversationId);
   const forked = await sessions.submit({ eventId: "restricted-followup", sessionId: "restricted-fork", input: "fork fixture work",

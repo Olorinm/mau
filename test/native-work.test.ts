@@ -27,16 +27,16 @@ it("enabled partner tools cross the native Host call boundary with the run's own
     confirmations: { ask: async proposal => { cards.push(proposal); }, answer: async () => ownerAnswer, withdraw: async () => {} } };
   const cards: any[] = []; let ownerAnswer: "pending" | "confirmed" = "pending";
   const proactive = new ProactiveWork(store, port);
-  const mentions = vi.fn(() => ({ sessions: [{ id: "ps-1", places: 2, lastAt: "2026-11-01T00:00:00.000Z" }] }));
+  const places = vi.fn(() => ({ places: [{ session: "ps-1", turn: 1, part: "asked", by: "owner", at: "2026-11-01T00:00:00.000Z", text: "exact phrase" }] }));
   // The partners service is given the admission of the run and the call's id by the server, never by the model.
   const asked: unknown[] = [];
-  const delivered: unknown[] = [];
   const partners = { ...noPartners, memorySource: (admission: { kind: string }) => admission.kind === "delegation" ? { kind: "message", partners: [{ id: "p-1", name: "trip" }] } : undefined, turnContext: async (_admission: unknown, roster: boolean) => roster ? { partners: "The owner has no other partners now." } : {},
-    delivered: (...call: unknown[]) => { delivered.push(call); },
+    reads: async () => undefined,
+    listSessions: async (_admission: unknown, _name: unknown, _offset: unknown, limit: unknown) => ({ sessions: [{ id: "ps-1", title: "Seoul hotels" }], limit }),
     contexts: async () => new Map([["ps-1", { title: "Seoul hotels", startedBy: "desk" }]]),
     execute: async (...call: unknown[]) => { asked.push(call); return { you: { name: "helper" }, partners: [] }; } } as unknown as Partners;
   const partner = new NativePartnerTools(owner, agentId, partners, facts, proactive, true, {
-    history: { mentions } as any,
+    history: { places } as any,
     reminders: () => "Maintain useful durable notes when appropriate.",
   });
   const http = new class extends ServiceHttp {
@@ -64,8 +64,6 @@ it("enabled partner tools cross the native Host call boundary with the run's own
   delete pending[0].namespace;
   await host.calls("run");
   expect(asked).toEqual([[admission, { action: "roster", owner: "bob" }, "roster"]]);
-  // The service is told when the answer of a partners call has reached the Host, and of no other tool's.
-  expect(delivered).toEqual([[admission, "roster"]]);
   expect(JSON.parse(resolved[0].contentItems[0].text)).toEqual({ you: { name: "helper" }, partners: [] });
   pending = [{ ...pending[0], id: "create-rule", name: "proactive_work", input: { action: "create", rule: {
     name: "Daily preparation", goal: "Prepare the daily plan", targetSessionId: "owner-main",
@@ -79,7 +77,7 @@ it("enabled partner tools cross the native Host call boundary with the run's own
   await expect(partner.execute("proactive_work", { action: "list" }, admission, "waiting")).resolves.toMatchObject({ rules: [], awaitingOwnerConfirmation: [{ change: "create" }] });
   ownerAnswer = "confirmed"; await proactive.tick();
   expect(proactive.list(owner)).toMatchObject([{ agentId, status: "active", schedule: { type: "daily", at: "09:00" } }]);
-  expect(resolved).toHaveLength(2); expect(delivered).toHaveLength(1);
+  expect(resolved).toHaveLength(2);
   const narrow = { ...admission, kind: "delegation" as const, toolGrants: {} };
   await expect(partner.execute("memory", { action: "add", content: "A durable fact" }, narrow, "memory-write")).resolves.toMatchObject({ done: true });
   // The change is recorded with whose message the turn was handling; the owner's own turns are the owner's.
@@ -95,9 +93,12 @@ it("enabled partner tools cross the native Host call boundary with the run's own
   expect(await partner.turnContext(admission, "session", ["memory"])).toEqual({ memoryMaintenanceReminder: "Maintain useful durable notes when appropriate." });
   expect(await partner.turnContext(admission, "session", ["partners"])).toEqual({ partners: "The owner has no other partners now." });
   // What was said is the partner's own record; each session it names is told by its title.
-  expect(await partner.execute("session_search", { query: "exact phrase" }, admission, "history-search")).toEqual({ sessions: [{ id: "ps-1", places: 2, lastAt: "2026-11-01T00:00:00.000Z", title: "Seoul hotels", startedBy: "desk" }] });
-  expect(mentions).toHaveBeenCalledWith(owner, agentId, { query: "exact phrase" });
-  expect(await partner.execute("session_search", { limit: 5 }, admission, "history-nothing")).toMatchObject({ isError: true, error: "session_search_invalid_input" });
+  expect(await partner.execute("session_search", { action: "search", query: "exact phrase" }, admission, "history-search")).toEqual({
+    places: [{ session: "ps-1", title: "Seoul hotels", turn: 1, part: "asked", by: "owner", at: "2026-11-01T00:00:00.000Z", text: "exact phrase" }],
+  });
+  expect(places).toHaveBeenCalledWith(owner, agentId, { query: "exact phrase", sessionId: undefined, start: undefined, end: undefined, limit: undefined, offset: undefined });
+  expect(await partner.execute("session_search", { action: "list", limit: 5 }, admission, "history-list")).toEqual({ sessions: [{ id: "ps-1", title: "Seoul hotels" }], limit: 5 });
+  expect(await partner.execute("session_search", { bogus: 5 }, admission, "history-nothing")).toMatchObject({ isError: true, error: "session_search_invalid_input" });
   // A schedule has none of these tools, whatever a reused conversation's catalog lists.
   const scheduled = { ...admission, kind: "schedule" as const, toolGrants: {} };
   expect(partner.context(scheduled, "Scheduled work", "scheduled-session")).toBeUndefined();

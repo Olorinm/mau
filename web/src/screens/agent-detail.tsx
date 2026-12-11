@@ -1,8 +1,14 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { MotionMenu, MotionMenuItem } from "@olorinm/agent-ui/pages";
 import {
   DetailHero,
   PartnerAvatar,
+  PixelAvatar,
+  PIXEL_AVATAR_FIGURES,
+  choosePixelAvatar,
+  pixelAvatarFor,
+  usePartnerAvatarAppearance,
   ListRow,
   ProductIcon,
   SegmentedControl,
@@ -192,6 +198,13 @@ export function AgentDetail(props: {
   });
   const availableModes = liveModes.data?.[kernel ?? ""] ?? [];
   const permissionMode: PermissionMode = props.summary.permissionMode ?? props.partner?.permissionMode ?? "default";
+  // The figure is shown at once and kept with the partner; a choice that was not kept goes back to the one before.
+  const chooseFigure = useMutation({
+    mutationFn: (figure: string) => { choosePixelAvatar(agent.id, figure); return mau.editAgent(agent.id, { figure }); },
+    onSuccess: (_updated, figure) => { queries.setQueryData<AgentSummary[]>(["agents", props.session.owner], (list) =>
+      list?.map((item) => item.agent.id === agent.id ? { ...item, figure } : item)); },
+    onError: (error) => { choosePixelAvatar(agent.id, props.summary.figure ?? undefined); failed(error); },
+  });
   const setPermission = useMutation({
     mutationFn: (mode: PermissionMode) => changePermissionMode(mau, agent.id, mode, confirm, t, kernel),
     onSuccess: (updated, mode) => {
@@ -302,7 +315,7 @@ export function AgentDetail(props: {
   return (
     <>
       <div className="mau-profile">
-        <DetailHero icon={<PartnerAvatar seed={agent.id} fallbackName={agent.name} size={72} {...(dismissed ? { state: "offline" as const } : {})} />}
+        <DetailHero icon={<FigureChoice id={agent.id} name={agent.name} dismissed={dismissed} label={zh ? "换头像" : "Change figure"} onChoose={(figure) => chooseFigure.mutate(figure)} />}
           title={agent.name} subtitle={duty} expandable={{ expand: t("duty.expand"), collapse: t("duty.collapse") }} />
         {dismissed ? <div className="mau-profile-state"><StatusLine>{t("partners.dismissedState")}</StatusLine></div> : null}
         <SegmentedControl<Tab> display="icon" className="mau-profile-tabs" label={zh ? "伙伴资料分类" : "Profile sections"} value={tab} onChange={setTab}
@@ -452,5 +465,29 @@ export function AgentDetail(props: {
         />
       ) : null}
     </>
+  );
+}
+
+/**
+ * A partner's figure at the head of its profile. A press on it opens the figures there are, and the one chosen is
+ * the partner's from then on, wherever it is drawn.
+ */
+function FigureChoice({ id, name, dismissed, label, onChoose }: { id: string; name: string; dismissed: boolean; label: string; onChoose(figure: string): void }) {
+  const [open, setOpen] = useState(false), pixel = usePartnerAvatarAppearance() === "pixel";
+  const figure = <PartnerAvatar seed={id} fallbackName={name} size={72} {...(dismissed ? { state: "offline" as const } : {})} />;
+  if (!pixel || dismissed) return figure;
+  const current = pixelAvatarFor(id).id;
+  return (
+    <MotionMenu open={open} onOpenChange={setOpen} side="bottom" align="center" ariaLabel={label}
+      trigger={<button type="button" className="mau-figure-button" data-figure-choice aria-label={label} title={label}>{figure}</button>}>
+      <div className="mau-figures">
+        {PIXEL_AVATAR_FIGURES.map((item) => (
+          <MotionMenuItem key={item.id} className="mau-figure" aria-current={item.id === current ? "true" : undefined}
+            onClick={() => onChoose(item.id)}>
+            <PixelAvatar seed={id} figure={item.id} size={36} animated={false} />
+          </MotionMenuItem>
+        ))}
+      </div>
+    </MotionMenu>
   );
 }
