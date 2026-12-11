@@ -88,6 +88,8 @@ const PARTNER_ACTION_LABELS: Record<string, readonly [string, string, string]> =
   ask: ["activity.partnerAsking", "activity.partnerAsked", "activity.partnerAskFailed"],
   inform: ["activity.partnerInforming", "activity.partnerInformed", "activity.partnerInformFailed"],
   dismiss: ["activity.partnerDismissing", "activity.partnerDismissed", "activity.partnerDismissFailed"],
+  thread: ["activity.partnerOpeningThread", "activity.partnerOpenedThread", "activity.partnerOpenThreadFailed"],
+  rename: ["activity.partnerRenamingThread", "activity.partnerRenamedThread", "activity.partnerRenameThreadFailed"],
   roster: ["activity.partnerRosterReading", "activity.partnerRoster", "activity.partnerRosterFailed"],
   wait: ["activity.partnerWaiting", "activity.partnerWaitedNone", "activity.partnerWaitFailed"],
 };
@@ -1228,11 +1230,14 @@ function partnerCall(
   if (action === "message") {
     const intent = stringValue(input.intent);
     return {
-      action: intent === "ask" || intent === "inform" ? intent : "relay",
+      action: input.inform === true || intent === "inform" ? "inform" : intent === "ask" ? "ask" : "relay",
       name: stringValue(input.to),
       text: stringValue(input.text),
       replies: [],
     };
+  }
+  if (action === "thread" || action === "rename") {
+    return { action, name: "", text: stringValue(input.title), replies: [] };
   }
   if (action === "wait") {
     const replies = Array.isArray(result.results)

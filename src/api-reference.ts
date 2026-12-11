@@ -31,6 +31,8 @@ export const apiInput = {
   feishuApplication: z.object({ agentId: z.uuid() }).strict(),
   /** What the owner writes in a session of a partner. The same `key` always submits the same turn. */
   sessionMessage: z.object({ text: z.string().min(1).max(24_000), key: z.string().min(1).max(160) }).strict(),
+  sessionOpen: z.object({ text: z.string().min(1).max(16_000), key: z.string().min(1).max(160),
+    quote: z.object({ by: z.string().max(80), text: z.string().min(1).max(64_000) }).strict().optional() }).strict(),
   /**
    * A partner gets an environment of its own (`profileId`), runs in another partner's (`shareWith`), or is an agent
    * on a computer (`kind: "external"`). `ownership` says whose that agent is; only the owner's own can be created.
@@ -38,9 +40,10 @@ export const apiInput = {
   newAgent: z.union([z.object({ ...newAgent, profileId, permissionMode: permissionModeSchema.optional() }).strict(),
     z.object({ ...newAgent, shareWith: z.uuid(), kernel: z.string().min(1).max(48).optional(), permissionMode: permissionModeSchema.optional() }).strict(),
     z.object({ ...newAgent, kind: z.literal("external"), ownership: z.enum(["owner", "other"]).default("owner") }).strict()]),
-  partnerEdit: z.object({ name: agentProfileName.optional(), duty: dutySchema.nullable().optional(), permissionMode: permissionModeSchema.optional(), restartPermissionSession: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict()
+  partnerEdit: z.object({ name: agentProfileName.optional(), duty: dutySchema.nullable().optional(), permissionMode: permissionModeSchema.optional(), restartPermissionSession: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    figure: z.string().regex(/^[a-z]{1,24}:\d{1,2}$/).nullable().optional() }).strict()
     .refine(value => !value.restartPermissionSession || value.permissionMode !== undefined)
-    .refine(value => value.name !== undefined || value.duty !== undefined || value.permissionMode !== undefined),
+    .refine(value => value.name !== undefined || value.duty !== undefined || value.permissionMode !== undefined || value.figure !== undefined),
   sshKey: z.object({ publicKey: z.string().max(128) }).strict(),
   environment: z.object({ profileId }).strict(),
   environmentReplace: z.object({ profileId, expectedOperationId: z.uuid() }).strict(),
@@ -84,7 +87,7 @@ export const mauApiReference: ApiRoute[] = [
   route("GET", "/agents", "The owner's partners, each with its kind, channel connections, duty, kernel, environment or computer, and dismissal."),
   route("POST", "/agents", "Create a partner with an environment of its own (profileId), in another partner's environment (shareWith), or as an agent on the owner's computer (kind external), which answers with a pairing code.", apiInput.newAgent, "manage"),
   route("GET", agent, "One partner."),
-  route("PATCH", agent, "Edit a partner’s name, duty or permission mode. A used kernel session requires explicit confirmation to start fresh. A null duty clears it.", apiInput.partnerEdit, "manage"),
+  route("PATCH", agent, "Edit a partner’s name, duty, permission mode or figure. A used kernel session requires explicit confirmation to start fresh. A null duty clears it. figure is the id of the pixel figure the console draws the partner with; null goes back to the one its id gives.", apiInput.partnerEdit, "manage"),
   route("DELETE", agent, "Permanently delete a partner with its environment, memory, schedules and channel connections.", undefined, "manage"),
   route("POST", agent + "/dismiss", "Archive a partner: it keeps everything and leaves the roster.", apiInput.empty, "manage"),
   route("POST", agent + "/restore", "Bring a dismissed partner back.", apiInput.empty, "manage"),
@@ -97,6 +100,7 @@ export const mauApiReference: ApiRoute[] = [
   route("GET", "/partners", "The owner's partners as they work together, dismissed ones included: status, model, who recruited them and what waits at them."),
   route("GET", "/partners/messages", "Messages between the owner's partners, newest first; query agentId and limit."),
   route("GET", agent + "/sessions", "The sessions the partner works in beside its conversation with the owner, one for each piece of work another partner sent it, with its title, who opened it, its turns and its size: the ones that began last, oldest first, and the ones something happened in last (`active`); query `before` and `limit` page back."),
+  route("POST", agent + "/sessions", "Open a thread with the partner as the owner: a new session beside its conversation that begins with text, and with quote when it is opened on a message (who said it, and what). The same key opens the same thread.", apiInput.sessionOpen, "chat"),
   route("POST", agent + "/sessions/:sessionId/messages", "Write in one of the partner's sessions as the owner: a turn of that session, whose answer stays there.", apiInput.sessionMessage, "chat"),
 
   route("GET", "/devices", "The owner's partners that are agents on a computer, each with whether a computer is paired and connected."),

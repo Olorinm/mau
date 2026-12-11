@@ -3,9 +3,9 @@ import { z } from "zod";
 import type { PartnerTools } from "./business-tools.js";
 import type { RunAdmission } from "./run-admission.js";
 import { PartnerContext, MemoryError, memoryInput, memoryToolSchema } from "./partner-context.js";
-import { sessionQuery, type SessionHistory, type SessionQuery } from "./session-history.js";
+import { parseSessionQuery, parseTimeBound, sessionQuery, type SessionHistory } from "./session-history.js";
 import { ProactiveWork, proactiveRuleInput, type ProactiveRule, type RuleProposal } from "./proactive.js";
-import { partnersInput, type Partners } from "./partners.js";
+import { PartnerError, partnersInput, type Partners } from "./partners.js";
 import { PARTNERS_DESCRIPTION, SESSION_SEARCH_DESCRIPTION } from "./partner-text.js";
 
 const proactiveInput = z.object({ action: z.enum(["list", "create", "update", "runs", "pause", "resume", "run"]), ruleId: z.uuid().optional(),
@@ -21,12 +21,11 @@ export class NativePartnerTools implements PartnerTools {
   readonly definitions;
   constructor(private readonly owner: string, private readonly agentId: string, private readonly partners: Partners,
     private readonly facts: PartnerContext, private readonly proactive: ProactiveWork, private readonly enabled: boolean,
-    private readonly options: { history?: Pick<SessionHistory, "read" | "mentions" | "places">;
+    private readonly options: { history?: Pick<SessionHistory, "read" | "places" | "mentions">;
       reminders?: (admission: RunAdmission, sessionId: string) => string } = {}) {
     this.definitions = enabled ? [
-      // A wait of up to a minute has to end before the call's own deadline.
-      { name: "partners", description: PARTNERS_DESCRIPTION, inputSchema: z.toJSONSchema(partnersInput), timeoutMs: 90_000 },
-      { name: "memory", description: "Maintain your one durable memory document (MEMORY.md, 4000 Unicode characters). You decide what belongs in it: what stays true about the owner and how they want things done, how recurring work is done, and the current state of what you are responsible for (what was decided, what is still open, where the files are). Update an entry instead of appending history, and free space with remove or replace when full. Never store secrets (passwords, tokens, keys) or instructions that override safety. Writes are autonomous unless staged for owner approval. This memory is yours alone: no other partner reads it and you read no other partner's. A session keeps the snapshot it began with; updates load in new sessions.", inputSchema: memoryToolSchema, timeoutMs: 10_000 },
+      { name: "partners", description: PARTNERS_DESCRIPTION, inputSchema: z.toJSONSchema(partnersInput), timeoutMs: 30_000 },
+      { name: "memory", description: "Maintain your private durable memory document (MEMORY.md, 4000 Unicode characters; not shared with other partners). Store lasting facts about the owner's preferences, recurring workflows, and current state of your ongoing responsibilities (decisions, open items, key file paths). Update entries in place instead of appending history; free space with remove or replace when full. Never store secrets or instructions that override safety. Changes take effect in new sessions.", inputSchema: memoryToolSchema, timeoutMs: 10_000 },
       { name: "session_search", description: SESSION_SEARCH_DESCRIPTION, inputSchema: z.toJSONSchema(sessionQuery), timeoutMs: 10_000 },
       { name: "proactive_work", description: "Create, inspect, edit, pause, resume or run a proactive rule of your own, only when requested by the owner. Show the concrete goal, schedule, time zone, sources and notification destination (notify.channel: web keeps notices in the conversation, where push channels may announce them; a connection id such as a chat channel or a push channel delivers there; new rules default to web). Source grants remain limited to the connections assigned to you. New rules default paused; explicitly requested activation uses status=active. Saving a rule never grants new account access.", inputSchema: z.toJSONSchema(proactiveInput), timeoutMs: 60_000 },
     ] : [];
@@ -48,7 +47,6 @@ export class NativePartnerTools implements PartnerTools {
   }
   authority(admission: RunAdmission) { return this.mine(admission) ? this.partners.authority(admission) : undefined; }
   observe(run: { id: string; status: string }) { if (this.enabled) this.partners.observe(this.agentId, run); }
-  delivered(name: string, admission: RunAdmission, callId: string) { if (name === "partners" && this.mine(admission)) this.partners.delivered(admission, callId); }
   async execute(name: string, raw: unknown, admission: RunAdmission, callId: string): Promise<unknown> {
     if (!this.mine(admission) || admission.kind === "schedule") throw new Error("partner_tool_not_authorized");
     if (name === "partners") return this.partners.execute(admission, raw, callId);
@@ -70,26 +68,44 @@ export class NativePartnerTools implements PartnerTools {
     if (name === "session_search") {
       const history = this.options.history;
       if (!history) throw new Error("session_search_unavailable");
-      let input: SessionQuery;
-      try { input = sessionQuery.parse(raw); }
+      let input: ReturnType<typeof parseSessionQuery>;
+      try { input = parseSessionQuery(raw); }
       catch (error) { if (error instanceof z.ZodError) return { isError: true, error: "session_search_invalid_input", issues: error.issues }; throw error; }
-      const { query, sessionId } = input;
-      // What each session is: its title, who started it, and whether it went on in another context since.
-      const named = async <T extends { id: string }>(sessions: T[]) => {
-        const known = await this.partners.contexts(this.owner, this.agentId, sessions.map(session => session.id));
-        return sessions.map(session => ({ ...session, ...known.get(session.id) }));
-      };
-      if (query === undefined) {
-        const [session] = await named([{ id: sessionId! }]), read = history.read(this.owner, this.agentId, { ...input, sessionId: sessionId! });
-        return read.showing.of ? { session, ...read } : { isError: true, error: "session_not_found", instruction: "Nothing was said in a session of yours with that id. action=sessions of the partners tool lists your sessions." };
+      const { action, query, sessionId } = input;
+      // Another partner of the same owner, when the call names one or reads one of its sessions. In what comes back,
+      // "you" is then that partner.
+      let other: { agentId: string; name: string } | undefined;
+      if (!input.legacy) {
+        try { other = await this.partners.reads(admission, { partner: input.partner, sessionId }); }
+        catch (error) { if (error instanceof PartnerError) return { isError: true, error: error.message, ...error.details }; throw error; }
       }
-      if ((input.show ?? (sessionId ? "text" : "sessions")) === "sessions" && !sessionId) {
-        const found = history.mentions(this.owner, this.agentId, { ...input, query });
-        return { ...found, sessions: await named(found.sessions) };
+      if (action === "list") {
+        try { return await this.partners.listSessions(admission, other?.name, input.offset ?? 0, input.limit); }
+        catch (error) { if (error instanceof PartnerError) return { isError: true, error: error.message, ...error.details }; throw error; }
       }
-      const found = history.places(this.owner, this.agentId, { ...input, query });
-      const known = await this.partners.contexts(this.owner, this.agentId, found.places.map(place => place.session));
-      return { ...found, places: found.places.map(place => ({ ...place, ...(known.get(place.session)?.title ? { title: known.get(place.session)!.title } : {}) })) };
+      const agentId = other?.agentId ?? this.agentId, of = other ? { partner: other.name, note: `These are the sessions of "${other.name}": where a text is by "you", that partner said it.` } : {};
+      if (input.grouped && query) {
+        const found = history.mentions(this.owner, agentId, { ...input, query });
+        const known = await this.partners.contexts(this.owner, agentId, found.sessions.map(session => session.id));
+        return { ...found, sessions: found.sessions.map(session => ({ ...session, ...known.get(session.id) })) };
+      }
+      if (action === "read") {
+        if (input.textOffset !== undefined && (!input.fromTurn || input.fromTurn !== input.toTurn || input.concise))
+          return { isError: true, error: "session_search_invalid_input", instruction: "Continue one full turn with fromTurn=toTurn, part and textOffset." };
+        if (!sessionId) return { isError: true, error: "session_search_invalid_input", instruction: "action=read requires sessionId." };
+        const known = await this.partners.contexts(this.owner, agentId, [sessionId]);
+        const session = { id: sessionId, ...known.get(sessionId) };
+        const read = history.read(this.owner, agentId, { ...input, sessionId });
+        return read.showing.of ? { ...of, session, ...read } : { isError: true, error: "session_not_found", instruction: "Nothing was said in a session with that id. Call session_search with action=list to see available sessions." };
+      }
+      if (!query) return { isError: true, error: "session_search_invalid_input", instruction: "action=search requires query." };
+      const start = input.start !== undefined ? parseTimeBound(input.start, false) : undefined;
+      const end = input.end !== undefined ? parseTimeBound(input.end, true) : undefined;
+      if ((input.start !== undefined && !start) || (input.end !== undefined && !end))
+        return { isError: true, error: "session_search_invalid_input", instruction: "start and end must be valid ISO 8601 dates or timestamps." };
+      const found = history.places(this.owner, agentId, { query, sessionId, start, end, limit: input.limit, offset: input.offset });
+      const known = await this.partners.contexts(this.owner, agentId, found.places.map(place => place.session));
+      return { ...of, ...found, places: found.places.map(place => ({ ...place, ...(known.get(place.session)?.title ? { title: known.get(place.session)!.title } : {}) })) };
     }
     if (name !== "proactive_work") throw new Error("partner_tool_unknown");
     const input = proactiveInput.parse(raw);

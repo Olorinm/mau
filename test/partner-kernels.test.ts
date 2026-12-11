@@ -46,9 +46,9 @@ it("a Codex partner recruits a Claude partner into its environment; the message 
   f.respond(async (turn: Turn) => {
     if (f.name(turn.agentId) === "writer") return "The draft is in notes/letter.md.";
     if (turn.delivered?.results) return "The writer drafted the letter.";
-    seen.roster = await turn.call("partners", { action: "roster", guide: true });
-    seen.recruit = await turn.call("partners", { action: "recruit", name: "writer", duty: "Writes the weekly letter", kernel: "claude", model: "claude-small",
-      intent: "relay", message: "Draft this week's letter in notes/letter.md." });
+    seen.roster = await turn.call("partners", { action: "roster", options: true });
+    seen.recruit = await turn.call("partners", { action: "recruit", name: "writer", duty: "Writes the weekly letter", kernel: "claude", model: "claude-small" });
+    seen.sent = await turn.call("partners", { action: "message", to: "writer", text: "Draft this week's letter in notes/letter.md." });
     return "I asked writer to draft it.";
   });
   await f.say(f.agent.id, "Have this week's letter drafted");
@@ -61,7 +61,8 @@ it("a Codex partner recruits a Claude partner into its environment; the message 
     otherKernels: [{ kernel: "claude", models: [{ id: "claude-main", label: "Main", efforts: ["low", "high", "max"] }, { id: "claude-small", label: "Small", efforts: ["low"] }],
       efforts: ["low", "high", "max"], default: { model: "claude-main", effort: "default" } }],
     otherKernelsNote: OTHER_KERNELS });
-  expect(seen.recruit).toMatchObject({ status: "recruited", partner: { name: "writer", kernel: "claude", model: "claude-small", effort: "default" }, message: { status: "sent" } });
+  expect(seen.recruit).toMatchObject({ status: "recruited", partner: { name: "writer", kernel: "claude", model: "claude-small", effort: "default" } });
+  expect(seen.sent).toMatchObject({ status: "sent" });
   // The same sandbox, Host and working directory: no cloud request, the same binding, another runtime.
   expect([f.creates, f.cloud.size]).toEqual([1, 1]);
   const host = (agentId: string) => f.mau.router.connections.configuration(f.service.agent(agentId))!.host!;
@@ -71,7 +72,7 @@ it("a Codex partner recruits a Claude partner into its environment; the message 
   expect([hub.body.runtimeId, work.body.runtimeId]).toEqual(["personal", "claude"]);
   // A runtime without native tool output is given the message as text behind Router's notice, with the partner's
   // model selection, the product tools and its memory, and Mau records the input as delivered, not as a person's.
-  const record = f.record(seen.recruit.message.messageId);
+  const record = f.record(seen.sent.messageId);
   expect(work.body.toolOutput).toBeUndefined();
   expect(work.body.input).toBe(JSON.stringify({ from: { partner: "helper" }, ...incoming(record) }));
   expect(work.body.settings).toEqual({ model: "claude-small" });
@@ -136,7 +137,7 @@ it("checks a recruit against the kernel it names, carries nothing over to anothe
   end(turn);
   // A Claude partner's own roster describes its kernel, and a recruit that names none stays on it.
   const writer = f.partner("writer"), second = await ownerTurn(f, writer.id);
-  const roster = await second.call({ action: "roster", guide: true });
+  const roster = await second.call({ action: "roster", options: true });
   expect(roster.recruit).toMatchObject({ kernels: ["claude", "codex"], yours: { kernel: "claude", model: "claude-small", effort: "default" },
     models: [{ id: "claude-main" }, { id: "claude-small" }], otherKernels: [{ kernel: "codex", models: [{ id: "large" }, { id: "small" }], default: { model: "large", effort: "default" } }] });
   expect(roster.partners.find((partner: { name: string }) => partner.name === "clerk")).toMatchObject({ kernel: "codex", model: "small", recruitedBy: "helper" });
@@ -155,7 +156,7 @@ it("refuses a kernel the profile offers when the environment's Host does not hav
   expect(f.partner("writer")).toBeUndefined();
   expect(f.store(store => store.entries("partner_recruits"))).toEqual([]);
   // The roster still lists the kernel and says that its models cannot be read.
-  expect((await call({ action: "roster", guide: true })).recruit.otherKernels).toMatchObject([{ kernel: "claude", models: [], unavailable: expect.stringContaining("could not be read") }]);
+  expect((await call({ action: "roster", options: true })).recruit.otherKernels).toMatchObject([{ kernel: "claude", models: [], unavailable: expect.stringContaining("could not be read") }]);
   // The owner's API refuses the same way, and names the kernels when one is not offered at all.
   expect(await f.api("/agents", { name: "writer", shareWith: f.agent.id, kernel: "claude" })).toMatchObject({ status: 409, data: { error: "environment_kernel_not_ready", kernel: "claude" } });
   expect(await f.api("/agents", { name: "writer", shareWith: f.agent.id, kernel: "pi" })).toMatchObject({ status: 409, data: { error: "environment_kernel_not_available", kernels: ["codex", "claude"] } });
@@ -206,7 +207,7 @@ it("prepares native permission modes for recruiters while keeping the base bindi
     instructions: "Work carefully.\nAnswer in the owner's language.", binding: operationId });
   // The roster offers what it offered: one kernel, and no member about other kernels.
   const end = f.hold(), first = await ownerTurn(f, f.agent.id);
-  const roster = await first.call({ action: "roster", guide: true });
+  const roster = await first.call({ action: "roster", options: true });
   expect(Object.keys(roster.recruit)).toEqual(["kernels", "permissionModes", "models", "efforts", "yours"]);
   expect(roster.recruit.permissionModes).toEqual({ codex: [] });
   expect(roster.recruit.kernels).toEqual(["codex"]);
@@ -315,10 +316,10 @@ it("offers Antigravity beside Codex: its Google model service, its owner's model
   f.respond(async (turn: Turn) => {
     if (f.name(turn.agentId) === "gemini") return "Checked with Gemini.";
     if (turn.delivered?.results) return "Gemini checked it.";
-    seen.roster = await turn.call("partners", { action: "roster", guide: true });
+    seen.roster = await turn.call("partners", { action: "roster", options: true });
     seen.refused = await turn.call("partners", { action: "recruit", name: "gemini", duty: "Second opinion", kernel: "agy", model: "large" });
-    seen.recruit = await turn.call("partners", { action: "recruit", name: "gemini", duty: "Second opinion", kernel: "agy", model: "gemini-3.8-flash", effort: "low",
-      intent: "relay", message: "Review notes/plan.md." });
+    seen.recruit = await turn.call("partners", { action: "recruit", name: "gemini", duty: "Second opinion", kernel: "agy", model: "gemini-3.8-flash", effort: "low" });
+    seen.sent = await turn.call("partners", { action: "message", to: "gemini", text: "Review notes/plan.md." });
     return "I asked gemini.";
   });
   await f.say(f.agent.id, "Get a second opinion");
@@ -327,7 +328,8 @@ it("offers Antigravity beside Codex: its Google model service, its owner's model
     otherKernels: [{ kernel: "agy", models: [{ id: "gemini-4-neon", label: "gemini-4-neon", efforts: ["low", "high"] }, { id: "gemini-3.8-flash", label: "gemini-3.8-flash", efforts: ["low", "high"] }],
       efforts: ["low", "high"], default: { model: "gemini-4-neon", effort: "default" } }] });
   expect(seen.refused).toMatchObject({ isError: true, error: "partner_model_not_available", allowed: ["gemini-4-neon", "gemini-3.8-flash"] });
-  expect(seen.recruit).toMatchObject({ status: "recruited", partner: { name: "gemini", kernel: "agy", model: "gemini-3.8-flash", effort: "low" }, message: { status: "sent" } });
+  expect(seen.recruit).toMatchObject({ status: "recruited", partner: { name: "gemini", kernel: "agy", model: "gemini-3.8-flash", effort: "low" } });
+  expect(seen.sent).toMatchObject({ status: "sent" });
   // The same sandbox and Host, the agy runtime; the message arrives as text, as for any runtime without native tool output.
   expect([f.creates, f.cloud.size]).toEqual([1, 1]);
   expect(work.body.runtimeId).toBe("agy");

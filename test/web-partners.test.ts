@@ -113,83 +113,76 @@ it.skipIf(!built)("shows what partners send each other as their own words, and t
   // The partners tool in the run's process: one readable line per action, the partner's name leading to it.
   const run = page.locator(".mau-run").first();
   const summary = run.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle");
-  await see(summary).toHaveText("招募了 korea-trip · 招募了 visa · 告知 korea-trip · 1 个错误");
+  await see(summary).toHaveText("招募了 korea-trip · 转给 korea-trip · 招募了 visa · 另有 1 项 · 1 个错误");
   await summary.click();
   // The steps are the rows of the opened line itself: nothing stands between it and them.
   await see(run.locator(".thread-activity-toggle")).toHaveCount(0);
   const rows = run.locator(".thread-activity-row");
-  await see(rows.locator(".thread-activity-row-title")).toHaveText(["查看了伙伴名单", "招募了 korea-trip", "招募了 visa", "告知 korea-trip", "没能询问 flights"]);
+  await see(rows.locator(".thread-activity-row-title")).toHaveText(["查看了伙伴名单", "招募了 korea-trip", "转给 korea-trip", "招募了 visa", "转给 visa", "没能转给 flights"]);
   // A row about a partner stands under that partner's figure and is its title alone.
   await see(rows.nth(1).locator(".thread-activity-row-icon .agent-pixel-avatar")).toBeVisible();
   await see(rows.nth(1).locator(".thread-activity-row-detail")).toHaveCount(0);
-  await see(rows.nth(4).getByRole("alert")).toHaveText("找不到这个伙伴。");
-  await see(rows.nth(4)).not.toContainText("partner_not_found");
+  await see(rows.nth(5).getByRole("alert")).toHaveText("找不到这个伙伴。");
+  await see(rows.nth(5)).not.toContainText("partner_not_found");
   // A name nobody has is text; a partner's name is a link.
-  await see(rows.nth(4).locator("[data-partner]")).toHaveCount(0);
+  await see(rows.nth(5).locator("[data-partner]")).toHaveCount(0);
   // What the partner was told opens from the chevron beside the title, as it was written.
-  await rows.nth(1).getByRole("button", { name: "消息原文" }).click();
-  await see(rows.nth(1).locator(".thread-activity-row-message")).toContainText("订 10 月 3 日到 6 日首尔的酒店");
-  await rows.nth(1).getByRole("button", { name: "消息原文" }).click();
-  await see(rows.nth(1).locator(".thread-activity-row-message")).toHaveCount(0);
+  await rows.nth(2).getByRole("button", { name: "消息原文" }).click();
+  await see(rows.nth(2).locator(".thread-activity-row-message")).toContainText("订 10 月 3 日到 6 日首尔的酒店");
+  await rows.nth(2).getByRole("button", { name: "消息原文" }).click();
+  await see(rows.nth(2).locator(".thread-activity-row-message")).toHaveCount(0);
   // A call that told nobody anything opens as its arguments and the tool's answer.
   await rows.nth(0).getByRole("button", { name: "参数与结果" }).click();
   await see(rows.nth(0).locator(".thread-activity-row-full-detail")).toContainText('"action": "roster"');
   await rows.nth(1).locator('[data-partner="korea-trip"]').click();
 
-  // In the receiving partner's conversation the message is the first step of the reply to it: a row under the
-  // sender's figure that opens only what the sender wrote.
+  // In the receiving partner's conversation the work is one line under the sender's figure, which opens its thread.
+  // There the message stands as the sender wrote it, and nothing of what was written for the model.
   await see(chip(page, scene.trip.id)).toHaveAttribute("aria-current", "true");
   const received = stream.locator("article.from-agent").first();
-  await see(received.locator(".room-chat-author")).toContainText("korea-trip");
-  await received.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle").click();
-  const asked = received.locator(".room-run-group--incoming .thread-activity-row");
-  await see(asked.locator(".thread-activity-row-title")).toHaveText("收到 helper 转达的消息");
-  await asked.getByRole("button", { name: "消息原文" }).click();
-  await see(asked.locator(".thread-activity-row-message")).toHaveText(tripMessage.replace("\n\n", "\n"), { useInnerText: true });
-  await see(asked.locator(".thread-activity-row-message p")).toHaveCount(2);
+  await see(received.locator(".room-chat-author")).toContainText("helper");
+  await see(received.locator(".mau-thread-entry strong")).toHaveText(tripMessage.split("\n")[0]!);
+  await received.locator(".mau-thread-entry").click();
+  const asked = stream.locator("article.from-agent").first();
+  await see(asked.locator(".room-chat-author")).toContainText("helper");
+  await see(asked).toContainText(tripMessage.split("\n")[0]!);
   await see(stream.locator(".room-chat-message.from-user")).toHaveCount(0);
   await see(stream.locator(".room-chat-system")).toHaveCount(0);
   for (const fixed of ["Partner message", "How this turn works", "Everything below this line", "Intent:", "authorization"])
     await see(stream).not.toContainText(fixed);
   await see(stream).toContainText("明洞站前酒店");
   // The sender's name and figure lead back to the conversation with it.
-  await received.getByRole("button", { name: "helper", exact: true }).click();
+  await asked.getByRole("button", { name: "helper", exact: true }).click();
   await see(chip(page, f.agent.id)).toHaveAttribute("aria-current", "true");
   await answeredSummary.click();
   await results.nth(1).locator('[data-partner="visa"]').click();
   await see(chip(page, scene.visa.id)).toHaveAttribute("aria-current", "true");
-  // A reply that did not finish still says who wrote in, and what they wrote opens from its row; the thread card names the work.
-  const unanswered = stream.locator("article.from-agent").first().locator(".og-disclosure--room-run");
-  await see(unanswered.locator("> .og-disclosure-row > .og-disclosure-toggle")).toHaveText("收到 helper 的询问 · 处理失败");
-  await see(stream.locator(".mau-thread-entry-title strong").first()).toHaveText(visaQuestion);
-  await unanswered.locator("> .og-disclosure-row > .og-disclosure-toggle").click();
-  await unanswered.getByRole("button", { name: "消息原文" }).click();
-  await see(unanswered.locator(".thread-activity-row-message")).toHaveText(visaQuestion);
+  // Work that did not finish is one line under the sender's figure too; what was asked is read in its thread.
+  const unanswered = stream.locator("article.from-agent").first();
+  await see(unanswered.locator(".room-chat-author")).toContainText("helper");
+  await see(unanswered.locator(".mau-thread-entry-title strong")).toHaveText(visaQuestion);
+  await unanswered.locator(".mau-thread-entry").click();
+  await see(page.locator("[data-thread-page] .room-chat-stream article.from-agent").first()).toContainText(visaQuestion);
+  await page.locator("[data-thread-page]").getByRole("button", { name: "回到对话", exact: true }).click();
 
-  // A second round: asking, waiting for the reply inside the turn, and dismissing.
+  // A second round: messaging asynchronously and dismissing.
   const before = f.turns.length;
   await f.say(f.agent.id, "再问一下 korea-trip 酒店能不能加床，visa 不用了");
   const turn = await f.until(() => f.turns.slice(before).find((item) => item.agentId === f.agent.id), "second owner turn");
-  await turn.call("partners", { action: "message", to: "korea-trip", text: "酒店能加床吗？", intent: "ask" });
-  expect((await turn.call("partners", { action: "wait", timeoutSeconds: 1 })).results).toEqual([]);
-  scene.end(await f.until(() => f.turns.slice(before).find((item) => item.agentId === scene.trip.id), "asked turn"), "可以，加床每晚 150 元。");
-  await f.until(async () => (await turn.call("partners", { action: "wait", timeoutSeconds: 5 })).results.length === 1, "reply read");
+  await turn.call("partners", { action: "message", to: "korea-trip", text: "酒店能加床吗？" });
   await turn.call("partners", { action: "dismiss", name: "visa" });
-  scene.end(turn, "korea-trip 说可以加床，每晚 150 元。visa 已经解散。");
+  scene.end(turn, "已经问了 korea-trip，visa 已经解散。");
+  scene.end(await f.until(() => f.turns.slice(before).find((item) => item.agentId === scene.trip.id), "asked turn"), "可以，加床每晚 150 元。");
+  const back2 = await f.until(() => f.turns.slice(before).find((item) => item.agentId === f.agent.id && item.delivered?.results), "second reply");
+  scene.end(back2, "korea-trip 说可以加床，每晚 150 元。");
   await chip(page, f.agent.id).click();
   await see(chip(page, f.agent.id)).toHaveAttribute("aria-current", "true");
-  const second = page.locator(".mau-run").last();
+  const second = page.locator(".mau-run").nth(2);
   await see(second).toContainText("visa 已经解散");
   await second.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle").click();
   const titles = second.locator(".thread-activity-row-title");
-  await see(titles.first()).toHaveText("询问 korea-trip");
-  await see(titles.filter({ hasText: "还没有等到回复" }).first()).toBeVisible();
-  await see(titles.filter({ hasText: "收到 korea-trip 的回复" })).toHaveCount(1);
+  await see(titles.first()).toHaveText("转给 korea-trip");
   await see(titles.last()).toHaveText("解散了 visa");
-  // The result was read inside the turn, so it is not handed over again: no reply begins with it.
-  await f.settle(600);
-  await see(blocks).toHaveCount(0);
-  await see(stream.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle", { hasText: /^收到 / })).toHaveCount(1);
   expect(tripAnswer).toContain("明洞站前酒店");
   expect(errors).toEqual([]);
 }, 90_000);
@@ -199,11 +192,12 @@ it.skipIf(!built)("an input recorded without what to show is its whole text; a l
   const end = f.hold();
   await f.say(f.agent.id, "让 notes 把读书笔记抄一遍");
   const turn = await f.turnOf(f.agent.id);
-  const recruited = await turn.call("partners", { action: "recruit", name: "notes", duty: "整理读书笔记", message: "把读书笔记全部抄一遍。", intent: "relay" });
+  await turn.call("partners", { action: "recruit", name: "notes", duty: "整理读书笔记" });
+  const sent = await turn.call("partners", { action: "message", to: "notes", text: "把读书笔记全部抄一遍。" });
   const notes = f.partner("notes");
   // An answer longer than a hand-over shows.
   end(await f.turnOf(notes.id), "字".repeat(20_000));
-  await f.until(() => f.record(recruited.message.messageId as string).status === "settled", "settled");
+  await f.until(() => f.record(sent.messageId as string).status === "settled", "settled");
   end(turn, "已经交给 notes。");
   const back = await f.turnOf(f.agent.id, 1);
   const { page, errors } = await browser(f);
@@ -389,7 +383,7 @@ it.skipIf(!built)("a partner's request is worded in the interface's language fro
   f.hold();
   await f.say(f.agent.id, "Change the booking to two guests");
   const turn = await f.turnOf(f.agent.id);
-  const sent = await turn.call("partners", { action: "message", to: "korea-trip", text: "Change the booking to two guests.", intent: "relay" });
+  const sent = await turn.call("partners", { action: "message", to: "korea-trip", text: "Change the booking to two guests." });
   await f.turnOf(trip.id);
   const asked = await f.approval(f.record(sent.messageId as string), { id: "a".repeat(40), summary: "Submit the change form on booking.example", connection: "trip-browser",
     arguments: { site: "https://booking.example", guests: 2 } });
@@ -446,7 +440,7 @@ it.skipIf(!built)("a partner is dismissed and restored from its profile and the 
   await see(row("共用环境").getByRole("button", { name: "helper", exact: true })).toBeVisible();
   await see(row("招募者").getByRole("button", { name: "helper", exact: true })).toBeVisible();
   // A short duty is shown whole.
-  await see(card.locator(".agent-detail-hero").getByRole("button")).toHaveCount(0);
+  await see(card.locator(".agent-detail-hero button:not([data-figure-choice])")).toHaveCount(0);
   await profileTab(page, "配置");
   await see(row("共用环境").getByRole("button", { name: "helper", exact: true })).toBeVisible();
   await see(row("招募者")).toHaveCount(0);
@@ -509,7 +503,7 @@ it.skipIf(!built)("a partner is dismissed and restored from its profile and the 
   await partners.getByRole("button", { name: "已解散 · 1", exact: true }).click();
   await partners.locator(`[data-chat-key="agent:${scene.visa.id}"]`).click();
   await see(chip(page, scene.visa.id)).toHaveAttribute("aria-current", "true");
-  await see(page.locator(".room-chat-stream")).toContainText("收到 helper 的询问");
+  await see(page.locator(".room-chat-stream .mau-thread-entry")).toContainText("韩国旅游签证现在要多久能办下来？");
   // Restoring from the profile; a refusal of the server is said in words.
   await page.locator(`button.mau-chat-title[data-chat-key="agent:${scene.visa.id}"]`).click();
   await see(card.locator(".mau-profile-state")).toHaveText("已解散");
@@ -550,7 +544,8 @@ it.skipIf(!built)("a partner sharing an environment that offers several kernels 
   const dialog = page.getByRole("dialog", { name: "新建伙伴" });
   const sharing = async (name: string) => {
     if (await page.locator('.mau-roster[data-view="profile"]').count()) await page.locator(".mau-roster-back").click();
-    await roster(page).getByRole("button", { name: "新建伙伴", exact: true }).click();
+    await roster(page).getByRole("button", { name: "新建", exact: true }).click();
+    await page.getByRole("menuitem", { name: "新建伙伴", exact: true }).click();
     await dialog.getByLabel("名称").fill(name);
     await dialog.getByRole("group", { name: "环境类型" }).getByRole("button", { name: "与伙伴共用", exact: true }).click();
     await see(dialog.getByRole("combobox", { name: "伙伴", exact: true })).toContainText("helper");
@@ -603,9 +598,9 @@ it.skipIf(!built)("the English console calls them partners, in conversations, ac
   const { page, errors } = await browser(f, "en-US");
   await openChat(page, f, f.agent.id);
   const run = page.locator(".mau-run").first();
-  await see(run.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle")).toHaveText("Recruited korea-trip · Recruited visa · Informed korea-trip · 1 error");
+  await see(run.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle")).toHaveText("Recruited korea-trip · Passed it to korea-trip · Recruited visa · and 1 more · 1 error");
   await run.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle").click();
-  await see(run.locator(".thread-activity-row-title")).toHaveText(["Looked at the partners", "Recruited korea-trip", "Recruited visa", "Informed korea-trip", "Could not ask flights"]);
+  await see(run.locator(".thread-activity-row-title")).toHaveText(["Looked at the partners", "Recruited korea-trip", "Passed it to korea-trip", "Recruited visa", "Passed it to visa", "Could not pass it to flights"]);
   await see(run.getByRole("alert")).toHaveText("Partner not found.");
   const answered = page.locator("article.from-agent").last().locator(".og-disclosure--room-run");
   await see(answered.locator("> .og-disclosure-row > .og-disclosure-toggle")).toHaveText("Reply from korea-trip · Reply from visa");
@@ -629,7 +624,7 @@ it.skipIf(!built)("the English console calls them partners, in conversations, ac
   await card.getByRole("button", { name: "All conversations" }).click();
   const partners = page.getByRole("complementary", { name: "All conversations" }).getByRole("region", { name: "Partners" });
   await see(partners.locator("h3")).toContainText("Partners · 2");
-  await see(partners.getByRole("button", { name: "New partner", exact: true })).toBeVisible();
+  await see(partners.getByRole("button", { name: "New", exact: true })).toBeVisible();
   await see(partners.getByRole("button", { name: "Dismissed · 1", exact: true })).toBeVisible();
   await see(page.locator("body")).not.toContainText(/\bagents?\b/i);
   expect(errors).toEqual([]);

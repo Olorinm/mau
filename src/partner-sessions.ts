@@ -6,16 +6,30 @@ const SESSIONS = "partner_sessions", USE = "partner_session_use", CONTINUED = "p
  * it for this long. Continuing a large context whose cache has gone means reading all of it again at full price; one
  * that is small, or was used a moment ago, costs little to continue.
  */
-export const SPENT_TOKENS = 250_000, SPENT_IDLE_MS = 24 * 3_600_000;
+export const SPENT_TOKENS = 200_000, SPENT_IDLE_MS = 24 * 3_600_000;
+/** A thread stays in the owner's list of a partner for this long after the owner last wrote in it. */
+export const HOT_MS = 2 * 3_600_000;
+/** The sessions of other partners one session's record names as the ones it sent work to. */
+const SENT_LINKS = 20;
 
+/** Who a session began with when the owner opened it: no partner. */
+export const OWNER_STARTED = { agentId: "", name: "" } as const;
 /**
- * A session a partner works in beside its conversation with the owner: one piece of work another partner sent it,
- * and what followed on that work. `id` is the session's key at Router. A session never ends: when its context has
- * grown large and cold it goes on in a new one (`Partners.retire`), and what was said stays one history.
+ * A session a partner works in beside its conversation with the owner: a thread. It begins with a piece of work
+ * another partner sent it, with what the owner asked the partner there, or with what the partner itself took out of
+ * its conversation with the owner (`startedBy`: that partner, the owner (`OWNER_STARTED`), or the partner itself).
+ * `id` is the session's key at Router. A session never ends: when its context has grown large and cold it goes on in a
+ * new one (`Partners.retire`), and what was said stays one history.
  */
 export interface PartnerSession {
   id: string; owner: string; agentId: string; title: string; startedBy: { agentId: string; name: string };
   createdAt: string;
+  /** What the owner wrote in it last, and when: the line the owner finds it by, and what keeps it in sight (`HOT_MS`). */
+  ownerLast?: { text: string; at: string };
+  /** The session of the sender the work came out of, when that was a thread and not the sender's conversation with the owner. */
+  from?: { agentId: string; sessionId: string };
+  /** The sessions of other partners that work was sent to from here, the first one first. */
+  sent?: Array<{ agentId: string; sessionId: string }>;
 }
 /**
  * What Mau has seen of one context of a partner: the model's working memory of a session, between two of its new
@@ -51,6 +65,20 @@ export class PartnerSessions {
     return this.store.get<PartnerSession>(SESSIONS, session.id)!;
   }
   get(id: string) { return this.store.get<PartnerSession>(SESSIONS, id); }
+  private change(id: string, change: (session: PartnerSession) => PartnerSession) {
+    const session = this.get(id);
+    if (session) this.store.set(SESSIONS, id, change(session));
+    return this.get(id);
+  }
+  /** The session's name from now on. */
+  rename(id: string, title: string) { return this.change(id, session => ({ ...session, title })); }
+  /** The owner wrote in the session. */
+  said(id: string, text: string, at = Date.now()) { return this.change(id, session => ({ ...session, ownerLast: { text: titleOf(text), at: iso(at) } })); }
+  /** Work was sent from a session to a session of another partner. */
+  sentTo(id: string, to: { agentId: string; sessionId: string }) {
+    return this.change(id, session => (session.sent ?? []).some(item => item.sessionId === to.sessionId) ? session
+      : { ...session, sent: [...session.sent ?? [], to].slice(-SENT_LINKS) });
+  }
   /**
    * A partner's task sessions, the one that began last first: at most `limit` of them, after `offset` or older than
    * the session `before`. `startedBy`: only the ones that partner opened.
