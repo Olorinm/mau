@@ -30,23 +30,24 @@ const openChat = async (page: Page, f: PartnersFixture, agentId: string) => {
   await see(chip(page, agentId)).toHaveAttribute("aria-current", "true");
 };
 
-it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: its first round where it began, the rest beside the conversation, and a box to write in it", async () => {
+it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: its first round where it began with one line that opens it, the thread in the main area, and a box to write in it", async () => {
   const f = await partnersFixture(cleanup, { webRoot });
   const scene = await partnerConversations(f), title = tripMessage.split("\n")[0]!;
   const sessionId = f.record(scene.messageIds[0]!).sessionId!;
   const { page, errors } = await browser(f);
   await openChat(page, f, scene.trip.id);
-  const main = page.locator(".mau-dropzone .room-chat-stream"), panel = page.locator(".mau-thread-view"), entry = main.locator(".mau-thread-entry");
-  const hint = main.locator(".mau-thread-hint button");
+  const main = page.locator(".mau-dropzone:not([data-thread-page]) .room-chat-stream"), panel = page.locator(`[data-thread-page="${sessionId}"]`), entry = main.locator(".mau-thread-entry");
+  const listed = page.locator(`.mau-roster [data-thread-row="${sessionId}"]`), back = panel.getByRole("button", { name: "回到对话", exact: true });
 
-  // One round: it stands on the page as its own thread root with a thread bar underneath naming the work and
-  // opening the thread beside the conversation; nothing is listed apart from the partner in the roster.
-  await see(main.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle").first()).toContainText("收到 helper 转达的消息");
-  await see(main).toContainText("明洞站前酒店");
+  // One round: it stands on the page where it began, with one line underneath that names the work and opens the
+  // thread. It was read, and nothing runs in it: it is not listed under the partner in the roster.
+  // What the other partner wrote and what this one answered are in the thread, not laid out here.
   await see(entry).toHaveCount(1);
+  await see(main.locator("article.from-agent").filter({ has: page.locator(".mau-thread-entry") }).locator(".room-chat-author")).toHaveText("helper");
+  await see(main).not.toContainText("明洞站前酒店");
   await see(entry.locator(".mau-thread-entry-title strong")).toHaveText(title);
-  await see(entry.locator(".mau-thread-entry-title")).toContainText("1 轮");
-  await see(hint).toHaveCount(0);
+  await see(entry.locator(".mau-thread-mark, .mau-thread-dot")).toHaveCount(0);
+  await see(listed).toHaveCount(0);
   await see(page.locator(".mau-roster-row")).toHaveCount(3);
   await see(page.locator(".mau-roster").getByText("其他渠道")).toHaveCount(0);
   // Reading the page read it.
@@ -56,36 +57,32 @@ it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: i
   let before = f.turns.length;
   await f.say(scene.hub, "问问加床的价格");
   const asking = await f.until(() => f.turns.slice(before).find((item) => item.agentId === scene.hub), "owner turn");
-  expect(await asking.call("partners", { action: "message", to: "korea-trip", intent: "ask", session: sessionId, text: "加一张床每晚多少钱？" })).toMatchObject({ status: "sent", session: sessionId });
+  expect(await asking.call("partners", { action: "message", to: "korea-trip", session: sessionId, text: "加一张床每晚多少钱？" })).toMatchObject({ status: "sent", session: sessionId });
   const extra = await f.until(() => f.turns.slice(before).find((item) => item.agentId === scene.trip.id), "second round");
   await see(entry).toHaveCount(1);
   await see(entry.locator(".mau-thread-entry-title strong")).toHaveText(title);
-  await see(entry.locator(".mau-thread-entry-last")).toContainText("正在做第 2 轮");
+  // While it runs, its line and its row under the partner carry the running mark.
+  await see(entry.locator(".mau-thread-mark")).toHaveCount(1);
+  await see(listed.locator(".mau-roster-thread-name")).toHaveText(title);
+  await see(listed.locator(".mau-thread-mark")).toHaveCount(1);
   scene.end(extra, "加床每晚 150 元，需要提前一天说。"); scene.end(asking, "已经问了 korea-trip。");
   scene.end(await f.turnOf(scene.hub, 3), "加床每晚 150 元。");
-  await see(entry.locator(".mau-thread-entry-title")).toContainText("2 轮");
-  await see(entry.locator(".mau-thread-entry-last")).toContainText("加床每晚 150 元，需要提前一天说。");
-  await see(main.locator(".room-chat-bubble", { hasText: "加床每晚 150 元" })).toHaveCount(0);
-  // With more than one round the title is the thread's, and the collapsed line says only who wrote in.
-  await see(main.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle").first()).not.toContainText(title);
-  // Something new in it: a dot on its line, and above the box which thread it is.
+  await see(main.locator(".room-chat-bubble", { hasText: "加床每晚 150 元，需要提前一天说。" })).toHaveCount(0);
+  // Something new in it: a dot on its line and on its row under the partner. Nothing else announces it.
   await see(entry.locator(".mau-thread-dot")).toHaveCount(1);
-  await see(hint).toHaveText(`「${title}」有新回复`);
+  await see(listed.locator(".mau-thread-dot")).toHaveCount(1);
+  await see(main.locator(".mau-thread-hint")).toHaveCount(0);
   await see(panel).toHaveCount(0);
 
-  // The line opens the thread beside the conversation: the round it began with, a rule that counts the replies, and
-  // each later round as what the other partner asked and what this one answered.
-  await hint.click();
+  // Its row opens the thread in the main area, in place of the conversation: every round, and who it is with.
+  await listed.click();
   await see(panel).toBeVisible();
-  await see(panel.locator(".mau-side-head strong")).toHaveText(title);
-  await see(panel.locator(".mau-side-head small")).toHaveText("korea-trip · helper 发起 · 共 2 轮");
-  await see(panel.locator(".mau-thread-rule")).toHaveText("1 轮回复");
-  const said = panel.locator("article.from-agent").filter({ has: page.locator(".room-chat-author", { hasText: "helper" }) });
-  await see(said).toHaveCount(2);
-  await see(said.nth(0)).toContainText("订 10 月 3 日到 6 日首尔的酒店"); await see(said.nth(1)).toContainText("加一张床每晚多少钱？");
+  await see(panel.locator(".mau-chat-title strong")).toHaveText(title);
+  await see(panel.locator(".mau-chat-title small")).toHaveText("korea-trip · helper 发起 · 共 2 轮");
+  await see(panel.locator(".mau-thread-rule")).toHaveCount(0);
   await see(panel).toContainText("明洞站前酒店"); await see(panel).toContainText("加床每晚 150 元，需要提前一天说。");
-  await see(entry).toHaveAttribute("aria-expanded", "true");
-  await see(entry.locator(".mau-thread-dot")).toHaveCount(0); await see(hint).toHaveCount(0);
+  await see(listed).toHaveAttribute("aria-current", "true");
+  await see(listed.locator(".mau-thread-dot")).toHaveCount(0);
 
   // The owner writes in the thread: a turn of that session, with the owner's own words. The partner that opened the
   // thread gets no turn, and the conversation with this partner gets no message.
@@ -99,14 +96,20 @@ it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: i
   await see(panel.locator("article.from-user")).toHaveText("要靠窗的房间。");
   scene.end(window, "好，已经备注靠窗。");
   await see(panel).toContainText("好，已经备注靠窗。");
-  await see(panel.locator(".mau-side-head small")).toHaveText("korea-trip · helper 发起 · 共 3 轮");
-  await see(panel.locator(".mau-thread-rule")).toHaveText("2 轮回复");
-  await see(entry.locator(".mau-thread-entry-title")).toContainText("3 轮");
-  await see(main.locator("article.from-user")).toHaveCount(0);
+  await see(panel.locator(".mau-chat-title small")).toHaveText("korea-trip · helper 发起 · 共 3 轮");
   await f.settle(600);
   expect(f.turns.slice(before).filter((item) => item.agentId === scene.hub)).toHaveLength(0);
-  // It is open, so what arrives in it is read.
+  // It is open, so what arrives in it is read; the owner wrote in it a moment ago, so it stays under the partner.
+  await see(listed.locator(".mau-thread-dot")).toHaveCount(0);
+  await see(listed.locator(".mau-roster-preview")).toHaveText("要靠窗的房间。");
+  // Back in the conversation the owner's words are not there, and the thread is still one line.
+  await back.click();
+  await see(panel).toHaveCount(0);
+  await see(main.locator("article.from-user")).toHaveCount(0);
+  await see(entry).toHaveCount(1);
   await see(entry.locator(".mau-thread-dot")).toHaveCount(0);
+  await entry.click();
+  await see(panel).toBeVisible();
 
   // The answer to a reply is lost on its way back: the server took the reply, and the browser never hears. The words
   // return to the box, and sending them again is the same message: the partner does one turn, not two.
@@ -132,7 +135,7 @@ it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: i
   await page.unroute(replies);
   scene.end(breakfast, "已加早餐。");
   await see(panel).toContainText("已加早餐。");
-  await see(panel.locator(".mau-side-head small")).toHaveText("korea-trip · helper 发起 · 共 4 轮");
+  await see(panel.locator(".mau-chat-title small")).toHaveText("korea-trip · helper 发起 · 共 4 轮");
   await f.settle(600);
   expect(sent).toBe(3); expect(f.turns.slice(before).filter(ofTrip)).toHaveLength(1);
 
@@ -149,16 +152,17 @@ it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: i
   expect(late.text).toBe("退房能晚一点吗？");
   // A new context at the Host, told in one line where the earlier part is.
   expect(late.body.sessionId).not.toBe(extra.body.sessionId);
-  expect(late.told).toEqual({ continues: continuedText(sessionId, title) });
+  // And, as every turn the owner starts in a thread, who the owner's other partners are.
+  expect(late.told).toEqual({ continues: continuedText(sessionId, title), partners: expect.stringContaining("- helper:") });
   scene.end(late, "可以延到下午两点。");
   await see(panel).toContainText("可以延到下午两点。");
-  await see(panel.locator(".mau-side-head small")).toHaveText("korea-trip · helper 发起 · 共 5 轮");
-  await see(entry.locator(".mau-thread-entry-title")).toContainText("5 轮");
+  await see(panel.locator(".mau-chat-title small")).toHaveText("korea-trip · helper 发起 · 共 5 轮");
   await see(panel).toContainText("明洞站前酒店");
 
-  // Escape puts the thread away.
-  await page.keyboard.press("Escape");
+  // The button in its header goes back to the conversation.
+  await back.click();
   await see(panel).toHaveCount(0);
+  await see(entry).toHaveCount(1);
   expect(tripAnswer).toContain("明洞站前酒店");
   expect(errors).toEqual([]);
 }, 60_000);
@@ -168,7 +172,8 @@ it.skipIf(!built)("a long thread is read from its first round, and the page load
   f.respond(async (turn: Turn) => {
     if (f.name(turn.agentId) === "trip") return turn.delivered ? "乐天、新罗、四季。" : `回复：${turn.text}`;
     if (turn.delivered?.results) return "已转达。";
-    await turn.call("partners", { action: "recruit", name: "trip", duty: "负责首尔的行程", intent: "ask", title: "首尔酒店", message: "找三家首尔的酒店。" });
+    await turn.call("partners", { action: "recruit", name: "trip", duty: "负责首尔的行程" });
+    await turn.call("partners", { action: "message", to: "trip", title: "首尔酒店", text: "找三家首尔的酒店。" });
     return "已问 trip。";
   });
   await f.say(f.agent.id, "找酒店");
@@ -184,7 +189,7 @@ it.skipIf(!built)("a long thread is read from its first round, and the page load
 
   const { page, errors } = await browser(f);
   await openChat(page, f, trip.id);
-  const stream = page.locator(".mau-dropzone .room-message-stream"), entry = stream.locator(".mau-thread-entry"), panel = page.locator(".mau-thread-view");
+  const stream = page.locator(".mau-dropzone:not([data-thread-page]) .room-message-stream"), entry = stream.locator(".mau-thread-entry"), panel = page.locator(`[data-thread-page="${sessionId}"]`);
   await see(stream).toContainText("回复：消息 30");
   // The page opens at its end, with the last part of the conversation. Nothing asks to be pressed for more.
   const bubbles = stream.locator("article.from-agent .room-chat-bubble");
@@ -210,16 +215,13 @@ it.skipIf(!built)("a long thread is read from its first round, and the page load
   await page.waitForTimeout(500);
   expect(await moved()).toBeLessThanOrEqual(2);
   for (let pass = 0; pass < 12 && await entry.count() === 0; pass++) { await stream.evaluate((element) => { element.scrollTop = 0; }); await page.waitForTimeout(300); }
-  // The thread stands where it began, before the conversation that followed, with all of its rounds counted.
+  // The thread stands where it began, before the conversation that followed, as one line with its title.
   await see(entry).toHaveCount(1);
   await see(entry.locator(".mau-thread-entry-title strong")).toHaveText("首尔酒店");
-  await see(entry.locator(".mau-thread-entry-title")).toContainText("16 轮");
   await see(stream.getByText("回复：消息 1", { exact: true })).toHaveCount(1);
-  await see(stream).toContainText("乐天、新罗、四季。");
   // Opened, it reads from its first round to its last.
   await entry.click();
-  await see(panel.locator(".mau-side-head small")).toHaveText("trip · helper 发起 · 共 16 轮");
-  await see(panel.locator(".mau-thread-rule")).toHaveText("15 轮回复");
+  await see(panel.locator(".mau-chat-title small")).toHaveText("trip · helper 发起 · 共 16 轮");
   await see(panel).toContainText("找三家首尔的酒店。"); await see(panel).toContainText("回复：第 2 轮的问题"); await see(panel).toContainText("回复：第 16 轮的问题");
   expect(errors).toEqual([]);
 }, 120_000);

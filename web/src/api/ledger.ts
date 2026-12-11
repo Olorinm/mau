@@ -35,6 +35,11 @@ export interface MessageDisplay {
   partnerMessage?: { id: string; intent: PartnerIntent; from: PartnerRef; text: string };
   /** The results of a partner's messages, in the sender's conversation. */
   partnerResults?: PartnerResult[];
+  /**
+   * The first input of a thread the owner or the partner itself opened: the owner's words, and what the thread took
+   * along as it was said (`by`: `owner`, `you` for the partner, or a name). `by` of the opening: the partner, when it opened the thread.
+   */
+  threadOpening?: { by?: PartnerRef; source: string; quotes: Array<{ by: string; text: string }>; asked: string };
 }
 /** A rule the Agent asked to create, change or enable, as it will run once the owner confirms. `notify`: a connection id, `web`, or null for none. */
 export interface ScheduleConfirmation {
@@ -565,8 +570,10 @@ export class LedgerClient {
     return [...this.chats.values()];
   }
   updateSummary(summary: ChatSummary) {
-    this.chats.set(summary.chatId, summary);
     const state = this.states.get(summary.chatId);
+    // A summary taken before a read this page has already sent still counts what was read since.
+    const ahead = state && state.readSeq > summary.readSeq;
+    this.chats.set(summary.chatId, ahead ? { ...summary, readSeq: state.readSeq, ...(state.readSeq >= summary.lastSeq ? { unread: 0 } : {}) } : summary);
     if (!state) return;
     if (summary.readSeq > state.readSeq) state.readSeq = summary.readSeq;
     if (state.loaded && summary.generation !== state.generation) void this.snapshot(summary.chatId);
@@ -880,7 +887,8 @@ export class LedgerClient {
     const result = await this.api.read(chatId, seq);
     if (result.readSeq > state.readSeq) state.readSeq = result.readSeq;
     const latest = this.chats.get(chatId);
-    if (latest) this.chats.set(chatId, { ...latest, readSeq: Math.max(latest.readSeq, result.readSeq), unread: result.unread });
+    // The answer to an earlier read can arrive after a later one was sent: its count is of a moment that has passed.
+    if (latest) this.chats.set(chatId, { ...latest, readSeq: Math.max(latest.readSeq, result.readSeq), unread: result.readSeq >= latest.readSeq ? result.unread : latest.unread });
     this.notify();
   }
 

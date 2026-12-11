@@ -174,10 +174,10 @@ it("keeps a message for a computer that is off until it is back, and says offlin
   computer.disconnect();
   await f.until(async () => (await f.api(`/agents/${id}`)).data.connection === "offline", "offline");
   await f.say(id, "Are you there?");
-  f.respond(async (turn: Turn) => JSON.stringify(await turn.call("partners", { action: "message", to: "laptop-agent", intent: "ask", text: "Which files changed today?" })));
+  f.respond(async (turn: Turn) => JSON.stringify(await turn.call("partners", { action: "message", to: "laptop-agent", text: "Which files changed today?" })));
   await f.say(f.agent.id, "Ask the laptop");
   const receipt = JSON.parse(await f.until(async () => (await f.answers(f.agent.id))[0], "receipt"));
-  expect(receipt).toMatchObject({ status: "sent", to: "laptop-agent", intent: "ask", expectsReply: true, next: NEXT.offline });
+  expect(receipt).toMatchObject({ status: "sent", to: "laptop-agent", expectsReply: true, next: NEXT.offline });
   await f.settle(1500);
   expect(computer.turns).toEqual([]);
   expect(f.messages()).toMatchObject([{ id: receipt.messageId, status: "running" }]);
@@ -194,7 +194,7 @@ it("keeps a message for a computer that is off until it is back, and says offlin
   await f.until(() => f.messages()[0]?.status === "returned", "reply back at the sender");
 }, 60_000);
 
-it("lets the main partner relay, ask and inform a partner on the owner's computer, and brings its reply back", async () => {
+it("lets the main partner message a partner on the owner's computer, and brings its reply back", async () => {
   const f = await fixture();
   const { id, computer } = await paired(f);
   computer.respond(turn => turn.body.input.includes("budget") ? "The budget file says 20000." : "Noted.");
@@ -202,37 +202,32 @@ it("lets the main partner relay, ask and inform a partner on the owner's compute
   f.respond(async (turn: Turn) => {
     if (turn.delivered?.results) return `Passing on: ${turn.delivered.results[0].answer}`;
     said.roster = await turn.call("partners", { action: "roster" });
-    said.inform = await turn.call("partners", { action: "message", to: "laptop-agent", intent: "inform", text: "The trip moved to June." });
-    said.relay = await turn.call("partners", { action: "message", to: "laptop-agent", intent: "relay", text: "The owner asks: what is the budget?" });
+    said.relay = await turn.call("partners", { action: "message", to: "laptop-agent", text: "The owner asks: what is the budget?" });
     said.recruit = await turn.call("partners", { action: "recruit", name: "laptop-agent", duty: "Works on the owner's laptop" });
     return "Asked the laptop.";
   });
   await f.say(f.agent.id, "What is my budget?");
   await f.until(() => said.recruit, "calls");
-  // The conversation was shown that this partner is on the owner's own computer; how to write to one is in the tool's description.
-  expect((await f.turnOf(f.agent.id)).told.partners).toBe('The owner\'s other partners (you are "helper"):\n- laptop-agent, on the owner\'s own computer: "Works on the owner\'s laptop"');
+  // The conversation was shown that this partner is on the owner's own computer, along with the dynamic external note.
+  expect((await f.turnOf(f.agent.id)).told.partners).toBe('The owner\'s other partners (you are "helper"):\n- laptop-agent, on the owner\'s own computer: "Works on the owner\'s laptop"\nNote: partners on the owner\'s own computer have their own files and tools, cannot see this environment\'s files or session history, and do not take local paths; include needed context in your message and ask for what you need back.');
   // The roster marks it and says what its statuses mean.
   expect(said.roster.partners).toMatchObject([{ name: "laptop-agent", external: true, status: "idle", kernel: "claude", model: "default", effort: "default", duty: "Works on the owner's laptop" }]);
   expect(said.roster.externalNote).toBe(EXTERNAL_PARTNERS);
-  expect(said.inform).toMatchObject({ status: "recorded", expectsReply: false });
   expect(said.relay).toMatchObject({ status: "sent", expectsReply: true }); expect(said.relay).not.toHaveProperty("next");
   expect(said.recruit).toMatchObject({ isError: true, error: "partner_name_taken" });
 
-  // The computer gets the message with who sent it and where the answer goes, and the note left before it.
+  // The computer gets the message with who sent it and where the answer goes.
   const turn = await f.until(() => computer.turns[0], "turn at the computer");
-  const message = f.record(said.relay.messageId), note = f.record(said.inform.messageId), input = turn.body.input as string;
-  expect(JSON.parse(input)).toEqual({ from: { partner: "helper" }, ...externalIncoming(message, [note]) });
-  expect(JSON.parse(input)).toMatchObject({ notes: [{ from: "helper", sent: note.createdAt, text: "The trip moved to June." }], message: "The owner asks: what is the budget?" });
+  const message = f.record(said.relay.messageId), input = turn.body.input as string;
+  expect(JSON.parse(input)).toEqual({ from: { partner: "helper" }, ...externalIncoming(message) });
+  expect(JSON.parse(input)).toMatchObject({ message: "The owner asks: what is the budget?" });
   expect(computer.refused).toEqual([]);
   expect(message).toMatchObject({ sentTo: { kernel: "claude", model: null, effort: null }, grants: { connections: [] } });
-  // The note was carried by that message, once.
-  await f.until(() => f.record(said.inform.messageId).status === "seen", "inform read");
   // The reply returns to the conversation the message was sent from, as a turn of the sender.
   expect(await f.until(async () => (await f.answers(f.agent.id)).find(answer => answer.startsWith("Passing on")), "reply")).toContain("The budget file says 20000.");
   const returned = await f.until(() => f.messages().find(item => item.id === said.relay.messageId && item.status === "returned"), "handover recorded");
   expect(returned).toMatchObject({ status: "returned", result: { status: "completed", answer: "The budget file says 20000." } });
 
-  // An inform alone waits: the owner's own message does not carry it, the next message of a partner does.
   const profile = "/agents/" + id, before = (await f.api(profile)).data;
   const history = (await f.events(id)).map(event => event.eventId);
   expect(history.length).toBeGreaterThan(0);
@@ -248,44 +243,36 @@ it("lets the main partner relay, ask and inform a partner on the owner's compute
   }
   expect(await partnerView(f, id)).toMatchObject({ name: "Mac", duty: "Works on my Mac", external: true });
   expect((await f.events(id)).map(event => event.eventId)).toEqual(expect.arrayContaining(history));
-  f.respond(async (turn: Turn) => { said.later = await turn.call("partners", { action: "message", to: "Mac", intent: "inform", text: "The hotel is booked." }); return "Told it."; });
-  await f.say(f.agent.id, "Tell the laptop the hotel is booked");
-  await f.until(() => said.later, "second inform");
   await f.say(id, "What do you know?");
   const owners = await f.until(() => computer.turns[1], "the owner's turn");
   expect(owners.body.input.split("\n")[0]).toBe("What do you know?");
-  expect(owners.body.input).not.toContain("The hotel is booked.");
   await f.until(async () => (await f.answers(id)).length === 2, "the owner's turn ended");
-  expect(f.record(said.later.messageId).status).toBe("queued");
   f.respond(async (turn: Turn) => {
     if (turn.delivered?.results) return "Passed on again.";
-    said.ask = await turn.call("partners", { action: "message", to: "Mac", intent: "ask", text: "Which hotel?" });
+    said.ask = await turn.call("partners", { action: "message", to: "Mac", text: "Which hotel?" });
     return "Asked.";
   });
   await f.say(f.agent.id, "Ask the laptop which hotel");
-  const carried = await f.until(() => computer.turns[2], "turn carrying the note");
-  expect(JSON.parse(carried.body.input)).toEqual({ from: { partner: "helper" }, ...externalIncoming(f.record(said.ask.messageId), [f.record(said.later.messageId)]) });
-  expect(carried.body.input).not.toContain("The trip moved to June.");
-  await f.until(() => f.record(said.later.messageId).status === "seen", "second inform read");
+  const carried = await f.until(() => computer.turns[2], "second partner turn");
+  expect(JSON.parse(carried.body.input)).toEqual({ from: { partner: "helper" }, ...externalIncoming(f.record(said.ask.messageId)) });
 }, 60_000);
 
-/** helper asks the laptop to do something its kernel asks the owner about; the helper's turn waits and reports what it was told. */
+/** helper asks the laptop to do something its kernel asks the owner about; the helper sends asynchronously and the owner sees the approval card. */
 async function askedForApproval(f: PartnersFixture, deadlineMs?: number) {
   const { id, computer } = await paired(f);
   computer.respond(async turn => (await turn.approve("rm -rf build", deadlineMs)).decision === "accept" ? "Removed build." : "Left build alone.");
   const said: Record<string, any> = {};
   f.respond(async (turn: Turn) => {
     if (turn.delivered?.results) return `Passing on: ${turn.delivered.results[0].answer}`;
-    said.sent = await turn.call("partners", { action: "message", to: "laptop-agent", intent: "relay", text: "Remove the build directory." });
-    said.wait = await turn.call("partners", { action: "wait", messageIds: [said.sent.messageId], timeoutSeconds: 30 });
-    said.roster = await turn.call("partners", { action: "roster" });
-    return "Waiting for your approval.";
+    said.sent = await turn.call("partners", { action: "message", to: "laptop-agent", text: "Remove the build directory." });
+    return "Asked laptop.";
   });
   await f.say(f.agent.id, "Clean the laptop's build");
-  await f.until(() => said.roster, "the sender was told");
   const cards = async (agentId: string) => (await f.events(agentId)).flatMap(event => event.kind === "card" ? [event.card] : []);
   const own = (await f.until(async () => (await cards(id))[0], "the laptop's own card"));
   const copy = await f.until(async () => (await cards(f.agent.id)).find(card => card.display?.partnerApproval), "the card where the message came from");
+  const firstTurn = await f.turnOf(f.agent.id);
+  said.roster = await f.mau.partners.execute(await f.admission(firstTurn), { action: "roster" }, "roster-while-approval");
   const answer = (agentId: string, cardId: string, choiceId: string) => f.web().answerCard(f.chat(agentId), cardId, { idempotencyKey: newIdempotencyKey(), choiceId });
   const card = async (agentId: string, cardId: string) => (await cards(agentId)).find(item => item.cardId === cardId)!;
   return { id, computer, said, own, copy, answer, card, record: () => f.store(store => store.entries<any>("partner_cards").map(entry => entry.value)) };
@@ -304,8 +291,7 @@ it("asks the owner where the message came from when the computer's kernel wants 
   expect(own.choices.map((c: any) => c.label)).toEqual(["同意", "拒绝", "本次会话允许", "取消"]);
   expect(copy.display!.partnerApproval).not.toHaveProperty("connection");
   expect(copy.text.endsWith(`处理「helper」转来的消息时需要执行：${own.text.split("\n").slice(1).join("\n")}`)).toBe(true);
-  // The sender is told at once that its message waits for the owner, not left waiting or told it failed.
-  expect(said.wait).toMatchObject({ results: [], pending: [{ messageId: said.sent.messageId, to: "laptop-agent", waitingFor: "owner_approval" }], ownerApprovalNote: OWNER_APPROVAL });
+  // The roster shows that the message waits for the owner's approval.
   expect(said.roster.waitingForReplies).toMatchObject([{ messageId: said.sent.messageId, state: "waiting for the owner's approval" }]);
   expect(said.roster.ownerApprovalNote).toBe(OWNER_APPROVAL);
   expect(said.roster.partners).toMatchObject([{ name: "laptop-agent", waiting: { messages: 1, approvals: 1 } }]);
@@ -358,10 +344,9 @@ it("passes acceptForSession (本次会话允许) through Router to Host and clos
   let ready = false;
   f.respond(async (turn: Turn) => {
     if (turn.delivered?.results) return `Done: ${turn.delivered.results[0].answer}`;
-    const sent = await turn.call("partners", { action: "message", to: "laptop-agent", intent: "relay", text: "List files." });
-    await turn.call("partners", { action: "wait", messageIds: [sent.messageId], timeoutSeconds: 30 });
+    await turn.call("partners", { action: "message", to: "laptop-agent", text: "List files." });
     ready = true;
-    return "Waiting.";
+    return "Asked laptop.";
   });
   await f.say(f.agent.id, "List files on laptop");
   await f.until(() => ready, "sender turn settled on owner approval");
@@ -395,7 +380,7 @@ it("refuses a message to a partner with no paired computer and a recruit of a di
   expect((await f.api(`/agents/${id}/restore`, {})).data).toMatchObject({ connection: "pairing", dismissed: null });
   f.respond(async (turn: Turn) => {
     said.roster = await turn.call("partners", { action: "roster" });
-    said.message = await turn.call("partners", { action: "message", to: "laptop-agent", intent: "ask", text: "Are you there?" });
+    said.message = await turn.call("partners", { action: "message", to: "laptop-agent", text: "Are you there?" });
     return "Tried again.";
   });
   await f.say(f.agent.id, "Ask the laptop");
@@ -435,17 +420,14 @@ it("pins what a model is told about a partner on the owner's computer, and where
   expect(externalIncoming(message)).toEqual({
     about: "Your owner paired this computer so that the agents working for them can send you work. Your final answer goes back to the sender, which cannot see this computer: say what you did, what you found and what is still open.",
     sent: "2026-01-02T03:04:05.000Z", message: "Which files changed today?" });
-  expect(externalIncoming(message, [{ ...message, id: "pm-00000000000000000000000000000002", intent: "inform", text: "The trip moved to June.", from: { agentId: "c", name: "trip" } }])).toMatchObject({
-    about: expect.stringMatching(/ notes are what those agents left for you earlier; no reply to them is expected\.$/),
-    notes: [{ from: "trip", sent: "2026-01-02T03:04:05.000Z", text: "The trip moved to June." }] });
-  expect(EXTERNAL_PARTNERS).toBe("A partner listed with external: true is an agent the owner runs on their own computer, not in an environment like yours. " +
-    "It works only while that computer is on: with status offline a relay or ask waits until the computer is back, so tell the owner; with status unpaired nothing can be sent. " +
-    "An inform reaches it only together with the next relay or ask a partner sends it; when it has to know something now, send that as an ask or a relay. " +
-    "It is connected by the owner: it cannot be recruited, and it does not message other partners.");
+  expect(EXTERNAL_PARTNERS).toBe("A partner listed with external: true is an agent on the owner's own computer, not in your environment. " +
+    "It has its own files and tools and cannot see your environment's files or session history; never pass local paths, include needed context in your message, and ask for what you need back. " +
+    "With status offline a message waits until that computer reconnects (tell the owner); with status unpaired nothing can be sent. " +
+    "It is connected by the owner, cannot be recruited, and does not message other partners.");
   expect(NEXT.offline).toBe("That computer is not connected now: the message waits until it is, for at most 48 hours. Tell the owner.");
-  expect(PARTNERS_DESCRIPTION).toContain("- A partner on the owner's own computer has its own files and tools there and none of yours. Never give it a path in your environment; ask for what you need back in its answer.");
-  expect(contextText({ you: "desk", notes: [], roster: [{ name: "laptop-agent", duty: null, external: true }, { name: "trip", duty: null }] }).partners)
-    .toBe('The owner\'s other partners (you are "desk"):\n- laptop-agent, on the owner\'s own computer: no duty recorded\n- trip: no duty recorded');
+  expect(PARTNERS_DESCRIPTION).not.toContain("owner's own computer");
+  expect(contextText({ you: "desk", roster: [{ name: "laptop-agent", duty: null, external: true }, { name: "trip", duty: null }] }).partners)
+    .toBe('The owner\'s other partners (you are "desk"):\n- laptop-agent, on the owner\'s own computer: no duty recorded\n- trip: no duty recorded\nNote: partners on the owner\'s own computer have their own files and tools, cannot see this environment\'s files or session history, and do not take local paths; include needed context in your message and ask for what you need back.');
   expect(OWNER_APPROVAL).toBe("A message that waits for the owner's approval has not failed and is not stuck: the partner handling it asked the owner before going on, " +
     "and the owner was shown the request, in this conversation when it could be shown here. It continues when the owner answers. " +
     "Tell the owner in one line that it waits for their answer, and end this turn; do not send the message again and do not approve anything yourself.");

@@ -159,24 +159,32 @@ The owner can select a managed partner’s kernel approval mode in its settings.
 Partners recruit and message one another with the `partners` tool ([Partners](native-work.md#partners)). The
 console shows that work in the conversations it belongs to.
 
-- **Threads.** A piece of work another partner sent a partner runs in a session of its own, and the console shows
-  it as a thread of that partner's page. The round it began with stands in the conversation where it began, as a
-  reply does. When more rounds followed, a line under it names the work, says how many rounds there are and how
-  the last one stands, and opens the thread beside the conversation: the round it began with, a rule that counts
-  the replies, and each later round as what the other partner asked (its first lines, and the rest when asked
-  for) and what this partner answered. The later rounds are not laid out in the conversation. A thread with
-  something new has a dot on its line, and a line above the composer says which thread it is and opens it; a
-  thread that is open is read. The box in the thread writes in that session: a turn of the session with the
-  owner's own words, of which the partner that opened it is not told. Sending the same words again after a reply
-  whose answer was lost is the same message, not a second turn. A thread never closes: when its session goes on in
-  a new context, the thread shows the divider of a new chat and is written in as before. The page follows the threads
-  that began last and the ones something happened in last, as the server lists them; coming to the top of the
-  conversation loads its earlier messages and then the threads that began earlier, a page at a time and without a
-  button, and leaves the reader where they were. Threads of earlier pages are read, not subscribed to, until
-  something happens in them. When more threads began than a page holds while the page was open, the pages between
-  them and the ones it has are read too. A reply's key is kept with its draft across "sign in again". A
-  thread is read from its first round, however long it is. The list of conversations has one row for a partner:
-  what is new or running in its threads shows on that row, and searching a conversation reaches into its threads.
+- **Threads.** A thread is a session of a partner beside its conversation with the owner, with a title: the
+  owner opened it, the partner took a piece of work out of the conversation into it, or another partner sent the
+  work. The owner opens one with the button in the conversation's header, or with "Open a thread from this message"
+  in a message's menu, which quotes that message; the first words are written in the main area, and sending them
+  opens the thread. A thread takes the main area, with a button back to the conversation. It begins with the
+  owner's words; what it took along stands above them as a quote, and a thread the partner opened itself shows
+  that opening under the partner's figure. In the conversation a thread is one line, its title and its mark, under
+  the message it grew from: the owner's own words for one the owner opened, the owner's message that asked for it
+  for one the partner opened, and the figure of the partner that sent it for work another partner sent, whose
+  message and answer are read in the thread. The list of conversations
+  shows a partner's threads under its row while they are in sight: a partner's work runs there, a reply runs, a
+  card waits, something is unread, or the owner wrote there within two hours. The server decides the first and the
+  last (`hot`), the console the others; nobody puts a thread away by hand, and a thread that left the list is found
+  again from its line in the conversation and by search. The mark is on one axis for every row: a walking paw while
+  something runs, a dot for an approval, a question or something unread. The partner renames a thread when its
+  topic calls for it, and the title follows. A thread whose work came out of another thread links to it, and to the
+  threads it sent work to. The box in the thread writes in that session: a turn of the session with the owner's own
+  words. Sending the same words again after a reply whose answer was lost is the same message, not a second turn;
+  the same holds for opening a thread. A thread never closes: when its session goes on in a new context, the thread
+  shows the divider of a new chat and is written in as before. The page follows the threads that began last and the
+  ones something happened in last, as the server lists them; coming to the top of the conversation loads its
+  earlier messages and then the threads that began earlier, a page at a time and without a button, and leaves the
+  reader where they were. Threads of earlier pages are read, not subscribed to, until something happens in them. A
+  reply's key is kept with its draft across "sign in again". Searching a conversation reaches into its threads.
+- **Figures.** A partner is drawn as a pixel animal. A press on the figure in its profile opens the figures there
+  are, and the one chosen is kept with the partner (`figure` of `PATCH /agents/:id`) and shown wherever it appears.
 - **Messages and results.** A partner's message is a turn of a session of the recipient, and its result returns
   to the conversation the message was sent from. Either one is the first step of the reply it started: a row
   under the other partner's figure ("Asked by chief", "Reply from reviewer") whose name opens the conversation
