@@ -1598,6 +1598,7 @@ button.mau-chat-title:enabled:hover {
 }
 .mau-figures .mau-figure {
   display: grid;
+  grid-template-columns: 1fr;
   width: 46px;
   height: 46px;
   min-height: 0;

@@ -4,6 +4,11 @@ Notable changes to Mau, newest first. Each version has a GitHub Release with the
 archives. When releasing, add the new section here in the version-bump commit; the Release notes are
 copied from it.
 
+## [0.1.0-alpha.86] - 2026-12-11
+
+- Remove deleted partners' direct messages and channel sessions from the conversation list as soon as their deletion is reflected in the roster.
+- Center each pixel avatar inside its selection outline in the profile picker so the full first and last columns are visible.
+
 ## [0.1.0-alpha.85] - 2026-12-11
 
 - Open a thread with a partner from the conversation header or from any message. A partner can also take a piece of work out of your conversation into a thread of its own with `partners(action=thread)`, quoting the rounds it needs.

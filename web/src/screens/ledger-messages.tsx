@@ -43,6 +43,12 @@ import { openSettings } from "../settings/route";
 const terminalTurn = ["completed", "failed", "canceled", "unknown"];
 /** The chat of a session a partner works in beside its conversation with the owner (`PartnerThread`). */
 const threadChat = (chatId: string) => /^obs:[^:]+:ps-[0-9a-f]{32}$/.test(chatId);
+// Observed sessions are titled by their session key when they have no label. Feishu groups read as the channel;
+// an Agent's own work sessions ("work:…") are not conversations and stay out of the list.
+// Router titles an unlabeled session with its session key ("feishu:group:<chat>[:<thread>]", "work:<name>"); the chat id
+// itself is opaque.
+const observedKey = (chat: ChatSummary) => chat.kind !== "observed" ? undefined
+  : /^[a-z][a-z-]*:\S+$/.test(chat.title) ? chat.title : /^obs:[^:]+:(.+)$/.exec(chat.chatId)?.[1];
 /**
  * The fold of a thread's events, kept until the thread has a newer event: a page with many threads folds each one
  * when it changes, not on every render. The client appends to the same list, so the list alone does not say.
@@ -337,29 +343,32 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const [busyReset, setBusyReset] = useState<string>();
   const [purging, setPurging] = useState<{ chatId: string; title: string }>();
 
+  // The chat index can outlive a deleted partner in this client. Keep groups independent of their members.
+  const list = client.chatList().filter(chat => chat.kind === "group" || names.has(chat.agentIds[0] ?? ""));
+  const otherChats = list.filter(chat => chat.kind === "observed" && !observedKey(chat)?.startsWith("work:") && !threadChat(chat.chatId));
+  const current = selected ? list.find(chat => chat.chatId === selected) : undefined;
+  const chatIdOnScreen = current?.chatId;
   useEffect(() => {
-    if (!selected) return;
-    void client.openChat(selected).catch(() => undefined);
-    return () => client.closeChat(selected);
-  }, [client, selected]);
-  const list = client.chatList();
+    if (!chatIdOnScreen) return;
+    void client.openChat(chatIdOnScreen).catch(() => undefined);
+    return () => client.closeChat(chatIdOnScreen);
+  }, [client, chatIdOnScreen]);
   // A turn that starts or ends, or a card that opens or closes, changes what waits at the partners.
   const activity = list.map((chat) => `${chat.chatId}:${chat.activeTurns}:${chat.pendingCards}`).join("\n");
   useEffect(() => {
     void queries.invalidateQueries({ queryKey: ["partners", session.owner] });
     void queries.invalidateQueries({ queryKey: ["partner-sessions", session.owner] });
   }, [activity]);
-  // On a wide screen the first conversation opens by itself: a chat with a partner before another channel's session.
+  // If a selected partner disappears, desktop opens the next conversation and mobile returns to the list.
   useEffect(() => {
-    if (selected || !agents.isSuccess || !matchMedia("(min-width: 901px)").matches) return;
+    if (current || !agents.isSuccess || (selected && !chats.isSuccess)) return;
     const partners = new Set(agents.data.flatMap(({ agent, dismissed }) => dismissed ? [] : [agent.id]));
-    const first = list.find((chat) => chat.kind === "dm" && partners.has(chat.agentIds[0] ?? ""))
-      ?? list.find((chat) => chat.kind === "group") ?? list.find((chat) => !observedKey(chat)?.startsWith("work:") && !threadChat(chat.chatId));
-    if (first) setSelected(first.chatId);
-  }, [list.length, selected, agents.isSuccess]);
+    const first = compact ? undefined : list.find(chat => chat.kind === "dm" && partners.has(chat.agentIds[0] ?? ""))
+      ?? list.find(chat => chat.kind === "group") ?? otherChats[0];
+    if (selected !== first?.chatId) setSelected(first?.chatId);
+  }, [list, otherChats, selected, current, compact, agents.data, agents.isSuccess, chats.isSuccess]);
 
-  const current: ChatSummary | undefined = selected ? client.chats.get(selected) : undefined;
-  const view = selected ? client.view(selected) : undefined;
+  const view = chatIdOnScreen ? client.view(chatIdOnScreen) : undefined;
   const fold = useMemo(() => view ? foldEvents(view.events) : undefined, [view?.events, view?.lastSeq]);
   // A pending browser handoff: its private live-view link is read from the live card (history never stores it) and the
   // view opens beside the conversation, where the owner operates the page.
@@ -419,12 +428,6 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     </p>
   ) : null;
 
-  // Observed sessions are titled by their session key when they have no label. Feishu groups read as the channel;
-  // an Agent's own work sessions ("work:…") are not conversations and stay out of the list.
-  // Router titles an unlabeled session with its session key ("feishu:group:<chat>[:<thread>]", "work:<name>"); the chat id
-  // itself is opaque.
-  const observedKey = (chat: ChatSummary) => chat.kind !== "observed" ? undefined
-    : /^[a-z][a-z-]*:\S+$/.test(chat.title) ? chat.title : /^obs:[^:]+:(.+)$/.exec(chat.chatId)?.[1];
   const titleOf = (chat: ChatSummary) => {
     const key = observedKey(chat);
     if (!key || chat.title !== key && chat.title !== chat.chatId) return chat.title;
@@ -446,7 +449,6 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     return date.toDateString() === new Date().toDateString() ? date.toLocaleTimeString(language, { hour: "2-digit", minute: "2-digit" })
       : date.toLocaleDateString(language, { month: "numeric", day: "numeric" });
   };
-  const known = new Set((agents.data ?? []).map(({ agent }) => agent.id));
   const dms = new Map(list.flatMap((chat) => chat.kind === "dm" && chat.agentIds[0] ? [[chat.agentIds[0], chat] as const] : []));
   const unavailable = ["unconfigured", "paused", "deleting", "deleted", "needs_action"];
   const views = new Map(partnerViews.data?.map((item) => [item.id, item]) ?? []);
@@ -523,15 +525,16 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     avatar: (size) => chat.kind === "group" ? <PixelAvatarGroup seeds={chat.agentIds} size={size} />
       : <PartnerAvatar seed={chat.agentIds[0] ?? chat.chatId} fallbackName={chat.title} size={size} /> });
   const groupEntries = list.filter((chat) => chat.kind === "group").map(chatEntry);
-  // Sessions on other channels (a Feishu group, a chat with a partner that no longer exists) can be read here.
-  const otherEntries = list.filter((chat) => chat.kind !== "group" && !(chat.kind === "dm" && known.has(chat.agentIds[0] ?? ""))
-    && !observedKey(chat)?.startsWith("work:") && !threadChat(chat.chatId)).map(chatEntry);
+  const otherEntries = otherChats.map(chatEntry);
   const allEntries = [...agentEntries, ...groupEntries, ...otherEntries];
-  const currentKey = !current ? undefined : current.kind === "dm" && known.has(current.agentIds[0] ?? "") ? "agent:" + current.agentIds[0] : "chat:" + current.chatId;
+  const currentKey = !current ? undefined : current.kind === "dm" ? "agent:" + current.agentIds[0] : "chat:" + current.chatId;
   // The profile card follows the conversation; it closes on one that has no single partner.
   const currentAgent = current && current.kind !== "group" ? current.agentIds[0] : undefined;
-  useEffect(() => { setProfile((open) => open === undefined ? open : currentAgent && known.has(currentAgent) ? currentAgent : undefined); }, [current?.chatId]);
+  useEffect(() => { setProfile((open) => open === undefined ? open : currentAgent && names.has(currentAgent) ? currentAgent : undefined); }, [current?.chatId]);
   const profileSummary = profile ? agents.data?.find(({ agent }) => agent.id === profile) : undefined;
+  useEffect(() => {
+    if (profile && agents.isSuccess && !profileSummary) setProfile(undefined);
+  }, [profile, profileSummary, agents.isSuccess]);
   // The sessions the partner on screen works in beside this conversation. Each is a thread of this page: its first
   // round stands in the conversation where it began, and the rest opens beside it.
   const threadAgent = current?.kind === "dm" && currentAgent && agents.data?.some(item => item.agent.id === currentAgent && item.kind !== "external") ? currentAgent : undefined;
@@ -590,7 +593,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const rosterMode = compact || profile ? "full" : seam.mode, rosterHidden = rosterMode === "away";
   const awayUnread = rosterHidden ? allEntries.reduce((sum, entry) => sum + (entry.key === currentKey ? 0 : entry.unread ?? 0), 0) : 0;
   const about = !current ? undefined : current.kind === "group" ? () => setMembersOpen(true)
-    : currentAgent && known.has(currentAgent) ? () => setProfile((open) => open === currentAgent ? undefined : currentAgent) : undefined;
+    : currentAgent && names.has(currentAgent) ? () => setProfile((open) => open === currentAgent ? undefined : currentAgent) : undefined;
   // From a thread, a row of the list leads back to a conversation: the partner's own row to its own.
   const pick = (entry: Entry) => {
     if (sideView?.kind === "thread" || draftThread) {
@@ -897,7 +900,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     // A thread is one line in the conversation, under what it grew from. One the owner opened shows the owner's first
     // words there; one the partner opened itself hangs under the owner's message that asked for it; work another
     // partner sent stands under that partner's figure, since its message is no part of this conversation.
-    const own = item.thread.startedBy.id === threadAgent, mine = !known.has(item.thread.startedBy.id);
+    const own = item.thread.startedBy.id === threadAgent, mine = !names.has(item.thread.startedBy.id);
     const round = mine ? transcript(item.chat, item.view, item.fold, { root: true, rounds: item.rounds }).map((message) => ({ ...message, id: `thread:${item.thread.id}:${message.id}` })) : [];
     const views: MessageView[] = own ? [] : mine ? round.filter((message) => message.role === "user").slice(0, 1)
       : [{ id: `thread:${item.thread.id}:sent`, role: "assistant", ...partnerAuthor({ id: item.thread.startedBy.id, name: names.get(item.thread.startedBy.id) ?? item.thread.startedBy.name }) }];
@@ -1212,7 +1215,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
                 <PartnerAvatar seed={session.owner} fallbackName={session.owner} size={32} appearance="illustrated" />
               </button>
             </div> } : {})}
-            onProfile={{ label: zh ? "伙伴资料" : "Partner profile", available: (entry) => entry.key.startsWith("agent:") && known.has(entry.key.slice(6)),
+            onProfile={{ label: zh ? "伙伴资料" : "Partner profile", available: (entry) => entry.key.startsWith("agent:") && names.has(entry.key.slice(6)),
               open: (entry) => setProfile(entry.key.slice(6)) }}
             onBack={() => setProfile(undefined)}
             profile={profileSummary ? { label: zh ? "伙伴资料" : "Partner profile", backLabel: zh ? "全部对话" : "All conversations",
