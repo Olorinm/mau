@@ -4,13 +4,13 @@ Notable changes to Mau, newest first. Each version has a GitHub Release with the
 archives. When releasing, add the new section here in the version-bump commit; the Release notes are
 copied from it.
 
-## Unreleased
+## [0.1.0-alpha.85] - 2026-12-11
 
 - Open a thread with a partner from the conversation header or from any message. A partner can also take a piece of work out of your conversation into a thread of its own with `partners(action=thread)`, quoting the rounds it needs.
-- Find threads under each partner in the conversation list while they are active, and as one line in the conversation where they began. Partners rename a thread with `action=rename` when its topic changes.
+- Find threads under each partner in the conversation list while they are active, and as one line in the conversation where they began. Replies stay unread until their thread is opened. Search results take you to the matching message. Partners rename a thread with `action=rename` when its topic changes.
 - Unify owner permissions across the owner's main conversation and owner threads (`recruit`, `configure`, `message`, `dismiss`), returning partner results directly to the originating thread.
 - Simplify the `partners` tool to pure async messaging with automatic forwarding of the owner's turn text (`ownerAsked`) and `sourceSession`, optional `text`, `recentSessions` in `roster`, on-demand `roster(options=true)` without forced prose guides, decoupled `recruit` and `message`, and removal of `inform` and blocking `wait`.
-- Rebuild `session_search` around explicit `list`, `search` (with ISO 8601 `start`/`end` time filters and enriched excerpts), and `read` (with `concise` one-line previews), including cross-partner session access in owner-private contexts.
+- Rebuild `session_search` around explicit `list`, `search` (with ISO 8601 `start`/`end` time filters and enriched excerpts), and `read` (with `concise` one-line previews), including cross-partner session access in owner-private contexts. Long requests and answers can be read through to the end, and existing sessions can keep using their original search arguments.
 - Choose a partner’s pixel figure from its profile. Figures are redrawn with more animals and many cats.
 - Continue a session in a new context once it holds 200,000 tokens and has been unused for a day (was 250,000).
 
