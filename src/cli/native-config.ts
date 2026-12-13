@@ -41,7 +41,7 @@ export async function nativeConfig(existing: Map<string, Buffer>, owner: string,
     const offered = new Map([[runtime.kernel, runtime]]);
     for (const other of config.runtimes) if (other.cwd === runtime.cwd && !offered.has(other.kernel)) offered.set(other.kernel, other);
     return { id: runtime.id, label: runtime.id, owners: [owner], provider: "native", template: "native", kernel: runtime.kernel,
-      runtimeId: runtime.id, hostConfigFile: "native-host.json", idlePauseSeconds: 600,
+      runtimeId: runtime.id, hostConfigFile: "native-host.json",
       otherKernels: [...offered.values()].slice(1).map(other => ({ kernel: other.kernel, runtimeId: other.id })) };
   });
   // One environment is one Host process on this machine, started by Agent Environment's native provider with the

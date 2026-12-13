@@ -273,6 +273,24 @@ it("a lifecycle request waits for a running renewal instead of failing", async (
   }
 });
 
+it("a profile without an idle timeout stays ready past ten minutes and still accepts manual pause", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const f = await fixture();
+    await f.api(f.path, { profileId: "cloud" });
+    await f.settled();
+    (f.mau.environments as any).activity.set(f.agent.id, Date.now() - 601_000);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect((await f.settled()).state).toBe("ready");
+    expect(f.pauses).toBe(0);
+    await f.api(f.path + "/pause", {});
+    expect((await f.settled()).state).toBe("paused");
+  } finally {
+    for (const close of cleanup.splice(0).reverse()) await close();
+    vi.useRealTimers();
+  }
+});
+
 it("an idle environment sleeps and only deliverable work wakes it through Router's binding hook", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {

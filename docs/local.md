@@ -32,6 +32,11 @@ wait, and a Host whose process ended fails the operation at once with `native_ho
 has the cause. Deleting a partner removes Mau's own records for the environment; the project directory and its files
 stay where they are.
 
+Native environments stay running when idle by default. To pause one manually, run `mau env pause NAME`.
+Use `mau env resume NAME` to start it again. Mau preserves any `idlePauseSeconds` saved in a profile,
+including the former ten-minute default. To keep an existing environment running when idle, remove that
+field from its profile in `~/.config/mau/native/config/mau.json` and restart the local service.
+
 At every start Mau adds a profile for each installed command that the pinned Agent Host recognizes and no runtime
 uses yet. A profile stays when its command is removed, and changes made to a profile in `mau.json` are kept. An
 environment that is already running offers a newly installed kernel after its next pause and resume. Use
@@ -136,8 +141,7 @@ Local mode replaces the two things a deployment gets from Cloudflare, and both r
   backups of an environment.
 - The Docker provider holds at most three environments, stopped ones included (`trial_capacity_reached` beyond
   that). Partners created with `--share` use another partner's environment and do not count.
-- Nothing wakes or pauses an environment by a provider lifetime; Mau itself still pauses one that has been idle
-  for ten minutes and resumes it for the next message.
+- In Docker mode, Mau pauses an environment after ten idle minutes by default and resumes it for the next message.
 
 - **Only this machine can pair.** [An agent on your computer](external-agents.md) connects to the service itself,
   and the service listens on `127.0.0.1` only: the agent has to be on the machine `mau local` runs on.
