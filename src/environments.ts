@@ -1626,7 +1626,8 @@ export class EnvironmentManager {
         this.jobs.has(record.agentId)
       )
         continue;
-      const idle = this.options.profiles.find((p) => p.id === record.profileId)?.idlePauseSeconds;
+      const configured = this.options.profiles.find((p) => p.id === record.profileId)?.idlePauseSeconds;
+      const idle = process.env.MAU_DEMAND_TOKEN ? 600 : configured;
       if (!this.activity.has(record.agentId)) this.activity.set(record.agentId, Date.now());
       if (idle && !this.sshActive.has(record.agentId) && Date.now() - this.activity.get(record.agentId)! >= idle * 1000) {
         this.launch(

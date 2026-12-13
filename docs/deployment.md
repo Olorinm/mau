@@ -139,8 +139,8 @@ browser, CLI ──▶ Cloudflare Access ──▶ Worker ──▶ Durable Obje
 ```
 
 - The **Worker** passes every request to one Durable Object.
-- The **Durable Object** keeps the container running, forwards requests and WebSockets to it, adds transport
-  security headers, keeps an access record of each request and starts the daily backup.
+- The **Durable Object** manages the container, forwards requests and WebSockets to it, adds transport
+  security headers, keeps an access record of each request and starts backups. By default it keeps Mau running.
 - The **container** has an empty disk at every start. Its start script reads the configuration bucket into
   `/config`, restores `/state` from the state bucket, then runs Mau and keeps copying `/state` back.
 
@@ -150,6 +150,61 @@ its own containers; Mau reaches it with the control token in `gateway-key`
 
 A container can be stopped by the platform at any time and started again on another machine. Mau therefore
 behaves as after a process restart: runs that were in progress are reconciled, channels reconnect.
+
+## Optional on-demand containers
+
+The default is `always-on`. Choose the runtime and the backup retention independently. Run these
+commands in the source checkout using the same deployment name and private directory as the first deploy.
+
+```sh
+node dist/cli.js deploy --mode on-demand --idle-minutes 10 --dry-run
+node dist/cli.js deploy --mode on-demand --idle-minutes 10
+node dist/cli.js deploy                                 # upgrade using the saved choices
+node dist/cli.js deploy --mode always-on                # leave the backup policy alone
+```
+
+The preflight result shows the selected mode and backup policy. The private deployment record
+remembers them across retries and upgrades. For an older record, deploy reads the existing Worker
+and gateway variables first, including the idle window, Feishu receiver and backup hour.
+A missing deployment record cannot claim existing resources. Keep a manually managed deployment
+on its private Wrangler files until it has been migrated. For manual deployments, set
+`RUN="true"` and `IDLE_MINUTES="10"` to sleep. Remove `IDLE_MINUTES` to stay online.
+The idle window accepts 1 to 1440 minutes.
+
+Keep Cloudflare Access in front of the application. A signed-in navigation, an API write, an explicit
+`X-Mau-Wake: 1` API read, a due rule or a queued channel event can start the server. Allow time to restore
+the state bucket on the first request. Background browser polls and `/health/live` do not start it.
+The probe reports `sleeping`, and for a Feishu socket it also reports `receiver` and `stable`.
+
+The cloud server pauses idle sandboxes after ten minutes. A running job, an active sandbox, a pending approval
+or a channel that needs a resident server keeps Mau awake. The server checks its work again before shutdown.
+The local installation retains its own settings. A hard stop via `RUN` takes precedence over wake requests.
+
+For one Feishu bot on its existing long connection, pass both `--feishu-app-id` and `--feishu-credentials-file`
+with `--mode on-demand`. With Wrangler set `FEISHU_APP_ID` and `FEISHU_CREDENTIALS_FILE`
+to its app identifier and the relative path of its replicated `files/.../credentials.json`. The Durable Object
+keeps the connection open, queues supported events during startup and hands them to Router. This connection
+still consumes Durable Object duration while containers sleep. Verify that the bot has been replicated before
+enabling the receiver. Do not store its secret in Wrangler variables.
+
+### Backup retention
+
+| Deployment flag | Always on | On demand |
+| --- | --- | --- |
+| `--backup-policy daily` (default) | Daily and weekly archives | Wake for the same daily schedule, even if idle |
+| `--backup-policy rolling` | Check for changes at the daily backup hour | Check before sleep and at the backup hour while awake |
+
+Sandbox archives use the selected retention policy on the environment gateway. Server archives
+also require a [configured backup ingress and backup.json](#daily-backup). To use rolling backups,
+first set `BACKUP_POLICY="rolling"` on that separate ingress. Ensure the private bucket allows
+pruning the rolling prefix and has no expiry for its current archive. Then run
+`node dist/cli.js deploy --backup-policy rolling`. With manual Wrangler deployments set the same
+variable on both the gateway and Mau. The ingress also accepts daily and weekly uploads.
+
+Rolling skips unchanged exports and validates all parts before replacing the previous archive.
+Mau and each sandbox retain **one** rolling generation, so an earlier rolling restore point is
+unavailable. This does not prune the daily or weekly prefixes. A successful checksum check does
+not test decryption. Verify recovery separately before relying on the new policy.
 
 ## State and what a stop can lose
 
@@ -185,7 +240,7 @@ The **configuration bucket** is copied to `/config` as it is. A deployment made 
 | `cloud/host-profile.json` | The Host configuration of new environments ([example](../examples/cloud/host-profile.json)) |
 | `cloud/agent-host.tgz`, `cloud/agent-host.sha256`, `cloud/start-host.sh` | The pinned Host, its checksum and the script that starts it in a sandbox |
 | `cloud/codex-auth.json` | The owner's Codex sign-in, placed in each new environment |
-| `backup.json` | Optional: configuration of the daily backup (below) |
+| `backup.json` | Optional: configuration of server backups (below) |
 
 The owner's ID is `@owner:HOSTNAME`; the hostname is the namespace of every account and partner ID
 (`AGENT_SERVER_NAME`; no Matrix server is used), so a deployment cannot move to another hostname.
@@ -247,7 +302,7 @@ in the Worker's log, at most once a minute). How long the written lines are kept
 `mau deploy` configures no backup of Mau's own state: it needs a backup ingress of your own. With `backup.json` in
 the deployment's `config/` directory, deploy sets `BACKUP_HOUR_UTC`, and the Durable Object runs Agent Environment's
 [`server-backup.py`](https://github.com/Olorinm/agent-kit/tree/main/packages/environment/cloudflare#managed-secrets-network-restrictions-and-independent-backups)
-in the container once a day with `/config/backup.json`: an age-encrypted archive of `/state` and `/config`,
+in the container once a day by default with `/config/backup.json`: an age-encrypted archive of `/state` and `/config`,
 uploaded to the backup ingress. `paths` in that file are `["/state", "/config"]`. A failed run is logged as
 `mau_upkeep_failed` and tried again an hour later. The copies in the state bucket protect against losing the
 container; the backup protects against losing or damaging the bucket.

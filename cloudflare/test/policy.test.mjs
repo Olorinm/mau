@@ -69,6 +69,8 @@ const moduleUrl = (source) => `data:text/javascript;base64,${Buffer.from(source)
 const runtime = moduleUrl("export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint extends DurableObject {}");
 const ownerModule = moduleUrl(stripTypeScriptTypes(await readFile(new URL("../src/replica-owner.ts", import.meta.url), "utf8")));
 const { Mau } = await import(moduleUrl(stripTypeScriptTypes(await readFile(new URL("../src/index.ts", import.meta.url), "utf8"), { mode: "transform" })
+  .replace('from "./feishu-socket.mjs"', `from "${new URL("../src/feishu-socket.mjs", import.meta.url)}"`)
+  .replace('from "./demand.mjs"', `from "${new URL("../src/demand.mjs", import.meta.url)}"`)
   .replace('from "./replica-owner.js"', `from "${ownerModule}"`).replace('from "cloudflare:workers"', `from "${runtime}"`).replace('from "./policy.mjs"', `from "${new URL("../src/policy.mjs", import.meta.url)}"`)));
 function object() {
   const { db, exec, ids } = table(), sql = { broken: false, exec: (query, ...bindings) => { if (sql.broken) throw new Error("SQLITE_FULL"); return exec(query, ...bindings); } };

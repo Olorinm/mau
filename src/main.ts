@@ -2,6 +2,7 @@
 import { loadServiceConfig } from "@agent-router/server";
 import { createMau, startFailure } from "./app.js";
 import { localLogin } from "./local-login.js";
+import { demandServer } from "./cloud-demand.js";
 
 const optionsFile = process.env.MAU_CONFIG_FILE;
 if (!optionsFile) throw new Error("MAU_CONFIG_FILE_required");
@@ -15,10 +16,13 @@ const mau = createMau({ ...config, stateDir: process.env.MAU_STATE ?? "state/mau
   { ...(process.env.MAU_WEB_ROOT ? { webRoot: process.env.MAU_WEB_ROOT } : {}), ...(authenticate ? { desktopProof: authenticate.desktopProof } : {}) });
 const server = mau.app.listen(port, host);
 mau.attach(server);
+const control = process.env.MAU_DEMAND_TOKEN && !authenticate
+  ? demandServer(mau, process.env.MAU_DEMAND_TOKEN, process.env.MAU_FEISHU_WEBHOOK_APP ?? "") : undefined;
 let stopping = false;
 const stop = async () => {
   if (stopping) return;
   stopping = true;
+  control?.close(); control?.closeAllConnections();
   server.close(); server.closeAllConnections();
   await mau.close();
 };
@@ -26,5 +30,8 @@ process.once("SIGTERM", () => { void stop(); });
 process.once("SIGINT", () => { void stop(); });
 // A port that is taken, or any other listen failure, ends the process instead of leaving it without a server.
 server.once("error", async error => { process.stderr.write(startFailure(error) + "\n"); await stop(); process.exitCode = 1; });
-mau.start().then(() => { process.stdout.write(JSON.stringify({ event: "mau.started" }) + "\n"); })
+mau.start().then(() => {
+  if (!stopping) control?.listen(8791,host);
+  process.stdout.write(JSON.stringify({ event: "mau.started" }) + "\n");
+})
   .catch(async (error: unknown) => { process.stderr.write(startFailure(error) + "\n"); await stop(); process.exitCode = 1; });

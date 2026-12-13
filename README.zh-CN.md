@@ -78,6 +78,12 @@ Mau 跑在你的 Cloudflare 账号里：一个 Worker 加一个容器。在同�
 node dist/cli.js deploy --hostname mau.example.com --owner-email you@example.com
 ```
 
+云端默认常驻。想节省空闲时的容器费用，可以运行 `node dist/cli.js deploy --mode on-demand`。
+空闲时间默认 10 分钟，首次唤醒要等服务恢复。用 `--mode always-on` 可以切回常驻。
+备份独立选择，默认保留日备和周备。选择 `--backup-policy rolling` 前请先看
+[备份和唤醒说明](docs/deployment.md#optional-on-demand-containers)，滚动模式只保留最新一份。
+升级会沿用这个部署上次的选择。本机运行不受影响。
+
 这条命令会创建存储桶、沙箱网关、登录保护（Cloudflare Access）和全部配置，然后部署。每一步都先检查已经存在
 什么，所以失败后重跑同一条命令就能接着做，以后升级也是这条命令。遇到你的凭证做不了的步骤，它会明确告诉你
 需要手动做什么、做完怎么继续。

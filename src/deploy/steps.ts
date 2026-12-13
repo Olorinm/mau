@@ -1,5 +1,6 @@
 // The steps of a deployment, in order. Each one looks at what exists (at Cloudflare, not only in the local record),
 // then makes what is missing through `Context.act`, which a dry run lists instead of doing.
+import { deploymentPolicy, settingsMatch, type PolicyOptions } from "./policy.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -13,7 +14,7 @@ import { AGE, DeployError, Source, inspectCodexAuth, type Pin } from "./source.j
 import { configRevision, containerBuckets, resources, sha256, type Deployment, type Directory, type OwnerAction } from "./state.js";
 import { HOST_LINK_PATHS } from "./host-links.js";
 
-export interface DeployInput {
+export interface DeployInput extends PolicyOptions {
   hostname?: string; ownerEmail?: string; name?: string; dir?: string; codexAuth?: string;
   r2AccessKeyIdFile?: string; r2SecretAccessKeyFile?: string; accessTeamDomain?: string; accessAudience?: string;
   dryRun?: boolean;
@@ -152,7 +153,8 @@ const preflight: Step = { id: "preflight", needs: [], async run(context) {
     plan: "not checked: Cloudflare documents no way to read the Workers plan; containers need Workers Paid" };
 
   // A new deployment makes everything under its name. What already carries that name belongs to something else.
-  if (!context.directory.load()) {
+  const existing = context.directory.load();
+  if (!existing) {
     const exists = async (kind: string, name: string, look: () => Promise<unknown>) => {
       try { return await look() ? `${kind} ${name}` : undefined; } catch (error) { if (error instanceof CloudflareError) return undefined; throw error; }
     };
@@ -162,6 +164,12 @@ const preflight: Step = { id: "preflight", needs: [], async run(context) {
     ])).filter((found) => found !== undefined);
     if (taken.length) throw new DeployError("name_in_use", `the account already has ${taken.join(", ")}`, "Choose another --name. Deploy never takes over what it did not make.");
   }
+  const live = existing ? await context.cloudflare.workerSettings(context.names.worker) : undefined;
+  const gateway = existing && !record.policy ? await context.cloudflare.workerSettings(context.names.gateway) : undefined;
+  record.policy = deploymentPolicy(context.input, record.policy, live?.vars, gateway?.vars);
+  context.detail.mode = record.policy.mode;
+  if (record.policy.mode === "on-demand") context.detail.idleMinutes = record.policy.idleMinutes;
+  context.detail.backupPolicy = record.policy.backupPolicy;
   // Without a terminal Wrangler replaces a DNS record that is in the way of a Custom Domain. Refuse instead.
   // https://developers.cloudflare.com/workers/configuration/routing/custom-domains/
   try {
@@ -314,10 +322,10 @@ const gateway: Step = { id: "gateway", needs: ["buckets"], async run(context) {
     if (health.status !== 200 || health.body?.revision !== pin.revision) return undefined;
     return (await getJson(context, `${url}/v1/environments`, { "X-Environment-Control": secrets.CONTROL_TOKEN })).status === 200 || undefined;
   };
-  const wanted = recipient && existsSync(join(context.gatewayDirectory, "package")) ? renderGatewayWrangler({ name: record.name, accountId: context.accountId, directory: context.gatewayDirectory, pin, backupRecipient: recipient }) : undefined;
+  const wanted = recipient && existsSync(join(context.gatewayDirectory, "package")) ? renderGatewayWrangler({ name: record.name, accountId: context.accountId, directory: context.gatewayDirectory, pin, backupRecipient: recipient, policy: record.policy! }) : undefined;
   if (!wanted && !context.dryRun) throw new DeployError("backup_identity_unreadable", `${identityFile} does not name its public key`);
   const deployed = wanted && await live() ? await context.settings(names.gateway) : undefined;
-  if (!deployed || Object.entries(wanted!.vars as Record<string, string>).some(([key, value]) => deployed.vars[key] !== value)) {
+  if (!deployed || !settingsMatch(deployed.vars, wanted!.vars as Record<string, string>, true)) {
     await context.act(`deploy Worker ${names.gateway} (environment gateway, Agent Kit ${pin.version})`, async () => {
       const config = join(directory.path, "environment.wrangler.json");
       directory.write(config, JSON.stringify(wanted, null, 2) + "\n");
@@ -408,13 +416,13 @@ const deployWorker: Step = { id: "deploy", needs: ["config"], async run(context)
   if ((!credentials || !record.config) && !context.dryRun) throw new DeployError("configuration_inputs_missing");
   if (!credentials || !record.config) { await context.act(`deploy Worker ${names.worker} at ${revision} to ${record.hostname} (builds the image)`, () => undefined); return; }
   const wanted = renderWorkerWrangler(context.source, { name: record.name, hostname: record.hostname, accountId: context.accountId, revision,
-    configRevision: record.config.revision, backup: existsSync(join(directory.config, "backup.json")) });
+    configRevision: record.config.revision, policy: record.policy!, backup: existsSync(join(directory.config, "backup.json")) });
   // Secrets cannot be read back, so the record says which key pair the Worker was last given.
   const fingerprint = sha256(`${credentials.accessKeyId}\n${credentials.secretAccessKey}`).slice(0, 16);
   const deployed = await context.settings(names.worker);
   const current = deployed && !revision.endsWith("-dirty") && record.worker?.credentials === fingerprint &&
     ["R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"].every((secret) => deployed.secrets.includes(secret)) &&
-    Object.entries(wanted.vars as Record<string, string>).every(([key, value]) => deployed.vars[key] === value);
+    settingsMatch(deployed.vars, wanted.vars as Record<string, string>);
   if (!current) await context.act(`deploy Worker ${names.worker} at ${revision} to ${record.hostname} (builds the image)`, async () => {
     const file = join(directory.path, "mau.wrangler.json"), secrets = directory.secret("worker.json");
     directory.write(file, JSON.stringify(wanted, null, 2) + "\n");

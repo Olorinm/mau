@@ -41,6 +41,10 @@
   "vars": {
     // "true" runs Mau; any other value stops it and keeps it stopped.
     "RUN": "true",
+    // Optional. Omit for always-on. The idle timeout is independent of retention.
+    // "IDLE_MINUTES": "10",
+    // Optional. Read docs/deployment.md before enabling on the ingress, gateway and server.
+    // "BACKUP_POLICY": "rolling",
     // Change to any other text after changing the configuration bucket: the container restarts and reads it.
     "CONFIG_REVISION": "1",
     // The commit this deployment was built from. Nothing in the Worker reads it; `mau doctor` compares it with the checkout.
