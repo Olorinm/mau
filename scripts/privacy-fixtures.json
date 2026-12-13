@@ -1,0 +1,15 @@
+{
+  "35b8cc9220dbaeffaee4053e04fa67a49419484bd61093a3bcc08d4a15969283": [
+    "test/ledger-e2e.test.ts"
+  ],
+  "6d80adf8a12f1285dac65169eae2a4988aa3db5abe6f979c031dda9b269cb653": [
+    "test/deploy-units.test.ts"
+  ],
+  "766d717b78e1dd33cd5e859846cc6d34e0fd19c3b2bd096fef62d83c671b158f": [
+    "test/partner-memory.test.ts"
+  ],
+  "84f69cb2ff2a985b0d09bf6513385a6386d46ee049fcc30c6bc3f07d9b79b187": [
+    "test/ledger-client.test.ts",
+    "test/ledger-groups.test.ts"
+  ]
+}
