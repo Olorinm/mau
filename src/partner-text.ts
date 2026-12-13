@@ -12,6 +12,7 @@ export const WAITING_LIMIT = 4;
 export const PARTNERS_DESCRIPTION = [
   "Work with the owner's other partners. Each partner is a long-lived agent with its own conversation, memory and duty.",
   "",
+  "- Use current partner names. If a name is missing, call action=roster and check duties before choosing a recipient. A missing name alone is no reason to recruit.",
   "- Send work to the partner whose duty covers it. Recruit only for an ongoing topic the owner will return to (omit kernel/model/effort to inherit yours, or call action=roster with options=true to inspect supported kernels, models and permissionModes); use action=configure to change a direct recruit's approval mode. Use native sub-agents for parallel subtasks where the work runs. Dismiss only when the owner says a partner's topic is over.",
   "- Partners in the same environment share workspace files: write long material to a file and pass its path instead of pasting it into a message, and separate file or directory scopes for parallel write tasks.",
   "- A message automatically carries the owner's words of this turn (if any) and your current session id (sourceSession) so the partner can read earlier context with session_search. Leave text empty to forward the owner's request as-is; add a brief note in text only to narrow scope, give instructions, or follow up on a result.",

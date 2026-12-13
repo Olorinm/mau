@@ -51,7 +51,7 @@ it("drives a Mau service behind its edge: partners, chat, memory, connectors and
   expect((await ok("partner", "list")).data.map((item: any) => item.agent.name)).toEqual(["helper"]);
   const scout = await ok("partner", "create", "scout", "--profile", "cloud", "--duty", "Finds things");
   expect(scout).toMatchObject({ agent: { name: "scout", owner: alice }, duty: "Finds things", environment: { state: "ready", busy: false } });
-  const mate = await ok("partner", "create", "mate", "--share", "helper");
+  const mate = await ok("partner", "create", "mate", "--share", `id:${f.agent.id}`);
   expect(mate).toMatchObject({ agent: { name: "mate" }, environment: { sharedFrom: f.agent.id } });
   expect(await ok("partner", "show", "scout")).toEqual(scout);
   expect((await mau("partner", "create", "extra")).error).toMatchObject({ error: "choose_profile_share_or_external" });
@@ -76,7 +76,10 @@ it("drives a Mau service behind its edge: partners, chat, memory, connectors and
   expect((await mau("partner", "edit", "laptop")).error).toMatchObject({ error: "profile_change_required" });
   const updated = await ok("partner", "edit", "laptop", "--name", "Workstation", "--duty", "Local work");
   expect(updated).toMatchObject({ agent: { name: "Workstation" }, duty: "Local work", connection: "online" });
-  expect((await ok("partner", "edit", "Workstation", "--duty", "")).duty).toBeNull();
+  expect((await ok("partner", "show", laptop.agent.id)).agent.name).toBe("Workstation");
+  expect((await ok("partner", "edit", `id:${laptop.agent.id}`, "--name", " 前端 🧑🏽‍💻 ")).agent.name).toBe("前端 🧑🏽‍💻");
+  expect((await ok("partner", "edit", "前端 🧑🏽‍💻", "--name", "Workstation", "--duty", "")).duty).toBeNull();
+  expect((await mau("partner", "show", "id:Workstation")).error).toMatchObject({ error: "partner_not_found" });
   expect((await mau("device", "remove", "Workstation")).error).toMatchObject({ error: "confirm_with_yes" });
   expect(await ok("device", "remove", "Workstation", "--yes")).toEqual({ removed: "Workstation" });
   expect(await ok("device", "show", "Workstation")).toEqual({ ownership: "owner", connection: "pairing", device: null });
@@ -264,6 +267,7 @@ it("lists pending cards and answers one by its choice, then follows the partner'
   await s.mau("login", s.base);
   expect((await s.mau("card", "list")).json).toEqual({ data: [{ ...card, chatId: "dm:a1", partner: "helper" }] });
   expect((await s.mau("card", "list", "helper")).json.data).toHaveLength(1);
+  expect((await s.mau("card", "list", "id:a1")).json.data).toHaveLength(1);
   // An answer that is none of the card's choices is refused before anything is sent; so is another card.
   expect((await s.mau("card", "answer", "helper", "c1", "maybe")).error).toEqual({ error: "choice_not_found", cardId: "c1", choices: card.choices });
   expect((await s.mau("card", "answer", "helper", "c9", "Allow")).error).toEqual({ error: "card_not_found", cardId: "c9" });

@@ -39,7 +39,9 @@ it.skipIf(!built)("creates a partner on the owner's computer, shows its pairing 
   await roster(page).getByRole("button", { name: "新建", exact: true }).click();
   await page.getByRole("menuitem", { name: "新建伙伴", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "新建伙伴" });
-  await dialog.getByLabel("名称").fill("laptop");
+  await dialog.getByLabel("名称").fill("🎨".repeat(49));
+  await see(dialog.getByLabel("名称")).toHaveAttribute("aria-invalid", "true");
+  await dialog.getByLabel("名称").fill("前端 1_💻");
   await dialog.getByLabel("职责").fill("在我的笔记本上整理文件");
   // The third kind has nothing more to choose: no profile, no partner to share with.
   await dialog.getByRole("group", { name: "环境类型" }).getByRole("button", { name: "我的电脑", exact: true }).click();
@@ -48,14 +50,14 @@ it.skipIf(!built)("creates a partner on the owner's computer, shows its pairing 
   await see(dialog.getByRole("combobox")).toHaveCount(0);
   await dialog.getByRole("button", { name: "创建" }).click();
   // The code and the command are shown once, with the partner already made.
-  const pairing = page.getByRole("dialog", { name: "laptop" });
+  const pairing = page.getByRole("dialog", { name: "前端 1_💻" });
   await see(pairing.locator(".mau-pairing-code-value")).toHaveText(/^[0-9A-Z]{4}-[0-9A-Z]{4}$/);
   const first = await pairing.locator(".mau-pairing-code-value").innerText();
   await see(pairing.locator(".mau-pairing-command")).toHaveText(`agent-host link --config host.json --url http://127.0.0.1 --code ${first}`);
   await see(pairing.locator(".agent-status-line")).toHaveText("等待配对");
-  expect(posted).toEqual([{ name: "laptop", kind: "external", duty: "在我的笔记本上整理文件" }]);
+  expect(posted).toEqual([{ name: "前端 1_💻", kind: "external", duty: "在我的笔记本上整理文件" }]);
   await pairing.getByRole("button", { name: "完成" }).click();
-  const laptop = f.partner("laptop");
+  const laptop = f.partner("前端 1_💻");
   await see(chip(page, laptop.id)).toHaveAttribute("aria-current", "true");
   await see(page.locator("[data-new-thread]")).toHaveCount(0);
   // A message written before a computer is paired waits, and the conversation says for what.
@@ -67,7 +69,7 @@ it.skipIf(!built)("creates a partner on the owner's computer, shows its pairing 
   // Its profile: a device where the others have an environment, and neither capabilities nor documents.
   await page.locator(`button.mau-chat-title[data-chat-key="agent:${laptop.id}"]`).click();
   const card = profile(page), row = (title: string) => card.locator(".agent-list-row").filter({ has: page.locator(".agent-list-row-title", { hasText: new RegExp(`^${title}$`) }) });
-  await see(card.getByRole("heading", { name: "laptop" })).toBeVisible();
+  await see(card.getByRole("heading", { name: "前端 1_💻" })).toBeVisible();
   await see(tabs(page)).toHaveCount(3);
   for (const name of ["状态", "消息渠道", "配置"]) await see(tab(page, name)).toBeVisible();
   for (const name of ["能力", "文档"]) await see(tab(page, name)).toHaveCount(0);
@@ -100,15 +102,17 @@ it.skipIf(!built)("creates a partner on the owner's computer, shows its pairing 
   await see(row("解散伙伴")).toBeVisible();
   await see(row("删除伙伴")).toBeVisible();
   await row("编辑名称和描述").click();
-  await card.getByLabel("名称", { exact: true }).fill("Mac");
+  await card.getByLabel("名称", { exact: true }).fill("bad/name");
+  await see(card.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
+  await card.getByLabel("名称").fill("我的 Mac 🧑🏽‍💻");
   await card.getByLabel("描述", { exact: true }).fill("My workstation");
   await card.getByRole("button", { name: "保存", exact: true }).click();
-  await see(card.getByRole("heading", { name: "Mac", exact: true })).toBeVisible();
+  await see(card.getByRole("heading", { name: "我的 Mac 🧑🏽‍💻", exact: true })).toBeVisible();
   await see(card.getByText("My workstation", { exact: true })).toBeVisible();
   // Unpairing asks first, then leaves the partner waiting for a computer.
   await tab(page, "状态").click();
   await row("解除配对").click();
-  await page.getByRole("dialog", { name: "解除 Mac 的配对？" }).getByRole("button", { name: "解除配对", exact: true }).click();
+  await page.getByRole("dialog", { name: "解除 我的 Mac 🧑🏽‍💻 的配对？" }).getByRole("button", { name: "解除配对", exact: true }).click();
   await see(row("状态")).toContainText("等待配对");
   expect(links.get(laptop.id)).toBeUndefined();
   // The conversation's header says waiting, online or offline, never an environment state.

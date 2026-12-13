@@ -54,7 +54,8 @@ is replaced by the next one. One partner has one computer. Dismissing or deletin
 ## What it can and cannot do
 
 - **Messages.** You write to it in the console, the CLI or a chat channel connected to it, like to any partner.
-  It takes text only: an attachment is answered with a line saying so. While its computer is offline or not yet
+  With attachment-capable Router and Host builds, a linked runtime can accept uploaded files. Older links
+  reject the whole message with a text-only notice. While its computer is offline or not yet
   paired your messages wait and are handled when it is there; the conversation and `mau chat send` say what they
   wait for.
 - **Other partners.** A partner in an environment can send it a message with the `partners` tool and gets its reply
@@ -80,9 +81,9 @@ is replaced by the next one. One partner has one computer. Dismissing or deletin
 
 ## Security boundary
 
-- The service can send the partner text, stop a run, and answer the questions its kernel asks you. Agent Kit
-  enforces this on the computer: a turn that arrives over the link with instructions, tools or attachments is
-  refused there, whatever the service sent. Turns of such a partner do not pass through Mau's own Host layer, which
+- The service can send text and supported attachments, stop a run, and answer the questions its kernel asks you.
+  The receiving Host chooses where to put attachments. It refuses instructions, tools and native input items
+  and keeps workspace file routes unavailable. Turns of such a partner do not pass through Mau's own Host layer, which
   is where partners in an environment get Mau's tools, memory and skills.
 - What the agent may do on the computer (which directories, which commands, what needs your approval) is decided
   by the Host's configuration on that computer and by the kernel's own permissions. Mau neither sees nor changes

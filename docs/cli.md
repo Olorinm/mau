@@ -1,10 +1,10 @@
 # Mau CLI
 
 Install Node.js 24 or later, then install the client archive (`olorinm-mau-cli-VERSION.tgz`) attached to a release
-on the [Releases page](https://github.com/Olorinm/mau/releases). For example, for version 0.1.0-alpha.57:
+on the [Releases page](https://github.com/Olorinm/mau/releases). For example, for version 0.1.0-alpha.88:
 
 ```sh
-npm install --global https://github.com/Olorinm/mau/releases/download/v0.1.0-alpha.57/olorinm-mau-cli-0.1.0-alpha.57.tgz
+npm install --global https://github.com/Olorinm/mau/releases/download/v0.1.0-alpha.88/olorinm-mau-cli-0.1.0-alpha.88.tgz
 mau --version
 ```
 
@@ -12,8 +12,13 @@ This package uses Node.js; SSH additionally requires local `ssh` and `ssh-keygen
 It does not install the Mau server or any Agent Kit package. It is distributed through GitHub Releases;
 `npm install -g @olorinm/mau-cli` from the npm registry is not available.
 
-Commands are `mau <noun> <verb> [NAME] [arguments]`. A partner is always named by its NAME; there is no
-selected partner. `mau help` lists every command, `mau <noun> --help` adds the options of one group.
+Commands are `mau <noun> <verb> [NAME] [arguments]`. Use a current name or ID for an existing partner,
+including for `--share`. Quote names that contain spaces, e.g. `mau partner show "前端 🐱"`.
+For automation, read `agent.id` from `mau partner list` and use `mau partner show "id:$ID"`.
+This keeps targeting the same partner across renames and fails if that partner has been deleted.
+Creation and `partner edit --name` take a name of up to 48 characters starting with a letter, number or emoji.
+Spaces, underscores and hyphens are allowed after the first character.
+`mau help` lists every command. `mau <noun> --help` adds the options of one group.
 
 ## Run Mau on this machine
 

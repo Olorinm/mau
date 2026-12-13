@@ -17,7 +17,7 @@ export type RouteScope = "read" | "chat" | "approve" | "manage" | "owner";
 /** The scopes an access token may carry. `read` is implied by every token. */
 export const tokenScopes = ["chat", "approve", "manage"] as const;
 const profileId = z.string().min(1).max(48);
-const newAgent = { name: z.string().regex(/^[a-z][a-z0-9-]{0,47}$/), duty: dutySchema.optional() };
+const newAgent = { name: agentProfileName, duty: dutySchema.optional() };
 /** The request bodies of `/_mau/v1` that `src/app.ts` validates itself; the routes parse with these and the reference shows them. */
 export const apiInput = {
   empty: z.object({}).strict(),

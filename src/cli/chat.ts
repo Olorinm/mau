@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { router, type Client, type Partner } from "./client.js";
+import { resolvePartner, router, type Client, type Partner } from "./client.js";
 import { CliError, fail, text, type Command } from "./command.js";
 
 // Router's owner ledger (`/_agent-router/v1/web`): chats, their events, turns and cards.
@@ -132,7 +132,7 @@ export const chatCommands: Command[] = [
   { path: ["card", "list"], args: "[NAME]", summary: "The cards that wait for your answer (approvals, questions, schedule confirmations): of one partner's direct chat, or of every chat.",
     run: async ({ args, client }) => {
       const partners = await client().partners(), name = (id: string) => partners.find(partner => partner.id === id)?.name ?? id;
-      const partner = args[0] === undefined ? undefined : partners.find(item => item.name === args[0]) ?? fail("partner_not_found", { name: args[0] });
+      const partner = args[0] === undefined ? undefined : resolvePartner(partners, args[0]);
       // A partner nobody has written to yet has no chat, and so no cards.
       const chats = (await allChats(client())).filter(chat => chat.pendingCards > 0 && (!partner || chat.chatId === directChat(partner)));
       const data: unknown[] = [];

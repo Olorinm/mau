@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { RouterError as WorkError } from "@agent-router/server";
+import { agentProfileName, RouterError as WorkError } from "@agent-router/server";
 import type { OwnerRequestResult, ServiceExtension, WorkEventResult, WorkPendingCard, WorkSessions } from "@agent-router/server";
 import type { DurableStore } from "./store.js";
 import type { RunAdmission } from "./run-admission.js";
@@ -76,7 +76,10 @@ const FINAL_MESSAGES: Status[] = ["returned", "collected", "seen", "dropped"], F
 /** The states of a work event whose turn has ended. */
 const ENDED = ["completed", "failed", "cancelled", "rejected"];
 
-export const partnerName = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/);
+export const partnerName = agentProfileName;
+const nameRule = "Up to 48 characters. Start with a letter, number or emoji. Spaces, underscores and hyphens are also allowed after the first character.";
+const missingPartner = "Call action=roster and check current names and duties. Ask the owner if unclear. Do not recruit a replacement just because a name is missing.";
+const recruitIdKey = (owner: string, agentId: string) => JSON.stringify([owner, "id", agentId]);
 const setting = z.string().min(1).max(200);
 export const partnersInput = z.object({
   action: z.enum(["roster", "recruit", "configure", "message", "thread", "steer", "status", "rename", "dismiss"]).describe(
@@ -86,13 +89,13 @@ export const partnersInput = z.object({
     "message: send work asynchronously to another partner (to; optionally text, session or title). " +
     "thread: transfer your work from the main web chat (title, optional quote and progress). steer: forward this owner input to your thread (session). status: check your thread (session). " +
     "rename: rename the thread this turn runs in (title). dismiss: archive a partner (name)."),
-  name: z.string().max(48).optional().describe("recruit, configure, dismiss: partner name. New names use lowercase letters, digits and hyphens, starting with a letter."),
+  name: z.string().trim().normalize().optional().describe(`recruit, configure, dismiss: partner name. ${nameRule}`),
   duty: z.string().max(200).optional().describe("recruit: one line stating what the partner is responsible for."),
   permissionMode: permissionModeSchema.optional().describe("recruit, configure: default, ask, auto or bypass (must be supported by the kernel; defaults to default on recruit; prompts owner confirmation if a used session must reset)."),
   kernel: setting.optional().describe("recruit: kernel id (omit to inherit yours; check roster with options=true for supported kernels)."),
   model: setting.optional().describe("recruit: model id (omit to inherit yours or the chosen kernel's default; check roster with options=true)."),
   effort: setting.optional().describe("recruit: effort level for the model (omit to inherit yours or default; check roster with options=true)."),
-  to: z.string().max(48).optional().describe("message: target partner name."),
+  to: z.string().trim().normalize().optional().describe("message: current partner name from the roster."),
   text: z.string().max(24_000).optional().describe("message: optional brief note (scope, instructions, or follow-up). Leave empty to forward the owner's words of this turn as-is; required when no owner message started this turn."),
   session: z.string().max(160).optional().describe("steer, status: your thread id. message: session you opened at the recipient, omit for new work."),
   title: z.string().max(200).optional().describe("message: short title for a new thread (defaults to first line of message). thread, rename: short title for the thread."),
@@ -385,7 +388,7 @@ export class Partners {
         return await this.configure(admission, target, input.permissionMode);
       }
       if (input.action === "recruit") {
-        const key = JSON.stringify([admission.owner, input.name]);
+        const key = JSON.stringify([admission.owner, input.name?.toLowerCase()]);
         if (this.recruiting.has(key)) throw new PartnerError("partner_name_taken", { instruction: "A recruit with this name is in progress. Check the roster after it finishes." });
         this.recruiting.add(key);
         try { return await this.recruit(admission, turn, input); }
@@ -414,9 +417,9 @@ export class Partners {
   dismissedAt(agentId: string) { return this.dismissed(agentId)?.at; }
   /** Another partner of the owner by its name, as a message's recipient. */
   private recipient(admission: RunAdmission, name: string | undefined): Party {
-    const partners = this.partners(admission.owner), found = partners.find(agent => agent.name === name);
+    const partners = this.partners(admission.owner), found = partners.find(agent => agent.name.normalize() === name);
     if (!name || !found) throw new PartnerError("partner_not_found", { partners: partners.filter(agent => agent.id !== admission.agentId && !this.dismissed(agent.id)).map(agent => agent.name),
-      instruction: "Use the exact name of a listed partner, or recruit a new one." });
+      instruction: missingPartner });
     if (found.id === admission.agentId) throw new PartnerError("partner_is_self", { instruction: "That is you. Do the work yourself." });
     if (this.dismissed(found.id)) throw new PartnerError("partner_dismissed", { instruction: "This partner was dismissed. Recruit the same name to bring it back, then send the message." });
     return this.party(found);
@@ -621,17 +624,22 @@ export class Partners {
   private async recruit(admission: RunAdmission, turn: Turn, input: Input) {
     await this.origin(admission, turn);
     const owner = admission.owner, self = this.self(admission);
-    const existing = this.partners(owner).find(agent => agent.name === input.name);
-    const name = existing ? { success: true as const, data: existing.name } : partnerName.safeParse(input.name);
-    if (!name.success) throw new PartnerError("partner_name_invalid", { instruction: "name: lowercase letters, digits and hyphens, starting with a letter, at most 48 characters." });
+    const name = partnerName.safeParse(input.name);
+    if (!name.success) throw new PartnerError("partner_name_invalid", { instruction: nameRule });
+    const folded = name.data.toLowerCase();
+    const existing = this.partners(owner).find(agent => agent.name.normalize().toLowerCase() === folded);
+    // Router rejects a case-only collision. Don't leave a retry intent or restore a different spelling.
+    if (existing && existing.name.normalize() !== name.data)
+      throw new PartnerError("partner_name_taken", { partner: { name: existing.name, duty: this.port.duty(existing.id) ?? null } });
     const described = dutySchema.safeParse(input.duty);
     if (!described.success) throw new PartnerError("partner_duty_invalid", { instruction: "duty: one line of plain text, at most 200 characters, saying what the partner is responsible for." });
     if (input.title !== undefined || input.to !== undefined || input.text !== undefined || input.session !== undefined)
       throw new PartnerError("partners_invalid_input", { instruction: "recruit only creates or restores a partner. Send work separately with action=message." });
     const key = JSON.stringify([owner, name.data]);
-    const record = this.store.get<RecruitRecord>(RECRUITS, key);
-    if (record && !record.agentId && record.by?.agentId !== self.agentId) throw new PartnerError("partner_name_taken");
-    if (!existing && record?.agentId) throw new PartnerError("partner_name_taken", { instruction: "The original address is reserved. Choose another name." });
+    // Only unfinished recruits use a name as a retry key. Older completed records may still be here.
+    const prior = this.store.get<RecruitRecord>(RECRUITS, key);
+    const record = prior?.agentId ? undefined : prior;
+    if (record && record.by?.agentId !== self.agentId) throw new PartnerError("partner_name_taken");
     // A dismissed partner comes back as it was: on its own kernel, whatever the recruit names.
     const returning = existing && this.dismissed(existing.id) && existing.id !== self.agentId ? existing : undefined;
     if (returning && this.external(owner, returning.id)) throw new PartnerError("partner_not_recruitable", { instruction:
@@ -641,7 +649,7 @@ export class Partners {
     const selection = await this.selection(admission, input, returning?.id);
     let restored = false, agent: { id: string; name: string } | undefined = existing;
     if (returning) { this.store.delete(DISMISSALS, returning.id); restored = true; }
-    else if (existing && !(record && !record.agentId && record.createdId === existing.id)) throw new PartnerError("partner_name_taken", {
+    else if (existing && record?.createdId !== existing.id) throw new PartnerError("partner_name_taken", {
       partner: { name: existing.name, duty: this.port.duty(existing.id) ?? null },
       instruction: existing.id === self.agentId ? "That is your own name. Choose another." : "A partner with this name exists. Send it a message, or choose another name." });
     else {
@@ -656,17 +664,20 @@ export class Partners {
         throw new PartnerError("partner_environment_unavailable", { reason: code(error, "environment_unavailable"), instruction: "A new partner runs in your environment, which cannot take one now. Tell the owner." });
       }
       // The intent is recorded first: a recruit that stopped half way is finished by repeating it.
-      if (this.partners(owner).find(candidate => candidate.name === name.data)?.id !== existing?.id || record?.createdId && record.createdId !== existing?.id)
+      if (this.partners(owner).find(candidate => candidate.name.normalize().toLowerCase() === folded)?.id !== existing?.id || record?.createdId && record.createdId !== existing?.id)
         throw new PartnerError("partner_name_taken");
       const intent: RecruitRecord = record ?? { owner, name: name.data, by: { agentId: self.agentId, name: self.name }, at: iso(), permissionMode: input.permissionMode ?? "default" };
       if (input.permissionMode && input.permissionMode !== (intent.permissionMode ?? "default"))
         throw new PartnerError("partners_invalid_input", { instruction: "Finish the original recruit with its original mode, then use configure." });
       if (intent.permissionMode !== undefined && intent.permissionMode !== "default" && turn.kind !== "owner") throw new PartnerError("partner_owner_conversation_required");
-      this.store.set(RECRUITS, key, intent);
+      this.store.transaction(() => {
+        if (prior?.agentId) this.store.set(RECRUITS, recruitIdKey(owner, prior.agentId), prior);
+        this.store.set(RECRUITS, key, intent);
+      });
       try {
         const creating = this.port.create(owner, name.data);
         // Router reserves the ID before opening the runtime. Persist it even if opening later fails.
-        const reserved = this.partners(owner).find(candidate => candidate.name === name.data);
+        const reserved = this.partners(owner).find(candidate => candidate.name.normalize() === name.data);
         if (reserved) this.store.set(RECRUITS, key, { ...intent, createdId: reserved.id });
         agent = await creating;
         intent.createdId = agent.id;
@@ -676,7 +687,11 @@ export class Partners {
         throw new PartnerError(code(error, "") === "agent_limit_reached" ? "partner_limit_reached" : "partner_recruit_failed", { reason: code(error, "recruit_failed"),
           instruction: "The partner was not recruited. Tell the owner; repeating the same recruit finishes one that stopped half way." });
       }
-      this.store.set(RECRUITS, key, { owner, name: name.data, by: { agentId: self.agentId, name: self.name }, at: iso(), agentId: agent.id });
+      const agentId = agent.id;
+      this.store.transaction(() => {
+        this.store.set(RECRUITS, recruitIdKey(owner, agentId), { owner, name: name.data, by: { agentId: self.agentId, name: self.name }, at: iso(), agentId });
+        this.store.delete(RECRUITS, key);
+      });
     }
     const partner = this.party(agent!);
     const settings = await this.applySelection(owner, partner.agentId,
@@ -742,8 +757,8 @@ export class Partners {
   private async dismiss(admission: RunAdmission, turn: Turn, input: Input) {
     if (turn.kind !== "owner") throw new PartnerError("partner_owner_turn_required", { instruction: "A partner is dismissed only in a turn the owner started. Ask the owner first." });
     await this.conversation(admission, turn, true);
-    const partners = this.partners(admission.owner), found = partners.find(agent => agent.name === input.name);
-    if (!input.name || !found) throw new PartnerError("partner_not_found", { partners: partners.filter(agent => agent.id !== admission.agentId).map(agent => agent.name) });
+    const partners = this.partners(admission.owner), found = partners.find(agent => agent.name.normalize() === input.name);
+    if (!input.name || !found) throw new PartnerError("partner_not_found", { instruction: missingPartner, partners: partners.filter(agent => agent.id !== admission.agentId).map(agent => agent.name) });
     if (found.id === admission.agentId) throw new PartnerError("partner_is_self", { instruction: "A partner cannot dismiss itself." });
     await this.archive(admission.owner, found.id, this.self(admission).name);
     return { status: "dismissed", name: found.name };
@@ -1098,7 +1113,7 @@ export class Partners {
   async listSessions(admission: RunAdmission, name: string | undefined, offset = 0, limit = LISTED_SESSIONS) {
     const self = this.self(admission), owner = admission.owner, working = this.working(owner);
     const names = new Map(this.partners(owner).map(agent => [agent.id, agent.name]));
-    if (name !== undefined && name !== self.name) {
+    if (name !== undefined && name !== self.name.normalize()) {
       const partner = this.recipient(admission, name);
       const opened = this.sessions.began(owner, partner.agentId, limit + 1, { offset, startedBy: self.agentId });
       return { partner: partner.name, note: SESSIONS_NOTE.theirs, sessions: opened.slice(0, limit).map(session =>
@@ -1149,9 +1164,9 @@ export class Partners {
     const partners = this.partners(admission.owner);
     const key = target.sessionId ? sessionOf(target.sessionId) : undefined;
     const thread = key ? this.sessions.get(key) : undefined;
-    let found = target.partner !== undefined ? partners.find(agent => agent.name === target.partner)
+    let found = target.partner !== undefined ? partners.find(agent => agent.name.normalize() === target.partner)
       : thread?.owner === admission.owner ? partners.find(agent => agent.id === thread.agentId) : undefined;
-    if (target.partner !== undefined && !found) throw new PartnerError("partner_not_found", { partners: partners.filter(agent => agent.id !== admission.agentId).map(agent => agent.name) });
+    if (target.partner !== undefined && !found) throw new PartnerError("partner_not_found", { instruction: missingPartner, partners: partners.filter(agent => agent.id !== admission.agentId).map(agent => agent.name) });
     if (!found && target.partner === undefined && key !== undefined
       && (await this.port.conversations(admission.agentId))?.ledger.session(key)?.kind !== "owner_main") {
       for (const agent of partners) {

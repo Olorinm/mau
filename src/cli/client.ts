@@ -70,6 +70,16 @@ export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 export interface Reply { status: number; data: any; headers: Headers }
 export interface Partner { id: string; name: string }
 
+/** id: selectors never fall back to a name, even after the original partner has been deleted. */
+export function resolvePartner<T extends Partner>(partners: readonly T[], reference: string): T {
+  const name = reference.trim().normalize();
+  const explicit = name.startsWith("id:");
+  const byId = partners.find(partner => partner.id === (explicit ? name.slice(3) : name));
+  const byName = explicit ? undefined : partners.find(partner => partner.name.normalize() === name);
+  if (byId && byName && byId.id !== byName.id) fail("partner_reference_ambiguous", { name });
+  return byId ?? byName ?? fail("partner_not_found", { name });
+}
+
 export class Client {
   private resolved?: Record<string, string>;
   private constructor(readonly url: string, private readonly options: OptionValues, private readonly signal: AbortSignal, private readonly local?: LocalSession) {}
@@ -143,8 +153,8 @@ export class Client {
     const listed = await this.get(mau + "/agents");
     return listed.data.map((summary: any) => ({ id: summary.agent.id, name: summary.agent.name, summary }));
   }
-  async partner(name: string): Promise<Partner & { summary: any }> {
-    return (await this.partners()).find(partner => partner.name === name) ?? fail("partner_not_found", { name });
+  async partner(reference: string): Promise<Partner & { summary: any }> {
+    return resolvePartner(await this.partners(), reference);
   }
   wait(ms: number) { return delay(ms, undefined, { signal: this.signal }).catch(() => fail("interrupted")); }
 }

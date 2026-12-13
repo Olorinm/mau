@@ -68,6 +68,7 @@ it("surfaces Router group errors as codes with console text", async () => {
 
 it("resolves mentions client-side: longest member name, ASCII word boundaries and @所有人", () => {
   const members = [{ id: "a1", name: "研究" }, { id: "a2", name: "研究助理" }, { id: "a3", name: "bob" }, { id: "a4", name: "Bob Smith" }];
+  expect(resolveMentions("@前端 1_🧑🏽‍💻 帮我看看", [{ id: "a5", name: "前端 1_🧑🏽‍💻" }])).toEqual({ agentIds: ["a5"], all: false });
   expect(resolveMentions("@研究助理 帮我查一下", members)).toEqual({ agentIds: ["a2"], all: false });
   expect(resolveMentions("@研究帮我查", members)).toEqual({ agentIds: ["a1"], all: false });
   expect(resolveMentions("@bobby hi", members)).toEqual({ agentIds: [], all: false });

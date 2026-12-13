@@ -1,4 +1,4 @@
-import { agentPath, mau, router } from "./client.js";
+import { agentPath, mau, resolvePartner, router } from "./client.js";
 import { assignments, fail, list, noWait, text, yes, type Command } from "./command.js";
 import { settled } from "./environment.js";
 
@@ -21,10 +21,11 @@ export const partnerCommands: Command[] = [
       if (kernel && !share) fail("kernel_requires_share");
       // The service answers a second request for the same name with the partner that exists; here that is a mistake.
       const partners = await client().partners();
-      if (partners.some(partner => partner.name === args[0])) fail("partner_exists", { name: args[0] });
-      const holder = share === undefined ? undefined : partners.find(partner => partner.name === share) ?? fail("partner_not_found", { name: share });
+      const name = args[0]!.trim().normalize();
+      if (partners.some(partner => partner.name.normalize() === name)) fail("partner_exists", { name });
+      const holder = share === undefined ? undefined : resolvePartner(partners, share);
       const environment = options.external ? { kind: "external" } : holder ? { shareWith: holder.id, ...(kernel ? { kernel } : {}) } : { profileId };
-      const created = await client().post(mau + "/agents", { name: args[0], ...environment, ...(duty ? { duty } : {}) });
+      const created = await client().post(mau + "/agents", { name, ...environment, ...(duty ? { duty } : {}) });
       // The pairing code is shown once, here; `mau device pair` makes another.
       if (created.pairing) return created;
       if (created.environment) await settled(client(), created.agent.id, created.environment, options);

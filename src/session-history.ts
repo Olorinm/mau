@@ -23,7 +23,7 @@ export const sessionQuery = z.object({
     "list: list recent sessions (yours, or with partner, sessions you opened at that partner). " +
     "search: search messages by keyword (optional partner, sessionId, start/end ISO 8601 time range). " +
     "read: read turns of a sessionId (yours or another partner's)."),
-  partner: z.string().max(48).optional().describe("list, search: another partner's name to inspect instead of yours."),
+  partner: z.string().trim().normalize().optional().describe("list, search: another partner's name to inspect instead of yours."),
   sessionId: z.string().max(160).optional().describe("read (required), search (optional): session id from list, search, roster recentSessions, message receipt, or sourceSession."),
   query: z.string().trim().min(1).max(1000).optional().describe("search (required): keyword or phrase to find."),
   start: z.string().max(40).optional().describe("search: earliest timestamp (ISO 8601, e.g. 2026-12-01 or 2026-12-01T00:00:00+08:00)."),

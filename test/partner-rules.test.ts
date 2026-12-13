@@ -27,13 +27,40 @@ async function ownerTurn(f: PartnersFixture, agentId: string, index = 0, text = 
 }
 const settings = async (f: PartnersFixture, agentId: string) => (await f.service.runtime(agentId)).extension!.sessions!.defaultSettings();
 
+it("resolves current names and keeps both recruiting relationships when a previous name is reused", async () => {
+  const f = await partnersFixture(cleanup), end = f.hold();
+  const { turn, call } = await ownerTurn(f, f.agent.id);
+  const name = "9 号_Trip 🧑🏽‍💻", next = "🎨".repeat(48);
+  expect(await call({ action: "recruit", name: ` ${name} `, duty })).toMatchObject({ status: "recruited", partner: { name } });
+  const first = f.partner(name);
+  expect(await call({ action: "recruit", name: name.toLowerCase(), duty })).toMatchObject({ error: "partner_name_taken" });
+  expect(f.store(store => store.entries("partner_recruits"))).toHaveLength(1);
+  // Simulate the name-keyed completed record written by an earlier release.
+  f.store(store => {
+    const [record] = store.entries("partner_recruits");
+    store.set("partner_recruits", JSON.stringify([alice, name]), record!.value);
+    store.delete("partner_recruits", record!.id);
+  });
+  f.service.updateProfile(alice, first.id, { name: next });
+  expect(await call({ action: "message", to: name, text: "Hello" })).toMatchObject({
+    error: "partner_not_found", instruction: expect.stringContaining("action=roster"), partners: [next],
+  });
+  expect(await call({ action: "recruit", name: next, duty })).toMatchObject({ error: "partner_name_taken" });
+  expect(await call({ action: "recruit", name, duty: "Checks receipts" })).toMatchObject({ status: "recruited" });
+  expect(f.partner(name).id).not.toBe(first.id);
+  const partners = (await f.api("/partners")).data.data;
+  for (const current of [next, name])
+    expect(partners.find((partner: { name: string }) => partner.name === current)).toMatchObject({ recruitedBy: { id: f.agent.id } });
+  end(turn);
+}, 90_000);
+
 it("recruits only with a valid name, duty and listed settings, and never changes a value it was given", async () => {
   const f = await partnersFixture(cleanup), end = f.hold();
   const { turn, call } = await ownerTurn(f, f.agent.id);
   const refused = async (input: Record<string, unknown>, error: string, more: Record<string, unknown> = {}) =>
     expect(await call({ action: "recruit", name: "trip", duty, ...input }), JSON.stringify(input)).toMatchObject({ isError: true, error, ...more });
-  await refused({ name: "Korea Trip" }, "partner_name_invalid");
-  await refused({ name: "9lives" }, "partner_name_invalid");
+  await refused({ name: "bad/name" }, "partner_name_invalid");
+  await refused({ name: "@bad" }, "partner_name_invalid");
   await refused({ name: undefined }, "partner_name_invalid");
   await refused({ duty: undefined }, "partner_duty_invalid");
   await refused({ duty: "  " }, "partner_duty_invalid");

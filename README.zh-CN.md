@@ -99,11 +99,11 @@ node dist/cli.js doctor        # 缺什么、坏了什么，每一项都给出�
 在任意一台机器上安装客户端（它不带任何服务端依赖），然后登录你的部署：
 
 ```sh
-npm install --global https://github.com/Olorinm/mau/releases/download/v0.1.0-alpha.57/olorinm-mau-cli-0.1.0-alpha.57.tgz
+npm install --global https://github.com/Olorinm/mau/releases/download/v0.1.0-alpha.88/olorinm-mau-cli-0.1.0-alpha.88.tgz
 mau login https://mau.example.com
 ```
 
-命令的形式是 `mau 对象 动作 名字`，伙伴一律用名字指定：
+命令可以用当前名字或 ID 指定已有伙伴。自动化脚本建议用 `id:UUID`，伙伴改名后仍能找到原来的伙伴。
 
 | 命令 | 作用 |
 | --- | --- |

@@ -104,11 +104,11 @@ Prerequisites, the API token permissions and what a human still does: [docs/depl
 Install the client on any machine (it has no server dependencies), then sign in to your deployment:
 
 ```sh
-npm install --global https://github.com/Olorinm/mau/releases/download/v0.1.0-alpha.57/olorinm-mau-cli-0.1.0-alpha.57.tgz
+npm install --global https://github.com/Olorinm/mau/releases/download/v0.1.0-alpha.88/olorinm-mau-cli-0.1.0-alpha.88.tgz
 mau login https://mau.example.com
 ```
 
-Commands read as `mau NOUN VERB NAME`, and a partner is always named:
+Use a current name or ID in commands that target an existing partner. For automation, use `id:UUID` to keep targeting the same partner after a rename.
 
 | Command | What it does |
 | --- | --- |

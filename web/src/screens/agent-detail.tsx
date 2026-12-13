@@ -1,3 +1,4 @@
+import { normalizeAgentName, validAgentName } from "@agent-router/server/agent-name";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MotionMenu, MotionMenuItem } from "@olorinm/agent-ui/pages";
@@ -142,9 +143,11 @@ export function AgentDetail(props: {
   };
   const [draft, setDraft] = useState<{ name?: string; duty?: string } | null>(null);
   const nameText = draft?.name ?? agent.name, dutyText = draft?.duty ?? duty ?? "";
+  const normalizedName = normalizeAgentName(nameText), validName = validAgentName(nameText);
+  const canSave = validName && (normalizedName !== agent.name || dutyText.trim() !== (duty ?? ""));
   const edit = useMutation({
     mutationFn: () => mau.editAgent(agent.id, {
-      ...(nameText.trim() !== agent.name ? { name: nameText.trim() } : {}),
+      ...(normalizedName !== agent.name ? { name: normalizedName } : {}),
       ...(dutyText.trim() !== (duty ?? "") ? { duty: dutyText.trim() || null } : {}),
     }),
     onSuccess: async () => {
@@ -406,12 +409,13 @@ export function AgentDetail(props: {
         ) : (
           <>
             <SettingsSection title={zh ? "伙伴资料" : "Partner profile"}>
-              {draft ? <form className="mau-profile-edit" onSubmit={event => { event.preventDefault(); edit.mutate(); }}>
-                <label>{zh ? "名称" : "Name"}<input autoFocus required maxLength={48} value={nameText} disabled={edit.isPending}
-                  onChange={event => setDraft({ ...draft, name: event.target.value })} /></label>
+              {draft ? <form className="mau-profile-edit" onSubmit={event => { event.preventDefault(); if (canSave && !edit.isPending) edit.mutate(); }}>
+                <label>{zh ? "名称" : "Name"}<input autoFocus required aria-invalid={!validName} value={nameText} disabled={edit.isPending}
+                  onChange={event => setDraft({ ...draft, name: event.target.value })} />
+                  {!validName && <small>{t("create.nameHint")}</small>}</label>
                 <label>{zh ? "描述" : "Description"}<input maxLength={200} value={dutyText} disabled={edit.isPending}
                   onChange={event => setDraft({ ...draft, duty: event.target.value })} /></label>
-                <div><button type="submit" disabled={edit.isPending || !nameText.trim() || (nameText.trim() === agent.name && dutyText.trim() === (duty ?? ""))}>{zh ? "保存" : "Save"}</button>
+                <div><button type="submit" disabled={edit.isPending || !canSave}>{zh ? "保存" : "Save"}</button>
                   <button type="button" disabled={edit.isPending} onClick={() => setDraft(null)}>{zh ? "取消" : "Cancel"}</button></div>
               </form> : <ListRow tone="action" title={zh ? "编辑名称和描述" : "Edit name and description"} onClick={() => setDraft({})} />}
             </SettingsSection>

@@ -1,3 +1,4 @@
+import { normalizeAgentName, validAgentName } from "@agent-router/server/agent-name";
 import { permissionOptions } from "./permission-mode";
 import { useState, type FormEvent } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -8,8 +9,6 @@ import type { Session } from "../api/session";
 import { failureMessage, useI18n } from "../i18n";
 import { DeviceStatus, PairingRows } from "./device";
 
-// Same rules as Mau's POST /agents schema: the name, and a duty of one line of at most 200 characters.
-const namePattern = /^[a-z][a-z0-9-]{0,47}$/;
 const dutyLimit = 200;
 const lineBreaks = /[\p{Cc}\p{Zl}\p{Zp}]+/gu;
 type EnvironmentKind = "own" | "shared" | "external";
@@ -58,19 +57,20 @@ export function CreateAgentDialog(props: {
   const permission = permissionMode !== "default" ? { permissionMode } : {};
   const environment = external ? { kind: "external" as const } : shared ? (shareWith ? { shareWith, ...(kernel && kernel !== kernels[0] ? { kernel } : {}), ...permission } : null) : profileId ? { profileId, ...permission } : null;
   const create = useMutation({
-    mutationFn: () => api.createAgent(name, environment!, duty.trim()),
+    mutationFn: () => api.createAgent(normalizeAgentName(name), environment!, duty.trim()),
     // The pairing code is shown here, once; the dialog closes when the owner has it.
     onSuccess: (summary) => summary.pairing ? setPaired({ agentId: summary.agent.id, pairing: summary.pairing }) : props.onCreated(summary.agent.id),
   });
   const [paired, setPaired] = useState<{ agentId: string; pairing: Pairing }>();
-  const valid = namePattern.test(name) && !!environment;
+  const validName = validAgentName(name);
+  const valid = validName && !!environment;
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (paired) props.onCreated(paired.agentId);
     else if (valid && !create.isPending) create.mutate();
   };
   if (paired) return (
-    <ProfileDialog open onOpenChange={(open) => { if (!open) props.onCreated(paired.agentId); }} title={name} onSubmit={submit}
+    <ProfileDialog open onOpenChange={(open) => { if (!open) props.onCreated(paired.agentId); }} title={normalizeAgentName(name)} onSubmit={submit}
       actions={<Button type="submit" variant="primary">{t("device.done")}</Button>}>
       <SettingsSection title={t("device.title")}>
         <ListRow title={t("env.state")} trailing={<DeviceStatus connection="pairing" />} />
@@ -122,8 +122,7 @@ export function CreateAgentDialog(props: {
             autoComplete="off"
             autoCapitalize="none"
             spellCheck={false}
-            maxLength={48}
-            aria-invalid={name !== "" && !namePattern.test(name)}
+            aria-invalid={name !== "" && !validName}
           />
           <small>{t("create.nameHint")}</small>
         </label>

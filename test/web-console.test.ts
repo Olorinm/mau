@@ -138,6 +138,8 @@ it.skipIf(!built)(
     await page.getByRole("menuitem", { name: "新建伙伴", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "新建伙伴" });
     await dialog.getByLabel("名称").fill("Writer");
+    await see(dialog.getByRole("button", { name: "创建" })).toBeEnabled();
+    await dialog.getByLabel("名称").fill("bad/name");
     await see(dialog.getByRole("button", { name: "创建" })).toBeDisabled();
     await dialog.getByLabel("名称").fill("writer");
     // One page, without tabs: the only environment profile is selected, its name and kernel shown in full.

@@ -4,6 +4,13 @@ Notable changes to Mau, newest first. Each version has a GitHub Release with the
 archives. When releasing, add the new section here in the version-bump commit; the Release notes are
 copied from it.
 
+## [0.1.0-alpha.88] - 2026-12-14
+
+- Choose or change a partner's name using letters, numbers, spaces and emoji. The console, API and recruiting tool use the same naming rules. Renaming preserves the partner's identity, history, device pairing and recruiting relationships.
+- Use a current name or ID in the CLI. For scripts, `id:UUID` keeps targeting the same partner across renames and fails if the partner is removed.
+- The partners tool directs agents to check current names and duties in the roster when a name is missing. On upgrade, conversations using the previous tool definition start a fresh context once idle. Earlier messages remain in history.
+- Send images and files to external partners whose Host and runtime support attachments. Unsupported links reject the submission without sending the text alone. Upgrade the linked Host to Agent Kit 0.11.0-alpha.34 to enable attachments.
+
 ## [0.1.0-alpha.87] - 2026-12-13
 
 - Partners can move work from the main conversation into a thread after the current turn, preserving native context where the kernel supports a fork. Other kernels receive the original request, corrections, quotes and optional progress. Follow-up messages can check or steer that work.

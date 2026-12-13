@@ -40,7 +40,7 @@ function help(noun?: string): string {
   const entry = (command: Command) => [`  ${usage(command)}`, `      ${command.summary}`,
     ...(noun ? Object.entries(command.options ?? {}).map(([name, option]) => `      --${name}: ${option.help}`) : [])];
   return [
-    "Mau: command-line client for a Mau service. A partner is always named by its NAME.", "",
+    "Mau: command-line client for a Mau service. Use a current name or ID for an existing partner. Scripts can use id:UUID.", "",
     ...shown.flatMap(entry), "",
     ...(noun ? [] : ["  mau help | mau --help | mau NOUN --help | mau --version", ""]),
     "Output: one JSON document on stdout. Progress, links and QR codes go to stderr. On failure the exit code is 1 and",

@@ -542,7 +542,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
       res.status(201).json({ ...summary(owner, agent.id), pairing: externals.pair(owner, agent.id) }); return;
     }
     // Asked again for a name that exists, Router answers with that partner: one on the owner's computer gets no environment.
-    if (router.service.agents(owner).some(agent => agent.name === input.name && externals.has(agent.id))) throw new RouterError("not_available_for_external_partner", 409);
+    if (router.service.agents(owner).some(agent => agent.name.normalize() === input.name && externals.has(agent.id))) throw new RouterError("not_available_for_external_partner", 409);
     if ("shareWith" in input) {
       await environments.assertShareable(owner, input.shareWith, input.kernel);
       const agent = await router.service.create(owner, input.name);
