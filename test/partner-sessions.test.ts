@@ -41,10 +41,10 @@ const use = (f: PartnersFixture, agentId: string, sessionId: string, turns: numb
   const record = f.store(store => store.get<SessionUse>("partner_session_use", `${agentId}:${sessionId}`));
   return record && record.turns >= turns ? record : undefined;
 }, `use of ${sessionId}`);
-/** A session as if it had last been used two days ago. */
+/** Put the last completed turn just past the idle threshold. */
 const cold = (f: PartnersFixture, agentId: string, sessionId: string) => f.store(store => {
   const key = `${agentId}:${sessionId}`, record = store.get<SessionUse>("partner_session_use", key)!;
-  store.set("partner_session_use", key, { ...record, lastAt: new Date(Date.now() - 2 * SPENT_IDLE_MS).toISOString() });
+  store.set("partner_session_use", key, { ...record, lastAt: new Date(Date.now() - SPENT_IDLE_MS - 1_000).toISOString() });
 });
 const window = async (f: PartnersFixture, agentId: string) => (await f.events(agentId)).filter(event => event.kind === "window").length;
 /** How often a session of a partner went on in a new context. */
@@ -112,12 +112,12 @@ it("keeps the sessions a deleted partner opened at others, and removes its own",
     expect(sessions.began(alice, "trip", 10)).toMatchObject([{ id: "ps-a", startedBy: { name: "desk" } }]);
     expect(sessions.began(alice, "desk", 10)).toEqual([]); expect(sessions.use("desk", "ps-b")).toBeUndefined();
     // Large is not enough, and neither is cold: a session is spent when it is both.
-    const day = SPENT_IDLE_MS, at = Date.parse("2026-11-01T00:00:00Z"), use = (tokens: number | undefined) => ({ owner: alice, agentId: "trip", sessionId: "ps-a", turns: 1,
+    const twelveHours = 12 * 3_600_000, at = Date.parse("2026-11-01T00:00:00Z"), use = (tokens: number | undefined) => ({ owner: alice, agentId: "trip", sessionId: "ps-a", turns: 1,
       lastAt: new Date(at).toISOString(), ...(tokens === undefined ? {} : { tokens }) });
-    expect(sessions.spent(use(SPENT_TOKENS + 1), at + day + 1)).toBe(true);
-    expect(sessions.spent(use(SPENT_TOKENS + 1), at + day)).toBe(false);
-    expect(sessions.spent(use(SPENT_TOKENS), at + 2 * day)).toBe(false);
-    expect(sessions.spent(use(undefined), at + 2 * day)).toBe(false);
+    expect(sessions.spent(use(SPENT_TOKENS + 1), at + twelveHours + 1)).toBe(true);
+    expect(sessions.spent(use(SPENT_TOKENS + 1), at + twelveHours)).toBe(false);
+    expect(sessions.spent(use(SPENT_TOKENS), at + 2 * twelveHours)).toBe(false);
+    expect(sessions.spent(use(undefined), at + 2 * twelveHours)).toBe(false);
   } finally { store.close(); }
 });
 
@@ -202,8 +202,7 @@ it("continues a session in a new context when it has grown large and cold, and l
   await f.mau.partners.retire();
   expect(await windows(f, trip.id, session)).toBe(0);
   await quiet(f); cold(f, trip.id, session);
-  // The owner comes back to it after a day and writes there. The reply is still being written when the cold contexts
-  // are looked for: the last turn that ended is a day old, and the session is in use all the same.
+  // The owner comes back to a cold session. It stays in use while the new reply is being written.
   const path = `/agents/${trip.id}/sessions/${session}/messages`;
   expect((await f.api(path, { text: "Only hotels with a pool.", key: "k1" })).status).toBe(202);
   const pool = await f.turnOf(trip.id, 2);
@@ -243,7 +242,7 @@ it("continues a session in a new context when it has grown large and cold, and l
   const cheapest = await f.turnOf(trip.id, 4);
   expect(cheapest.body.sessionId).toBe(closest.body.sessionId); 
   // A turn the owner started in a thread can send work to partners, so it is shown who they are.
-  expect(cheapest.told).toEqual({ partners: expect.stringContaining("- helper:") });
+  expect(cheapest.told).toEqual({ partners: expect.stringContaining("- helper:"), place: "In your existing web thread with the owner." });
   // The sender may name either part: it is one session.
   expect(await hub.call({ action: "message", to: "trip", session: `${session}.w2`, text: "Book it." })).toMatchObject({ status: "sent", session });
   for (const turn of f.turns) end(turn);

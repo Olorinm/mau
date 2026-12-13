@@ -15,6 +15,7 @@ export interface Deployment {
   name: string;
   hostname: string;
   ownerEmail: string;
+  policy?: import("./policy.js").DeploymentPolicy;
   accountId?: string;
   zone?: { id: string; name: string };
   workersSubdomain?: string;

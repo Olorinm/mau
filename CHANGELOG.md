@@ -4,6 +4,16 @@ Notable changes to Mau, newest first. Each version has a GitHub Release with the
 archives. When releasing, add the new section here in the version-bump commit; the Release notes are
 copied from it.
 
+## [0.1.0-alpha.87] - 2026-12-13
+
+- Partners can move work from the main conversation into a thread after the current turn, preserving native context where the kernel supports a fork. Other kernels receive the original request, corrections, quotes and optional progress. Follow-up messages can check or steer that work.
+- A completed handoff remembers which roster information was already sent. The conversation shows the owner's question and keeps the handoff instructions private.
+- Continue a large context in a fresh window after more than 200,000 input tokens and 12 idle hours. Earlier messages remain available through session search.
+- Keep native environments running when idle by default.
+- Choose always-on or on-demand Cloudflare containers independently of daily or rolling backup retention. Deployments remember these settings across upgrades. A configured Feishu receiver can queue events during startup.
+- Update to Agent Kit 0.11.0-alpha.33 with scoped ACP tools, refreshed native integrations and verified rolling archives.
+- Exclude private deployment files, use neutral examples and provide local release privacy checks.
+
 ## [0.1.0-alpha.86] - 2026-12-11
 
 - Remove deleted partners' direct messages and channel sessions from the conversation list as soon as their deletion is reflected in the roster.

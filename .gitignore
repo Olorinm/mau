@@ -9,3 +9,16 @@ state/
 *.log
 .DS_Store
 macos/build/
+
+# Local deployments and credentials
+.env.*
+!.env.example
+.dev.vars*
+.wrangler/
+wrangler.toml
+wrangler.json
+wrangler.jsonc
+*.wrangler.json*
+!wrangler.example.jsonc
+*.private.pem
+*.key

@@ -1,4 +1,5 @@
-import { resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { CloudflareError } from "./cloudflare.js";
 import { systemRuntime, type Runtime } from "./effects.js";
 import { DeployError } from "./source.js";
@@ -100,7 +101,8 @@ export async function deploy(input: DeployInput, runtime: Runtime = systemRuntim
   report.notes = dryRun ? ["A dry run changes nothing. A step that is not in place lists under \"would\" what a run does."] : report.ok ? [
     ...context.notes,
     `${directory.path} holds this deployment's record, configuration and secrets. Keep it private; a later \`${context.continueWith()}\` upgrades from it.`,
-    "Daily backup of Mau's own state is not configured: docs/deployment.md#daily-backup",
+    ...(existsSync(join(directory.config, "backup.json")) ? [] : ["Backup of Mau's own state is not configured: docs/deployment.md#daily-backup"]),
+    ...(record.policy?.backupPolicy === "rolling" ? ["Rolling retains only the latest verified archive per sandbox and server. Configure the separate backup ingress for rolling uploads."] : []),
   ] : [];
   // One command continues after everything an owner was asked for: the base command with each action's flags.
   const base = context.continueWith(), flags = new Set(report.needsOwner.map((action) => action.continue.slice(base.length).trim()).filter(Boolean));

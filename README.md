@@ -82,6 +82,12 @@ Mau runs in your Cloudflare account as one Worker with one container. From the s
 node dist/cli.js deploy --hostname mau.example.com --owner-email you@example.com
 ```
 
+Cloud deployments stay online by default. Run `node dist/cli.js deploy --mode on-demand` to sleep
+when idle (10 minutes by default). Allow time for the first wake. Switch back with `--mode always-on`.
+Backups are a separate choice. Read [the deployment guide](docs/deployment.md#optional-on-demand-containers)
+before selecting `--backup-policy rolling`, which keeps one verified generation per server or sandbox.
+Upgrades remember these settings. Local mode is unaffected.
+
 The command creates the buckets, the sandbox gateway, the login (Cloudflare Access) and the configuration, then
 deploys. Every step first checks what already exists, so running it again continues after a failure and upgrades a
 deployment later. When your credentials cannot do a step, it tells you exactly what to do by hand and how to

@@ -306,3 +306,53 @@ it("generates a configuration the server starts on, with the owner mapped to the
   const { loadConfiguration } = await import("@olorinm/agent-environment");
   expect((await loadConfiguration(join(config, "providers.json"))).provider("cloudflare")).toBeDefined();
 });
+
+it("keeps independent sleep and backup choices on upgrade and removes stale variables on reset", async () => {
+  const f = deploymentFixture(cleanup);
+  const vars = (name = "mau") => f.cloud.workers.get(name)!.vars;
+  expect((await deploy({ ...first, mode: "on-demand", idleMinutes: "17" }, f.runtime)).exitCode).toBe(0);
+  expect(vars().IDLE_MINUTES).toBe("17");
+  expect(vars().BACKUP_POLICY).toBeUndefined();
+  expect((await deploy({ backupPolicy: "rolling" }, f.runtime)).exitCode).toBe(0);
+  expect(vars()).toMatchObject({ IDLE_MINUTES: "17", BACKUP_POLICY: "rolling" });
+  expect(vars("mau-environment").BACKUP_POLICY).toBe("rolling");
+  const before = f.cloud.writes.length;
+  expect((await deploy({ mode: "always-on", backupPolicy: "daily", dryRun: true }, f.runtime)).exitCode).toBe(0);
+  expect((await deploy({}, f.runtime)).exitCode).toBe(0);
+  expect(f.cloud.writes).toHaveLength(before);
+  f.cloud.revision = "2".repeat(40);
+  expect((await deploy({}, f.runtime)).exitCode).toBe(0);
+  expect(vars()).toMatchObject({ IDLE_MINUTES: "17", BACKUP_POLICY: "rolling" });
+  expect((await deploy({ mode: "always-on" }, f.runtime)).exitCode).toBe(0);
+  expect(vars().IDLE_MINUTES).toBeUndefined();
+  expect(vars().BACKUP_POLICY).toBe("rolling");
+  expect((await deploy({ backupPolicy: "daily" }, f.runtime)).exitCode).toBe(0);
+  expect(vars().BACKUP_POLICY).toBeUndefined();
+  expect(vars("mau-environment").BACKUP_POLICY).toBeUndefined();
+});
+
+it("imports previous Wrangler choices and the Feishu receiver into a legacy deployment", async () => {
+  const f = deploymentFixture(cleanup);
+  await deploy(first, f.runtime);
+  const path = join(f.directory, "deployment.json");
+  const old = JSON.parse(readFileSync(path, "utf8"));
+  delete old.policy;
+  writeFileSync(path, JSON.stringify(old));
+  const live = { IDLE_MINUTES: "12", FEISHU_APP_ID: "fixture", FEISHU_CREDENTIALS_FILE: "files/bot/credentials.json", BACKUP_HOUR_UTC: "8" };
+  Object.assign(f.cloud.workers.get("mau")!.vars, live);
+  f.cloud.workers.get("mau-environment")!.vars.BACKUP_POLICY = "rolling";
+  writeFileSync(join(f.directory, "config", "backup.json"), "{}");
+  f.cloud.revision = "3".repeat(40);
+  expect((await deploy({}, f.runtime)).exitCode).toBe(0);
+  expect(f.cloud.workers.get("mau")!.vars).toMatchObject({ ...live, BACKUP_POLICY: "rolling" });
+  expect(JSON.parse(readFileSync(path, "utf8")).policy).toMatchObject({ mode: "on-demand", backupPolicy: "rolling", idleMinutes: 12 });
+});
+
+it("rejects invalid mode, backup and idle flags before any cloud writes", async () => {
+  const f = deploymentFixture(cleanup);
+  for (const bad of [{ mode: "bad" }, { backupPolicy: "bad" }, { idleMinutes: "10" }, { mode: "on-demand", idleMinutes: "0" },
+    { mode: "on-demand", idleMinutes: "1441" }, { mode: "on-demand", feishuAppId: "fixture" }]) {
+    expect((await deploy({ ...first, ...bad }, f.runtime)).exitCode).toBe(1);
+  }
+  expect(f.cloud.writes).toHaveLength(0);
+});

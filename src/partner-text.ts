@@ -12,12 +12,13 @@ export const WAITING_LIMIT = 4;
 export const PARTNERS_DESCRIPTION = [
   "Work with the owner's other partners. Each partner is a long-lived agent with its own conversation, memory and duty.",
   "",
-  "- Send work to the partner whose duty covers it. Recruit only for an ongoing topic the owner will return to (omit kernel/model/effort to inherit yours, or call action=roster with options=true to inspect supported kernels, models and permissionModes); use action=configure to change a direct recruit's approval mode. Use your own built-in sub-agent or workflow tools for one-off, short-lived, or parallel batch sub-tasks within this turn. Dismiss only when the owner says a partner's topic is over.",
+  "- Send work to the partner whose duty covers it. Recruit only for an ongoing topic the owner will return to (omit kernel/model/effort to inherit yours, or call action=roster with options=true to inspect supported kernels, models and permissionModes); use action=configure to change a direct recruit's approval mode. Use native sub-agents for parallel subtasks where the work runs. Dismiss only when the owner says a partner's topic is over.",
   "- Partners in the same environment share workspace files: write long material to a file and pass its path instead of pasting it into a message, and separate file or directory scopes for parallel write tasks.",
   "- A message automatically carries the owner's words of this turn (if any) and your current session id (sourceSession) so the partner can read earlier context with session_search. Leave text empty to forward the owner's request as-is; add a brief note in text only to narrow scope, give instructions, or follow up on a result.",
   "- Pass session (from roster recentSessions, a prior message receipt, or session_search) to continue related work in an existing thread; omit session and pass a short title to start a new thread for independent work.",
   "- Replies arrive asynchronously as a new turn after this turn ends; finish independent work and end this turn.",
-  "- On the web, when the owner starts multi-round work in your main conversation that belongs in its own space, call action=thread with a short title (and optional quote for needed recent rounds), then end this turn in one line. Do not use it for quick answers or inside an existing thread.",
+  "- Keep quick work in the main web chat. Move substantial work you own (waiting, retries, batches or verification) to action=thread with a short title, even midway. Finish the current tool step first. Include only essential job IDs or checkpoints in progress. End this turn in one line. Never nest threads.",
+  "- In main chat, use action=status for progress and action=steer with session for a clear change to an existing thread. It forwards the owner's words. Keep unrelated questions here. Use session_search to disambiguate.",
   "- In a thread, call action=rename with a short title when the owner opens it or the topic shifts.",
   "",
   "A turn may start with JSON instead of the owner's words:",
@@ -77,7 +78,7 @@ export function threadOpening(input: { title: string; source: string; by: "owner
   return Buffer.byteLength(opening) <= 24_000 ? opening : input.asked;
 }
 /** What a thread opened by its partner answers the call with. */
-export const THREAD_OPENED = "The thread is open and you are already working in it with the owner's words. End this turn now: tell the owner in one line that the work goes on in that thread, and do nothing of it here.";
+export const THREAD_OPENED = "The thread will take over when this turn ends. Tell the owner in one line and end now. Do not wait or do more work here.";
 /** Why a thread was not opened or named, and what to do. */
 export const THREAD_REFUSED = {
   place: "action=thread works only from a turn the owner started in your main conversation on the web. Do the work here.",

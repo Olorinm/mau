@@ -1,5 +1,6 @@
 // The files a deployment or `mau local` generates. Each starts from the example in this repository (or, for a file
 // that is already there, from that file) and sets only the values this code owns, so what an owner added stays.
+import { workerPolicyVars, type DeploymentPolicy } from "./policy.js";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { r2Endpoint } from "./cloudflare.js";
@@ -117,17 +118,17 @@ export function renderConfig(source: Source, inputs: ConfigInputs, existing: Map
     ["r2-secret-access-key", Buffer.from(inputs.r2SecretAccessKey + "\n")],
   ]);
 }
-export interface GatewayInputs { name: string; accountId: string; directory: string; pin: Pin; backupRecipient: string }
+export interface GatewayInputs { policy?: DeploymentPolicy; name: string; accountId: string; directory: string; pin: Pin; backupRecipient: string }
 /** The environment gateway's Wrangler configuration, from the example its pinned package ships. */
 export function renderGatewayWrangler(inputs: GatewayInputs): Json {
   const names = resources(inputs.name), cloudflare = join(inputs.directory, "package", "cloudflare");
   const config = parseJsonc(readFileSync(join(cloudflare, "wrangler.example.jsonc"), "utf8")) as Json;
   return { ...config, name: names.gateway, account_id: inputs.accountId, main: join(cloudflare, "src", "index.ts"), workers_dev: true,
     r2_buckets: [{ ...config.r2_buckets[0], bucket_name: names.buckets.environmentBackups }],
-    vars: { ...config.vars, BACKUP_RECIPIENT: inputs.backupRecipient, AGE_KEY: AGE.key, AGE_SHA256: AGE.binarySha256, SOURCE_REVISION: inputs.pin.revision } };
+    vars: { ...config.vars, ...(inputs.policy?.backupPolicy === "rolling" ? { BACKUP_POLICY: "rolling" } : {}), BACKUP_RECIPIENT: inputs.backupRecipient, AGE_KEY: AGE.key, AGE_SHA256: AGE.binarySha256, SOURCE_REVISION: inputs.pin.revision } };
 }
 
-export interface WorkerInputs { name: string; hostname: string; accountId: string; revision: string; configRevision: string; backup: boolean }
+export interface WorkerInputs { policy?: DeploymentPolicy; name: string; hostname: string; accountId: string; revision: string; configRevision: string; backup: boolean }
 /** Mau's Wrangler configuration, from `cloudflare/wrangler.example.jsonc`. */
 export function renderWorkerWrangler(source: Source, inputs: WorkerInputs): Json {
   const names = resources(inputs.name);
@@ -138,6 +139,6 @@ export function renderWorkerWrangler(source: Source, inputs: WorkerInputs): Json
     routes: [{ pattern: inputs.hostname, custom_domain: true }],
     containers: [{ ...container, images: { mau: { dockerfile: source.path("Dockerfile"), build_context: source.root, build_vars: { SOURCE_REVISION: inputs.revision } } } }],
     r2_buckets: [{ binding: "ACCESS_LOGS", bucket_name: names.buckets.accessLogs }, { binding: "STATE_REPLICA", bucket_name: names.buckets.state }],
-    vars: { ...vars, ...(inputs.backup ? { BACKUP_HOUR_UTC: backupHour } : {}), CONFIG_REVISION: inputs.configRevision, SOURCE_REVISION: inputs.revision,
+    vars: { ...vars, ...workerPolicyVars(inputs.policy), ...(inputs.backup ? { BACKUP_HOUR_UTC: inputs.policy?.backupHour ?? backupHour } : {}), CONFIG_REVISION: inputs.configRevision, SOURCE_REVISION: inputs.revision,
       R2_ENDPOINT: r2Endpoint(inputs.accountId), CONFIG_BUCKET: names.buckets.config, STATE_BUCKET: names.buckets.state } };
 }

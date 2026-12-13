@@ -15,6 +15,11 @@ export const deployCommands: Command[] = [
       hostname: { type: "string", value: "HOSTNAME", help: "Where Mau is served: a hostname of a domain in the account (first run)." },
       "owner-email": { type: "string", value: "EMAIL", help: "The address the owner signs in to Cloudflare Access with (first run)." },
       ...name,
+      mode: { type: "string", value: "MODE", help: "always-on (default) or on-demand. Upgrades keep this choice." },
+      "idle-minutes": { type: "string", value: "MINUTES", help: "On-demand server idle time before sleep, 1–1440 (default 10)." },
+      "backup-policy": { type: "string", value: "POLICY", help: "daily (default) or rolling. Rolling keeps only the latest verified archive per source." },
+      "feishu-app-id": { type: "string", value: "ID", help: "Use an external receiver for this bot in on-demand mode." },
+      "feishu-credentials-file": { type: "string", value: "PATH", help: "Replicated files/.../credentials.json for the bot." },
       "codex-auth": { type: "string", value: "FILE", help: "The owner's Codex sign-in (default: ~/.codex/auth.json)." },
       "dry-run": { type: "boolean", help: "Print what would be made; change nothing." },
       "r2-access-key-id-file": { type: "string", value: "FILE", help: "An R2 access key ID made by hand, when the credentials cannot make one." },
@@ -25,6 +30,8 @@ export const deployCommands: Command[] = [
     run: async ({ options }) => {
       const { deploy } = await import("../deploy/index.js");
       const { exitCode, report } = await deploy(given(options, { hostname: "hostname", "owner-email": "ownerEmail", name: "name", dir: "dir",
+        mode: "mode", "idle-minutes": "idleMinutes", "backup-policy": "backupPolicy",
+        "feishu-app-id": "feishuAppId", "feishu-credentials-file": "feishuCredentialsFile",
         "codex-auth": "codexAuth", "dry-run": "dryRun", "r2-access-key-id-file": "r2AccessKeyIdFile",
         "r2-secret-access-key-file": "r2SecretAccessKeyFile", "access-team-domain": "accessTeamDomain", "access-audience": "accessAudience" }));
       process.exitCode = exitCode;

@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 import type { ScheduledMemoryContext } from "./partner-context.js";
 import { z } from "zod";
-import { HttpAgentHost, RouterError, type HostPort, type ServiceHttp, type HostTool, type HostCall } from "@agent-router/server";
+import { ChannelHttpError, HttpAgentHost, RouterError, type HostPort, type ServiceHttp, type HostTool, type HostCall } from "@agent-router/server";
 import { FeishuBotReader, feishuBotReaderSchema } from "@olorinm/agent-connectors/feishu-bot-reader";
 import { CloudflareReadClient, cloudflareReadSchema } from "@olorinm/agent-connectors/cloudflare-read-client";
 import { DurableStore } from "./store.js";
@@ -46,10 +46,13 @@ export interface PartnerTools {
    * members. `tools` names the product tools of the turn's session, which may have begun with an earlier set.
    */
   turnContext?(admission: RunAdmission, sessionId: string, tools: string[]): Promise<Record<string, unknown>>;
+  inheritRoster?(source: string, target: string): void;
   /** Defined only for a turn a partner's message started: one that handles the message, or one that hands its result over. */
   authority?(admission: RunAdmission): PartnerAuthority | undefined;
   /** Every run seen at the Host, running or ended. */
   observe?(run: { id: string; status: string }): void;
+  /** Finish a requested session transfer before Router can dispatch the next owner input. */
+  finish?(admission: RunAdmission, completed: boolean): Promise<void>;
   /** The result of a call of one of these tools has reached the Host. */
   delivered?(name: string, admission: RunAdmission, callId: string): void;
   execute(name: string, input: unknown, admission: RunAdmission, callId: string, runId: string): Promise<unknown>;
@@ -256,8 +259,7 @@ export class BusinessHost extends SandboxHost {
     // Only an owner's turn has a human's input. Delivered input is a tool output, or text for a runtime that takes no tool output.
     this.store.set("business_turn_inputs", `${this.scope}:${run.id}`, { sessionKey, sessionId: input.sessionId,
       input: input.toolOutput ? JSON.stringify(input.toolOutput) : input.input, inputRole: delivered(selected.admission, input.toolOutput) ? "tool" : "user" });
-    this.partner?.observe?.(run);
-    this.observeCompleted(run);
+    await this.observed(run);
     return run;
   }
   override async findRun(runtimeId: string, requestKey: string) {
@@ -272,14 +274,21 @@ export class BusinessHost extends SandboxHost {
         this.store.set("business_turn_inputs", `${this.scope}:${run.id}`, { sessionKey: pending.sessionKey, sessionId: pending.request.sessionId,
           input: pending.request.toolOutput ? JSON.stringify(pending.request.toolOutput) : pending.request.input, inputRole: delivered(pending.admission, pending.request.toolOutput) ? "tool" : "user" });
         this.saveGrant(run.id, pending.admission);
-        this.partner?.observe?.(run);
-        this.observeCompleted(run);
+        await this.observed(run);
       }
     }
     return run;
   }
   override async get(id: string) {
-    const run = await super.get(id); this.partner?.observe?.(run); this.observeCompleted(run); return run;
+    const run = await super.get(id); await this.observed(run); return run;
+  }
+  private async observed(run: Awaited<ReturnType<HostPort["get"]>>) {
+    this.partner?.observe?.(run);
+    if (run.status !== "running" && this.partner?.finish) {
+      const grant = this.store.get<{ admission?: RunAdmission }>("business_runs", `${this.scope}:${run.id}`);
+      if (grant?.admission?.kind === "owner") await this.partner.finish(grant.admission, run.status === "completed" && !run.outcome?.outcomeUnknown);
+    }
+    this.observeCompleted(run);
   }
   private observeCompleted(run: Awaited<ReturnType<HostPort["get"]>>) {
     if (!this.completed || run.status !== "completed" || run.outcome?.outcomeUnknown) return;
@@ -297,15 +306,32 @@ export class BusinessHost extends SandboxHost {
       this.store.set("business_observation_errors", key, { status: "failed", error: "memory_bookkeeping_failed", runId: run.id });
     }
   }
+  override async steer(id: string, input: string) {
+    try { await super.steer(id, input); }
+    catch (error) {
+      if (error instanceof ChannelHttpError && ["no_active_turn", "run_not_found", "steer_not_applied", "active_turn_not_ready", "native_steering_unsupported", "steering_unsupported"].includes(error.code))
+        throw new RouterError("host_steer_unsupported", 409);
+      throw error;
+    }
+  }
   override async nativeSessions(input: Parameters<HttpAgentHost["nativeSessions"]>[0]) {
-    const result = await super.nativeSessions(input);
+    const result = await super.nativeSessions(input).catch((error: unknown) => {
+      // Adapters can reject a missing method before issuing any native request. Preserve this
+      // distinction through Router, which otherwise treats upstream 500s as an uncertain outcome.
+      if (input.action === "fork" && error instanceof ChannelHttpError &&
+        ["native_session_fork_unsupported", "native_fork_entry_id_required"].includes(error.code))
+        throw new RouterError("native_session_fork_unsupported", 409);
+      throw error;
+    });
     if (input.action === "fork" && input.sessionId && input.targetSessionId) {
-      // Codex forks the complete tool binding. Keep that catalog even when the
+      // A fork inherits its complete tool binding. Keep that catalog even when the
       // child's next admitted run has narrower permissions than its parent.
       const catalog = this.store.get("business_session_catalog", `${this.scope}:${input.sessionId}`);
       if (catalog) this.store.set("business_session_catalog", `${this.scope}:${input.targetSessionId}`, catalog);
       const instructions = this.store.get<string>("business_session_memory", `${this.scope}:${input.sessionId}`);
       if (instructions !== undefined) this.store.set("business_session_memory", `${this.scope}:${input.targetSessionId}`, instructions);
+      // A fork at an earlier entry may predate the last roster sent to the source.
+      if (!input.entryId && !input.beforeEntryId) this.partner?.inheritRoster?.(input.sessionId, input.targetSessionId);
     }
     return result;
   }
