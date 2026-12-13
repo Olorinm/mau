@@ -152,7 +152,7 @@ it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: i
   // A new context at the Host, told in one line where the earlier part is.
   expect(late.body.sessionId).not.toBe(extra.body.sessionId);
   // And, as every turn the owner starts in a thread, who the owner's other partners are.
-  expect(late.told).toEqual({ continues: continuedText(sessionId, title), partners: expect.stringContaining("- helper:") });
+  expect(late.told).toEqual({ continues: continuedText(sessionId, title), partners: expect.stringContaining("- helper:"), place: "In your existing web thread with the owner." });
   scene.end(late, "可以延到下午两点。");
   await see(panel).toContainText("可以延到下午两点。");
   await see(panel.locator(".mau-chat-title small")).toHaveText("korea-trip · helper 发起 · 共 5 轮");

@@ -39,6 +39,9 @@ export class NativePartnerTools implements PartnerTools {
     if (!this.mine(admission) || admission.kind !== "schedule") return undefined;
     return this.facts.scheduledContext(this.owner, this.agentId);
   }
+  inheritRoster(source: string, target: string) {
+    this.partners.inheritRoster(this.owner, this.agentId, source, target);
+  }
   async turnContext(admission: RunAdmission, sessionId: string, tools: string[]) {
     if (!this.mine(admission) || admission.kind === "schedule") return {};
     // A session that began with an earlier set of tools is not reminded of a tool, or shown a roster, it cannot act on.
@@ -46,6 +49,9 @@ export class NativePartnerTools implements PartnerTools {
     return { ...(reminder ? { memoryMaintenanceReminder: reminder } : {}), ...await this.partners.turnContext(admission, tools.includes("partners"), sessionId) };
   }
   authority(admission: RunAdmission) { return this.mine(admission) ? this.partners.authority(admission) : undefined; }
+  async finish(admission: RunAdmission, completed: boolean) {
+    if (this.mine(admission)) await this.partners.finishThread(admission, completed);
+  }
   observe(run: { id: string; status: string }) { if (this.enabled) this.partners.observe(this.agentId, run); }
   async execute(name: string, raw: unknown, admission: RunAdmission, callId: string): Promise<unknown> {
     if (!this.mine(admission) || admission.kind === "schedule") throw new Error("partner_tool_not_authorized");

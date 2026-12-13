@@ -194,6 +194,20 @@ it("inherits a forked native tool catalog without inheriting the parent's wider 
   expect(f.call).not.toHaveBeenCalled(); expect(JSON.stringify(f.resolved.at(-1))).toContain("business_tool_not_authorized");
 });
 
+it("only carries the last known roster across a confirmed full fork", async () => {
+  const f = fixture(), inheritRoster = vi.fn();
+  const partner: PartnerTools = { definitions: [], context: () => undefined, execute: async () => ({}), inheritRoster };
+  const host = new BusinessHost(f.http, undefined, f.store, "agent:binding", undefined, principal, partner);
+  const fork = { runtimeId: "personal", action: "fork" as const, sessionId: "session", targetSessionId: "child" };
+  await host.nativeSessions({ ...fork, entryId: "earlier" });
+  await host.nativeSessions({ ...fork, beforeEntryId: "earlier" });
+  vi.spyOn(f.http, "request").mockRejectedValueOnce(new Error("unconfirmed"));
+  await expect(host.nativeSessions(fork)).rejects.toThrow("unconfirmed");
+  expect(inheritRoster).not.toHaveBeenCalled();
+  await host.nativeSessions(fork);
+  expect(inheritRoster).toHaveBeenCalledExactlyOnceWith("session", "child");
+});
+
 it("preserves foreign namespaces with the same tool name for their original callback owner", async () => {
   const f = fixture(); await f.host.start({ ...input, admission });
   f.setCalls("feishu_bot_read", "--help", undefined, "other-call", "run", "other_plugin");

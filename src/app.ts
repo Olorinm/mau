@@ -260,7 +260,12 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     return binding ? runContextTokens(new HttpAgentHost(environments.http(agentId, binding.operationId, false, { activity: false })), runId) : undefined;
   };
   const completedTurns = new CompletedTurns(businessStore, history, sessions,
-    async (owner, agentId, sessionId, runId) => partners.sessions.used(owner, agentId, sessionId, await contextAfter(agentId, runId).catch(() => undefined)));
+    async (owner, agentId, sessionId, runId) => partners.sessions.used(owner, agentId, sessionId, await contextAfter(agentId, runId).catch(() => undefined)),
+    async (agentId, sessionId, reference) => {
+      const ledger = (await routerOf(agentId))?.communication?.ledger;
+      const display = ledger?.eventByKey(sessionId, "work:" + reference)?.body.display as { threadOpening?: { asked?: string } } | undefined;
+      return display?.threadOpening?.asked;
+    });
   const nativeRelay = new NativeRelay(businessStore, {
     partners: () => options.nativeWork.partnerTools ? environments.readyBindings().filter(b => b.kernel === "codex" || b.kernel === "openclaw").flatMap(b => {
       try { return [{ agentId: b.agentId, owner: router.service.agent(b.agentId).owner, operationId: b.operationId, runtimeId: b.runtimeId }]; }
@@ -311,6 +316,12 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
         ? modelSettings.kernelDefaultModel(holder, kernel) : modelSettings.defaultModel(holder));
     },
     connections: (owner, agentId) => connectedApps.connections(agentId, owner),
+    steerThread: async (owner, agentId, sessionId, turnId, text, key) => {
+      router.service.owned(agentId, owner);
+      const ext = (await router.service.runtime(agentId)).extension;
+      if (!ext?.control) return "unsupported";
+      return (await ext.control.steer(sessionId, turnId, { personId: router.service.persons.ensurePerson(owner, owner), idempotencyKey: key, text })).status;
+    },
     answerCard: async (owner, agentId, cardId, answer) => {
       router.service.owned(agentId, owner);
       const control = (await router.service.runtime(agentId)).extension?.control;

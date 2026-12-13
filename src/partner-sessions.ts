@@ -6,7 +6,7 @@ const SESSIONS = "partner_sessions", USE = "partner_session_use", CONTINUED = "p
  * it for this long. Continuing a large context whose cache has gone means reading all of it again at full price; one
  * that is small, or was used a moment ago, costs little to continue.
  */
-export const SPENT_TOKENS = 200_000, SPENT_IDLE_MS = 24 * 3_600_000;
+export const SPENT_TOKENS = 200_000, SPENT_IDLE_MS = 12 * 3_600_000;
 /** A thread stays in the owner's list of a partner for this long after the owner last wrote in it. */
 export const HOT_MS = 2 * 3_600_000;
 /** The sessions of other partners one session's record names as the ones it sent work to. */

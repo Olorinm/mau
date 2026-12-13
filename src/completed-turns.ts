@@ -12,7 +12,9 @@ export class CompletedTurns {
   constructor(private store: DurableStore, private history: SessionHistory,
     private sessions: (owner: string, agentId: string) => Promise<WorkSessions>,
     /** A turn ended in a session: the product's count of what the session was used for. It never fails a turn's bookkeeping. */
-    private used?: (owner: string, agentId: string, sessionId: string, runId: string) => Promise<void>) {}
+    private used?: (owner: string, agentId: string, sessionId: string, runId: string) => Promise<void>,
+    /** Index the human request from the opening event, not the internal resume prompt. */
+    private opening?: (agentId: string, sessionId: string, reference: string) => Promise<string | undefined>) {}
   enqueue(turn: CompletedPartnerTurn) {
     if (turn.admission.kind === "schedule") return;
     this.store.insert("employee_completed_turns", JSON.stringify([turn.admission.owner, turn.admission.agentId, turn.runId]), { ...turn, status: "queued" });
@@ -38,7 +40,9 @@ export class CompletedTurns {
         const sessionId = work.list().find(session => session.runs.some(run => run.runId === turn.runId))?.sessionId;
         if (!sessionId) continue;
         this.store.set("employee_session_aliases", JSON.stringify([owner, agentId, turn.sessionId]), sessionId);
-        this.history.append(owner, agentId, sessionId, `${turn.runId}:${turn.inputRole ?? "user"}`, turn.input);
+        const asked = turn.admission.kind === "owner" && turn.admission.reference.startsWith("po-")
+          ? await this.opening?.(agentId, sessionId, turn.admission.reference) : undefined;
+        this.history.append(owner, agentId, sessionId, `${turn.runId}:${turn.inputRole ?? "user"}`, asked ?? turn.input);
         this.history.append(owner, agentId, sessionId, `${turn.runId}:assistant`, turn.answer);
         await this.used?.(owner, agentId, sessionId, turn.runId).catch(() => undefined);
         this.store.transaction(() => {

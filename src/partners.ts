@@ -11,6 +11,15 @@ import { dutySchema, permissionModeSchema, type PermissionMode } from "./environ
 import { EXTERNAL_PARTNERS, PARTNERS_DESCRIPTION, OWNER_APPROVAL, KERNEL_KEPT, NEXT, OTHER_KERNELS, OPENING_BYTES, QUOTED_ROUNDS, QUOTED_TEXT_BYTES, SESSION_REFUSED, SESSIONS_NOTE, THREAD_OPENED, THREAD_REFUSED, WAITING_LIMIT, contextText, continuedText, externalIncoming, incoming, noticeText, returned, shortened, threadOpening } from "./partner-text.js";
 import { HOT_MS, OWNER_STARTED, PartnerSessions, earlierContext, sessionOf, titleOf, type PartnerSession, type SessionUse } from "./partner-sessions.js";
 
+const TRANSFERS = "partner_thread_transfers", FORWARDS = "partner_thread_forwards";
+const NO_FORK = new Set(["native_sessions_unsupported", "host_native_sessions_unsupported", "native_session_fork_unsupported",
+  "native_method_unsupported", "native_fork_entry_id_required", "native_session_entry_id_required"]);
+interface Transfer {
+  status: "waiting" | "forking" | "forked" | "quoted";
+  source: string; title: string; asked: string; by: { id: string; name: string };
+  quotes: Array<{ by: string; text: string }>; progress?: string;
+}
+
 const permissionLabel = { default: "环境默认", ask: "按需审批", auto: "自动审批", bypass: "跳过审批" } as const;
 const MESSAGES = "partner_messages", RETURNS = "partner_returns", CURSORS = "partner_cursors", RECRUITS = "partner_recruits",
   PERMISSION_REQUESTS = "recruit_permission_requests",
@@ -70,12 +79,12 @@ const ENDED = ["completed", "failed", "cancelled", "rejected"];
 export const partnerName = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/);
 const setting = z.string().min(1).max(200);
 export const partnersInput = z.object({
-  action: z.enum(["roster", "recruit", "configure", "message", "thread", "rename", "dismiss"]).describe(
+  action: z.enum(["roster", "recruit", "configure", "message", "thread", "steer", "status", "rename", "dismiss"]).describe(
     "roster: partners, status, recent sessions and pending replies (pass options=true to also inspect available kernels, models, efforts and permissionModes). " +
     "recruit: create or restore a partner (name, duty; optionally kernel, model, effort, permissionMode). " +
     "configure: change a direct recruit's approval mode (name, permissionMode). " +
     "message: send work asynchronously to another partner (to; optionally text, session or title). " +
-    "thread: move multi-round work from your main web conversation into your own thread (title; optionally quote). " +
+    "thread: transfer your work from the main web chat (title, optional quote and progress). steer: forward this owner input to your thread (session). status: check your thread (session). " +
     "rename: rename the thread this turn runs in (title). dismiss: archive a partner (name)."),
   name: z.string().max(48).optional().describe("recruit, configure, dismiss: partner name. New names use lowercase letters, digits and hyphens, starting with a letter."),
   duty: z.string().max(200).optional().describe("recruit: one line stating what the partner is responsible for."),
@@ -85,8 +94,9 @@ export const partnersInput = z.object({
   effort: setting.optional().describe("recruit: effort level for the model (omit to inherit yours or default; check roster with options=true)."),
   to: z.string().max(48).optional().describe("message: target partner name."),
   text: z.string().max(24_000).optional().describe("message: optional brief note (scope, instructions, or follow-up). Leave empty to forward the owner's words of this turn as-is; required when no owner message started this turn."),
-  session: z.string().max(160).optional().describe("message: existing session id you opened at that partner to continue; omit to start a new thread."),
+  session: z.string().max(160).optional().describe("steer, status: your thread id. message: session you opened at the recipient, omit for new work."),
   title: z.string().max(200).optional().describe("message: short title for a new thread (defaults to first line of message). thread, rename: short title for the thread."),
+  progress: z.string().max(500).optional().describe("thread: essential checkpoint or job IDs only, if needed. No summary required."),
   quote: z.number().int().min(1).max(QUOTED_ROUNDS).optional().describe("thread: how many recent rounds before this turn to carry along verbatim (1-10). Omit if none matter."),
   includeDismissed: z.boolean().optional().describe("roster: also list dismissed partners."),
   options: z.boolean().optional().describe("roster: also list available kernels, models, efforts and permissionModes for recruiting or configuring."),
@@ -162,6 +172,7 @@ export interface PartnersPort {
   everyone?(): Array<{ id: string; owner: string }>;
   create(owner: string, name: string): Promise<{ id: string; name: string }>;
   sessions(owner: string, agentId: string): Promise<WorkSessions>;
+  steerThread?(owner: string, agentId: string, sessionId: string, turnId: string, text: string, key: string): Promise<"accepted" | "unsupported">;
   conversations(agentId: string): Promise<Conversations | undefined>;
   /**
    * Whether the turn of a task has ended and its answer is recorded in its conversation (a turn with an unknown
@@ -356,8 +367,10 @@ export class Partners {
       if (!turn) throw new PartnerError("partner_tool_not_authorized");
       if (input.permissionMode !== undefined && input.action !== "recruit" && input.action !== "configure")
         throw new PartnerError("partners_invalid_input", { instruction: "permissionMode is for recruit or configure." });
+      if (input.progress !== undefined && input.action !== "thread") throw new PartnerError("partners_invalid_input");
       if (input.quote !== undefined && input.action !== "thread")
         throw new PartnerError("partners_invalid_input", { instruction: "quote is for action=thread." });
+      if (input.action === "steer" || input.action === "status") return await this.threadUpdate(admission, turn, input);
       if (input.action === "roster") return await this.roster(admission, input.includeDismissed ?? false, input.options ?? false);
       if (input.action === "thread") return await this.openOwn(admission, turn, input);
       if (input.action === "rename") return await this.rename(admission, turn, input);
@@ -783,14 +796,11 @@ export class Partners {
     while (quotes.length && Buffer.byteLength(JSON.stringify(quotes)) + Buffer.byteLength(asked) > OPENING_BYTES) quotes.shift();
     return quotes;
   }
-  /**
-   * A partner takes a piece of work out of its conversation with the owner into a thread of its own (action=message
-   * to its own name). The thread begins with the owner's words of the turn that opened it and, when the partner asks
-   * for them, the rounds before it as they were said: Mau writes that first turn from the record, and the partner
-   * writes none of it. It runs as the owner's own turn, with what the turn that opened it could use, so the partner can
-   * ask the owner and send work to partners there; its answers stay in the thread, and nothing returns to the
-   * conversation. Only from a turn the owner started in that conversation on the web. One turn opens one thread.
-   */
+  private threadId({ owner, agentId, reference }: RunAdmission) {
+    return "ps-" + digest([owner, agentId, reference, "own"]).slice(0, 32);
+  }
+
+  /** Reserve the transfer while the tool is running. The source still has an unpaired tool call here. */
   private async openOwn(admission: RunAdmission, turn: Turn, input: Input) {
     const place = new PartnerError("partner_thread_not_available", { instruction: THREAD_REFUSED.place });
     if (input.to !== undefined || input.text !== undefined || input.session !== undefined)
@@ -800,25 +810,144 @@ export class Partners {
     if (turn.kind !== "owner") throw place;
     const origin = await this.conversation(admission, turn).catch(() => { throw place; });
     const core = await this.port.conversations(admission.agentId), asked = core?.input(admission.reference)?.source.text.trim();
-    if (origin.connectionId !== "web" || !asked) throw place;
-    const owner = admission.owner, self = this.self(admission), work = await this.port.sessions(owner, self.agentId);
-    const id = `ps-${digest([owner, self.agentId, admission.reference, "own"]).slice(0, 32)}`, eventId = `po-${digest([owner, self.agentId, id, "open"]).slice(0, 32)}`;
-    const source = core!.ledger.contextFor(origin.sessionId) ?? origin.sessionId;
-    const existing = this.sessions.get(id);
-    const submitted = work.lookup(eventId);
-    const quotes = submitted || !input.quote ? [] : this.quoted((this.port.rounds?.(owner, self.agentId, source, input.quote) ?? [])
+    if (origin.connectionId !== "web" || !asked || !core) throw place;
+    const { owner, agentId } = admission, self = this.self(admission);
+    const id = this.threadId(admission), source = core.ledger.contextFor(origin.sessionId);
+    const quotes = !input.quote ? [] : this.quoted((this.port.rounds?.(owner, agentId, source, input.quote) ?? [])
       .flatMap(round => [{ by: round.by, text: round.asked }, { by: "you", text: round.answered }]), asked);
-    if (!submitted) {
-      await work.submit({ eventId, sessionId: id, input: threadOpening({ title, source, by: "you", quotes, asked }),
-        // What the owner is shown as the thread's beginning: who opened it, what it took along, and the owner's own words.
-        display: { threadOpening: { by: { id: self.agentId, name: self.name }, source, quotes, asked } },
-        admission: { kind: "owner", owner, agentId: self.agentId, reference: eventId,
-          ...(admission.toolGrants ? { toolGrants: admission.toolGrants } : {}), ...(admission.expiresAt ? { expiresAt: admission.expiresAt } : {}),
-          ...(admission.maxToolCalls ? { maxToolCalls: admission.maxToolCalls } : {}) } });
+    // These ACP adapters share the source's live tool connection across native
+    // forks. A fresh thread keeps both conversations usable at the same time.
+    const kernel = this.port.kernel(agentId);
+    const plan: Transfer = { title, source, asked, quotes, by: { id: agentId, name: self.name },
+      ...(input.progress?.trim() ? { progress: input.progress.trim() } : {}),
+      status: kernel === "hermes" || kernel === "kimi" ? "quoted" : "waiting" };
+    this.store.insert(TRANSFERS, id, plan);
+    const saved = this.store.get<Transfer>(TRANSFERS, id)!;
+    return { status: "opened", session: id, title: saved.title,
+      ...(input.quote ? { quotedRounds: Math.ceil(saved.quotes.length / 2) } : {}), next: THREAD_OPENED };
+  }
+
+  private readonly transferring = new Map<string, Promise<void>>();
+  /** Host has closed the run, but Router hasn't released the source for its next input yet. */
+  async finishThread(admission: RunAdmission, completed: boolean) {
+    const id = this.threadId(admission);
+    const active = this.transferring.get(id);
+    if (active) return active;
+    const plan = this.store.get<Transfer>(TRANSFERS, id);
+    if (!plan) return;
+    if (!completed) { this.store.delete(TRANSFERS, id); return; }
+    const promise = this.transfer(admission, id, plan).finally(() => this.transferring.delete(id));
+    this.transferring.set(id, promise);
+    return promise;
+  }
+
+  private async transfer(admission: RunAdmission, id: string, plan: Transfer) {
+    const { owner, agentId } = admission, { title, source, by, quotes, asked, progress } = plan;
+    const work = await this.port.sessions(owner, agentId);
+    const eventId = "po-" + digest([owner, agentId, id, "open"]).slice(0, 32);
+    const ledger = (await this.port.conversations(agentId))!.ledger;
+    const main = sessionOf(source);
+    const supplements = ledger.events(main, { latest: true, limit: 200 }).flatMap(e =>
+      e.turnId === admission.reference && e.role === "user" && e.body.steer === true && typeof e.body.text === "string" ? [e.body.text] : []);
+    const request = [asked, ...supplements].join("\n");
+    try {
+      if (!work.lookup(eventId)) {
+        // Host fork is not retry-idempotent. After interruption trust only a confirmed Router binding.
+        if (plan.status === "forking") {
+          if (work.getSession(id).parentSessionId !== source) throw new Error("thread_fork_unconfirmed");
+          plan.status = "forked";
+        }
+        if (plan.status === "waiting") {
+          if (ledger.contextFor(main) !== source) throw new Error("thread_source_changed");
+          this.store.set(TRANSFERS, id, { ...plan, status: "forking" });
+          try {
+            await work.fork(source, id);
+            plan.status = "forked";
+          } catch (error) {
+            if (!(error instanceof WorkError && NO_FORK.has(error.message))) throw error;
+            plan.status = "quoted";
+          }
+          this.store.set(TRANSFERS, id, plan);
+        }
+        const note = progress ? "\nProgress from the same agent (verify before repeating any action): " + progress : "";
+        let input = plan.status === "forked"
+          ? "You are now in the task thread " + JSON.stringify(title) + ". Continue the owner's task from the inherited conversation, including corrections and tool results. The handoff is complete. Do not reopen it or resubmit completed work. Report here." + note
+          : threadOpening({ title, source, by: "you", quotes, asked: request }) + note;
+        // A single owner message can already fill Router's entire input. Preserve
+        // the checkpoint and corrections when a quoted opening overflows.
+        if (Buffer.byteLength(input) > 24_000) {
+          const read = "\n[Opening shortened. Read the full request with session_search in " + source + " before acting.]";
+          const rest = shortened(supplements.join("\n"), 10_000).text;
+          const tail = read + (rest ? "\n" + rest : "") + note;
+          input = shortened(asked, 24_000 - Buffer.byteLength(tail)).text + tail;
+        }
+        const opening = { by, source, quotes, asked: request };
+        // Escaping and multiple in-turn additions can exceed the 64k display
+        // limit even though the native session contains the full turn.
+        if (Buffer.byteLength(JSON.stringify(opening)) > 63_900) {
+          opening.quotes = [];
+          opening.asked = shortened(request, 10_000).text + "…";
+        }
+        await work.submit({ eventId, sessionId: id, input, display: { threadOpening: opening },
+          admission: { ...admission, reference: eventId } });
+      }
+      this.sessions.open({ id, owner, agentId, title, startedBy: { agentId, name: by.name } });
+      this.sessions.said(id, request);
+    } catch (error) {
+      report("thread_transfer_failed", error);
+      work.deliver({ eventId: eventId + "-failure", targetSessionId: main,
+        text: "话题「" + title + "」未能确认交接，请核对已有任务状态。系统没有重复发起任务。", connectionId: "web" });
     }
-    const session = existing ?? this.sessions.open({ id, owner, agentId: self.agentId, title, startedBy: { agentId: self.agentId, name: self.name } });
-    if (!submitted || !existing) this.sessions.said(id, asked);
-    return { status: "opened", session: session.id, title: session.title, ...(input.quote ? { quotedRounds: Math.ceil(quotes.length / 2) } : {}), next: THREAD_OPENED };
+    this.store.delete(TRANSFERS, id);
+  }
+
+  /** Forward only the owner's current web message to their own thread. Never steer another partner's run. */
+  private async threadUpdate(admission: RunAdmission, turn: Turn, input: Input) {
+    if (turn.kind !== "owner" || !input.session || input.text !== undefined || input.to !== undefined || input.title !== undefined)
+      throw new PartnerError("partners_invalid_input", { instruction: "Pass just the action and session id of your thread." });
+    const origin = await this.conversation(admission, turn);
+    if (origin.connectionId !== "web") throw new PartnerError("partner_thread_not_available");
+    const { owner, agentId } = admission, session = sessionOf(input.session);
+    const target = this.sessions.get(session);
+    if (!target || target.owner !== owner || target.agentId !== agentId || (target.startedBy.agentId && target.startedBy.agentId !== agentId))
+      throw new PartnerError("partner_session_not_found");
+    const core = (await this.port.conversations(agentId))!, { ledger } = core;
+    const context = ledger.contextFor(session);
+    if (input.session !== session && input.session !== context) throw new PartnerError("partner_session_closed", { continuedIn: context });
+    const turns = ledger.busy(session).activeTurns.map(id => ledger.turn(id)!);
+    const running = turns.find(t => t.state === "running" || t.state === "waiting");
+    if (input.action === "status") {
+      const latest = ledger.events(session, { latest: true, limit: 40 }).reverse().find(event => event.role === "assistant" && typeof event.body.text === "string");
+      return { session, title: target.title, status: running?.state ?? (turns.length ? "queued" : "idle"),
+        ...(latest ? { latest: shortened(String(latest.body.text), 1200).text } : {}) };
+    }
+    const text = core.input(admission.reference)?.source.text.trim();
+    if (!text) throw new PartnerError("partner_message_empty");
+    const key = "forward-" + digest([agentId, admission.reference, session]).slice(0, 32);
+    const prior = this.store.get<{ session: string; status: string }>(FORWARDS, key);
+    if (prior) return prior;
+    const remember = (status: string) => {
+      const result = { session, status };
+      this.store.set(FORWARDS, key, result);
+      return result;
+    };
+    remember("unconfirmed");
+    // Agy accepts a second session/prompt, but this can abort the active tool step. Keep its work running.
+    if (running?.admission === "work" && this.port.kernel(agentId) !== "agy" && this.port.steerThread) {
+      try {
+        const outcome = await this.port.steerThread(owner, agentId, session, running.turnId, text, key);
+        if (outcome === "accepted") {
+          this.sessions.said(session, text);
+          return remember("steered");
+        }
+      } catch (error) {
+        if (!(error instanceof WorkError && error.message === "turn_not_running")) return remember("unconfirmed");
+      }
+    }
+    const eventId = "po-" + digest([owner, agentId, session, key]).slice(0, 32);
+    await (await this.port.sessions(owner, agentId)).submit({ eventId, sessionId: session, input: text, admission: { ...admission, reference: eventId } });
+    this.sessions.said(session, text);
+    return remember("queued");
   }
   /** A partner names the thread its turn runs in: the owner finds a thread by its title. */
   private async rename(admission: RunAdmission, turn: Turn, input: Input) {
@@ -894,12 +1023,18 @@ export class Partners {
 
   // ---- What each turn is shown ----
 
+  /** The branch has read the source's roster. A later change in either session is independent. */
+  inheritRoster(owner: string, self: string, source: string, target: string) {
+    const sent = this.store.get<{ digest: string }>(SENT_ROSTER, `${owner}:${self}:${source}`);
+    if (sent) this.store.insert(SENT_ROSTER, `${owner}:${self}:${target}`, { digest: sent.digest, forked: true });
+  }
+
   /**
    * What a turn is told beside its input: for a turn in the owner conversation or an owner thread (the owner's own, or
    * one that hands results over) who the other partners are, when its session has the tool to work with them, and only
    * when the session has not already read the same text.
    */
-  async turnContext(admission: RunAdmission, roster: boolean, sessionKey?: string): Promise<{ partners?: string; continues?: string }> {
+  async turnContext(admission: RunAdmission, roster: boolean, sessionKey?: string): Promise<{ partners?: string; continues?: string; place?: string }> {
     const turn = this.turn(admission);
     if (!turn) return {};
     const owner = admission.owner, self = admission.agentId;
@@ -907,19 +1042,26 @@ export class Partners {
     const session = await this.sessionOfTurn(admission, turn).catch(() => undefined);
     const continued = session ? this.sessions.continuation(self, session, admission.reference) : undefined;
     const continues = continued ? { continues: continuedText(continued.earlier, this.sessions.get(continued.sessionId)?.title) } : {};
-    try { if (turn.kind === "owner") await this.conversation(admission, turn, true); } catch { return continues; }
+    let origin: Omit<Origin, "taskId"> | undefined;
+    try { if (turn.kind === "owner") origin = await this.conversation(admission, turn, true); } catch { return continues; }
     const context = contextText({
       you: this.partners(owner).find(agent => agent.id === self)?.name ?? "",
       roster: turn.kind === "message" || !roster ? undefined : this.summary(owner, false).filter(partner => partner.id !== self).map(({ name, duty, external }) => ({ name, duty, ...(external ? { external } : {}) })),
     });
     // Names and duties change when the owner adds, removes or re-pairs a partner. A session reads them on its first
     // turn and again when they change; how each partner is doing and what waits is what the roster action answers.
+    let forked = false;
     if (context.partners !== undefined && sessionKey) {
       const key = `${owner}:${self}:${sessionKey}`, digest = createHash("sha256").update(context.partners).digest("hex");
-      if (this.store.get<{ digest: string }>(SENT_ROSTER, key)?.digest === digest) delete context.partners;
-      else this.store.set(SENT_ROSTER, key, { digest });
+      const sent = this.store.get<{ digest: string; forked?: boolean }>(SENT_ROSTER, key);
+      forked = sent?.forked === true;
+      if (sent?.digest === digest) delete context.partners;
+      else this.store.set(SENT_ROSTER, key, { ...sent, digest });
     }
-    return { ...context, ...continues };
+    // The handoff already says where the task moved, even if the roster changed during the source turn.
+    const place = !forked && context.partners && origin?.connectionId === "web" ? this.sessions.get(sessionOf(origin.sessionId))
+      ? "In your existing web thread with the owner." : "Main web conversation with the owner." : undefined;
+    return { ...context, ...continues, ...(place ? { place } : {}) };
   }
   /** The session a turn runs in: one a partner opened at this partner, or this partner's conversation with the owner. */
   private async sessionOfTurn(admission: RunAdmission, turn: Turn): Promise<string | undefined> {
@@ -983,7 +1125,7 @@ export class Partners {
       return { id: use.sessionId, title: session?.title ?? SESSIONS_NOTE.conversation, startedBy: session?.startedBy.agentId ? names.get(session.startedBy.agentId) ?? session.startedBy.name : "the owner",
         ...(opening ? { first: opening.first } : {}), turns: use.turns, ...(use.tokens !== undefined ? { tokens: use.tokens } : {}),
         from: opening?.at ?? session?.createdAt ?? use.lastAt, to: use.lastAt,
-        ...(use.sessionId !== now ? { state: "closed", continuedIn: now } : { state: session && working.has(id) ? "working" : "idle" }),
+        ...(use.sessionId !== now ? { state: "closed", continuedIn: now } : { state: session && (working.has(id) || core?.ledger.busy(id).activeTurns.length) ? "working" : "idle" }),
         ...(earlier ? { continues: earlier } : {}) };
     }), ...(contexts.length > offset + limit ? { nextOffset: offset + limit } : {}) };
   }

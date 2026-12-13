@@ -32,8 +32,21 @@ export function scriptedHost() {
   // A Host is not told which agent a run belongs to: that is Router's and Mau's record, not model input.
   let identify: (body: { runtimeId: string; requestKey?: string }) => string | undefined = () => undefined;
   const json = (value: unknown, status = 200) => Response.json(value, { status });
-  const host = (url: URL, init?: RequestInit): Response => {
+  const forks: Array<{ sessionId: string; targetSessionId: string }> = [], steers: Array<{ runId: string; input: string }> = [];
+  const native: { forkError?: string; steerError?: string; onFork?: (request: any) => Promise<Response> } = {};
+  const host = (url: URL, init?: RequestInit): Response | Promise<Response> => {
     const method = init?.method ?? "GET", path = url.pathname.replace(/^\/[^/]+/, "");
+    if (path === "/v1/native-sessions" && method === "POST") {
+      const req = JSON.parse(String(init?.body));
+      if (req.action === "fork") {
+        forks.push(req);
+        if (native.onFork) return native.onFork(req);
+        if (native.forkError) return json({ error: native.forkError }, 409);
+        if ([...runs.values()].some(run => run.record.sessionId === req.sessionId && run.record.status === "running"))
+          return json({ error: "session_busy" }, 409);
+        return json({ sessionId: req.targetSessionId, nativeSessionId: "child-" + forks.length });
+      }
+    }
     if (path === "/v1/runs" && method === "POST") {
       const body = JSON.parse(String(init?.body));
       const prior = [...runs.values()].find(run => body.requestKey && run.requestKey === body.requestKey);
@@ -67,11 +80,16 @@ export function scriptedHost() {
     if (path === "/v1/runtimes/discover") return json({ id: "personal", kernel: "codex", model: "large",
       effortSetting: "effort", modelCatalog: ["large", "small"],
       modelOptions: [{ id: "large", displayName: "Large", efforts: ["low", "high"] }, { id: "small", displayName: "Small", efforts: ["low"] }] });
-    const match = /^\/v1\/runs\/(run-\d+)(?:\/(events|calls|cancel)|\/calls\/([^/]+)\/result)?$/.exec(path), run = match && runs.get(match[1]!);
+    const match = /^\/v1\/runs\/(run-\d+)(?:\/(events|calls|cancel|steer)|\/calls\/([^/]+)\/result)?$/.exec(path), run = match && runs.get(match[1]!);
     if (!match || !run) return json({ error: "fixture_unknown_path" }, 404);
     if (match[2] === "events") {
       const after = Number(url.searchParams.get("after") ?? 0);
       return json({ events: run.events.map((event, index) => ({ sequence: index + 1, event })).filter(item => item.sequence > after), cursor: run.events.length, hasMore: false, historyTruncated: false, liveGap: false });
+    }
+    if (match[2] === "steer") {
+      if (native.steerError) return json({ error: native.steerError }, 500);
+      steers.push({ runId: match[1]!, input: JSON.parse(String(init?.body)).input });
+      return json({ ok: true });
     }
     if (match[2] === "calls") return json({ calls: run.calls });
     if (match[2] === "cancel") { if (run.record.status === "running") Object.assign(run.record, { status: "cancelled" }); return json({}); }
@@ -84,7 +102,7 @@ export function scriptedHost() {
     }
     return json(run.record);
   };
-  return { host, turns, runs,
+  return { host, turns, runs, native, forks, steers,
     /** What the Host's discovery of another runtime than the fixture's own returns. */
     discovery(runtimeId: string, value: unknown) { discoveries[runtimeId] = value; },
     /** How the fixture learns whose run a request is, from the product's own records. */

@@ -86,16 +86,20 @@ it("a partner takes work out of its conversation into a thread of its own, with 
   expect(opened).toEqual({ status: "opened", session: expect.stringMatching(/^ps-[0-9a-f]{32}$/), title: "Channel drop", quotedRounds: 1, next: THREAD_OPENED });
   // One turn opens one thread.
   expect(await asked.call("partners", { action: "thread", title: "Again" })).toMatchObject({ session: opened.session, title: "Channel drop" });
+  expect(f.forks).toHaveLength(0);
+  end(asked, "On it, in the thread Channel drop.");
   const work = await f.turnOf(f.agent.id, 2);
   expect(work.body.sessionId).not.toBe(asked.body.sessionId); expect(work.delivered).toBeUndefined();
-  expect(work.text).toContain(`This is the first turn of the thread "Channel drop", which you opened from session `);
-  expect(work.text).toContain(`The owner: "Signups look low this week."`);
-  expect(work.text).toContain(`You: "They fell 4%: 508 against 529."`);
-  expect(work.text.endsWith("The owner asked:\nFind out which channel dropped, and why.")).toBe(true);
+  expect(f.forks).toEqual([expect.objectContaining({ sessionId: asked.body.sessionId, targetSessionId: work.body.sessionId })]);
+  expect(work.text).toContain("Continue the owner's task");
+  expect(work.text).not.toContain("508 against 529");
+  expect(work.text).toContain('You are now in the task thread "Channel drop"');
+  expect(work.told.place).toBeUndefined();
+  expect(work.told.partners).toBeUndefined();
   // In the thread it works as in a turn of the owner's: it can send work to partners, and name the thread.
   expect(await work.call("partners", { action: "rename", title: "Referral drop" })).toMatchObject({ status: "renamed", title: "Referral drop" });
   expect((await work.call("partners", { action: "roster" })).isError).toBeUndefined();
-  end(asked, "On it, in the thread Channel drop."); end(work, "Referral dropped: a partner's link broke on Tuesday.");
+  end(work, "Referral dropped: a partner's link broke on Tuesday.");
   await f.until(async () => messages(await f.thread(f.agent.id, opened.session)).length === 2 || undefined, "the thread's answer");
   const shown = messages(await f.thread(f.agent.id, opened.session));
   expect(shown[0]).toMatchObject({ role: "user", display: { threadOpening: { by: { id: f.agent.id, name: me }, asked: "Find out which channel dropped, and why.",
@@ -195,17 +199,15 @@ it("opens one thread for a full-sized owner message and reads the whole question
   await f.say(f.agent.id, asked);
   const owner = await f.turnOf(f.agent.id);
   const open = () => owner.call("partners", { action: "thread", title: "长消息" });
-  const admission = await f.admission(owner);
-  const work = (await f.service.runtime(f.agent.id)).extension!.sessions!;
-  vi.spyOn(work, "submit").mockRejectedValueOnce(new Error("submission unavailable"));
-  await expect(f.mau.partners.execute(admission, { action: "thread", title: "长消息" }, "attempt")).rejects.toThrow("submission unavailable");
-  expect((await f.api(`/agents/${f.agent.id}/sessions`)).data.data).toEqual([]);
   const thread = await open();
   expect(thread.status).toBe("opened");
-  const first = await f.turnOf(f.agent.id, 1);
-  expect(first.text).toBe(asked);
   expect(await open()).toMatchObject({ session: thread.session });
-  end(first, answered); end(owner);
+  expect((await f.api(`/agents/${f.agent.id}/sessions`)).data.data).toEqual([]);
+  end(owner);
+  const first = await f.turnOf(f.agent.id, 1);
+  expect(first.text).not.toContain(asked);
+  expect(first.text).toContain("Continue the owner's task");
+  end(first, answered);
   await f.until(async () => { await f.mau.completedTurns.tick(); return (await f.api(`/agents/${f.agent.id}/sessions`)).data.active[0]?.turns === 1; }, "indexed");
   await f.api(`/agents/${f.agent.id}/sessions/${thread.session}/messages`, { key: "read", text: "Read it" });
   const next = await f.turnOf(f.agent.id, 2);
