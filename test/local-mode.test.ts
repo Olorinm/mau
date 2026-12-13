@@ -310,6 +310,7 @@ it("accepts all kernels of the pinned Host as native managed partners and as sha
   expect(written.map(([name]) => name)).toEqual(["native-host.json", "providers.json"]);
   const options = environmentOptionsSchema.parse(mau.environments);
   expect(options.profiles.map(p => p.kernel)).toEqual(kernels);
+  expect(options.profiles.every(profile => profile.idlePauseSeconds === undefined)).toBe(true);
   for (const profile of options.profiles)
     expect(profile.otherKernels.map(p => p.kernel)).toEqual(kernels.filter(k => k !== profile.kernel));
 });
@@ -332,12 +333,15 @@ it("offers a kernel installed after the first native start, and keeps the profil
   install("codex"); install("agy");
   // Claude and Pi need no command of their own; the others count when their command is on PATH.
   expect((await start()).map(p => p.id)).toEqual(["codex", "claude", "pi", "agy"]);
-  // The owner renames a profile. Then one kernel is installed and another removed.
+  // Only the profile for which the owner opted in should pause when idle.
   const saved = JSON.parse(files.get("mau.json")!.toString());
   saved.environments.profiles[0].label = "Desk";
+  saved.environments.profiles[0].idlePauseSeconds = 1800;
   files.set("mau.json", Buffer.from(JSON.stringify(saved)));
   install("kimi"); rmSync(join(bin, "agy"));
   const profiles = await start();
+  expect(profiles[0]).toMatchObject({ idlePauseSeconds: 1800 });
+  for (const other of profiles.slice(1)) expect(other).not.toHaveProperty("idlePauseSeconds");
   expect(profiles.map(p => [p.id, p.label])).toEqual([["codex", "Desk"], ["claude", "claude"], ["pi", "pi"], ["agy", "agy"], ["kimi", "kimi"]]);
   expect(profiles[0]!.otherKernels.map(other => other.kernel)).toEqual(["claude", "pi", "agy", "kimi"]);
   // A kernel installed after --workspace chose a project works in that project too.
