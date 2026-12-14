@@ -181,6 +181,8 @@ for (const mode of ["light", "dark", "system"] as const) for (const width of [39
     expect(await composer.evaluate(el => el === document.activeElement && getComputedStyle(el).outlineStyle)).toBe("none");
     await capture(page, `${prefix}-commands`);
     await composer.fill("/clear"); await page.getByRole("option", { name: /\/clear/ }).click();
+    await see(page.locator(".rooms-command-prefix")).toHaveText("clear");
+    await page.locator(".opengrove-send").click();
     const clear = page.getByRole("dialog", { name: "清空聊天记录？" }); await see(clear).toBeVisible();
     await capture(page, `${prefix}-confirm`); await pageSurface(clear, mode !== "light");
     await page.keyboard.press("Tab"); expect(await clear.evaluate(el => el.contains(document.activeElement))).toBe(true);

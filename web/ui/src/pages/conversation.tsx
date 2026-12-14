@@ -65,7 +65,8 @@ export interface ComposerCommand {
   /** Typed after "/", for example "new". */
   name: string;
   description?: string;
-  onSelect(): void;
+  /** Only local commands intercept submission. Native commands go to the partner as plain text. */
+  onSubmit?(args: string): void;
 }
 export type ConversationComposer = ComponentProps<typeof ChatComposer> & {
   onAttachmentClick?(): void;
@@ -116,14 +117,37 @@ export function Conversation({
   // "/" plus part of a name lists the matching commands; Escape hides the list until the draft changes.
   const [hiddenFor, setHiddenFor] = useState<string>();
   const [activeCommand, setActiveCommand] = useState(0);
-  const slash = /^\/(\S*)$/.exec(composer.value);
-  const commands = slash
-    ? (composer.commands ?? []).filter((item) => item.name.startsWith(slash[1]!.toLowerCase()))
+  // Keep "/name args" in the per-chat draft, but show a removable name before the editable text.
+  const available = composer.commands ?? [];
+  const slash = /^\/(\S*)(?: ([\s\S]*))?$/.exec(composer.value);
+  const query = slash?.[1]?.toLowerCase() ?? "";
+  const args = slash?.[2];
+  const exact = query ? available.find(item => item.name.toLowerCase() === query) : undefined;
+  const selected = args !== undefined ? exact : undefined;
+  const draft = selected ? args ?? "" : composer.value;
+  const commands = slash && args === undefined
+    ? available.filter(item => item.name.toLowerCase().startsWith(query))
     : [];
   const commandOpen = commands.length > 0 && hiddenFor !== composer.value;
   const selectCommand = (command: ComposerCommand) => {
-    command.onSelect();
+    composer.onChange("/" + command.name + " ");
+    setActiveCommand(0);
+    setHiddenFor(undefined);
     input.current?.focus();
+  };
+  const removeCommand = () => {
+    composer.onChange(draft);
+    input.current?.focus();
+  };
+  const submit = () => {
+    if (composer.disabled || !(composer.value.trim() || composer.attachments?.length)) return;
+    // The send button can also be used to complete a prefix on touch devices.
+    if (commandOpen && !exact) {
+      selectCommand(commands[Math.min(activeCommand, commands.length - 1)]!);
+      return;
+    }
+    if (exact?.onSubmit) exact.onSubmit(args?.trim() ?? "");
+    else composer.onSend();
   };
   const selectMention = (option: MentionOption) => {
     composer.mentions?.find((item) => (option.kind === "all" ? item.kind === "all" : item.id === option.id))?.onSelect();
@@ -223,13 +247,7 @@ export function Conversation({
       commandOpen
         ? selectCommand(value as ComposerCommand)
         : selectMention(value as MentionOption),
-    sendDraft: () => {
-      if (
-        !composer.disabled &&
-        (composer.value.trim() || composer.attachments?.length)
-      )
-        composer.onSend();
-    },
+    sendDraft: submit,
   });
   return (
     <>
@@ -239,10 +257,13 @@ export function Conversation({
         dock={dock}
         composer={{
           inputRef: input,
+          autoFocus: composer.textareaProps?.autoFocus,
           fileInputRef: fileInput,
           roomTitle: "",
           placeholder: composer.placeholder,
-          draft: composer.value,
+          draft,
+          selectedCommand: selected?.name,
+          onRemoveCommand: removeCommand,
           disabled: composer.disabled,
           canSend:
             !composer.disabled &&
@@ -278,7 +299,8 @@ export function Conversation({
           running: !!composer.running,
           onStop: composer.onStop,
           onDraftChange: (value, cursor) => {
-            composer.onChange(value);
+            composer.onChange(selected ? "/" + selected.name + " " + value : value);
+            setHiddenFor(undefined);
             setActiveCommand(0);
             // Typing "@" opens the member picker, as in OpenGrove rooms.
             if (composer.mentions?.length && value[cursor - 1] === "@") {
@@ -316,6 +338,13 @@ export function Conversation({
           onHoverMention: setActiveMention,
           onSelectMention: selectMention,
           onKeyDown: (event) => {
+            if (selected && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 &&
+                (event.key === "Escape" || (event.key === "Backspace" &&
+                  event.currentTarget.selectionStart === 0 && event.currentTarget.selectionEnd === 0))) {
+              event.preventDefault();
+              removeCommand();
+              return;
+            }
             if (event.key === "Escape" && commandOpen) {
               event.preventDefault();
               setHiddenFor(composer.value);
@@ -328,7 +357,7 @@ export function Conversation({
             }
             keyboard.onKeyDown(event);
           },
-          onSend: composer.onSend,
+          onSend: submit,
         }}
       >
         {notice}

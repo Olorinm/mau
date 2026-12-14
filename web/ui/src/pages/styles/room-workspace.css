@@ -273,19 +273,36 @@
   }
 }
 
-/* Slash commands share the mention menu's popover. */
-.rooms-command-option {
-  display: grid;
-  gap: 1px;
-  min-height: 36px;
+/* Keep the command list as wide as its composer, including for long kernel descriptions. */
+.rooms-mention-menu.rooms-command-menu {
+  grid-template-columns: minmax(0, 1fr);
+  max-height: min(244px, 38vh, var(--radix-popover-content-available-height, 38vh));
+  padding: 5px 0;
+  border-radius: var(--r-lg);
+}
+
+.rooms-command-menu .rooms-mention-list {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+}
+
+.rooms-command-option,
+.rooms-command-prefix {
+  display: flex;
+  align-items: center;
+  min-width: 0;
   border: 0;
-  border-radius: var(--r-sm);
   background: transparent;
   color: var(--rooms-text);
   cursor: pointer;
   font: inherit;
-  padding: 5px 9px;
   text-align: left;
+}
+
+.rooms-command-option {
+  min-height: 29px;
+  gap: 9px;
+  padding: 4px 12px;
 }
 
 .rooms-command-option:hover,
@@ -295,16 +312,52 @@
   outline: none;
 }
 
-.rooms-command-option strong {
+.rooms-command-option svg,
+.rooms-command-prefix svg {
+  flex: none;
+  color: var(--c-text-secondary);
+}
+
+.rooms-command-option strong,
+.rooms-command-option small,
+.rooms-command-prefix strong {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   font-size: var(--fs-base);
-  font-weight: var(--fw-semibold);
-  line-height: var(--lh-tight);
+}
+
+.rooms-command-option strong {
+  flex: none;
+  max-width: 48%;
+  font-weight: 500;
 }
 
 .rooms-command-option small {
   color: var(--rooms-muted);
-  font-size: var(--fs-xs);
-  line-height: var(--lh-tight);
+  font-size: var(--fs-sm);
+}
+
+.rooms-command-prefix {
+  flex: none;
+  max-width: 48%;
+  gap: 4px;
+  padding: 2px 0 0 2px;
+  font-size: var(--fs-base);
+  line-height: var(--lh-normal);
+}
+
+.rooms-command-prefix strong {
+  font-weight: var(--fw-semibold);
+}
+
+.rooms-command-prefix svg + svg,
+.rooms-command-prefix:is(:hover, :focus-visible) svg:first-child {
+  display: none;
+}
+
+.rooms-command-prefix:is(:hover, :focus-visible) svg + svg {
+  display: block;
 }
 
 .room-header-tools {

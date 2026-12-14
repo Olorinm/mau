@@ -159,11 +159,14 @@ The owner can select a managed partner’s kernel approval mode in its settings.
 Partners recruit and message one another with the `partners` tool ([Partners](native-work.md#partners)). The
 console shows that work in the conversations it belongs to.
 
+- **Slash commands.** Type `/` in the main conversation with a partner. Choose a command with the arrow keys and
+  Enter or Tab, or click an option. Its name stays in the composer as you type. Press Enter again or click Send to
+  run it. Shift+Enter adds a line. Escape, clicking the name, or Backspace at the start removes the command and
+  keeps the text. Use `new` and `clear` on their own. Clearing history still requires confirmation.
 - **Threads.** A thread is a session of a partner beside its conversation with the owner, with a title: the
   owner opened it, the partner took a piece of work out of the conversation into it, or another partner sent the
-  work. The owner opens one with the button in the conversation's header, or with "Open a thread from this message"
-  in a message's menu, which quotes that message; the first words are written in the main area, and sending them
-  opens the thread. A thread takes the main area, with a button back to the conversation. It begins with the
+  work. Pick `thread` from the `/` menu and write the first message. Sending it creates the thread.
+  Submitting `thread` alone opens a draft. To quote a message, choose "Open a thread from this message" in its menu. A thread takes the main area, with a button back to the conversation. It begins with the
   owner's words; what it took along stands above them as a quote, and a thread the partner opened itself shows
   that opening under the partner's figure. In the conversation a thread is one line, its title and its mark, under
   the message it grew from: the owner's own words for one the owner opened, the owner's message that asked for it

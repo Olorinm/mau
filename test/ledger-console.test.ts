@@ -30,15 +30,34 @@ it.skipIf(!built)("starts a new chat, answers a card and purges the history from
   await page.getByRole("button", { name: "对话", exact: true }).click();
   // The partner is in the header row before any chat exists; a click opens the DM.
   await page.locator(`.mau-roster-row[data-chat-key="agent:${f.agent.id}"]`).click();
-  // No control buttons in the header: "/" lists the commands, Enter runs the highlighted one.
+  // Picking a command only fills the composer. A separate submission runs it.
   await see(page.getByRole("button", { name: "新对话", exact: true })).toHaveCount(0);
-  const composer = page.getByPlaceholder("发送消息…");
+  const composer = page.getByRole("textbox", { name: "发送消息…" });
   await composer.fill("/");
   const commands = page.getByRole("listbox", { name: "斜杠命令" });
-  await see(commands.getByRole("option")).toHaveText([/\/new/, /\/clear/]);
-  await composer.fill("/ne");
-  await see(commands.getByRole("option")).toHaveText([/\/new/]);
+  await see(commands.getByRole("option").locator("strong")).toHaveText(["new", "thread", "clear"]);
+  await see(commands).toBeInViewport({ ratio: 1 });
+  await commands.getByRole("option").first().click({ trial: true });
+  await composer.press("Escape");
+  await see(commands).toBeHidden();
+  await composer.fill("");
+  await composer.fill("/");
+  await see(commands).toBeInViewport({ ratio: 1 });
+  const prefix = page.locator(".rooms-command-prefix");
   await composer.press("Enter");
+  await see(prefix).toHaveText("new");
+  await see(commands).toBeHidden();
+  await see(composer).toBeFocused();
+  await see(page.locator(".mau-chat-divider[data-kind='window']")).toHaveCount(0);
+  await composer.press("Backspace");
+  await see(prefix).toHaveCount(0);
+  await composer.fill("/ne");
+  await see(commands.getByRole("option")).toHaveAccessibleName("/new");
+  await composer.press("Enter");
+  await see(prefix).toHaveText("new");
+  await see(page.locator(".mau-chat-divider[data-kind='window']")).toHaveCount(0);
+  await composer.press("Enter");
+  await see(prefix).toHaveCount(0);
   await see(composer).toHaveValue("");
   await see(page.locator(".mau-chat-divider[data-kind='window']")).toHaveText("新对话");
 
@@ -97,6 +116,9 @@ it.skipIf(!built)("starts a new chat, answers a card and purges the history from
   await composer.fill("/clear");
   await page.getByRole("option", { name: /\/clear/ }).click();
   const purge = page.getByRole("dialog", { name: "清空聊天记录？" });
+  await see(prefix).toHaveText("clear");
+  await see(purge).toBeHidden();
+  await composer.press("Enter");
   await see(purge).toContainText("伙伴已经写入的记忆不会被删除");
   await see(purge.getByRole("button", { name: "永久清空" })).toBeDisabled();
   await purge.getByRole("textbox").fill("helper");

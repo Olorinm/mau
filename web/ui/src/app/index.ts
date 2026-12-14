@@ -40,6 +40,7 @@ export {
   type ProductStatusTone,
 } from "./object-settings.js";
 export { ProductIcon, PRODUCT_ICON_NAMES, type ProductIconName, type ProductIconSystem } from "./product-icon.js";
+export { ThreadIcon } from "./thread-icon.js";
 export { AgentStateIndicator, type AgentStatePresentation } from "./agent-state-indicator.js";
 export { Tooltip, TooltipProvider } from "./tooltip.js";
 export { useCompactLayout, COMPACT_LAYOUT_QUERY } from "./compact-layout.js";

@@ -44,6 +44,12 @@ export function useRoomComposerKeyboard<T>({
       return;
     }
 
+    // A held Enter must not submit the command it just selected. Shift+Enter inserts a line break.
+    if (event.key === "Enter" && event.shiftKey) return;
+    if (event.key === "Enter" && event.repeat) {
+      event.preventDefault();
+      return;
+    }
     if (mentionMenu.open) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
@@ -63,7 +69,7 @@ export function useRoomComposerKeyboard<T>({
       }
     }
 
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (event.key === "Enter") {
       event.preventDefault();
       sendDraft();
     }

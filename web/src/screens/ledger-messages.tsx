@@ -11,7 +11,7 @@ import {
   type MessageView,
   type PartnerLinkResolver,
 } from "@olorinm/agent-ui/pages";
-import { Button, Dialog, DialogContent, DialogTitle, PartnerAvatar, choosePixelAvatar, EmptyState, PixelAvatarGroup, ProductIcon, StatusLine, TextButton, useCompactLayout, useToast } from "@olorinm/agent-ui/app";
+import { Button, Dialog, DialogContent, DialogTitle, PartnerAvatar, choosePixelAvatar, EmptyState, PixelAvatarGroup, ProductIcon, StatusLine, TextButton, ThreadIcon, useCompactLayout, useToast } from "@olorinm/agent-ui/app";
 import { ChatMarkdown } from "@olorinm/agent-ui";
 import { blockBuildReload } from "../build-version";
 import { mauApi, type PartnerThread } from "../api/client";
@@ -694,11 +694,13 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
    * as a thread of its page. Its first round stands on the page as any reply does (`root`); in the panel beside it
    * (`panel`) what the other partner asked is a message of that partner, so that the thread reads as the two of them.
    */
+  const beginThread = (quote?: { who: string; text: string }) => {
+    setProfile(undefined);
+    setSideView(undefined);
+    setDraftThread(quote ? { quote } : {});
+  };
   const branchAction = (who: string, text: string) => ({
-    id: "thread", label: t("threads.openHere"), onSelect: () => {
-      setProfile(undefined); setSideView(undefined);
-      setDraftThread({ quote: { who, text } });
-    },
+    id: "thread", label: t("threads.openHere"), icon: <ThreadIcon />, onSelect: () => beginThread({ who, text }),
   });
   const transcript = (current: ChatSummary, view: LedgerChatView, fold: LedgerFold, thread?: ThreadMode): MessageView[] => {
     const answers = new Map(view.answers.map((item) => [item.cardId, item]));
@@ -983,6 +985,15 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     },
     onError: (failed) => { if (!(failed instanceof ApiError && failed.status === 401)) toast({ kind: "error", title: failureMessage(t, failed) }); },
   });
+  const sendThreadOpening = (agentId: string, draftKey: string, text: string, quote?: { who: string; text: string }) => {
+    if (!text || openNewThread.isPending) return;
+    // Retry the same opening with its original key if the response was lost.
+    const kept = draftKeys.current.get(draftKey), key = kept?.text === text ? kept.key : crypto.randomUUID();
+    draftKeys.current.set(draftKey, { text, key });
+    openNewThread.mutate({ agentId, draftKey, text, key, ...(quote ? { quote: {
+      by: quote.who.slice(0, 80), text: Array.from(quote.text).slice(0, 4001).join(""),
+    } } : {}) });
+  };
   const replyInThread = useMutation({
     mutationFn: (input: { agentId: string; sessionId: string; chatId: string; text: string; key: string }) =>
       mauApi(session.token).replyInSession(input.agentId, input.sessionId, { text: input.text, key: input.key }),
@@ -1042,20 +1053,41 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const runningTurn = canSend ? activeTurn : undefined;
   const nativeCommands = useQuery({
     queryKey: ["native-commands", session.token, currentAgent, current?.chatId, current?.generation],
-    enabled: Boolean(current?.kind === "dm" && !current.readOnly && currentAgent && /^\/\S*$/.test(drafts[current.chatId] ?? "")),
+    enabled: Boolean(current?.kind === "dm" && !current.readOnly && currentAgent && drafts[current.chatId]?.startsWith("/")),
     queryFn: () => mauApi(session.token).nativeCommands(currentAgent!), retry: false, staleTime: 15_000,
   });
   const clearDraft = (chatId: string) => setDrafts((values) => ({ ...values, [chatId]: "" }));
-  // Slash commands in a DM: "/new" is Router's reset (the same as typing it in Feishu), "/clear" asks before purging.
+  // Picking an option edits the draft. Only an explicit submission invokes local controls.
+  const localCommand = (name: string, description: string, action: (args: string) => void) => ({
+    id: name, name, description,
+    onSubmit: (args: string) => {
+      if (!current) return;
+      if (uploads.list(current.chatId).length) {
+        toast({ kind: "error", title: zh ? `/${name} 不支持附件，请先移除附件` : `Remove attachments before using /${name}.` });
+        return;
+      }
+      if (args && name !== "thread") {
+        toast({ kind: "error", title: zh ? `/${name} 后不能添加文字` : `/${name} does not accept arguments.` });
+        return;
+      }
+      action(args);
+    },
+  });
   const commands = current?.kind === "dm" && !current.readOnly ? [
-    { id: "new", name: "new", description: zh ? "开始新对话，之前的上下文不再带入" : "Start a new chat without the earlier context",
-      onSelect: () => { clearDraft(current.chatId); reset.mutate({ chatId: current.chatId, cancelActive: false }); } },
-    { id: "clear", name: "clear", description: zh ? "永久清空与它的聊天记录" : "Permanently clear the chat history",
-      onSelect: () => { clearDraft(current.chatId); setPurging({ chatId: current.chatId, title: current.title }); } },
-    ...(nativeCommands.data?.commands ?? []).map(command => ({
-      ...command, id: "native:" + command.name,
-      onSelect: () => setDrafts(values => ({ ...values, [current.chatId]: "/" + command.name + " " })),
-    })),
+    localCommand("new", zh ? "开始新对话，之前的上下文不再带入" : "Start a new chat without the earlier context", () => {
+      clearDraft(current.chatId);
+      reset.mutate({ chatId: current.chatId, cancelActive: false });
+    }),
+    ...(canOpenThread && threadAgent ? [localCommand("thread", zh ? "新建话题，可在命令后写下第一条消息" : "Start a thread with an optional first message", (args) => {
+      if (args) sendThreadOpening(threadAgent, current.chatId, args);
+      else { clearDraft(current.chatId); beginThread(); }
+    })] : []),
+    localCommand("clear", zh ? "永久清空与它的聊天记录" : "Permanently clear the chat history", () => {
+      clearDraft(current.chatId);
+      setPurging({ chatId: current.chatId, title: current.title });
+    }),
+    ...(nativeCommands.data?.commands ?? []).filter(command => command.name.toLowerCase() !== "thread")
+      .map(command => ({ ...command, id: "native:" + command.name })),
   ] : undefined;
   const onSend = () => {
     if (!current) return;
@@ -1142,16 +1174,10 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
           value: drafts[draftKey] ?? "",
           onChange: (value) => setDrafts((values) => ({ ...values, [draftKey]: value })),
           placeholder: t("threads.first"),
+          textareaProps: { autoFocus: true },
           ...(draftThread.quote ? { reply: { title: draftThread.quote.who, text: draftThread.quote.text, onCancel: () => setDraftThread({}) } } : {}),
           disabled: openNewThread.isPending,
-          onSend: () => {
-            const text = (drafts[draftKey] ?? "").trim();
-            if (!text || openNewThread.isPending) return;
-            // The same words sent again after a failure open the same thread.
-            const kept = draftKeys.current.get(draftKey), key = kept?.text === text ? kept.key : crypto.randomUUID();
-            draftKeys.current.set(draftKey, { text, key });
-            openNewThread.mutate({ agentId: threadAgent, draftKey, text, key, ...(draftThread.quote ? { quote: { by: draftThread.quote.who.slice(0, 80), text: Array.from(draftThread.quote.text).slice(0, 4001).join("") } } : {}) });
-          },
+          onSend: () => sendThreadOpening(threadAgent, draftKey, (drafts[draftKey] ?? "").trim(), draftThread.quote),
         }} /></PartnerFigureProvider>
     </div>
   ) : undefined;
@@ -1182,8 +1208,6 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       {current ? <div className="room-header-actions">
         {handoffCard && handoffUrl && sideView?.kind !== "browser" ? <button type="button" className="mau-header-button" aria-label={zh ? "接管浏览器" : "Browser handoff"}
           title={zh ? "接管浏览器" : "Browser handoff"} onClick={() => { setProfile(undefined); setSideView({ kind: "browser", cardId: handoffCard.cardId }); }}><ProductIcon name="globe" /></button> : null}
-        {canOpenThread ? <button type="button" className="mau-header-button" data-new-thread aria-label={t("threads.new")} title={t("threads.new")}
-          onClick={() => { setProfile(undefined); setSideView(undefined); setDraftThread({}); }}><ProductIcon name="add" /></button> : null}
         <RoomHeaderActions roomId={current.chatId} roomTitle={current.title}
           messages={[...conversation.flatMap((message) => message.copyText ? [{ id: message.id, sender: String(message.title ?? ""), text: message.copyText }] : []), ...threadSearch]}
           onLocateMessage={locate}
@@ -1285,7 +1309,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
               composer={{
                 value: drafts[current.chatId] ?? "",
                 onChange: (value) => setDrafts((values) => ({ ...values, [current.chatId]: value })),
-                disabled: !canSend,
+                disabled: !canSend || (openNewThread.isPending && openNewThread.variables.draftKey === current.chatId),
                 placeholder: !canSend ? (zh ? "此对话只读" : "This conversation is read-only")
                   : current.kind === "group" ? (zh ? "@伙伴 让他回答，@所有人 让大家都回答…" : "@a partner to ask them, @all to ask everyone…")
                   : (zh ? "发送消息…" : "Send a message…"),

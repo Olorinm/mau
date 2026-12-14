@@ -421,6 +421,9 @@ button.mau-chat-title:enabled:hover {
   padding: 0 5px;
   place-items: center;
 }
+.mau-chat-header .room-header-actions {
+  gap: var(--sp-2);
+}
 /* Round glass buttons of a header: back, search, what else the conversation offers. */
 .mau-header-button,
 .mau-chat-header .room-header-tool-button,
@@ -1163,7 +1166,17 @@ button.mau-chat-title:enabled:hover {
 
 /* The composer and the search of the list are capsules of glass. */
 .mau-stage .room-composer .opengrove-composer {
+  isolation: isolate;
   border-radius: 24px;
+}
+/* In WebKit a backdrop filter on the composer offsets its fixed command and mention menus. */
+.mau-stage .room-composer .opengrove-composer::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
   -webkit-backdrop-filter: var(--glass-filter);
   backdrop-filter: var(--glass-filter);
 }

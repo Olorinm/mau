@@ -59,7 +59,10 @@ it.skipIf(!built)("creates a partner on the owner's computer, shows its pairing 
   await pairing.getByRole("button", { name: "完成" }).click();
   const laptop = f.partner("前端 1_💻");
   await see(chip(page, laptop.id)).toHaveAttribute("aria-current", "true");
-  await see(page.locator("[data-new-thread]")).toHaveCount(0);
+  await page.getByPlaceholder("发送消息…").fill("/");
+  const commands = page.getByRole("listbox", { name: "斜杠命令" });
+  await see(commands).toBeVisible();
+  await see(commands.getByRole("option", { name: /\/thread/ })).toHaveCount(0);
   // A message written before a computer is paired waits, and the conversation says for what.
   await page.getByRole("textbox").last().fill("在吗？");
   await page.keyboard.press("Enter");

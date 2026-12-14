@@ -230,6 +230,115 @@ it.skipIf(!built)("a long thread is read from its first round, and the page load
   expect(errors).toEqual([]);
 }, 120_000);
 
+it.skipIf(!built)("opens a focused draft with /thread and creates a thread only after the first message", async () => {
+  const f = await partnersFixture(cleanup, { webRoot });
+  const { page, errors } = await browser(f);
+  const openings: unknown[] = [];
+  page.on("request", request => {
+    if (request.method() === "POST" && request.url().endsWith("/agents/" + f.agent.id + "/sessions")) openings.push(request.postDataJSON());
+  });
+  // A kernel command with the same name must not shadow the local action.
+  await page.route("**/native/commands", route => route.fulfill({ json: { commands: [
+    { name: "thread", description: "native command" }, { name: "plan", description: "plan" },
+  ] } }));
+  await openChat(page, f, f.agent.id);
+  const header = page.locator(".mau-chat-header");
+  await see(header.getByRole("button", { name: "搜索聊天记录" })).toBeVisible();
+  await see(header.getByRole("button", { name: "新话题" })).toHaveCount(0);
+  const main = page.getByRole("textbox", { name: "发送消息…" }), draft = page.locator('[data-thread-page="draft"]');
+  const prefix = page.locator(".rooms-command-prefix");
+  const input = draft.locator("textarea"), back = draft.getByRole("button", { name: "回到对话" });
+  await main.fill("/");
+  const commands = page.getByRole("listbox", { name: "斜杠命令" });
+  await see(commands.getByRole("option", { name: /\/plan/ })).toBeVisible();
+  await commands.getByRole("option", { name: /\/thread/ }).click();
+  await see(prefix).toHaveText("thread");
+  await see(main).toBeFocused();
+  await see(draft).toHaveCount(0);
+  await see(commands).toBeHidden();
+  await main.press("Enter");
+  await see(input).toBeFocused();
+  await see(input).toHaveValue("");
+  await back.click();
+  await see(main).toHaveValue("");
+  await main.fill("/thread");
+  await page.locator(".opengrove-send").click();
+  await see(input).toBeFocused();
+  await back.click();
+  await main.fill("/thread");
+  await main.press("Enter");
+  await see(prefix).toHaveText("thread");
+  await see(draft).toHaveCount(0);
+  await main.press("Enter");
+  await see(input).toBeFocused();
+  expect(f.turns).toHaveLength(0);
+  expect(openings).toHaveLength(0);
+  await input.fill("单独讨论新版导航");
+  await input.press("Enter");
+  const thread = page.locator('[data-thread-page^="ps-"]');
+  await see(thread.locator("article.from-user")).toHaveText("单独讨论新版导航");
+  await see(thread.locator("blockquote")).toHaveCount(0);
+  expect(openings).toEqual([{ text: "单独讨论新版导航", key: expect.any(String) }]);
+  await expect.poll(() => f.turns.length).toBe(1);
+  expect(f.turns[0]!.text).not.toContain("/thread");
+  await thread.getByRole("button", { name: "回到对话" }).click();
+  await see(main).toHaveValue("");
+  await see(page.locator(".room-chat-stream")).not.toContainText("/thread");
+  expect(errors).toEqual([]);
+}, 30_000);
+
+it.skipIf(!built)("keeps command selection editable and routes an inline opening only to the new thread", async () => {
+  const f = await partnersFixture(cleanup, { webRoot });
+  const { page, errors } = await browser(f);
+  await page.route("**/native/commands", route => route.fulfill({ json: { commands: [
+    { name: "goal", description: "Run until the goal is met" }, { name: "compact", description: "Compact the conversation" },
+  ] } }));
+  await openChat(page, f, f.agent.id);
+  const main = page.locator(".opengrove-question"), prefix = page.locator(".rooms-command-prefix");
+  await main.fill("/th");
+  await main.press("Shift+Enter");
+  await see(main).toHaveValue("/th\n");
+  await main.fill("/go");
+  await see(page.getByRole("option", { name: "/goal" })).toBeVisible();
+  await main.press("Tab");
+  await see(prefix).toHaveText("goal");
+  await main.fill("保留文字");
+  await main.press("Home");
+  await main.press("Backspace");
+  await see(prefix).toHaveCount(0);
+  await see(main).toHaveValue("保留文字");
+  await main.fill("/compact");
+  await main.press("Enter");
+  await see(prefix).toHaveText("compact");
+  await main.press("Escape");
+  await see(prefix).toHaveCount(0);
+  await main.fill("/");
+  await main.press("ArrowDown");
+  await main.press("Enter");
+  await see(prefix).toHaveText("thread");
+  await see(main).toBeFocused();
+  await main.fill("讨论首页");
+  await main.press("Shift+Enter");
+  await page.keyboard.insertText("看一下搜索框");
+  await see(main).toHaveValue("讨论首页\n看一下搜索框");
+  expect(f.turns).toHaveLength(0);
+  await main.press("Enter");
+  const thread = page.locator('[data-thread-page^="ps-"]');
+  await see(thread.locator("article.from-user")).toHaveText("讨论首页\n看一下搜索框");
+  await expect.poll(() => f.turns.length).toBe(1);
+  expect(f.turns[0]!.text).not.toContain("/thread");
+  await thread.getByRole("button", { name: "回到对话" }).click();
+  await see(main).toHaveValue("");
+  await see(prefix).toHaveCount(0);
+  await main.fill("/goal");
+  await main.press("Enter");
+  await see(prefix).toHaveText("goal");
+  await main.fill("完成校对");
+  await main.press("Enter");
+  await expect.poll(() => f.turns.at(-1)?.text).toBe("/goal 完成校对");
+  expect(errors).toEqual([]);
+}, 30_000);
+
 it.skipIf(!built)("branches from the assistant's answer and quotes it in the new thread", async () => {
   const f = await partnersFixture(cleanup, { webRoot });
   const answer = "把搜索框放到首页顶部。";

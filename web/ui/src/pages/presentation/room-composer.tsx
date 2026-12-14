@@ -8,7 +8,11 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from "react";
-import { Image as ImageIcon, Square } from "lucide-react";
+import {
+  ChevronsDownUp, Clock, Globe, Image as ImageIcon, Lightbulb, ListChecks,
+  MessageCircleQuestion, Network, Rocket, Square, SquarePen,
+  Terminal, Timer, Trash2, X, type LucideIcon,
+} from "lucide-react";
 import type { AttachmentView } from "./view-model";
 import { useI18n } from "./i18n";
 import {
@@ -16,7 +20,7 @@ import {
   attachmentImagePreviewUrl,
   formatAttachmentMeta,
 } from "./view-model";
-import { ProductIcon } from "../../app/index";
+import { ProductIcon, ThreadIcon } from "../../app/index";
 import { MotionPopover } from "../ui/popover";
 import { Tooltip } from "../../app/index";
 
@@ -42,6 +46,7 @@ export interface CommandOption {
 
 export function RoomComposer(props: {
   inputRef: RefObject<HTMLTextAreaElement | null>;
+  autoFocus?: boolean;
   fileInputRef: RefObject<HTMLInputElement | null>;
   roomTitle: string;
   draft: string;
@@ -69,6 +74,8 @@ export function RoomComposer(props: {
   onSelectMention(option: MentionOption): void;
   onHoverMention(index: number): void;
   /** Slash commands: listed while the draft is "/" plus part of a name. */
+  selectedCommand?: string;
+  onRemoveCommand?(): void;
   commandOpen?: boolean;
   commandOptions?: CommandOption[];
   activeCommandIndex?: number;
@@ -197,19 +204,35 @@ export function RoomComposer(props: {
           />
         ) : null}
         <div className="opengrove-question-line" data-skill="false">
+          {props.selectedCommand ? (
+            <button
+              type="button"
+              className="rooms-command-prefix"
+              disabled={props.disabled}
+              aria-label={t("composer.removeCommand", { name: props.selectedCommand })}
+              title={t("composer.removeCommand", { name: props.selectedCommand })}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={props.onRemoveCommand}
+            >
+              <CommandIcon name={props.selectedCommand} />
+              <X size={15} aria-hidden="true" />
+              <strong>{props.selectedCommand}</strong>
+            </button>
+          ) : null}
           <textarea
             ref={props.inputRef}
+            autoFocus={props.autoFocus}
             className="opengrove-question"
             rows={1}
             value={props.draft}
             disabled={props.disabled}
-            placeholder={
+            placeholder={props.selectedCommand ? "" :
               props.placeholder ?? t("rooms.sendTo", { name: props.roomTitle })
             }
             aria-label={
               props.placeholder ?? t("rooms.sendTo", { name: props.roomTitle })
             }
-            aria-expanded={props.mentionOpen}
+            aria-expanded={props.mentionOpen || !!props.commandOpen}
             aria-haspopup="listbox"
             spellCheck={false}
             onChange={handleChange}
@@ -374,6 +397,18 @@ function RoomAttachmentBar(props: {
   );
 }
 
+const commandIcons = new Map<string, LucideIcon | typeof ThreadIcon>([
+  ["new", SquarePen], ["thread", ThreadIcon], ["clear", Trash2],
+  ["goal", Timer], ["compact", ChevronsDownUp], ["schedule", Clock],
+  ["browser", Globe], ["plan", ListChecks], ["grill-me", MessageCircleQuestion],
+  ["teamwork", Network], ["learn", Lightbulb], ["boost", Rocket],
+]);
+
+function CommandIcon({ name }: { name: string }) {
+  const Icon = commandIcons.get(name.toLowerCase()) ?? Terminal;
+  return <Icon size={15} strokeWidth={1.7} aria-hidden="true" />;
+}
+
 function CommandMenuContent(props: {
   options: CommandOption[];
   activeIndex: number;
@@ -396,6 +431,8 @@ function CommandMenuContent(props: {
             optionRefs.current[index] = element;
           }}
           className="rooms-command-option"
+          aria-label={"/" + option.name}
+          title={option.description}
           data-active={props.activeIndex === index ? "true" : "false"}
           type="button"
           role="option"
@@ -404,7 +441,8 @@ function CommandMenuContent(props: {
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => props.onSelect(option.id)}
         >
-          <strong>/{option.name}</strong>
+          <CommandIcon name={option.name} />
+          <strong>{option.name}</strong>
           {option.description ? <small>{option.description}</small> : null}
         </button>
       ))}
