@@ -124,12 +124,12 @@ it("keeps the sessions a deleted partner opened at others, and removes its own",
 it("a message opens a session of its own at the partner, and one that names a session continues it", async () => {
   const f = await partnersFixture(cleanup), end = f.hold();
   const hub = await ownerTurn(f, f.agent.id);
-  await hub.call({ action: "recruit", name: "trip", duty });
-  const first = await hub.call({ action: "message", to: "trip", title: "  Seoul hotels ", text: "Find three hotels in Seoul.\nFive nights in May." });
+  await hub.call({ recruit: { name: "trip", duty } });
+  const first = await hub.call({ message: { to: "trip", title: "  Seoul hotels ", text: "Find three hotels in Seoul.\nFive nights in May." } });
   const trip = f.partner("trip"), hotels = await f.turnOf(trip.id, 0);
   expect(first).toMatchObject({ status: "sent", session: expect.stringMatching(/^ps-[0-9a-f]{32}$/), title: "Seoul hotels" });
   // Another piece of work is another session. It runs while the first one still does, in a context of its own.
-  const second = await hub.call({ action: "message", to: "trip", text: "Find restaurants near Myeongdong." });
+  const second = await hub.call({ message: { to: "trip", text: "Find restaurants near Myeongdong." } });
   const food = await f.turnOf(trip.id, 1);
   expect(second).toMatchObject({ status: "sent", title: "Find restaurants near Myeongdong." });
   expect(second.session).not.toBe(first.session);
@@ -146,7 +146,7 @@ it("a message opens a session of its own at the partner, and one that names a se
   // The first piece of work ends, and a message that names its session goes on there: the same context at the Host.
   reports(f, hotels, 21_000); end(hotels, "Lotte, Shilla, Four Seasons.");
   expect(await use(f, trip.id, first.session, 1)).toMatchObject({ turns: 1, tokens: 21_000 });
-  const more = await hub.call({ action: "message", to: "trip", session: first.session, text: "Which one is closest to the station?" });
+  const more = await hub.call({ message: { to: "trip", session: first.session, text: "Which one is closest to the station?" } });
   expect(more).toMatchObject({ status: "sent", session: first.session, title: "Seoul hotels" });
   const closest = await f.turnOf(trip.id, 2);
   expect(closest.body.sessionId).toBe(hotels.body.sessionId);
@@ -173,17 +173,17 @@ it("a message opens a session of its own at the partner, and one that names a se
 it("continues only a session the sender opened", async () => {
   const f = await partnersFixture(cleanup), end = f.hold();
   const hub = await ownerTurn(f, f.agent.id);
-  await hub.call({ action: "recruit", name: "trip", duty });
-  const sent = await hub.call({ action: "message", to: "trip", text: "Find three hotels in Seoul." });
-  await hub.call({ action: "recruit", name: "food", duty: "Finds restaurants" });
+  await hub.call({ recruit: { name: "trip", duty } });
+  const sent = await hub.call({ message: { to: "trip", text: "Find three hotels in Seoul." } });
+  await hub.call({ recruit: { name: "food", duty: "Finds restaurants" } });
   const trip = f.partner("trip"), food = f.partner("food");
-  expect(await hub.call({ action: "message", to: "trip", session: "ps-unknown", text: "Go on." })).toMatchObject({ isError: true, error: "partner_session_not_found", instruction: SESSION_REFUSED.notFound });
+  expect(await hub.call({ message: { to: "trip", session: "ps-unknown", text: "Go on." } })).toMatchObject({ isError: true, error: "partner_session_not_found", instruction: SESSION_REFUSED.notFound });
   // A session of one partner is not a session of another.
-  expect(await hub.call({ action: "message", to: "food", session: sent.session, text: "Go on." })).toMatchObject({ isError: true, error: "partner_session_not_found" });
+  expect(await hub.call({ message: { to: "food", session: sent.session, text: "Go on." } })).toMatchObject({ isError: true, error: "partner_session_not_found" });
   // Another partner neither sees the session nor can write into it.
   const other = await ownerTurn(f, food.id);
   expect(await other.turn.call("session_search", { action: "list", partner: "trip" })).toMatchObject({ partner: "trip", sessions: [] });
-  expect(await other.call({ action: "message", to: "trip", session: sent.session, text: "Go on." })).toMatchObject({ isError: true, error: "partner_session_not_found" });
+  expect(await other.call({ message: { to: "trip", session: sent.session, text: "Go on." } })).toMatchObject({ isError: true, error: "partner_session_not_found" });
   expect(f.messages().filter(message => message.to.id === trip.id)).toHaveLength(1);
   for (const turn of f.turns) end(turn);
 }, 60_000);
@@ -191,10 +191,10 @@ it("continues only a session the sender opened", async () => {
 it("continues a session in a new context when it has grown large and cold, and leaves it alone while a turn runs in it, whoever wrote it", async () => {
   const f = await partnersFixture(cleanup), end = f.hold();
   const hub = await ownerTurn(f, f.agent.id);
-  await hub.call({ action: "recruit", name: "trip", duty });
-  const first = await hub.call({ action: "message", to: "trip", text: "Find three hotels in Seoul." });
+  await hub.call({ recruit: { name: "trip", duty } });
+  const first = await hub.call({ message: { to: "trip", text: "Find three hotels in Seoul." } });
   const trip = f.partner("trip"), hotels = await f.turnOf(trip.id, 0), session = first.session as string;
-  const second = await hub.call({ action: "message", to: "trip", text: "Find restaurants near Myeongdong." });
+  const second = await hub.call({ message: { to: "trip", text: "Find restaurants near Myeongdong." } });
   const food = await f.turnOf(trip.id, 1);
   reports(f, hotels, SPENT_TOKENS + 1); end(hotels, "Lotte, Shilla, Four Seasons.");
   await use(f, trip.id, session, 1);
@@ -221,7 +221,7 @@ it("continues a session in a new context when it has grown large and cold, and l
   // It is the same session to its sender and to the owner: still listed, with what was done in it, and both go on in it.
   expect((await hub.turn.call("session_search", { action: "list", partner: "trip" })).sessions).toMatchObject([{ id: second.session, state: "working" }, { id: session, turns: 2, state: "idle" }]);
   expect((await f.api(`/agents/${trip.id}/sessions`)).data.data).toMatchObject([{ id: session, turns: 2, working: false }, { id: second.session, working: true }]);
-  const more = await hub.call({ action: "message", to: "trip", session, text: "Which one is closest to the station?" });
+  const more = await hub.call({ message: { to: "trip", session, text: "Which one is closest to the station?" } });
   expect(more).toMatchObject({ status: "sent", session, title: "Find three hotels in Seoul." });
   // The turn runs in a new context at the Host, and is told where the earlier part is: one line, nothing of what was said.
   const closest = await f.turnOf(trip.id, 3);
@@ -244,7 +244,7 @@ it("continues a session in a new context when it has grown large and cold, and l
   // A turn the owner started in a thread can send work to partners, so it is shown who they are.
   expect(cheapest.told).toEqual({ partners: expect.stringContaining("- helper:") });
   // The sender may name either part: it is one session.
-  expect(await hub.call({ action: "message", to: "trip", session: `${session}.w2`, text: "Book it." })).toMatchObject({ status: "sent", session });
+  expect(await hub.call({ message: { to: "trip", session: `${session}.w2`, text: "Book it." } })).toMatchObject({ status: "sent", session });
   for (const turn of f.turns) end(turn);
 }, 60_000);
 
@@ -253,8 +253,8 @@ it("the owner writes in a session of a partner: a turn of that session, which th
   f.respond(async (turn: Turn) => {
     if (f.name(turn.agentId) !== "trip") {
       if (turn.delivered?.results) return "Reported.";
-      await turn.call("partners", { action: "recruit", name: "trip", duty });
-      await turn.call("partners", { action: "message", to: "trip", text: "Find three hotels in Seoul." });
+      await turn.call("partners", { recruit: { name: "trip", duty } });
+      await turn.call("partners", { message: { to: "trip", text: "Find three hotels in Seoul." } });
       return "Asked.";
     }
     return turn.delivered ? "Lotte, Shilla, Four Seasons." : `As you say: ${turn.text}`;
@@ -291,8 +291,8 @@ it("continues a conversation with the owner in a new session when it is large an
     if (f.name(turn.agentId) === "trip") return new Promise<string>(resolve => { release = resolve; });
     if (turn.delivered?.results) { reports(f, turn, SPENT_TOKENS + 2); return "The trip partner found three hotels."; }
     if (turn.text.includes("hotels")) {
-      await turn.call("partners", { action: "recruit", name: "trip", duty });
-      await turn.call("partners", { action: "message", to: "trip", text: "Find three hotels in Seoul." });
+      await turn.call("partners", { recruit: { name: "trip", duty } });
+      await turn.call("partners", { message: { to: "trip", text: "Find three hotels in Seoul." } });
       reports(f, turn, SPENT_TOKENS + 1);
       return "Asked trip.";
     }
@@ -337,8 +337,8 @@ it("continues a conversation with the owner in a new session when it is large an
 it("a partner lists, searches, and reads conversation history with Lark-CLI-style actions", async () => {
   const f = await partnersFixture(cleanup), end = f.hold();
   const hub = await ownerTurn(f, f.agent.id);
-  await hub.call({ action: "recruit", name: "trip", duty });
-  const first = await hub.call({ action: "message", to: "trip", title: "Seoul hotels", text: "Find three hotels in Seoul.\nFive nights in May." });
+  await hub.call({ recruit: { name: "trip", duty } });
+  const first = await hub.call({ message: { to: "trip", title: "Seoul hotels", text: "Find three hotels in Seoul.\nFive nights in May." } });
   const trip = f.partner("trip"), session = first.session as string, path = `/agents/${trip.id}/sessions/${session}/messages`;
   const long = `Lotte, Shilla, Four Seasons. ${"The Lotte is by the station. ".repeat(160)}The Shilla has a pool.`;
   end(await f.turnOf(trip.id, 0), long);
@@ -348,7 +348,7 @@ it("a partner lists, searches, and reads conversation history with Lark-CLI-styl
     end(await f.turnOf(trip.id, index + 1), answer);
     await use(f, trip.id, session, index + 2);
   }
-  await hub.call({ action: "message", to: "trip", text: "Find restaurants near Myeongdong." });
+  await hub.call({ message: { to: "trip", text: "Find restaurants near Myeongdong." } });
   const food = await f.turnOf(trip.id, 4), search = (input: Record<string, unknown>) => food.call("session_search", input);
   const at = expect.any(String), named = { id: session, title: "Seoul hotels", startedBy: "helper" };
   // Search returns enriched excerpts directly (with session title, turn number, sender, and timestamp).
@@ -399,8 +399,8 @@ it("a partner lists, searches, and reads conversation history with Lark-CLI-styl
 it("finds a session something just happened in among hundreds, and pages back to where the first one began", async () => {
   const f = await partnersFixture(cleanup), end = f.hold();
   const hub = await ownerTurn(f, f.agent.id);
-  await hub.call({ action: "recruit", name: "trip", duty });
-  const first = await hub.call({ action: "message", to: "trip", title: "The first one", text: "Find three hotels in Seoul." });
+  await hub.call({ recruit: { name: "trip", duty } });
+  const first = await hub.call({ message: { to: "trip", title: "The first one", text: "Find three hotels in Seoul." } });
   const trip = f.partner("trip"), oldest = first.session as string, hotels = await f.turnOf(trip.id, 0);
   // Six hundred more sessions began after it, each used once, the later ones later.
   const at = (minute: number) => new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString(), ids = Array.from({ length: 600 }, (_, index) => `ps-${String(index + 1).padStart(32, "0")}`);
@@ -432,7 +432,7 @@ it("finds a session something just happened in among hundreds, and pages back to
   expect(theirs.sessions.map((session: { id: string }) => session.id)).toEqual(ids.slice(-20).reverse()); expect(theirs.nextOffset).toBe(20);
   expect((await hub.turn.call("session_search", { action: "list", partner: "trip", offset: 600 })).sessions).toMatchObject([{ id: oldest, title: "The first one", turns: 1 }]);
   // The partner's own list begins with the one it used last, and goes on from there.
-  const second = await hub.call({ action: "message", to: "trip", session: oldest, text: "Which one is closest?" });
+  const second = await hub.call({ message: { to: "trip", session: oldest, text: "Which one is closest?" } });
   const own = await (await f.turnOf(trip.id, 1)).call("session_search", { action: "list" });
   expect(own.sessions).toHaveLength(20); expect(own.nextOffset).toBe(20);
   expect(own.sessions.slice(0, 2)).toMatchObject([{ id: oldest, title: "The first one", turns: 1, state: "working" }, { id: ids[599], title: "Work 600", state: "idle" }]);

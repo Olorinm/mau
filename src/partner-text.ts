@@ -16,12 +16,21 @@ export const DEFAULT_AGENTS_MD = readFileSync(new URL("./default-agents.md", imp
 
 // The catalog is frozen per session. Partners.rotate rolls an old description forward once idle.
 export const PARTNERS_DESCRIPTION = [
-  "Manage partners and threads. Check action=roster for duties and recent sessions.",
-  "For action=message, forward the owner's request verbatim by default, without rewriting or expanding it. Respect the partner's professional judgment. Reuse the recipient's session for related work.",
-  "For action=discuss, stay neutral. The system sends the owner's words for independent answers and exchanges unedited replies in later rounds. Never prescribe options, priorities or a preferred answer.",
+  "Choose one partner operation. Check roster for duties and recent sessions.",
+  "For message, forward the owner's request verbatim by default, without rewriting or expanding it. Respect the partner's professional judgment. Reuse the recipient's session for related work.",
+  "For discuss, stay neutral. The system sends the owner's words for independent answers and exchanges unedited replies in later rounds. Never prescribe options, priorities or a preferred answer.",
   "Share file paths only within a shared workspace. Recruit only for ongoing duties and dismiss only at the owner's request.",
-  "For action=thread, omit to, text and session. Delivered results are final. Failed work is not retried automatically.",
+  "Delivered results are final. Failed work is not retried automatically.",
 ].join("\n");
+
+export const THREADS_DESCRIPTION = "Manage your own task threads. Choose one operation: open, status, steer or rename.";
+
+/** The web composer stores the original slash command in chat history. Only consume its first separator. */
+export function discussionQuestion(input: string) {
+  const body = /^\/discuss(?: |\r?\n)([\s\S]+)$/i.exec(input)?.[1];
+  return body?.trim() ? body : undefined;
+}
+export const DISCUSS_COMMAND = "Start a discussion using the discuss operation of partners.";
 
 /** The description of the `session_search` tool: Lark-CLI-inspired list, search, and read over conversation history. */
 export const SESSION_SEARCH_DESCRIPTION = [
@@ -73,15 +82,14 @@ export function threadOpening(input: { title: string; source: string; by: "owner
 export const THREAD_OPENED = "The thread will take over when this turn ends. Tell the owner in one line and end now. Do not wait or do more work here.";
 /** Why a thread was not opened or named, and what to do. */
 export const THREAD_REFUSED = {
-  place: "action=thread works only from a turn the owner started in your main conversation on the web. Do the work here.",
-  text: "action=thread starts with the owner's words of this turn. Pass title (and optionally quote), without to, text or session.",
+  place: "Opening a thread works only from a turn the owner started in your main conversation on the web. Do the work here.",
   title: "Give the thread a short title.",
   rename: "Only a thread has a title, and this turn does not run in one of yours.",
 };
 
 /** What session_search listing says beside the list of the sessions the caller opened at a partner. */
 export const SESSIONS_NOTE = {
-  theirs: "Sessions you opened at this partner. Pass an id as session in partners(action=message) to continue one, or omit session to start a new one.",
+  theirs: "Sessions you opened at this partner. Pass an id as session in message to continue one, or omit session to start a new one.",
   /** The title of the caller's conversation with the owner in the list of its own sessions. */
   conversation: "Your conversation with the owner",
 };
@@ -146,6 +154,13 @@ export function incoming(message: PartnerMessage) {
   return result;
 }
 
+/** Plain text for the console and linked runtimes. Managed partners get the two fields separately. */
+export function forwardedText({ ownerAsked, text, discussion }: Pick<PartnerMessage, "ownerAsked" | "text" | "discussion">) {
+  if (discussion || !ownerAsked) return text;
+  if (!text) return ownerAsked;
+  return `用户：${ownerAsked}\n\nLeader：${text}`;
+}
+
 /**
  * What an agent on the owner's own computer reads when a partner's message reaches it. It has none of Mau's tools or
  * rules, so the message says what no description can: why it arrives and where the answer goes. An agent told that a
@@ -153,16 +168,11 @@ export function incoming(message: PartnerMessage) {
  * apply as they always do.
  */
 export function externalIncoming(message: PartnerMessage) {
-  const result: { about: string; sent: string; ownerAsked?: string; message?: string } = {
+  return {
     about: "Your owner paired this computer so that the agents working for them can send you work. Your final answer goes back to the sender, which cannot see this computer: say what you did, what you found and what is still open.",
     sent: message.createdAt,
-    ...(message.text ? { message: message.text } : {}),
+    message: forwardedText(message),
   };
-  if (message.ownerAsked) {
-    const budget = Math.max(500, RETURN_BYTES - Buffer.byteLength(JSON.stringify(result)) - 200);
-    result.ownerAsked = clip(message.ownerAsked, budget, "ask the sending partner for the rest");
-  }
-  return result;
 }
 
 /** A status with its error. An error that is not a plain code is shortened to one line. */
@@ -186,7 +196,7 @@ export function discussionText(asked: string, background: string | undefined, pr
     others.length ? "多方讨论 · 交叉评议。下面是其他参与者上一轮的原始回复，仅供参考。请回到用户原问题，自主判断哪些观点值得回应。可以质疑共同前提、提出其他方案或保留分歧。不要默认对方正确或为了共识而让步。说明你坚持或改变了什么、为什么。"
       : "多方讨论 · 独立作答。请只根据本题和提供的材料独立判断，给出建议、关键依据和不确定点。不要查阅其他人的回答或历史结论。",
     "仅讨论，不执行提议。请把最终答案回传给发起人。",
-    "用户原话\n" + asked,
+    "用户：" + asked,
     ...(background ? ["参考材料\n" + background] : []),
     ...others.map(m => m.to.name + "\n" + (m.result?.status === "completed" ? m.result.answer : "（未能回复）")),
   ].join("\n\n");
@@ -200,7 +210,7 @@ function discussionInstruction(round: number) {
   const next = round === 1
     ? "After independent answers, run one round of cross-review by default. Follow the owner's instructions if different, including requests for independent answers only."
     : "Cross-review is complete. Summarize now unless the owner explicitly requested another round.";
-  return next + " To continue, call partners with only action=discuss and discussionId, then end your turn. Stay neutral. " + summary;
+  return next + " To continue, use discuss with only discussionId, then end your turn. Stay neutral. " + summary;
 }
 
 export function roundView(messages: PartnerMessage[]) {
@@ -243,7 +253,7 @@ export function contextText(input: {
   const partners = input.roster && [
     input.roster.length ? "Other partners:" : "No other partners.",
     ...input.roster.slice(0, SHOWN_PARTNERS).map(partner => `- ${partner.name}${partner.external ? ", on the owner's own computer" : ""}: ${partner.duty ? JSON.stringify(partner.duty) : "no duty recorded"}`),
-    ...(input.roster.length > SHOWN_PARTNERS ? [`- and ${input.roster.length - SHOWN_PARTNERS} more: action=roster lists every partner.`] : []),
+    ...(input.roster.length > SHOWN_PARTNERS ? [`- and ${input.roster.length - SHOWN_PARTNERS} more: roster lists every partner.`] : []),
     ...(hasExternal ? ["Remote partners cannot see local files or history."] : []),
   ].join("\n");
   return { ...(partners ? { partners } : {}) };

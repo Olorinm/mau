@@ -529,6 +529,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   const summary = (owner: string, id: string) => ({
     ...router.connections.summary(router.service.owned(id, owner)),
     kind: externals.has(id) ? "external" as const : "managed" as const,
+    ...(options.nativeWork.partnerTools && !externals.has(id) ? { canDiscuss: true } : {}),
     duty: duty(id) ?? null,
     // The figure the owner chose for it in the console, which knows the figures there are.
     figure: businessStore.get<{ figure: string }>("partner_figures", id)?.figure ?? null,

@@ -73,8 +73,8 @@ it.skipIf(!built)("shows a delivered reply while the last Host poll fails and an
   const end = f.hold();
   await f.say(f.agent.id, "请让同伴确认");
   const first = await f.turnOf(f.agent.id);
-  await first.call("partners", { action: "recruit", name: "notes", duty: "核对笔记" });
-  await first.call("partners", { action: "message", to: "notes", text: "请核对笔记" });
+  await first.call("partners", { recruit: { name: "notes", duty: "核对笔记" } });
+  await first.call("partners", { message: { to: "notes", text: "请核对笔记" } });
   const notes = await f.turnOf(f.partner("notes").id);
   const { page, errors } = await browser(f);
   await openChat(page, f, f.agent.id);
@@ -163,7 +163,7 @@ it.skipIf(!built)("shows what partners send each other as their own words, and t
   await see(rows.nth(2).locator(".thread-activity-row-message")).toHaveCount(0);
   // A call that told nobody anything opens as its arguments and the tool's answer.
   await rows.nth(0).getByRole("button", { name: "参数与结果" }).click();
-  await see(rows.nth(0).locator(".thread-activity-row-full-detail")).toContainText('"action": "roster"');
+  await see(rows.nth(0).locator(".thread-activity-row-full-detail")).toContainText('"roster": {}');
   await rows.nth(1).locator('[data-partner="korea-trip"]').click();
 
   // In the receiving partner's conversation the work is one line under the sender's figure, which opens its thread.
@@ -199,8 +199,8 @@ it.skipIf(!built)("shows what partners send each other as their own words, and t
   const before = f.turns.length;
   await f.say(f.agent.id, "再问一下 korea-trip 酒店能不能加床，visa 不用了");
   const turn = await f.until(() => f.turns.slice(before).find((item) => item.agentId === f.agent.id), "second owner turn");
-  await turn.call("partners", { action: "message", to: "korea-trip", text: "酒店能加床吗？" });
-  await turn.call("partners", { action: "dismiss", name: "visa" });
+  await turn.call("partners", { message: { to: "korea-trip", text: "酒店能加床吗？" } });
+  await turn.call("partners", { dismiss: { name: "visa" } });
   scene.end(turn, "已经问了 korea-trip，visa 已经解散。");
   scene.end(await f.until(() => f.turns.slice(before).find((item) => item.agentId === scene.trip.id), "asked turn"), "可以，加床每晚 150 元。");
   const back2 = await f.until(() => f.turns.slice(before).find((item) => item.agentId === f.agent.id && item.delivered?.results), "second reply");
@@ -222,8 +222,8 @@ it.skipIf(!built)("an input recorded without what to show is its whole text; a l
   const end = f.hold();
   await f.say(f.agent.id, "让 notes 把读书笔记抄一遍");
   const turn = await f.turnOf(f.agent.id);
-  await turn.call("partners", { action: "recruit", name: "notes", duty: "整理读书笔记" });
-  const sent = await turn.call("partners", { action: "message", to: "notes", text: "把读书笔记全部抄一遍。" });
+  await turn.call("partners", { recruit: { name: "notes", duty: "整理读书笔记" } });
+  const sent = await turn.call("partners", { message: { to: "notes", text: "把读书笔记全部抄一遍。" } });
   const notes = f.partner("notes");
   // An answer longer than a hand-over shows.
   end(await f.turnOf(notes.id), "字".repeat(20_000));
@@ -413,7 +413,7 @@ it.skipIf(!built)("a partner's request is worded in the interface's language fro
   f.hold();
   await f.say(f.agent.id, "Change the booking to two guests");
   const turn = await f.turnOf(f.agent.id);
-  const sent = await turn.call("partners", { action: "message", to: "korea-trip", text: "Change the booking to two guests." });
+  const sent = await turn.call("partners", { message: { to: "korea-trip", text: "Change the booking to two guests." } });
   await f.turnOf(trip.id);
   const asked = await f.approval(f.record(sent.messageId as string), { id: "a".repeat(40), summary: "Submit the change form on booking.example", connection: "trip-browser",
     arguments: { site: "https://booking.example", guests: 2 } });

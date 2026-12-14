@@ -88,7 +88,10 @@ const PARTNER_ACTION_LABELS: Record<string, readonly [string, string, string]> =
   ask: ["activity.partnerAsking", "activity.partnerAsked", "activity.partnerAskFailed"],
   inform: ["activity.partnerInforming", "activity.partnerInformed", "activity.partnerInformFailed"],
   dismiss: ["activity.partnerDismissing", "activity.partnerDismissed", "activity.partnerDismissFailed"],
+  discuss: ["activity.partnerStartingRound", "activity.partnerStartedRound", "activity.partnerRoundFailed"],
   thread: ["activity.partnerOpeningThread", "activity.partnerOpenedThread", "activity.partnerOpenThreadFailed"],
+  steer: ["activity.threadSteering", "activity.threadSteered", "activity.threadSteerFailed"],
+  status: ["activity.threadChecking", "activity.threadChecked", "activity.threadCheckFailed"],
   rename: ["activity.partnerRenamingThread", "activity.partnerRenamedThread", "activity.partnerRenameThreadFailed"],
   roster: ["activity.partnerRosterReading", "activity.partnerRoster", "activity.partnerRosterFailed"],
   wait: ["activity.partnerWaiting", "activity.partnerWaitedNone", "activity.partnerWaitFailed"],
@@ -1187,7 +1190,7 @@ function claudeAgentToolLabel(item: ActivityItem): string {
 
 
 function isPartnersToolId(toolId: string): boolean {
-  return toolId === "partners" || toolId === "mcp__agent_host__partners" || toolId.endsWith(".partners");
+  return /(?:^|^mcp__agent_host__|\.)(?:partners|threads)$/.test(toolId);
 }
 
 
@@ -1206,8 +1209,7 @@ function productToolResult(value: unknown): Record<string, unknown> {
 
 
 /**
- * One call of the partners tool: recruiting a partner, sending it a message (relay, ask, inform), waiting for
- * replies, dismissing one, or reading the roster.
+ * Topic operations use the threads tool. Older sessions recorded them as partners actions.
  */
 function partnerCall(
   item: ActivityItem,
@@ -1216,9 +1218,13 @@ function partnerCall(
   const tool = item.call || item.result;
   if (!isPartnersToolId(String(tool?.toolId || "").toLowerCase())) return null;
   const rawInput = item.call?.input ?? item.result?.input;
-  const input = typeof rawInput === "string" ? productToolResult(rawInput) : recordValue(rawInput);
+  const args = typeof rawInput === "string" ? productToolResult(rawInput) : recordValue(rawInput);
   const result = productToolResult(item.result?.result ?? item.call?.result);
-  const action = stringValue(input.action);
+  const legacy = stringValue(args.action);
+  const action = legacy || (args.open ? "thread" : Object.keys(args)[0]);
+  // New partner calls group their arguments under the operation. Previous transcripts use action.
+  const input = !legacy && action && ["recruit", "configure", "message", "discuss", "dismiss"].includes(action)
+    ? recordValue(args[action]) : args;
   if (action === "recruit") {
     return {
       action: stringValue(result.status) === "restored" ? "restore" : "recruit",
@@ -1236,8 +1242,10 @@ function partnerCall(
       replies: [],
     };
   }
-  if (action === "thread" || action === "rename") {
-    return { action, name: "", text: stringValue(input.title), replies: [] };
+  if (action === "discuss") return { action, name: "", text: stringValue(input.title), replies: [] };
+  if (action === "thread" || action === "rename" || action === "steer" || action === "status") {
+    const title = recordValue(input.open).title ?? input.rename ?? input.title ?? result.title;
+    return { action, name: "", text: stringValue(title), replies: [] };
   }
   if (action === "wait") {
     const replies = Array.isArray(result.results)

@@ -8,7 +8,7 @@ import type { ModelSettingsView } from "./model-settings.js";
 import { APPROVAL_DISPLAY_LIMIT, type ApprovalDesk } from "./connector-approvals.js";
 import type { MemorySource } from "./partner-context.js";
 import { dutySchema, permissionModeSchema, type PermissionMode } from "./environments.js";
-import { DISCUSSION_LIMIT, DISCUSSION_REMINDER, EXTERNAL_PARTNERS, PARTNERS_DESCRIPTION, OWNER_APPROVAL, KERNEL_KEPT, NEXT, OTHER_KERNELS, OPENING_BYTES, QUOTED_ROUNDS, QUOTED_TEXT_BYTES, SESSION_REFUSED, SESSIONS_NOTE, THREAD_OPENED, THREAD_REFUSED, WAITING_LIMIT, discussionText, roundView, contextText, continuedText, externalIncoming, incoming, noticeText, returned, shortened, threadOpening } from "./partner-text.js";
+import { DISCUSS_COMMAND, DISCUSSION_LIMIT, DISCUSSION_REMINDER, EXTERNAL_PARTNERS, PARTNERS_DESCRIPTION, OWNER_APPROVAL, KERNEL_KEPT, NEXT, OTHER_KERNELS, OPENING_BYTES, QUOTED_ROUNDS, QUOTED_TEXT_BYTES, SESSION_REFUSED, SESSIONS_NOTE, THREAD_OPENED, THREAD_REFUSED, THREADS_DESCRIPTION, WAITING_LIMIT, discussionQuestion, discussionText, roundView, contextText, continuedText, externalIncoming, forwardedText, incoming, noticeText, returned, shortened, threadOpening } from "./partner-text.js";
 import { HOT_MS, OWNER_STARTED, PartnerSessions, earlierContext, sessionOf, titleOf, type PartnerSession, type SessionUse } from "./partner-sessions.js";
 
 const TRANSFERS = "partner_thread_transfers", FORWARDS = "partner_thread_forwards";
@@ -79,37 +79,67 @@ const ENDED = ["completed", "failed", "cancelled", "rejected"];
 
 export const partnerName = agentProfileName;
 const nameRule = "Up to 48 characters. Start with a letter, number or emoji. Spaces, underscores and hyphens are also allowed after the first character.";
-const missingPartner = "Call action=roster and check current names and duties. Ask the owner if unclear. Do not recruit a replacement just because a name is missing.";
+const missingPartner = "Call roster and check current names and duties. Ask the owner if unclear. Do not recruit a replacement just because a name is missing.";
 const recruitIdKey = (owner: string, agentId: string) => JSON.stringify([owner, "id", agentId]);
 const setting = z.string().min(1).max(200);
-export const partnersInput = z.object({
-  action: z.enum(["roster", "recruit", "configure", "message", "discuss", "thread", "steer", "status", "rename", "dismiss"]).describe(
-    "roster: partners, status, recent sessions and pending replies (pass options=true to also inspect available kernels, models, efforts and permissionModes). " +
-    "recruit: create or restore a partner (name, duty; optionally kernel, model, effort, permissionMode). " +
-    "configure: change a direct recruit's approval mode (name, permissionMode). " +
-    "message: send work to a partner (to). Finish independent work and end your turn. Report the reply to the owner when it arrives. " +
-    "discuss: start with participants and optional title and materials. Continue with discussionId alone. End your turn and wait for all replies or timeouts. " +
-    "thread: transfer your work from the main web chat (title, optional quote and progress). steer: forward this owner input to your thread (session). status: check your thread (session). " +
-    "rename: rename the thread this turn runs in (title). dismiss: archive a partner (name)."),
-  name: z.string().trim().normalize().optional().describe(`recruit, configure, dismiss: partner name. ${nameRule}`),
-  duty: z.string().max(200).optional().describe("recruit: one line stating what the partner is responsible for."),
-  permissionMode: permissionModeSchema.optional().describe("recruit, configure: default, ask, auto or bypass (must be supported by the kernel; defaults to default on recruit; prompts owner confirmation if a used session must reset)."),
-  kernel: setting.optional().describe("recruit: kernel id (omit to inherit yours; check roster with options=true for supported kernels)."),
-  model: setting.optional().describe("recruit: model id (omit to inherit yours or the chosen kernel's default; check roster with options=true)."),
-  effort: setting.optional().describe("recruit: effort level for the model (omit to inherit yours or default; check roster with options=true)."),
-  to: z.string().trim().normalize().optional().describe("message: current partner name from the roster."),
-  participants: z.array(z.string().trim().normalize().min(1)).min(2).max(WAITING_LIMIT).optional().describe("discuss: use the partners named by the owner, otherwise choose by duty. Supply 2-4 distinct names, excluding yourself."),
-  discussionId: z.string().max(160).optional().describe("discuss: id from a completed round. Omit participants and title when continuing."),
-  materials: z.array(z.string().trim().max(2000)).max(12).optional().describe("discuss: optional first-round file paths or http(s) URLs only. No commentary or questions."),
-  text: z.string().max(24_000).optional().describe("message only: omit by default. Managed partners receive the owner's current words and sourceSession automatically. For remote partners with partnerSessions, copy the delegated request verbatim into text. Without a current owner message, supply the task in text."),
-  session: z.string().max(160).optional().describe("steer, status: your thread id. message: reuse the session you opened at the recipient for related work. Omit for a new topic."),
-  title: z.string().max(200).optional().describe("message: short title for a new thread (defaults to first line of message). thread, rename: short title for the thread."),
-  progress: z.string().max(500).optional().describe("thread: essential checkpoint or job IDs only, if needed. No summary required."),
-  quote: z.number().int().min(1).max(QUOTED_ROUNDS).optional().describe("thread: how many recent rounds before this turn to carry along verbatim (1-10). Omit if none matter."),
-  includeDismissed: z.boolean().optional().describe("roster: also list dismissed partners."),
-  options: z.boolean().optional().describe("roster: also list available kernels, models, efforts and permissionModes for recruiting or configuring."),
+const name = z.string().trim().normalize();
+const permissionMode = permissionModeSchema.describe("Approval mode supported by the kernel. Changing a used session may require owner confirmation.");
+const topicTitle = z.string().max(200).optional().describe("Short title for a new topic.");
+const recruitInput = z.strictObject({
+  name: name.describe(nameRule),
+  duty: z.string().max(200).describe("One line stating what the partner is responsible for."),
+  kernel: setting.optional().describe("Kernel ID. Omit to inherit yours."),
+  model: setting.optional().describe("Model ID. Omit to inherit yours or use the chosen kernel's default."),
+  effort: setting.optional().describe("Effort level. Omit to inherit yours or use the default."),
+  permissionMode: permissionMode.optional(),
+});
+const messageInput = z.strictObject({
+  to: name.min(1).describe("Current partner name from the roster."),
+  text: z.string().max(24_000).optional().describe("Optional, omit by default. Mau automatically forwards the owner's exact words. If needed, for example when a reference is unclear, briefly add context or current progress."),
+  session: z.string().max(160).optional().describe("For related work, reuse the session you opened at the recipient. Omit for a new topic."),
+  title: topicTitle,
+});
+const discussInput = z.union([
+  z.strictObject({
+    participants: z.array(name.min(1)).min(2).max(WAITING_LIMIT).describe("Use the partners named by the owner, otherwise choose by duty. Supply 2-4 distinct names, excluding yourself."),
+    title: topicTitle,
+    materials: z.array(z.string().trim().max(2000)).max(12).optional().describe("File paths or HTTP(S) URLs only. No commentary or questions."),
+  }),
+  z.strictObject({ discussionId: z.string().min(1).max(160).describe("ID from a completed round.") }),
+]);
+function oneOperation<T extends z.ZodRawShape>(shape: T) {
+  return z.strictObject(shape).refine(input => Object.values(input).filter(value => value !== undefined).length === 1,
+    "Choose exactly one operation.").meta({ minProperties: 1, maxProperties: 1 });
+}
+export const partnersInput = oneOperation({
+  roster: z.strictObject({
+    includeDismissed: z.boolean().optional().describe("Also list dismissed partners."),
+    options: z.boolean().optional().describe("Include kernel, model, effort and permission mode choices."),
+  }).optional().describe("Check duties, status, recent sessions and pending replies."),
+  recruit: recruitInput.optional().describe("Create or restore a partner. Check roster with options=true for available settings."),
+  configure: z.strictObject({ name: name.min(1), permissionMode }).optional().describe("Change a direct recruit's approval mode."),
+  message: messageInput.optional().describe("Send work to a partner. Finish independent work and end your turn. Report the reply to the owner when it arrives."),
+  discuss: discussInput.optional().describe("Start with participants or continue with discussionId alone. End your turn and wait for replies or timeouts."),
+  dismiss: z.strictObject({ name: name.min(1) }).optional().describe("Archive a partner at the owner's request."),
+});
+const openingInput = z.object({
+  title: z.string().trim().min(1).max(200).describe("Short title for the new thread."),
+  quote: z.number().int().min(1).max(QUOTED_ROUNDS).optional().describe("Number of earlier rounds to carry along verbatim."),
+  progress: z.string().max(500).optional().describe("Essential checkpoint or job IDs only, if needed. No summary required."),
 }).strict();
-type Input = z.infer<typeof partnersInput>;
+const threadId = z.string().min(1).max(160);
+export const threadsInput = oneOperation({
+  open: openingInput.optional().describe("Move the current task from the main web chat into a thread."),
+  status: threadId.optional().describe("Thread ID to check for progress."),
+  steer: threadId.optional().describe("Thread ID to receive the owner's current update."),
+  rename: openingInput.shape.title.optional().describe("New title for the thread you are in."),
+});
+
+export const collaborationTools = [
+  { name: "partners", description: PARTNERS_DESCRIPTION, inputSchema: z.toJSONSchema(partnersInput), timeoutMs: 30_000 },
+  { name: "threads", description: THREADS_DESCRIPTION, inputSchema: z.toJSONSchema(threadsInput), timeoutMs: 30_000 },
+];
+
 interface RecruitRecord { owner: string; name: string; by: Party; at: string; agentId?: string; createdId?: string; permissionMode?: PermissionMode }
 interface PermissionRequest { owner: string; leaderId: string; targetId: string; mode: PermissionMode; revision: string; eventId: string; expiresAt: string }
 export type Intent = "relay" | "ask" | "inform";
@@ -177,6 +207,17 @@ interface ReturnBatch {
 interface PartnerCard { status: "open" | "closed"; owner: string; agentId: string; messageId: string; cardId: string; desk?: string; choices: string[]; createdAt: string }
 type Turn = { kind: "owner" } | { kind: "message"; message: PartnerMessage } | { kind: "return"; batch: ReturnBatch };
 type Conversations = Pick<NonNullable<ServiceExtension["communication"]>, "input" | "isOwnerInput" | "ledger">;
+
+/** A thread opening carries a handoff. Only a new owner reply can invoke a composer command. */
+function threadWords(ledger: Conversations["ledger"], sessionId: string, reference: string) {
+  const event = ledger.eventByKey(sessionId, "work:" + reference);
+  const body = event?.body as { text?: unknown; display?: { threadOpening?: { asked?: unknown } } } | undefined;
+  const opening = body?.display?.threadOpening?.asked;
+  return {
+    opening: typeof opening === "string" ? opening : undefined,
+    reply: !body?.display?.threadOpening && typeof body?.text === "string" && body.text.trim() ? body.text : undefined,
+  };
+}
 
 /** Everything the partners feature needs from the rest of the product; nothing here comes from model arguments. */
 export interface PartnersPort {
@@ -344,14 +385,15 @@ export class Partners {
   /** Only the owner’s main web conversation supplies text that can open a thread. */
   private async ownerConversation(admission: RunAdmission, threads = false) {
     const refused = new PartnerError("partner_owner_conversation_required", { instruction:
-      "Partners can be recruited, configured, messaged and dismissed only from the owner's private conversation with you or an owner thread, not where other people take part. Tell the owner to ask there. action=roster works here." });
+      "Partners can be recruited, configured, messaged and dismissed only from the owner's private conversation with you or an owner thread, not where other people take part. Tell the owner to ask there. roster works here." });
     if (admission.kind !== "owner") throw refused;
     const core = await this.port.conversations(admission.agentId), input = core?.input(admission.reference);
     if (!core) throw refused;
     if (!input) {
       const thread = threads ? await this.threadOf(admission) : undefined;
       if (!thread) throw refused;
-      return { origin: { sessionId: thread.id, connectionId: "web", chain: 0 }, core, asked: undefined };
+      return { origin: { sessionId: thread.id, connectionId: "web", chain: 0 }, core,
+        asked: threadWords(core.ledger, thread.id, admission.reference).reply };
     }
     if (input.routed || !core.isOwnerInput(input)) throw refused;
     const { sessionId } = (await this.port.sessions(admission.owner, admission.agentId)).openOwnerConversation();
@@ -384,44 +426,59 @@ export class Partners {
 
   // ---- The tool ----
 
+  async executeThread(admission: RunAdmission, raw: unknown): Promise<unknown> {
+    const parsed = threadsInput.safeParse(raw);
+    if (!parsed.success) return { isError: true, error: "threads_invalid_input", issues: parsed.error.issues };
+    try {
+      const turn = this.turn(admission);
+      if (!turn) throw new PartnerError("partner_tool_not_authorized");
+      const { open, status, steer, rename } = parsed.data;
+      if (open) return await this.openOwn(admission, turn, open);
+      if (rename) return await this.rename(admission, turn, rename);
+      if (status) return await this.threadUpdate(admission, turn, "status", status);
+      if (steer) return await this.threadUpdate(admission, turn, "steer", steer);
+      throw new PartnerError("threads_invalid_input");
+    } catch (error) {
+      if (error instanceof PartnerError) return { isError: true, error: error.message, ...error.details };
+      throw error;
+    }
+  }
+
   /** One call of the partners tool. Refusals come back as results the model can act on. */
   async execute(admission: RunAdmission, raw: unknown, callId: string): Promise<unknown> {
     try {
-      const input = partnersInput.parse(raw), turn = this.turn(admission);
+      const { roster, configure, recruit, message, discuss, dismiss } = partnersInput.parse(raw);
+      const turn = this.turn(admission);
       if (!turn) throw new PartnerError("partner_tool_not_authorized");
-      if (input.action !== "discuss" && (input.participants || input.discussionId !== undefined || input.materials)) throw new PartnerError("partners_invalid_input");
-      if (input.permissionMode !== undefined && input.action !== "recruit" && input.action !== "configure")
-        throw new PartnerError("partners_invalid_input", { instruction: "permissionMode is for recruit or configure." });
-      if (input.progress !== undefined && input.action !== "thread") throw new PartnerError("partners_invalid_input");
-      if (input.quote !== undefined && input.action !== "thread")
-        throw new PartnerError("partners_invalid_input", { instruction: "quote is for action=thread." });
-      if (input.action === "steer" || input.action === "status") return await this.threadUpdate(admission, turn, input);
-      if (input.action === "roster") return await this.roster(admission, input.includeDismissed ?? false, input.options ?? false);
-      if (input.action === "thread") return await this.openOwn(admission, turn, input);
-      if (input.action === "rename") return await this.rename(admission, turn, input);
+      if (roster) return await this.roster(admission, roster.includeDismissed ?? false, roster.options ?? false);
       if (turn.kind === "message") throw new PartnerError("partner_layer_limit", { instruction:
-        "This turn handles a partner's message, so it cannot recruit, configure, message or dismiss partners. If another partner is needed, say so in your answer; the sender decides." });
-      if ((input.action === "configure" || input.permissionMode !== undefined) && turn.kind !== "owner")
+        "This turn handles a partner's message. Only roster is available. If another partner is needed, say so in your answer." });
+      if ((configure || recruit?.permissionMode !== undefined) && turn.kind !== "owner")
         throw new PartnerError("partner_owner_conversation_required");
-      if (input.action === "configure") {
-        if (!input.name || !input.permissionMode) throw new PartnerError("partners_invalid_input", { instruction: "configure needs name and permissionMode." });
+      if (configure) {
         await this.conversation(admission, turn, true);
-        const target = this.recipient(admission, input.name);
-        return await this.configure(admission, target, input.permissionMode);
+        const target = this.recipient(admission, configure.name);
+        return await this.configure(admission, target, configure.permissionMode);
       }
-      if (input.action === "recruit") {
-        const key = JSON.stringify([admission.owner, input.name?.toLowerCase()]);
+      if (recruit) {
+        const key = JSON.stringify([admission.owner, recruit.name.toLowerCase()]);
         if (this.recruiting.has(key)) throw new PartnerError("partner_name_taken", { instruction: "A recruit with this name is in progress. Check the roster after it finishes." });
         this.recruiting.add(key);
-        try { return await this.recruit(admission, turn, input); }
+        try { return await this.recruit(admission, turn, recruit); }
         finally { this.recruiting.delete(key); }
       }
-      if (input.action === "message") return await this.message(admission, turn, input, callId);
-      if (input.action === "discuss") return await this.discuss(admission, turn, input);
-      return await this.dismiss(admission, turn, input);
+      if (message) return await this.message(admission, turn, message, callId);
+      if (discuss) return await this.discuss(admission, turn, discuss);
+      if (dismiss) return await this.dismiss(admission, turn, dismiss.name);
+      throw new PartnerError("partners_invalid_input");
     } catch (error) {
       if (error instanceof PartnerError) return { isError: true, error: error.message, ...error.details };
-      if (error instanceof z.ZodError) return { isError: true, error: "partners_invalid_input", issues: error.issues };
+      if (error instanceof z.ZodError) {
+        const [operation, field] = error.issues[0]?.path ?? [];
+        if (operation === "recruit" && (field === "name" || field === "duty"))
+          return { isError: true, error: "partner_" + field + "_invalid", issues: error.issues };
+        return { isError: true, error: "partners_invalid_input", issues: error.issues };
+      }
       throw error;
     }
   }
@@ -522,8 +579,7 @@ export class Partners {
       you: { name: self.name, duty: self.duty ?? null },
       partners: partners.map(({ id, sharesEnvironmentOf, ...partner }) => {
         const recent = this.singleConversation(owner, id) || partner.status === "dismissed" ? [] : recentFor(id);
-        return { ...partner, ...(partner.external && !this.singleConversation(owner, id)
-            ? { partnerSessions: true, messageNote: "This partner receives only text for action=message. Copy the delegated request verbatim. Reuse session for related work." } : {}),
+        return { ...partner, ...(partner.external && !this.singleConversation(owner, id) ? { partnerSessions: true } : {}),
           // The model reads names. Each member keeps its place, so a roster reads as it did before.
           ...(partner.recruitedBy ? { recruitedBy: partner.recruitedBy.name } : {}),
           model: partner.model ?? "default", effort: partner.effort ?? "default",
@@ -649,7 +705,7 @@ export class Partners {
     if (this.store.get<PermissionRequest>(PERMISSION_REQUESTS, p.targetId)?.eventId === p.eventId) this.store.delete(PERMISSION_REQUESTS, p.targetId);
   }
 
-  private async recruit(admission: RunAdmission, turn: Turn, input: Input) {
+  private async recruit(admission: RunAdmission, turn: Turn, input: z.infer<typeof recruitInput>) {
     await this.origin(admission, turn);
     const owner = admission.owner, self = this.self(admission);
     const name = partnerName.safeParse(input.name);
@@ -661,8 +717,6 @@ export class Partners {
       throw new PartnerError("partner_name_taken", { partner: { name: existing.name, duty: this.port.duty(existing.id) ?? null } });
     const described = dutySchema.safeParse(input.duty);
     if (!described.success) throw new PartnerError("partner_duty_invalid", { instruction: "duty: one line of plain text, at most 200 characters, saying what the partner is responsible for." });
-    if (input.title !== undefined || input.to !== undefined || input.text !== undefined || input.session !== undefined)
-      throw new PartnerError("partners_invalid_input", { instruction: "recruit only creates or restores a partner. Send work separately with action=message." });
     const key = JSON.stringify([owner, name.data]);
     // Only unfinished recruits use a name as a retry key. Older completed records may still be here.
     const prior = this.store.get<RecruitRecord>(RECRUITS, key);
@@ -739,7 +793,7 @@ export class Partners {
    * out is the recruiter's own. On another kernel of the environment nothing is carried over: what is left out is that
    * kernel's default. A partner that returns (`returning`) stays on its kernel and is checked against it.
    */
-  private async selection(admission: RunAdmission, input: Input, returning?: string): Promise<{ kernel?: string; model?: string; effort?: string; dropped?: string }> {
+  private async selection(admission: RunAdmission, input: z.infer<typeof recruitInput>, returning?: string): Promise<{ kernel?: string; model?: string; effort?: string; dropped?: string }> {
     const own = this.port.kernel(admission.agentId), offered = this.port.kernels(admission.agentId);
     if (!returning && input.kernel !== undefined && !offered.includes(input.kernel)) throw new PartnerError("partner_kernel_not_available", { allowed: offered,
       instruction: "Use a kernel listed by roster, or leave kernel empty to use your own." });
@@ -782,11 +836,11 @@ export class Partners {
         instruction: "The partner exists, but its model settings could not be set, so it is not ready for work. Tell the owner; do not send it messages yet." });
     }
   }
-  private async dismiss(admission: RunAdmission, turn: Turn, input: Input) {
+  private async dismiss(admission: RunAdmission, turn: Turn, name: string) {
     if (turn.kind !== "owner") throw new PartnerError("partner_owner_turn_required", { instruction: "A partner is dismissed only in a turn the owner started. Ask the owner first." });
     await this.conversation(admission, turn, true);
-    const partners = this.partners(admission.owner), found = partners.find(agent => agent.name.normalize() === input.name);
-    if (!input.name || !found) throw new PartnerError("partner_not_found", { instruction: missingPartner, partners: partners.filter(agent => agent.id !== admission.agentId).map(agent => agent.name) });
+    const partners = this.partners(admission.owner), found = partners.find(agent => agent.name.normalize() === name);
+    if (!name || !found) throw new PartnerError("partner_not_found", { instruction: missingPartner, partners: partners.filter(agent => agent.id !== admission.agentId).map(agent => agent.name) });
     if (found.id === admission.agentId) throw new PartnerError("partner_is_self", { instruction: "A partner cannot dismiss itself." });
     await this.archive(admission.owner, found.id, this.self(admission).name);
     return { status: "dismissed", name: found.name };
@@ -815,25 +869,20 @@ export class Partners {
     const core = await this.port.conversations(admission.agentId);
     if (!core) return undefined;
     const direct = core.input(admission.reference)?.source.text;
-    if (direct) return direct;
-    const event = core.ledger.eventByKey(origin.sessionId, `work:${admission.reference}`);
-    const body = event?.body as { text?: unknown; display?: { threadOpening?: { asked?: unknown } } } | undefined;
-    const opened = typeof body?.display?.threadOpening?.asked === "string" ? body.display.threadOpening.asked : "";
-    if (opened) return opened;
-    return typeof body?.text === "string" && body.text.trim() ? body.text : undefined;
+    const { opening, reply } = direct ? {} : threadWords(core.ledger, origin.sessionId, admission.reference);
+    if (opening) return opening;
+    const text = direct || reply;
+    return text && origin.connectionId === "web" ? discussionQuestion(text) ?? text : text;
   }
-  private async message(admission: RunAdmission, turn: Turn, input: Input, callId: string) {
-    if (!input.to) throw new PartnerError("partners_invalid_input", { instruction: "action=message requires a recipient in to." });
+  private async message(admission: RunAdmission, turn: Turn, input: z.infer<typeof messageInput>, callId: string) {
     const origin = await this.origin(admission, turn);
     const to = this.recipient(admission, input.to);
     const ownerAsked = await this.ownerWords(admission, turn, origin);
     const intent: Intent = ownerAsked ? "relay" : "ask";
-    const rawText = input.text ?? "";
-    if (!rawText.trim() && this.port.presence(admission.owner, to.agentId)?.partnerSessions)
-      throw new PartnerError("partner_message_empty", { instruction: "This linked partner receives only text. Copy the delegated request verbatim into text or supply the task if there is no current owner message." });
-    if (!ownerAsked) this.checkText(rawText, () => this.external(admission.owner, to.agentId));
-    else if (rawText.trim()) this.checkText(rawText, () => this.external(admission.owner, to.agentId));
-    return this.send(admission, turn, origin, callId, to, intent, rawText.trim() ? rawText : "", { session: input.session, title: input.title, ownerAsked });
+    // Older sessions may still copy the request into text. Keep the owner's original formatting once.
+    const text = input.text?.trim() && input.text.trim() !== ownerAsked?.trim() ? input.text : "";
+    if (!ownerAsked || text) this.checkText(text, () => this.external(admission.owner, to.agentId));
+    return this.send(admission, turn, origin, callId, to, intent, text, { session: input.session, title: input.title, ownerAsked });
   }
   /** What a thread takes along from where it was opened, within the size a first turn may have: the latest rounds, each text cut where it is too long. */
   private quoted(rounds: Array<{ by: string; text: string }>, asked: string) {
@@ -846,12 +895,10 @@ export class Partners {
   }
 
   /** Reserve the transfer while the tool is running. The source still has an unpaired tool call here. */
-  private async openOwn(admission: RunAdmission, turn: Turn, input: Input) {
+  private async openOwn(admission: RunAdmission, turn: Turn, input: z.infer<typeof openingInput>) {
     const place = new PartnerError("partner_thread_not_available", { instruction: THREAD_REFUSED.place });
-    if (input.to !== undefined || input.text !== undefined || input.session !== undefined)
-      throw new PartnerError("partners_invalid_input", { instruction: THREAD_REFUSED.text });
     const title = titleOf(input.title ?? "");
-    if (!title) throw new PartnerError("partners_invalid_input", { instruction: THREAD_REFUSED.title });
+    if (!title) throw new PartnerError("threads_invalid_input", { instruction: THREAD_REFUSED.title });
     if (turn.kind !== "owner") throw place;
     const { origin, core, asked } = await this.ownerConversation(admission).catch(() => { throw place; });
     if (!asked) throw place;
@@ -946,21 +993,20 @@ export class Partners {
   }
 
   /** Forward only the owner's current web message to their own thread. Never steer another partner's run. */
-  private async threadUpdate(admission: RunAdmission, turn: Turn, input: Input) {
-    if (turn.kind !== "owner" || !input.session || input.text !== undefined || input.to !== undefined || input.title !== undefined)
-      throw new PartnerError("partners_invalid_input", { instruction: "Pass just the action and session id of your thread." });
+  private async threadUpdate(admission: RunAdmission, turn: Turn, action: "status" | "steer", id: string) {
+    if (turn.kind !== "owner") throw new PartnerError("partner_thread_not_available");
     const origin = await this.conversation(admission, turn);
     if (origin.connectionId !== "web") throw new PartnerError("partner_thread_not_available");
-    const { owner, agentId } = admission, session = sessionOf(input.session);
+    const { owner, agentId } = admission, session = sessionOf(id);
     const target = this.sessions.get(session);
     if (!target || target.owner !== owner || target.agentId !== agentId || (target.startedBy.agentId && target.startedBy.agentId !== agentId))
       throw new PartnerError("partner_session_not_found");
     const core = (await this.port.conversations(agentId))!, { ledger } = core;
     const context = ledger.contextFor(session);
-    if (input.session !== session && input.session !== context) throw new PartnerError("partner_session_closed", { continuedIn: context });
+    if (id !== session && id !== context) throw new PartnerError("partner_session_closed", { continuedIn: context });
     const turns = ledger.busy(session).activeTurns.map(id => ledger.turn(id)!);
     const running = turns.find(t => t.state === "running" || t.state === "waiting");
-    if (input.action === "status") {
+    if (action === "status") {
       const latest = ledger.events(session, { latest: true, limit: 40 }).reverse().find(event => event.role === "assistant" && typeof event.body.text === "string");
       return { session, title: target.title, status: running?.state ?? (turns.length ? "queued" : "idle"),
         ...(latest ? { latest: shortened(String(latest.body.text), 1200).text } : {}) };
@@ -994,9 +1040,9 @@ export class Partners {
     return remember("queued");
   }
   /** A partner names the thread its turn runs in: the owner finds a thread by its title. */
-  private async rename(admission: RunAdmission, turn: Turn, input: Input) {
-    const title = titleOf(input.title ?? "");
-    if (!title) throw new PartnerError("partners_invalid_input", { instruction: THREAD_REFUSED.title });
+  private async rename(admission: RunAdmission, turn: Turn, name: string) {
+    const title = titleOf(name);
+    if (!title) throw new PartnerError("threads_invalid_input", { instruction: THREAD_REFUSED.title });
     const session = turn.kind === "message" ? (turn.message.sessionId ? this.sessions.get(turn.message.sessionId) : undefined)
       : turn.kind === "return" ? this.sessions.get(sessionOf(turn.batch.origin.sessionId)) : await this.threadOf(admission);
     if (!session || session.owner !== admission.owner || session.agentId !== admission.agentId) throw new PartnerError("partner_session_not_available", { instruction: THREAD_REFUSED.rename });
@@ -1016,22 +1062,22 @@ export class Partners {
     return { existing };
   }
   /** One tool call reserves one complete round. A retry of the same turn cannot start another. */
-  private async discuss(admission: RunAdmission, turn: Turn, input: Input) {
+  private async discuss(admission: RunAdmission, turn: Turn, input: z.infer<typeof discussInput>) {
     // Hosts choose the participants, not the question or the issues peers should address.
-    if (input.text !== undefined || input.to !== undefined || input.session !== undefined || (input.discussionId !== undefined
-      ? !input.discussionId || input.participants || input.title !== undefined || input.materials : !input.participants || turn.kind !== "owner"))
-      throw new PartnerError("partners_invalid_input", { instruction: "Do not provide text. Start from an owner message with participants and optional material references. To continue pass only action=discuss and discussionId." });
-    if (input.materials?.some(ref => !/^(?:https?:\/\/[^\s/]+|(?:~|\.{0,2})\/\S)[^\p{Cc}\p{Zl}\p{Zp}]*$/u.test(ref)))
+    const start = "participants" in input ? input : undefined;
+    const discussionId = "discussionId" in input ? input.discussionId : undefined;
+    if (start && turn.kind !== "owner") throw new PartnerError("partners_invalid_input");
+    if (start?.materials?.some(ref => !/^(?:https?:\/\/[^\s/]+|(?:~|\.{0,2})\/\S)[^\p{Cc}\p{Zl}\p{Zp}]*$/u.test(ref)))
       throw new PartnerError("partners_invalid_input", { instruction: "Each material must be a file path starting with /, ./, ../, ~/ or an HTTP(S) URL." });
     const { owner, agentId, reference } = admission, origin = await this.origin(admission, turn);
     const core = await this.port.conversations(agentId);
     if (!core) throw new PartnerError("partner_tool_unavailable");
     const words = await this.ownerWords(admission, turn, origin);
-    const host = this.self(admission), background = input.materials?.join("\n") || undefined;
+    const host = this.self(admission), background = start?.materials?.join("\n") || undefined;
     if (background && Buffer.byteLength(JSON.stringify(background)) > 4000) throw new PartnerError("partner_background_too_large");
-    const id = input.discussionId ?? `pd-${digest([owner, agentId, reference]).slice(0, 32)}`;
+    const id = discussionId ?? `pd-${digest([owner, agentId, reference]).slice(0, 32)}`;
     const current = this.sessions.get(sessionOf(origin.sessionId));
-    const separate = !current && origin.connectionId === "web" && !input.discussionId;
+    const separate = !current && origin.connectionId === "web" && !discussionId;
     const sessionId = separate ? `ps-${digest([owner, agentId, id]).slice(0, 32)}` : current?.id ?? origin.sessionId;
     const receipt = (d: NonNullable<PartnerMessage["discussion"]>) => ({
       status: "sent", discussionId: id, session: sessionId, round: d.round,
@@ -1043,7 +1089,7 @@ export class Partners {
       { members: ["origin.sessionId"], value: sessionId }], 1)[0]?.value;
     const prior = last?.discussion;
     if (prior?.reference === reference) return receipt(prior);
-    if (input.discussionId && !prior) throw new PartnerError("discussion_not_found");
+    if (discussionId && !prior) throw new PartnerError("discussion_not_found");
     if (prior && prior.round >= DISCUSSION_LIMIT) throw new PartnerError("discussion_limit", { instruction: "Summarize the discussion now." });
     if (prior && turn.kind === "return" && !prior.members.includes(turn.batch.messageIds[0]!))
       throw new PartnerError("discussion_wrong_round");
@@ -1057,12 +1103,12 @@ export class Partners {
     });
     const asked = last?.ownerAsked && words ? last.ownerAsked + "\n\n用户补充\n" + words : last?.ownerAsked ?? words;
     if (!asked) throw new PartnerError("partner_message_empty");
-    const title = titleOf(input.title || current?.title || asked) || "Discussion";
+    const title = titleOf(start?.title || current?.title || asked) || "Discussion";
     const recipients = prior ? previous.map(m => {
       const agent = this.partners(owner).find(agent => agent.id === m.to.agentId);
       if (!agent) throw new PartnerError("partner_not_found");
       return this.recipient(admission, agent.name.normalize());
-    }) : input.participants!.map(name => this.recipient(admission, name));
+    }) : start!.participants.map(name => this.recipient(admission, name));
     if (new Set(recipients.map(p => p.agentId)).size !== recipients.length)
       throw new PartnerError("partners_invalid_input", { instruction: "Choose distinct partners." });
     const waiting = this.outstanding(owner, ["sending", "running"]).filter(m => m.from.agentId === agentId);
@@ -1108,6 +1154,11 @@ export class Partners {
     const core = await this.port.conversations(admission.agentId);
     const ownerAsked = into.ownerAsked ?? await this.ownerWords(admission, turn, origin);
     const prepared = this.prepare(admission, turn, origin, callId, to, intent, text, into, ownerAsked, core?.ledger.contextFor(origin.sessionId) ?? origin.sessionId);
+    // Linked runtimes cannot use session_search to recover a truncated request. Check Router's
+    // input limit on the complete JSON before reserving a message or creating a thread.
+    if (this.external(admission.owner, to.agentId) && Buffer.byteLength(JSON.stringify(externalIncoming(prepared.message))) > 24_000)
+      throw new PartnerError("partner_message_too_large", { limitBytes: 24_000,
+        instruction: "The complete forwarded message is too large. Nothing was sent. Shorten any added context or ask the owner to narrow the request." });
     const message = this.reserve(prepared);
     if (message !== prepared.message) return this.receipt(message);
     try { await this.submit(message); }
@@ -1173,29 +1224,34 @@ export class Partners {
   }
 
   /** Only send roster changes in private conversations, including owner threads. */
-  async turnContext(admission: RunAdmission, hasPartners: boolean, sessionKey?: string): Promise<{ partners?: string; continues?: string }> {
+  async turnContext(admission: RunAdmission, hasPartners: boolean, sessionKey?: string): Promise<{ partners?: string; continues?: string; discussion?: string }> {
     const turn = this.turn(admission);
     if (!turn) return {};
     const owner = admission.owner, self = admission.agentId;
     // The session went on in a new context (`retire`): a turn there is told where the earlier part is, until one has completed.
     const session = await this.sessionOfTurn(admission, turn).catch(() => undefined);
     const continued = session ? this.sessions.continuation(self, session, admission.reference) : undefined;
-    const continues = continued ? { continues: continuedText(continued.earlier, this.sessions.get(continued.sessionId)?.title) } : {};
-    if (!hasPartners || turn.kind === "message") return continues;
-    if (turn.kind === "owner" && !await this.ownerConversation(admission, true).catch(() => undefined)) return continues;
+    const instructions: { continues?: string; discussion?: string } = {};
+    if (continued) instructions.continues = continuedText(continued.earlier, this.sessions.get(continued.sessionId)?.title);
+    if (!hasPartners || turn.kind === "message") return instructions;
+    if (turn.kind === "owner") {
+      const chat = await this.ownerConversation(admission, true).catch(() => undefined);
+      if (!chat) return instructions;
+      if (chat.asked && discussionQuestion(chat.asked)) instructions.discussion = DISCUSS_COMMAND;
+    }
     const roster = this.summary(owner, false).filter(partner => partner.id !== self);
     const { partners } = contextText({ roster });
-    if (!partners) return continues;
+    if (!partners) return instructions;
     const key = sessionKey && `${owner}:${self}:${sessionKey}`;
     const sent = key && this.store.get<{ digest: string }>(SENT_ROSTER, key);
     // An empty roster only matters when it clears names the session saw earlier.
-    if (!roster.length && !sent) return continues;
+    if (!roster.length && !sent) return instructions;
     if (key) {
       const digest = createHash("sha256").update(partners).digest("hex");
-      if (sent && sent.digest === digest) return continues;
+      if (sent && sent.digest === digest) return instructions;
       this.store.set(SENT_ROSTER, key, { digest });
     }
-    return { ...continues, partners };
+    return { ...instructions, partners };
   }
   /** The session a turn runs in: one a partner opened at this partner, or this partner's conversation with the owner. */
   private async sessionOfTurn(admission: RunAdmission, turn: Turn): Promise<string | undefined> {
@@ -1477,13 +1533,12 @@ export class Partners {
     const sentTo = { kernel: this.port.kernel(message.to.agentId) ?? null,
       model: typeof settings.model === "string" ? settings.model : this.port.defaultModel(message.to.agentId) ?? null,
       effort: this.level(message.to.agentId, settings) ?? null };
-    const text = message.reminderEvent ? DISCUSSION_REMINDER : message.text;
+    const text = message.reminderEvent ? DISCUSSION_REMINDER : forwardedText(message);
     await work.submit({ eventId: workId(message), sessionId,
       input: JSON.stringify(message.discussion ? { message: text } :
         this.external(message.owner, message.to.agentId) ? externalIncoming(message) : incoming(message)), json: true,
       sender: { kind: "agent", id: message.from.agentId, name: message.from.name },
-      // What the owner is shown in the recipient's conversation: the message as its sender wrote it, or the forwarded owner text.
-      display: { partnerMessage: { id: message.id, intent: message.intent, from: { id: message.from.agentId, name: message.from.name }, text: text || message.ownerAsked || "",
+      display: { partnerMessage: { id: message.id, intent: message.intent, from: { id: message.from.agentId, name: message.from.name }, text,
         ...(session ? { session: { id: session.id, title: session.title } } : {}) } },
       context: { partnerMessage: { id: message.id, intent: message.intent } },
       admission: { kind: "delegation", owner: message.owner, agentId: message.to.agentId, reference: message.id,
@@ -1509,14 +1564,18 @@ export class Partners {
    * results are still on their way to, is tried again on the next cycle. The owner sees the divider of a new conversation, and the transcript, memory and files stay.
    */
   private async rotate() {
-    const current = { description: PARTNERS_DESCRIPTION, input: JSON.stringify(z.toJSONSchema(partnersInput)) }, definition = digest(current);
+    const definition = digest(collaborationTools);
     let plan = this.store.get<{ definition: string; agents: Array<{ owner: string; agentId: string }> }>(ROTATIONS, "partners");
     if (plan?.definition !== definition) {
       // What each session began with is Mau's record of its tools (`business_session_catalog`, keyed by agent first).
       const stale = new Set<string>();
-      for (const { id, value } of this.store.entries<Array<{ name?: string; description?: string; inputSchema?: unknown }>>("business_session_catalog"))
-        if (Array.isArray(value) && value.some(tool => tool.name === "partners" && (tool.description !== current.description || JSON.stringify(tool.inputSchema) !== current.input)))
-          stale.add(id.split(":")[0]!);
+      for (const { id, value } of this.store.entries<Array<{ name?: string; description?: string; inputSchema?: unknown }>>("business_session_catalog")) {
+        if (!Array.isArray(value) || !value.some(tool => tool.name === "partners")) continue;
+        if (collaborationTools.some(current => {
+          const saved = value.find(tool => tool.name === current.name);
+          return saved?.description !== current.description || JSON.stringify(saved.inputSchema) !== JSON.stringify(current.inputSchema);
+        })) stale.add(id.split(":")[0]!);
+      }
       plan = { definition, agents: (this.port.everyone?.() ?? []).filter(agent => stale.has(agent.id)).map(agent => ({ owner: agent.owner, agentId: agent.id })) };
       this.store.set(ROTATIONS, "partners", plan);
     }

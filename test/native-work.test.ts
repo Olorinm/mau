@@ -49,7 +49,7 @@ it("enabled partner tools cross the native Host call boundary with the run's own
   const host = new BusinessHost(http, undefined, store, "tools:binding", undefined, { agentId, owner }, partner);
   const admission = { kind: "owner" as const, agentId, owner, reference: "owner-request" };
   await host.start({ sessionId: "session", runtimeId: "personal", input: "Start a task", context: { event: "original" }, instructions: "Stable role", admission });
-  expect(request.tools.map((t: any) => t.name)).toEqual(["partners", "memory", "session_search", "proactive_work"]);
+  expect(request.tools.map((t: any) => t.name)).toEqual(["partners", "threads", "memory", "session_search", "proactive_work"]);
   expect(request.tools.every((t: any) => t.inputSchema.type === "object")).toBe(true);
   expect(request.admission).toBeUndefined(); expect(request.instructions).toContain("Stable role");
   expect(request.instructions).toContain("Prefers concise summaries"); expect(request.instructions).toContain("/4000 Unicode characters");
@@ -57,12 +57,12 @@ it("enabled partner tools cross the native Host call boundary with the run's own
   expect(request.context).toEqual({ event: "original", partners: "The owner has no other partners now." });
   expect(request.instructions).not.toContain("no other partners"); expect(JSON.stringify(request.tools)).not.toContain("no other partners");
   pending = [{ id: "roster", runId: "run", kind: "tool", name: "partners", status: "pending",
-    deadlineAt: new Date(Date.now() + 60_000).toISOString(), input: { action: "roster", owner: "bob" } }];
+    deadlineAt: new Date(Date.now() + 60_000).toISOString(), input: { roster: { owner: "bob" } } }];
   pending[0].namespace = "other_plugin";
   expect(await host.calls("run")).toEqual(pending); expect(asked).toHaveLength(0); expect(resolved).toHaveLength(0);
   delete pending[0].namespace;
   await host.calls("run");
-  expect(asked).toEqual([[admission, { action: "roster", owner: "bob" }, "roster"]]);
+  expect(asked).toEqual([[admission, { roster: { owner: "bob" } }, "roster"]]);
   expect(JSON.parse(resolved[0].contentItems[0].text)).toEqual({ you: { name: "helper" }, partners: [] });
   pending = [{ ...pending[0], id: "create-rule", name: "proactive_work", input: { action: "create", rule: {
     name: "Daily preparation", goal: "Prepare the daily plan", targetSessionId: "owner-main",
@@ -102,7 +102,7 @@ it("enabled partner tools cross the native Host call boundary with the run's own
   const scheduled = { ...admission, kind: "schedule" as const, toolGrants: {} };
   expect(partner.context(scheduled, "Scheduled work", "scheduled-session")).toBeUndefined();
   expect(await partner.turnContext(scheduled, "session", ["partners"])).toEqual({});
-  for (const name of ["partners", "memory", "session_search", "proactive_work"])
+  for (const name of ["partners", "threads", "memory", "session_search", "proactive_work"])
     await expect(partner.execute(name, { action: "read" }, scheduled, "schedule-call")).rejects.toThrow("partner_tool_not_authorized");
   await expect(partner.execute("work_sessions", { action: "list" }, admission, "old-name")).rejects.toThrow();
   const originalInstructions = request.instructions;

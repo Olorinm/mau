@@ -365,7 +365,9 @@ it.skipIf(!built)(
     // The instructions open as a card beside the conversation, at its level, and cannot be changed.
     await profile.getByRole("button", { name: "AGENTS.md", exact: true }).click();
     const document = page.getByRole("complementary", { name: "文档" });
-    await see(document).toContainText("partners(action=thread)");
+    await see(document).toContainText("threads(open=");
+    await see(document).toContainText("partners(message=");
+    await see(document).toContainText("partners(discuss=");
     await see(document).toContainText("Work carefully.");
     await see(document).toContainText("Name: helper");
     await see(document.getByRole("button", { name: "保存" })).toHaveCount(0);

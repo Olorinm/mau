@@ -69,12 +69,11 @@ is replaced by the next one. One partner has one computer. Dismissing or deletin
   same request also appears in the conversation that message was sent from, naming the partner; your choice there
   answers it, and that copy is withdrawn when the request is answered elsewhere, expires or its turn ends. Only you
   can answer either card. The partner that sent the message is told that it waits for your approval.
-- **What reaches it.** Text. Your message arrives as you wrote it. A partner's message arrives as one JSON
-  object: `from.partner` names the partner that wrote it, `about` says that you paired this computer so that your
-  agents can send it work and that its answer goes back to the sender, `notes` carries what partners left for it
-  earlier, and `message` is the message. It is not told that the message authorizes nothing: an agent told so
-  declines to act, and its own permissions on your computer apply either way. No instructions and no tools of Mau or of Router are sent: the
-  computer's Host refuses a turn that carries any.
+- **What reaches it.** Direct messages arrive as written. For a delegated task, Mau puts the current
+  user request in `message`. When the sender adds context, `用户：` and `Leader：` distinguish the two
+  parts. A request or a sender's task on its own has no prefix. This also works with adapters that read
+  only `message`. The envelope includes the sender, time and reply instructions. Mau keeps the source
+  session, conversation history, tools and memory local.
 - **Not for it.** Mau's memory document and its change record, conversation search, background memory review,
   connectors, skills, model settings, environments, SSH and scheduled rules. Those routes answer
   `not_available_for_external_partner` (HTTP 409), and the console does not show them.

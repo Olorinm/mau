@@ -22,8 +22,8 @@ it("tries eight times to hand a result over, waiting longer each time, then drop
   f.respond(async (turn: Turn) => {
     if (f.name(turn.agentId) === "trip") return "The answer is 42.";
     if (turn.delivered?.results) throw new Error("model_unavailable");
-    await turn.call("partners", { action: "recruit", name: "trip", duty });
-    await turn.call("partners", { action: "message", to: "trip", text: "What is the answer?" });
+    await turn.call("partners", { recruit: { name: "trip", duty } });
+    await turn.call("partners", { message: { to: "trip", text: "What is the answer?" } });
     return "Asked.";
   });
   await f.say(f.agent.id, "Ask trip");
@@ -62,8 +62,8 @@ it("drops a result that could not be handed over for 48 hours and keeps it reada
   let release = () => {};
   f.respond(async (turn: Turn) => {
     if (f.name(turn.agentId) === "trip") return "The answer is 42.";
-    await turn.call("partners", { action: "recruit", name: "trip", duty });
-    await turn.call("partners", { action: "message", to: "trip", text: "What is the answer?" });
+    await turn.call("partners", { recruit: { name: "trip", duty } });
+    await turn.call("partners", { message: { to: "trip", text: "What is the answer?" } });
     await new Promise<void>(resolve => { release = resolve; });
     return "Done.";
   });
@@ -87,8 +87,8 @@ it("wakes a sender three times in a row for failures, then leaves the owner a no
   const f = await partnersFixture(cleanup);
   f.respond(async (turn: Turn) => {
     if (f.name(turn.agentId) === "trip") throw new Error("tool_crashed");
-    if (!turn.delivered?.results) await turn.call("partners", { action: "recruit", name: "trip", duty });
-    await turn.call("partners", { action: "message", to: "trip", text: "Try the booking" });
+    if (!turn.delivered?.results) await turn.call("partners", { recruit: { name: "trip", duty } });
+    await turn.call("partners", { message: { to: "trip", text: "Try the booking" } });
     return "Trying.";
   });
   await f.say(f.agent.id, "Book it");
@@ -113,8 +113,8 @@ it("tells the sender when the outcome of a partner's turn is unknown, and that a
   f.respond(async (turn: Turn) => {
     if (f.name(turn.agentId) === "trip") throw Object.assign(new Error("connection_lost"), { outcomeUnknown: true });
     if (turn.delivered?.results) return "Reported.";
-    await turn.call("partners", { action: "recruit", name: "trip", duty });
-    await turn.call("partners", { action: "message", to: "trip", text: "Pay the deposit." });
+    await turn.call("partners", { recruit: { name: "trip", duty } });
+    await turn.call("partners", { message: { to: "trip", text: "Pay the deposit." } });
     return "Asked.";
   });
   await f.say(f.agent.id, "Pay the deposit");
@@ -135,8 +135,8 @@ it("tells the sender when the outcome of a partner's turn is unknown, and that a
   let hold = () => {};
   f.respond(async (turn: Turn) => {
     if (turn.delivered?.results) return "Reported.";
-    await turn.call("partners", { action: "recruit", name: "second", duty: "Second partner" });
-    const sent = await turn.call("partners", { action: "message", to: "second", text: "Wait for me." });
+    await turn.call("partners", { recruit: { name: "second", duty: "Second partner" } });
+    const sent = await turn.call("partners", { message: { to: "second", text: "Wait for me." } });
     await new Promise<void>(resolve => { hold = resolve; });
     return sent.messageId;
   });
@@ -157,8 +157,8 @@ it("settles a message whose turn ended without an entry in the settlement feed",
   f.respond(async (turn: Turn) => {
     if (f.name(turn.agentId) === "trip") { await new Promise<void>(resolve => { release = resolve; }); return "Done meanwhile."; }
     if (turn.delivered?.results) return "Reported.";
-    await turn.call("partners", { action: "recruit", name: "trip", duty });
-    await turn.call("partners", { action: "message", to: "trip", text: "Do it." });
+    await turn.call("partners", { recruit: { name: "trip", duty } });
+    await turn.call("partners", { message: { to: "trip", text: "Do it." } });
     return "Asked.";
   });
   await f.say(f.agent.id, "Ask trip");
@@ -178,8 +178,8 @@ it("gives up after 48 hours on a message nobody answered and on a hand-over that
   f.respond(async (turn: Turn) => {
     if (f.name(turn.agentId) === "trip") { if (turn.text.includes("never")) await new Promise(() => {}); return "Answered."; }
     if (turn.delivered?.results) { if (holdReturn) await new Promise(() => {}); return "Reported."; }
-    if (!f.partner("trip")) await turn.call("partners", { action: "recruit", name: "trip", duty });
-    await turn.call("partners", { action: "message", to: "trip", text: turn.text.includes("never") ? "This is never answered." : "Answer this." });
+    if (!f.partner("trip")) await turn.call("partners", { recruit: { name: "trip", duty } });
+    await turn.call("partners", { message: { to: "trip", text: turn.text.includes("never") ? "This is never answered." : "Answer this." } });
     return "Asked.";
   });
   await f.say(f.agent.id, "Ask what is never answered");

@@ -151,7 +151,7 @@ it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: i
   let before = f.turns.length;
   await f.say(scene.hub, "问问加床的价格");
   const asking = await f.until(() => f.turns.slice(before).find((item) => item.agentId === scene.hub), "owner turn");
-  expect(await asking.call("partners", { action: "message", to: "korea-trip", session: sessionId, text: "加一张床每晚多少钱？" })).toMatchObject({ status: "sent", session: sessionId });
+  expect(await asking.call("partners", { message: { to: "korea-trip", session: sessionId, text: "加一张床每晚多少钱？" } })).toMatchObject({ status: "sent", session: sessionId });
   const extra = await f.until(() => f.turns.slice(before).find((item) => item.agentId === scene.trip.id), "second round");
   await see(entry).toHaveCount(1);
   await see(entry.locator(".mau-thread-entry-title strong")).toHaveText(title);
@@ -274,8 +274,8 @@ it.skipIf(!built)("a long thread is read from its first round, and the page load
   f.respond(async (turn: Turn) => {
     if (f.name(turn.agentId) === "trip") return turn.delivered ? "乐天、新罗、四季。" : `回复：${turn.text}`;
     if (turn.delivered?.results) return "已转达。";
-    await turn.call("partners", { action: "recruit", name: "trip", duty: "负责首尔的行程" });
-    await turn.call("partners", { action: "message", to: "trip", title: "首尔酒店", text: "找三家首尔的酒店。" });
+    await turn.call("partners", { recruit: { name: "trip", duty: "负责首尔的行程" } });
+    await turn.call("partners", { message: { to: "trip", title: "首尔酒店", text: "找三家首尔的酒店。" } });
     return "已问 trip。";
   });
   await f.say(f.agent.id, "找酒店");
@@ -461,6 +461,83 @@ it.skipIf(!built)("branches from the assistant's answer and quotes it in the new
   await see(thread.locator("blockquote")).toContainText(answer);
 }, 30_000);
 
+it.skipIf(!built)("shows thread operations under their own names in the conversation and the thread", async () => {
+  const f = await partnersFixture(cleanup, { webRoot }), end = f.hold(), id = f.agent.id;
+  await f.say(id, "检查版式");
+  const first = await f.turnOf(id);
+  const { session } = await first.call("threads", { open: { title: "版式" } });
+  end(first, "转到话题处理。");
+  const job = await f.turnOf(id, 1);
+  await job.call("threads", { rename: "版式检查" });
+  await f.say(id, "顺便看下进度，并补充检查字号");
+  const update = await f.turnOf(id, 2);
+  await update.call("threads", { status: session });
+  await update.call("threads", { steer: session });
+  end(update, "已转达。");
+  end(job, "检查完成。");
+  const { page, errors } = await browser(f);
+  await openChat(page, f, id);
+  const inspect = async (index: number, titles: string[]) => {
+    const run = page.locator(".mau-run").nth(index);
+    await run.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle").first().click();
+    await see(run.locator(".thread-activity-row-title")).toHaveText(titles);
+  };
+  await inspect(0, ["新建了话题"]);
+  await inspect(1, ["查看了话题进度", "已向话题转达补充"]);
+  await page.locator(`.mau-thread-entry[data-thread="${session}"]`).click();
+  await see(page.locator(`[data-thread-page="${session}"]`)).toContainText("检查完成。");
+  await inspect(0, ["重命名了话题"]);
+  expect(errors).toEqual([]);
+}, 45_000);
+
+it.skipIf(!built)("queues /discuss as a new turn while the host is busy", async () => {
+  const f = await partnersFixture(cleanup, { webRoot }), end = f.hold(), id = f.agent.id;
+  await f.say(id, "整理报告");
+  const active = await f.turnOf(id);
+  const { page, errors } = await browser(f);
+  await openChat(page, f, id);
+  await see(page.locator('.mau-run[aria-label="正在执行"]')).toBeVisible();
+  const input = page.locator(".opengrove-question");
+  const question = "要不要合并这两个菜单？";
+  await input.fill("/discuss " + question);
+  await input.press("Enter");
+  await see(page.locator("article.from-user").last()).toContainText(question);
+  expect(f.steers).toHaveLength(0);
+  end(active);
+  const discussion = await f.turnOf(id, 1);
+  expect(discussion.text).toBe(question);
+  expect(discussion.told.discussion).toContain("discuss operation of partners");
+  end(discussion);
+  expect(errors).toEqual([]);
+}, 30000);
+
+it.skipIf(!built)("starts /discuss inside an existing thread without opening another host thread", async () => {
+  const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id, end = f.hold();
+  const owner = "@alice:example.test", participants = ["Blue", "Green"];
+  const thread = await f.mau.partners.open(owner, id, "导航草图", "sketch");
+  const first = await f.turnOf(id);
+  for (const name of participants) await first.call("partners", { recruit: { name, duty: "Review layouts" } });
+  end(first);
+  const { page, errors } = await browser(f);
+  await openChat(page, f, id);
+  await page.locator(".mau-thread-entry").first().click();
+  const panel = page.locator("[data-thread-page]"), input = panel.locator(".opengrove-question");
+  await input.fill("/dis");
+  await panel.getByRole("option", { name: "/discuss" }).click();
+  const question = "哪种布局更好？";
+  await input.fill(question);
+  await input.press("Enter");
+  const turn = await f.turnOf(id, 1);
+  expect(turn.told.discussion).toContain("discuss operation of partners");
+  expect(turn.text).toBe(question);
+  const round = await turn.call("partners", { discuss: { participants } });
+  expect(round.session).toBe(thread.id);
+  expect(f.messages().map(m => m.ownerAsked)).toEqual([question, question]);
+  expect(f.mau.partners.threads(owner, id).data).toHaveLength(1);
+  end(turn);
+  expect(errors).toEqual([]);
+}, 30000);
+
 it.skipIf(!built)("shows independent answers, pending peers and the review in a single host thread", async () => {
   const f = await partnersFixture(cleanup, { webRoot });
   const slow = Promise.withResolvers<string>();
@@ -471,27 +548,54 @@ it.skipIf(!built)("shows independent answers, pending peers and the review in a 
     if (turn.agentId !== f.agent.id) {
       if (first.has(name)) return name + " 复核完成";
       first.add(name);
-      if (name === "Green") await turn.call("partners", { action: "roster" });
+      if (name === "Green") await turn.call("partners", { roster: {} });
       return name === "Green" ? slow.promise : "建议暂时保留";
     }
     if (turn.delivered?.round === 2) return "最终建议：采用折中方案";
     if (turn.delivered?.round === 1) {
-      await turn.call("partners", { action: "discuss", discussionId: turn.delivered.discussionId });
+      await turn.call("partners", { discuss: { discussionId: turn.delivered.discussionId } });
       return "再听听双方意见。";
     }
     const participants = ["Blue", "Green"];
-    for (const name of participants) await turn.call("partners", { action: "recruit", name, duty: "Product reviewer" });
-    session = (await turn.call("partners", { action: "discuss", participants, title: "导航设计", materials: ["./desktop.png"] })).session;
+    for (const name of participants) await turn.call("partners", { recruit: { name, duty: "Product reviewer" } });
+    session = (await turn.call("partners", { discuss: { participants, title: "导航设计", materials: ["./desktop.png"] } })).session;
     return "已邀请两位伙伴。";
   });
-  await f.say(f.agent.id, "这两个区域应该合并吗？");
-  await f.until(() => session && f.messages().some(m => m.status === "settled"), "first");
   const { page, errors } = await browser(f);
+  await page.route("**/native/commands", route => route.fulfill({ json: { commands: [
+    { name: "discuss", description: "native command" }, { name: "plan", description: "plan" },
+  ] } }));
   await openChat(page, f, f.agent.id);
+  const composer = page.locator(".opengrove-question");
+  await composer.fill("/");
+  await see(page.getByRole("option", { name: "/plan" })).toBeVisible();
+  const option = page.getByRole("option", { name: /\/discuss/ });
+  await see(option).toHaveCount(1);
+  await option.click();
+  await see(page.locator(".rooms-command-prefix")).toHaveText("discuss");
+  await composer.press("Enter");
+  await see(composer).toHaveValue("");
+  expect(f.turns).toHaveLength(0);
+  const question = "请 Blue 和 Green 看看。\n这两个区域应该合并吗？";
+  await composer.fill(question);
+  await composer.press("Enter");
+  await f.until(() => session && f.messages().some(m => m.status === "settled"), "first");
+  const leader = await f.turnOf(f.agent.id);
+  expect(leader.text).toBe(question);
+  expect(leader.told.discussion).toContain("discuss operation of partners");
+  const run = page.locator(".mau-run").first();
+  await run.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle").first().click();
+  await see(run.locator(".thread-activity-row-title").last()).toHaveText("发起了一轮讨论");
+  for (const peer of f.turns.filter(turn => turn.agentId !== f.agent.id)) {
+    expect(peer.delivered!.message).toContain("用户：" + question);
+    expect(peer.delivered!.message).not.toContain("/discuss");
+    expect(peer.told.discussion).toBeUndefined();
+  }
   await page.locator(`.mau-thread-entry[data-thread="${session}"]`).click();
   const panel = page.locator(`[data-thread-page="${session}"]`);
   const peers = panel.locator('article[data-room-message-id^="peer:"]');
   await see(peers).toHaveCount(2);
+  await see(peers.locator(".room-chat-author")).toHaveText(["Blue", "Green"]);
   const working = peers.filter({ hasText: "Green" }).locator(".mau-run");
   await see(working).toHaveAttribute("aria-label", "正在执行");
   const activity = working.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle").first();

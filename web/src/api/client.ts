@@ -39,6 +39,7 @@ export interface AgentSummary {
   kind: "managed" | "external";
   connection?: DeviceConnection;
   partnerSessions?: boolean;
+  canDiscuss?: boolean;
   device?: DeviceView | null;
   /** When the partner was dismissed: it keeps its conversation and memory, and is not listed until it is restored. */
   dismissed?: string | null;

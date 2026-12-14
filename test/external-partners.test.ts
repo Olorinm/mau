@@ -164,7 +164,7 @@ it("runs the owner's turn at the computer as text only, without Mau's Host, and 
   f.respond(() => "Hello.");
   await f.say(f.agent.id, "Hi");
   const own = await f.turnOf(f.agent.id);
-  expect(own.body.tools.map((tool: { name: string }) => tool.name)).toEqual(["channel", "partners", "memory", "session_search", "proactive_work"]);
+  expect(own.body.tools.map((tool: { name: string }) => tool.name)).toEqual(["channel", "partners", "threads", "memory", "session_search", "proactive_work"]);
   expect(own.body.instructions).toContain("Work carefully.");
 }, 60_000);
 
@@ -174,7 +174,7 @@ it("keeps a message for a computer that is off until it is back, and says offlin
   computer.disconnect();
   await f.until(async () => (await f.api(`/agents/${id}`)).data.connection === "offline", "offline");
   await f.say(id, "Are you there?");
-  f.respond(async (turn: Turn) => JSON.stringify(await turn.call("partners", { action: "message", to: "laptop-agent", text: "Which files changed today?" })));
+  f.respond(async (turn: Turn) => JSON.stringify(await turn.call("partners", { message: { to: "laptop-agent", text: "Which files changed today?" } })));
   await f.say(f.agent.id, "Ask the laptop");
   const receipt = JSON.parse(await f.until(async () => (await f.answers(f.agent.id))[0], "receipt"));
   expect(receipt).toMatchObject({ status: "sent", to: "laptop-agent", expectsReply: true, next: NEXT.offline });
@@ -201,9 +201,9 @@ it("lets the main partner message a partner on the owner's computer, and brings 
   const said: Record<string, any> = {};
   f.respond(async (turn: Turn) => {
     if (turn.delivered?.results) return `Passing on: ${turn.delivered.results[0].answer}`;
-    said.roster = await turn.call("partners", { action: "roster" });
-    said.relay = await turn.call("partners", { action: "message", to: "laptop-agent", text: "The owner asks: what is the budget?" });
-    said.recruit = await turn.call("partners", { action: "recruit", name: "laptop-agent", duty: "Works on the owner's laptop" });
+    said.roster = await turn.call("partners", { roster: {} });
+    said.relay = await turn.call("partners", { message: { to: "laptop-agent", text: "The owner asks: what is the budget?" } });
+    said.recruit = await turn.call("partners", { recruit: { name: "laptop-agent", duty: "Works on the owner's laptop" } });
     return "Asked the laptop.";
   });
   await f.say(f.agent.id, "What is my budget?");
@@ -220,7 +220,7 @@ it("lets the main partner message a partner on the owner's computer, and brings 
   const turn = await f.until(() => computer.turns[0], "turn at the computer");
   const message = f.record(said.relay.messageId), input = turn.body.input as string;
   expect(JSON.parse(input)).toEqual({ from: { partner: "helper" }, ...externalIncoming(message) });
-  expect(JSON.parse(input)).toMatchObject({ message: "The owner asks: what is the budget?" });
+  expect(JSON.parse(input)).toMatchObject({ message: "用户：What is my budget?\n\nLeader：The owner asks: what is the budget?" });
   expect(computer.refused).toEqual([]);
   expect(message).toMatchObject({ sentTo: { kernel: "claude", model: null, effort: null }, grants: { connections: [] } });
   // The reply returns to the conversation the message was sent from, as a turn of the sender.
@@ -249,7 +249,7 @@ it("lets the main partner message a partner on the owner's computer, and brings 
   await f.until(async () => (await f.answers(id)).length === 2, "the owner's turn ended");
   f.respond(async (turn: Turn) => {
     if (turn.delivered?.results) return "Passed on again.";
-    said.ask = await turn.call("partners", { action: "message", to: "Mac", text: "Which hotel?" });
+    said.ask = await turn.call("partners", { message: { to: "Mac", text: "Which hotel?" } });
     return "Asked.";
   });
   await f.say(f.agent.id, "Ask the laptop which hotel");
@@ -264,7 +264,7 @@ async function askedForApproval(f: PartnersFixture, deadlineMs?: number) {
   const said: Record<string, any> = {};
   f.respond(async (turn: Turn) => {
     if (turn.delivered?.results) return `Passing on: ${turn.delivered.results[0].answer}`;
-    said.sent = await turn.call("partners", { action: "message", to: "laptop-agent", text: "Remove the build directory." });
+    said.sent = await turn.call("partners", { message: { to: "laptop-agent", text: "Remove the build directory." } });
     return "Asked laptop.";
   });
   await f.say(f.agent.id, "Clean the laptop's build");
@@ -272,7 +272,7 @@ async function askedForApproval(f: PartnersFixture, deadlineMs?: number) {
   const own = (await f.until(async () => (await cards(id))[0], "the laptop's own card"));
   const copy = await f.until(async () => (await cards(f.agent.id)).find(card => card.display?.partnerApproval), "the card where the message came from");
   const firstTurn = await f.turnOf(f.agent.id);
-  said.roster = await f.mau.partners.execute(await f.admission(firstTurn), { action: "roster" }, "roster-while-approval");
+  said.roster = await f.mau.partners.execute(await f.admission(firstTurn), { roster: {} }, "roster-while-approval");
   const answer = (agentId: string, cardId: string, choiceId: string) => f.web().answerCard(f.chat(agentId), cardId, { idempotencyKey: newIdempotencyKey(), choiceId });
   const card = async (agentId: string, cardId: string) => (await cards(agentId)).find(item => item.cardId === cardId)!;
   return { id, computer, said, own, copy, answer, card, record: () => f.store(store => store.entries<any>("partner_cards").map(entry => entry.value)) };
@@ -344,7 +344,7 @@ it("passes acceptForSession (本次会话允许) through Router to Host and clos
   let ready = false;
   f.respond(async (turn: Turn) => {
     if (turn.delivered?.results) return `Done: ${turn.delivered.results[0].answer}`;
-    await turn.call("partners", { action: "message", to: "laptop-agent", text: "List files." });
+    await turn.call("partners", { message: { to: "laptop-agent", text: "List files." } });
     ready = true;
     return "Asked laptop.";
   });
@@ -369,7 +369,7 @@ it("refuses a message to a partner with no paired computer and a recruit of a di
   expect(f.mau.router.hostLinks.get(id)).toBeUndefined();
   const said: Record<string, any> = {};
   f.respond(async (turn: Turn) => {
-    said.recruit = await turn.call("partners", { action: "recruit", name: "laptop-agent", duty: "Works on the owner's laptop" });
+    said.recruit = await turn.call("partners", { recruit: { name: "laptop-agent", duty: "Works on the owner's laptop" } });
     return "Tried.";
   });
   await f.say(f.agent.id, "Bring the laptop back");
@@ -379,8 +379,8 @@ it("refuses a message to a partner with no paired computer and a recruit of a di
 
   expect((await f.api(`/agents/${id}/restore`, {})).data).toMatchObject({ connection: "pairing", dismissed: null });
   f.respond(async (turn: Turn) => {
-    said.roster = await turn.call("partners", { action: "roster" });
-    said.message = await turn.call("partners", { action: "message", to: "laptop-agent", text: "Are you there?" });
+    said.roster = await turn.call("partners", { roster: {} });
+    said.message = await turn.call("partners", { message: { to: "laptop-agent", text: "Are you there?" } });
     return "Tried again.";
   });
   await f.say(f.agent.id, "Ask the laptop");
@@ -435,6 +435,40 @@ it("pins what a model is told about a partner on the owner's computer, and where
   expect(HOST_LINK_PATHS).toEqual({ enroll: HOST_LINK_ENROLL_PATH, socket: HOST_LINK_SOCKET_PATH });
 });
 
+it("forwards only the user turn that opened a fork to a linked partner, then asks for text on a return turn", async () => {
+  const f = await fixture(), end = f.hold(), id = f.agent.id;
+  const created = await f.api("/agents", { name: "reviewer", kind: "external" });
+  const remote = created.data.agent.id;
+  const computer = await linkComputer(f.base, created.data.pairing.code, cleanup, { partnerSessions: true });
+  await f.until(async () => (await f.api("/agents/" + remote)).data.partnerSessions, "session support");
+  computer.respond(() => "Reviewed.");
+  const original = "按第二个版本。\n保留标题。";
+  await f.say(id, original);
+  const source = await f.turnOf(id);
+  const { session } = await source.call("threads", { open: { title: "Review", progress: "Private checkpoint" } });
+  end(source, "Moved.");
+  const job = await f.turnOf(id, 1);
+  expect(job.text).toContain("Private checkpoint");
+  const send = { message: { to: "reviewer" } };
+  // The note fits the text field, but escaping it would put the forwarded JSON over Router's limit.
+  expect(await job.call("partners", { message: { ...send.message, text: '"'.repeat(13_000) } })).toMatchObject({ error: "partner_message_too_large" });
+  expect(computer.turns).toHaveLength(0);
+  const sent = await job.call("partners", send);
+  expect(sent).toMatchObject({ status: "sent" });
+  const first = await f.until(() => computer.turns[0], "forwarded request");
+  expect(JSON.parse(first.body.input).message).toBe(original);
+  expect(first.body.input).not.toContain("Private checkpoint");
+  expect((await f.thread(id, session)).find(e => e.kind === "message")?.display?.threadOpening?.asked).toBe(original);
+  end(job, "Waiting for review.");
+  const back = await f.turnOf(id, 2);
+  expect(await back.call("partners", send)).toMatchObject({ error: "partner_message_empty", instruction: expect.stringContaining("text") });
+  expect(computer.turns).toHaveLength(1);
+  await back.call("partners", { message: { ...send.message, session: sent.session, text: "Review the final draft." } });
+  const follow = await f.until(() => computer.turns[1], "follow-up");
+  expect(JSON.parse(follow.body.input).message).toBe("Review the final draft.");
+  end(back, "Follow-up sent.");
+}, 60_000);
+
 it("uses Mau threads, history and rotation only for an opted-in link, with independent concurrent turns", async () => {
   const f = await fixture(), end = f.hold();
   const created = await f.api("/agents", { name: "remote", kind: "external" });
@@ -442,19 +476,23 @@ it("uses Mau threads, history and rotation only for an opted-in link, with indep
   const computer = await linkComputer(f.base, created.data.pairing.code, cleanup, { partnerSessions: true, tokens: 210_000 });
   await f.until(async () => (await f.api("/agents/" + id)).data.partnerSessions, "runtime discovery");
   await f.say(f.agent.id, "Do not pass my raw prompt to the terminal");
-  const leader = await f.turnOf(f.agent.id), admission = await f.admission(leader);
+  end(await f.turnOf(f.agent.id), "Understood.");
+  await f.until(async () => (await f.answers(f.agent.id)).length === 1, "private turn finished");
+  await f.say(f.agent.id, "layout");
+  const leader = await f.turnOf(f.agent.id, 1), admission = await f.admission(leader);
   let n = 0;
-  const send = (text: string, into: object) => f.mau.partners.execute(admission,
-    { action: "message", to: "remote", text, ...into }, "send-" + ++n) as Promise<any>;
+  const send = (text: string | undefined, into: object) => f.mau.partners.execute(admission,
+    { message: { to: "remote", text, ...into } }, "send-" + ++n) as Promise<any>;
   let release!: (answer: string) => void;
   const waiting = new Promise<string>(resolve => { release = resolve; });
   computer.respond(turn => JSON.parse(turn.body.input).message === "layout" ? waiting : "done");
-  expect(await send("", {})).toMatchObject({ error: "partner_message_empty", instruction: expect.stringContaining("verbatim") });
-  expect(computer.turns).toHaveLength(0);
-  const a = await send("layout", { title: "Design" });
+  const a = await send(undefined, { title: "Design" });
   const first = await f.until(() => computer.turns[0], "first session running");
+  expect(JSON.parse(first.body.input).message).toBe("layout");
+  expect(first.body.input).not.toMatch(/raw prompt|sourceSession|ownerAsked/);
   const b = await send("chart", {});
   const second = await f.until(() => computer.turns[1], "second starts before first returns", 280);
+  expect(JSON.parse(second.body.input).message).toBe("用户：layout\n\nLeader：chart");
   expect(a.session).toMatch(/^ps-/);
   expect(b.session).not.toBe(a.session);
   expect(second.body.sessionId).not.toBe(first.body.sessionId);
@@ -473,15 +511,17 @@ it("uses Mau threads, history and rotation only for an opted-in link, with indep
   expect(JSON.stringify(read)).toContain("layout");
   expect(JSON.stringify(read)).toContain("red");
   expect(JSON.stringify(read)).not.toContain("raw prompt");
-  const more = await send("adjust", { session: a.session });
+  const more = await send("layout", { session: a.session });
   expect(more.session).toBe(a.session);
   expect((await f.until(() => computer.turns[2], "continue")).body.sessionId).toBe(first.body.sessionId);
+  expect(JSON.parse(computer.turns[2]!.body.input).message).toBe("layout");
   await used(2);
   expect((await f.api("/agents/" + id + "/sessions")).data.data).toHaveLength(2);
-  const roster = await f.mau.partners.execute(admission, { action: "roster" }, "roster") as any;
+  const roster = await f.mau.partners.execute(admission, { roster: {} }, "roster") as any;
   const remote = roster.partners.find((p: { name: string }) => p.name === "remote");
   expect(remote.recentSessions).toHaveLength(2);
-  expect(remote.messageNote).toContain("only text");
+  expect(remote.partnerSessions).toBe(true);
+  expect(remote).not.toHaveProperty("messageNote");
   await f.mau.partners.retire(Date.now() + 13 * 3600000);
   await send("after rotation", { session: a.session });
   const rotated = await f.until(() => computer.turns[3], "new execution window");

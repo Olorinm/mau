@@ -591,6 +591,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   // round stands in the conversation where it began, and the rest opens beside it.
   const threadAgent = current?.kind === "dm" && currentAgent && threadHistory.some(item => item.agent.id === currentAgent) ? currentAgent : undefined;
   const canOpenThread = withThreads.some(item => item.agent.id === threadAgent);
+  const canDiscuss = activeAgents.some(item => item.agent.id === currentAgent && item.canDiscuss);
   // The threads of each partner the page has been given, page by page: the list is the server's, which keeps it however long it grows.
   const [books, setBooks] = useState<Record<string, ThreadBook<PartnerThread>>>({});
   const given = useRef(books);
@@ -790,12 +791,12 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   // The host ledger contains a round's results, not the participants' actual runs. Subscribe only while
   // this discussion is open. Match the exact delegation, never a nearby turn or the latest answer.
   const hostThread = threadList.find(thread => thread.id === openThreadId);
-  const discussionIds = new Set(hostThread?.discussion?.members.map(m => m.messageId));
+  const discussionMembers = new Map<string, PartnerRef>(hostThread?.discussion?.members.map(m => [m.messageId, m]));
   const participants = new Set(hostThread?.discussion?.members.map(m => m.id));
   if (hostThread) for (const item of foldOnce(client.view(hostThread.chatId)).items) {
     if (item.redacted || !item.display?.discussion) continue;
     for (const result of item.display.partnerResults ?? []) {
-      discussionIds.add(result.messageId);
+      discussionMembers.set(result.messageId, result.partner);
       participants.add(result.partner.id);
     }
   }
@@ -812,9 +813,11 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     const render = turnRenderer(chatId, peer, state);
     for (const item of state.items) {
       const id = item.display?.partnerMessage?.id;
-      if (!id || !discussionIds.has(id) || item.redacted || !item.turnId) continue;
+      // A newly invited partner can answer before the roster refreshes.
+      const member = id && discussionMembers.get(id);
+      if (!member || item.redacted || !item.turnId) continue;
       const turn = state.turns.get(item.turnId);
-      if (turn) peerTurns.set(id, { ...render(turn), id: "peer:" + id });
+      if (turn) peerTurns.set(id, { ...render(turn), ...partnerAuthor(member), id: "peer:" + id });
     }
   }
   const transcript = (current: ChatSummary, view: LedgerChatView, fold: LedgerFold, thread?: ThreadMode): MessageView[] => {
@@ -1172,6 +1175,16 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       action(args);
     },
   });
+  const discussionCommands = (chatId: string, send: () => void) => canDiscuss ? [{
+    id: "discuss", name: "discuss",
+    description: zh ? "发起多方讨论，可在问题中点名伙伴" : "Start a discussion and optionally name the participants",
+    onSubmit: (args: string) => {
+      if (args) send();
+      else setDrafts(values => ({ ...values, [chatId]: "/discuss " }));
+    },
+  }] : [];
+  const discussionPlaceholder = (chatId: string) => canDiscuss && /^\/discuss /i.test(drafts[chatId] ?? "")
+    ? (zh ? "输入讨论问题，可点名伙伴…" : "Ask a question and optionally name participants…") : undefined;
   const commands = current?.kind === "dm" && !current.readOnly ? [
     localCommand("new", zh ? "开始新对话，之前的上下文不再带入" : "Start a new chat without the earlier context", () => {
       clearDraft(current.chatId);
@@ -1181,14 +1194,17 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       if (args) sendThreadOpening(threadAgent, current.chatId, args);
       else { clearDraft(current.chatId); beginThread(); }
     })] : []),
+    // A discussion needs a turn of its own, even if the partner is still answering.
+    ...discussionCommands(current.chatId, () => onSend(true)),
     localCommand("clear", zh ? "永久清空与它的聊天记录" : "Permanently clear the chat history", () => {
       clearDraft(current.chatId);
       setPurging({ chatId: current.chatId, title: current.title });
     }),
-    ...(nativeCommands.data?.commands ?? []).filter(command => command.name.toLowerCase() !== "thread")
+    ...(nativeCommands.data?.commands ?? []).filter(command => command.name.toLowerCase() !== "thread"
+      && !(canDiscuss && command.name.toLowerCase() === "discuss"))
       .map(command => ({ ...command, id: "native:" + command.name })),
   ] : undefined;
-  const onSend = () => {
+  const onSend = (newTurn = false) => {
     if (!current) return;
     const text = drafts[current.chatId] ?? "", chatId = current.chatId;
     // Wait for uploads; a send carries only uploaded files.
@@ -1197,7 +1213,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     if (!text.trim() && !ready.length) return;
     // Text alone goes into the running reply. When the kernel cannot take it, or the reply has just ended, it is an
     // ordinary message instead (the next turn), with the usual sending state and retry.
-    if (runningTurn && !ready.length) {
+    if (runningTurn && !newTurn && !ready.length) {
       clearDraft(chatId);
       const asMessage = () => void client.send(chatId, { text }).then(room.record, () => undefined);
       void client.steer(chatId, runningTurn.turnId, text.trim())
@@ -1217,6 +1233,14 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const leaveThread = () => { cancelOpen(); setSideView((value) => value?.kind === "thread" ? undefined : value); setDraftThread(undefined); };
   const threadPage = sideView?.kind === "thread" && opened ? (() => {
     const { thread, chat } = opened;
+    const sendReply = () => {
+      const text = (drafts[chat.chatId] ?? "").trim(), chatId = chat.chatId;
+      if (!text) return;
+      const held = replyKeys.current.get(chatId), key = held?.text === text ? held.key : crypto.randomUUID();
+      replyKeys.current.set(chatId, { text, key });
+      clearDraft(chatId);
+      replyInThread.mutate({ agentId: sideView.agentId, sessionId: thread.id, chatId, text, key });
+    };
     return (
       <div className="mau-dropzone" data-thread-page={thread.id}>
         <PartnerFigureProvider value={partnerFigure}><Conversation key={thread.id} conversationId={chat.chatId}
@@ -1243,15 +1267,9 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
             sendDisabled,
             value: drafts[chat.chatId] ?? "",
             onChange: (value) => setDrafts((values) => ({ ...values, [chat.chatId]: value })),
-            placeholder: t("threads.reply"),
-            onSend: () => {
-              const text = (drafts[chat.chatId] ?? "").trim(), chatId = chat.chatId;
-              if (!text) return;
-              const held = replyKeys.current.get(chatId), key = held?.text === text ? held.key : crypto.randomUUID();
-              replyKeys.current.set(chatId, { text, key });
-              clearDraft(chatId);
-              replyInThread.mutate({ agentId: sideView.agentId, sessionId: thread.id, chatId, text, key });
-            },
+            placeholder: discussionPlaceholder(chat.chatId) ?? t("threads.reply"),
+            commands: discussionCommands(chat.chatId, sendReply),
+            onSend: sendReply,
           }} /></PartnerFigureProvider>
       </div>
     );
@@ -1416,7 +1434,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
                 disabled: !canSend || (openNewThread.isPending && openNewThread.variables.draftKey === current.chatId),
                 placeholder: !canSend ? (zh ? "此对话只读" : "This conversation is read-only")
                   : current.kind === "group" ? (zh ? "@伙伴 让他回答，@所有人 让大家都回答…" : "@a partner to ask them, @all to ask everyone…")
-                  : (zh ? "发送消息…" : "Send a message…"),
+                  : discussionPlaceholder(current.chatId) ?? (zh ? "发送消息…" : "Send a message…"),
                 ...(attachable ? {
                   onFiles: (picked: File[]) => { setUploadError(undefined); uploads.add(current.chatId, picked); },
                   attachments: composerFiles(current.chatId),

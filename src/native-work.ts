@@ -5,8 +5,8 @@ import type { RunAdmission } from "./run-admission.js";
 import { PartnerContext, MemoryError, memoryInput, memoryToolSchema } from "./partner-context.js";
 import { parseSessionQuery, parseTimeBound, sessionQuery, type SessionHistory } from "./session-history.js";
 import { ProactiveWork, proactiveRuleInput, type ProactiveRule, type RuleProposal } from "./proactive.js";
-import { PartnerError, partnersInput, type Partners } from "./partners.js";
-import { PARTNERS_DESCRIPTION, SESSION_SEARCH_DESCRIPTION } from "./partner-text.js";
+import { PartnerError, collaborationTools, type Partners } from "./partners.js";
+import { SESSION_SEARCH_DESCRIPTION } from "./partner-text.js";
 
 const proactiveInput = z.object({ action: z.enum(["list", "create", "update", "runs", "pause", "resume", "run"]), ruleId: z.uuid().optional(),
   expectedVersion: z.number().int().positive().optional(), rule: proactiveRuleInput.omit({ agentId: true }).optional() }).strict();
@@ -16,6 +16,23 @@ const awaitingOwner = (proposal: RuleProposal) => ({ status: "awaiting_owner_con
     : `Nothing is saved or changed yet${proposal.kind === "create" ? "" : ": the rule keeps its saved version and state"}. The owner was shown a confirmation card in their private conversation with you, with the schedule, the full instruction, the connections and the destination. The rule is saved, enabled, only when the owner confirms that card. Do not repeat this call, do not call resume and do not ask for confirmation in chat; tell the owner to answer the card.` });
 const required = (value: string | undefined, name: string) => { if (!value) throw new Error(`${name}_required`); return value; };
 
+/** Interpret flat calls only when this run's frozen schema actually advertised the action. */
+function legacyOperation(raw: unknown, sessionTools?: () => PartnerTools["definitions"]) {
+  if (!sessionTools || !raw || typeof raw !== "object" || !("action" in raw)) return;
+  const { action, ...fields } = raw as Record<string, unknown>;
+  if (typeof action !== "string") return;
+  const catalog = sessionTools();
+  const schema = catalog.find(tool => tool.name === "partners")?.inputSchema as
+    { properties?: { action?: { enum?: string[] } } } | undefined;
+  if (!schema?.properties?.action?.enum?.includes(action)) return;
+  if (action !== "thread" && action !== "steer" && action !== "status" && action !== "rename")
+    return { partners: { [action]: fields } };
+  if (catalog.some(tool => tool.name === "threads")) return;
+  if (action === "thread") return { threads: { open: fields } };
+  const key = action === "rename" ? "title" : "session";
+  if (Object.keys(fields).length === 1 && key in fields) return { threads: { [action]: fields[key] } };
+}
+
 /** Product tools compose native operations; no model argument may choose owner, Host or runtime. */
 export class NativePartnerTools implements PartnerTools {
   readonly definitions;
@@ -23,7 +40,7 @@ export class NativePartnerTools implements PartnerTools {
     private readonly facts: PartnerContext, private readonly proactive: ProactiveWork, private readonly enabled: boolean,
     private readonly options: { history?: Pick<SessionHistory, "read" | "places" | "mentions"> } = {}) {
     this.definitions = enabled ? [
-      { name: "partners", description: PARTNERS_DESCRIPTION, inputSchema: z.toJSONSchema(partnersInput), timeoutMs: 30_000 },
+      ...collaborationTools,
       { name: "memory", description: "Edit your private MEMORY.md (4000 characters). Replace stale entries and remove obsolete ones. Read for current contents. Saved changes appear in new sessions.", inputSchema: memoryToolSchema, timeoutMs: 10_000 },
       { name: "session_search", description: SESSION_SEARCH_DESCRIPTION, inputSchema: z.toJSONSchema(sessionQuery), timeoutMs: 10_000 },
       { name: "proactive_work", description: "Manage your scheduled tasks. Show the goal, schedule, time zone, sources and destination. notify.channel defaults to web or takes a connection id. Rules default to paused. Set status=active only on explicit request. Access is limited to assigned connections.", inputSchema: z.toJSONSchema(proactiveInput), timeoutMs: 60_000 },
@@ -51,9 +68,14 @@ export class NativePartnerTools implements PartnerTools {
     if (this.mine(admission)) await this.partners.finishThread(admission, completed);
   }
   observe(run: { id: string; status: string }) { if (this.enabled) this.partners.observe(this.agentId, run); }
-  async execute(name: string, raw: unknown, admission: RunAdmission, callId: string): Promise<unknown> {
+  async execute(name: string, raw: unknown, admission: RunAdmission, callId: string, _runId?: string, sessionTools?: () => PartnerTools["definitions"]): Promise<unknown> {
     if (!this.mine(admission) || admission.kind === "schedule") throw new Error("partner_tool_not_authorized");
-    if (name === "partners") return this.partners.execute(admission, raw, callId);
+    if (name === "threads") return this.partners.executeThread(admission, raw);
+    if (name === "partners") {
+      const legacy = legacyOperation(raw, sessionTools);
+      if (legacy?.threads) return this.partners.executeThread(admission, legacy.threads);
+      return this.partners.execute(admission, legacy?.partners ?? raw, callId);
+    }
     if (name === "memory") {
       try {
         const input = memoryInput.parse(raw);

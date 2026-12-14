@@ -45,13 +45,13 @@ createInterface({ input: process.stdin }).on("line", async line => {
     const call = async (args) => JSON.parse((await ask(threadId, turnId, "partners", args)).contentItems[0].text);
     if (text.includes("partner-orchestrate-later")) {
       // The turn ends at once; the reply comes back as a turn of its own.
-      const sent = await call({ action: "message", to: "scout", text: "later fixture work" });
+      const sent = await call({ message: { to: "scout", text: "later fixture work" } });
       return complete(threadId, turnId, JSON.stringify({ sent }));
     }
-    const roster = await call({ action: "roster", options: true });
-    const recruited = await call({ action: "recruit", name: "scout", duty: "Does fixture work" });
+    const roster = await call({ roster: { options: true } });
+    const recruited = await call({ recruit: { name: "scout", duty: "Does fixture work" } });
     if (recruited.status !== "recruited") return complete(threadId, turnId, JSON.stringify({ error: "partner_not_recruited", recruited }));
-    const sent = await call({ action: "message", to: "scout", text: "child fixture work" });
+    const sent = await call({ message: { to: "scout", text: "child fixture work" } });
     return complete(threadId, turnId, JSON.stringify({ roster: { partners: roster.partners, kernels: roster.recruit.kernels }, recruited, sent }));
   }
   const input = JSON.parse(params.toolOutput.output);

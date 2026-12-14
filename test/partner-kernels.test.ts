@@ -46,9 +46,9 @@ it("a Codex partner recruits a Claude partner into its environment; the message 
   f.respond(async (turn: Turn) => {
     if (f.name(turn.agentId) === "writer") return "The draft is in notes/letter.md.";
     if (turn.delivered?.results) return "The writer drafted the letter.";
-    seen.roster = await turn.call("partners", { action: "roster", options: true });
-    seen.recruit = await turn.call("partners", { action: "recruit", name: "writer", duty: "Writes the weekly letter", kernel: "claude", model: "claude-small" });
-    seen.sent = await turn.call("partners", { action: "message", to: "writer", text: "Draft this week's letter in notes/letter.md." });
+    seen.roster = await turn.call("partners", { roster: { options: true } });
+    seen.recruit = await turn.call("partners", { recruit: { name: "writer", duty: "Writes the weekly letter", kernel: "claude", model: "claude-small" } });
+    seen.sent = await turn.call("partners", { message: { to: "writer", text: "Draft this week's letter in notes/letter.md." } });
     return "I asked writer to draft it.";
   });
   await f.say(f.agent.id, "Have this week's letter drafted");
@@ -74,7 +74,7 @@ it("a Codex partner recruits a Claude partner into its environment; the message 
   for (const turn of [hub, work]) {
     const doc = (await f.api(`/agents/${turn.agentId}/instructions`)).data.text;
     expect(doc.startsWith(DEFAULT_AGENTS_MD + "\n\nWork carefully.")).toBe(true);
-    expect(doc).toContain("partners(action=thread)");
+    expect(doc).toContain("threads(open=");
     expect(doc).toContain("Name: " + f.name(turn.agentId));
     expect(turn.body.instructions.startsWith(doc)).toBe(true);
     expect(turn.body.instructions.split(DEFAULT_AGENTS_MD)).toHaveLength(2);
@@ -92,7 +92,7 @@ it("a Codex partner recruits a Claude partner into its environment; the message 
   expect(work.body.toolOutput).toBeUndefined();
   expect(work.body.input).toBe(JSON.stringify({ from: { partner: "helper" }, ...incoming(record) }));
   expect(work.body.settings).toEqual({ model: "claude-small" });
-  expect(work.body.tools.map((tool: { name: string }) => tool.name)).toEqual(["partners", "memory", "session_search", "proactive_work"]);
+  expect(work.body.tools.map((tool: { name: string }) => tool.name)).toEqual(["partners", "threads", "memory", "session_search", "proactive_work"]);
   expect(work.body.instructions).toContain("Name: writer\nDuty: Writes the weekly letter"); expect(work.body.instructions).not.toContain("<MEMORY.md>");
   expect(f.store(store => store.get<{ inputRole: string }>("business_turn_inputs", `${writer.id}:${operationId}:${work.runId}`))).toMatchObject({ inputRole: "tool" });
   // The result returns to the recruiter on its own kernel. What the partner's turn was submitted with stays on the message record.
@@ -107,7 +107,7 @@ it("a Codex partner recruits a Claude partner into its environment; the message 
   // The message stands in the session it opened at the writer, which the console reads as a chat of its own.
   expect(await shown(writer.id)).toEqual([]);
   expect(displays((await f.web().events(`obs:${writer.id}:${record.sessionId}`, { limit: 50 })).events)).toEqual([{ partnerMessage: { id: record.id, intent: "relay",
-    from: { id: f.agent.id, name: "helper" }, text: "Draft this week's letter in notes/letter.md.", session: { id: record.sessionId, title: "Draft this week's letter in notes/letter.md." } } }]);
+    from: { id: f.agent.id, name: "helper" }, text: "用户：Have this week's letter drafted\n\nLeader：Draft this week's letter in notes/letter.md.", session: { id: record.sessionId, title: "Draft this week's letter in notes/letter.md." } } }]);
   expect(await shown(f.agent.id)).toEqual([{ partnerResults: [{ messageId: record.id, partner: { id: writer.id, name: "writer" }, intent: "relay", status: "completed",
     answer: "The draft is in notes/letter.md.", durationMs: expect.any(Number) }] }]);
   // Each partner is listed with its own kernel, and its settings are those of its own runtime.
@@ -133,31 +133,31 @@ it("checks a recruit against the kernel it names, carries nothing over to anothe
   expect((await f.api(`/agents/${f.agent.id}/model-settings`, { model: "small", effort: "low" }, "alice", "/_mau/v1", "PUT")).status).toBe(200);
   const { turn, call } = await ownerTurn(f, f.agent.id);
   const refused = async (input: Record<string, unknown>, error: string, more: Record<string, unknown> = {}) =>
-    expect(await call({ action: "recruit", name: "writer", duty: "Writes", ...input }), JSON.stringify(input)).toMatchObject({ isError: true, error, ...more });
+    expect(await call({ recruit: { name: "writer", duty: "Writes", ...input } }), JSON.stringify(input)).toMatchObject({ isError: true, error, ...more });
   await refused({ kernel: "pi" }, "partner_kernel_not_available", { allowed: ["codex", "claude"], instruction: "Use a kernel listed by roster, or leave kernel empty to use your own." });
   await refused({ kernel: "claude", model: "small" }, "partner_model_not_available", { allowed: ["claude-main", "claude-small"] });
   await refused({ kernel: "claude", model: "claude-small", effort: "high" }, "partner_effort_not_available", { allowed: ["low"] });
   await refused({ kernel: "claude", effort: "xhigh" }, "partner_effort_not_available", { allowed: ["low", "high", "max"] });
   expect(f.partner("writer")).toBeUndefined();
   // Another kernel: the recruiter's model and effort are not carried over. Its own kernel: they are.
-  expect(await call({ action: "recruit", name: "writer", duty: "Writes", kernel: "claude" })).toMatchObject({ status: "recruited", partner: { kernel: "claude", model: "default", effort: "default" } });
-  expect(await call({ action: "recruit", name: "editor", duty: "Edits", kernel: "claude", effort: "max" })).toMatchObject({ status: "recruited", partner: { kernel: "claude", model: "default", effort: "max" } });
-  expect(await call({ action: "recruit", name: "clerk", duty: "Files" })).toMatchObject({ status: "recruited", partner: { kernel: "codex", model: "small", effort: "low" } });
-  expect(await call({ action: "recruit", name: "scout", duty: "Looks things up", kernel: "codex", model: "large" })).toMatchObject({ partner: { kernel: "codex", model: "large", effort: "low" } });
+  expect(await call({ recruit: { name: "writer", duty: "Writes", kernel: "claude" } })).toMatchObject({ status: "recruited", partner: { kernel: "claude", model: "default", effort: "default" } });
+  expect(await call({ recruit: { name: "editor", duty: "Edits", kernel: "claude", effort: "max" } })).toMatchObject({ status: "recruited", partner: { kernel: "claude", model: "default", effort: "max" } });
+  expect(await call({ recruit: { name: "clerk", duty: "Files" } })).toMatchObject({ status: "recruited", partner: { kernel: "codex", model: "small", effort: "low" } });
+  expect(await call({ recruit: { name: "scout", duty: "Looks things up", kernel: "codex", model: "large" } })).toMatchObject({ partner: { kernel: "codex", model: "large", effort: "low" } });
   // A dismissed partner returns on the kernel it has, and its settings are checked against that kernel.
-  expect(await call({ action: "dismiss", name: "writer" })).toMatchObject({ status: "dismissed" });
-  expect(await call({ action: "recruit", name: "writer", duty: "Writes", kernel: "codex", model: "large" })).toMatchObject({ isError: true, error: "partner_model_not_available", allowed: ["claude-main", "claude-small"] });
-  expect(await call({ action: "recruit", name: "writer", duty: "Writes", kernel: "codex", model: "claude-small" })).toMatchObject({ status: "restored", kernelKept: KERNEL_KEPT,
+  expect(await call({ dismiss: { name: "writer" } })).toMatchObject({ status: "dismissed" });
+  expect(await call({ recruit: { name: "writer", duty: "Writes", kernel: "codex", model: "large" } })).toMatchObject({ isError: true, error: "partner_model_not_available", allowed: ["claude-main", "claude-small"] });
+  expect(await call({ recruit: { name: "writer", duty: "Writes", kernel: "codex", model: "claude-small" } })).toMatchObject({ status: "restored", kernelKept: KERNEL_KEPT,
     partner: { kernel: "claude", model: "claude-small" } });
-  expect(await call({ action: "recruit", name: "writer", duty: "Writes" })).toMatchObject({ isError: true, error: "partner_name_taken" });
+  expect(await call({ recruit: { name: "writer", duty: "Writes" } })).toMatchObject({ isError: true, error: "partner_name_taken" });
   end(turn);
   // A Claude partner's own roster describes its kernel, and a recruit that names none stays on it.
   const writer = f.partner("writer"), second = await ownerTurn(f, writer.id);
-  const roster = await second.call({ action: "roster", options: true });
+  const roster = await second.call({ roster: { options: true } });
   expect(roster.recruit).toMatchObject({ kernels: ["claude", "codex"], yours: { kernel: "claude", model: "claude-small", effort: "default" },
     models: [{ id: "claude-main" }, { id: "claude-small" }], otherKernels: [{ kernel: "codex", models: [{ id: "large" }, { id: "small" }], default: { model: "large", effort: "default" } }] });
   expect(roster.partners.find((partner: { name: string }) => partner.name === "clerk")).toMatchObject({ kernel: "codex", model: "small", recruitedBy: "helper" });
-  expect(await second.call({ action: "recruit", name: "proof", duty: "Proofreads" })).toMatchObject({ status: "recruited", partner: { kernel: "claude", model: "claude-small" } });
+  expect(await second.call({ recruit: { name: "proof", duty: "Proofreads" } })).toMatchObject({ status: "recruited", partner: { kernel: "claude", model: "claude-small" } });
   expect((await f.api(`/agents/${f.partner("proof").id}`)).data).toMatchObject({ kernel: "claude", environment: { sharedFrom: f.agent.id } });
   end(second.turn);
 }, 90_000);
@@ -167,12 +167,12 @@ it("refuses a kernel the profile offers when the environment's Host does not hav
   const f = await partnersFixture(cleanup, { runtimes: {}, profile: { otherKernels },
     hostConfigRuntimes: [{ id: "personal", kernel: "codex", cwd: "/home/user/workspace" }, { id: "claude", kernel: "claude", cwd: "/home/user/workspace" }] });
   const end = f.hold(), { turn, call } = await ownerTurn(f, f.agent.id);
-  expect(await call({ action: "recruit", name: "writer", duty: "Writes", kernel: "claude" })).toMatchObject({ isError: true, error: "partner_kernel_not_available",
+  expect(await call({ recruit: { name: "writer", duty: "Writes", kernel: "claude" } })).toMatchObject({ isError: true, error: "partner_kernel_not_available",
     kernel: "claude", reason: "kernel_runtime_unavailable" });
   expect(f.partner("writer")).toBeUndefined();
   expect(f.store(store => store.entries("partner_recruits"))).toEqual([]);
   // The roster still lists the kernel and says that its models cannot be read.
-  expect((await call({ action: "roster", options: true })).recruit.otherKernels).toMatchObject([{ kernel: "claude", models: [], unavailable: expect.stringContaining("could not be read") }]);
+  expect((await call({ roster: { options: true } })).recruit.otherKernels).toMatchObject([{ kernel: "claude", models: [], unavailable: expect.stringContaining("could not be read") }]);
   // The owner's API refuses the same way, and names the kernels when one is not offered at all.
   expect(await f.api("/agents", { name: "writer", shareWith: f.agent.id, kernel: "claude" })).toMatchObject({ status: 409, data: { error: "environment_kernel_not_ready", kernel: "claude" } });
   expect(await f.api("/agents", { name: "writer", shareWith: f.agent.id, kernel: "pi" })).toMatchObject({ status: 409, data: { error: "environment_kernel_not_available", kernels: ["codex", "claude"] } });
@@ -223,11 +223,11 @@ it("prepares native permission modes for recruiters while keeping the base bindi
     instructions: "Work carefully.\nAnswer in the owner's language.", binding: operationId });
   // The roster offers what it offered: one kernel, and no member about other kernels.
   const end = f.hold(), first = await ownerTurn(f, f.agent.id);
-  const roster = await first.call({ action: "roster", options: true });
+  const roster = await first.call({ roster: { options: true } });
   expect(Object.keys(roster.recruit)).toEqual(["kernels", "permissionModes", "models", "efforts", "yours"]);
   expect(roster.recruit.permissionModes).toEqual({ codex: [] });
   expect(roster.recruit.kernels).toEqual(["codex"]);
-  expect(await first.call({ action: "recruit", name: "trip", duty: "Plans the trip" })).toMatchObject({ status: "recruited", partner: { kernel: "codex" } });
+  expect(await first.call({ recruit: { name: "trip", duty: "Plans the trip" } })).toMatchObject({ status: "recruited", partner: { kernel: "codex" } });
   expect(JSON.parse(readFileSync(join(f.mau.router.connections.agentDirectory(f.partner("trip").id), "channels.json"), "utf8")).agents[0].host).toMatchObject({ runtimeId: "personal", binding: operationId });
   end(first.turn);
   await f.until(async () => (await f.answers(f.agent.id)).length === 1, "first answer");
@@ -332,10 +332,10 @@ it("offers Antigravity beside Codex: its Google model service, its owner's model
   f.respond(async (turn: Turn) => {
     if (f.name(turn.agentId) === "gemini") return "Checked with Gemini.";
     if (turn.delivered?.results) return "Gemini checked it.";
-    seen.roster = await turn.call("partners", { action: "roster", options: true });
-    seen.refused = await turn.call("partners", { action: "recruit", name: "gemini", duty: "Second opinion", kernel: "agy", model: "large" });
-    seen.recruit = await turn.call("partners", { action: "recruit", name: "gemini", duty: "Second opinion", kernel: "agy", model: "gemini-3.8-flash", effort: "low" });
-    seen.sent = await turn.call("partners", { action: "message", to: "gemini", text: "Review notes/plan.md." });
+    seen.roster = await turn.call("partners", { roster: { options: true } });
+    seen.refused = await turn.call("partners", { recruit: { name: "gemini", duty: "Second opinion", kernel: "agy", model: "large" } });
+    seen.recruit = await turn.call("partners", { recruit: { name: "gemini", duty: "Second opinion", kernel: "agy", model: "gemini-3.8-flash", effort: "low" } });
+    seen.sent = await turn.call("partners", { message: { to: "gemini", text: "Review notes/plan.md." } });
     return "I asked gemini.";
   });
   await f.say(f.agent.id, "Get a second opinion");

@@ -191,8 +191,10 @@ console shows that work in the conversations it belongs to.
   earlier messages and then the threads that began earlier, a page at a time and without a button, and leaves the
   reader where they were. Threads of earlier pages are read, not subscribed to, until something happens in them. A
   reply's key is kept with its draft across "sign in again". Searching a conversation reaches into its threads.
-- **Discussions.** Ask a host to consult two to four partners in a private conversation or an existing thread.
-  Each `partners(action=discuss)` call starts one round in a new or existing thread. Each partner gets the owner's
+- **Discussions.** Type `/discuss` followed by your question in a partner's private chat or an existing thread.
+  Name two to four participants in the question, or let the host choose by duty. The host and participants
+  receive the question without the command. You can also ask for a discussion in ordinary language.
+  Each `discuss` operation in `partners` starts one round in a new or existing thread. Each partner gets the owner's
   exact words in its own session. On the first call the host can supply paths or links in `materials`.
   The thread shows each participant's live progress and expandable activity. Call again with the discussion ID
   alone to exchange the last peer replies verbatim. The host cannot supply an agenda. The host receives all results

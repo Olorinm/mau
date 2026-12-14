@@ -11,6 +11,7 @@ import { APPROVAL_PREFIX, ConnectorApprovals, type ApprovalDesk, type ApprovalPo
 import { IMAGE_ITEMS, RelayError, SITE_CHOICES, agentCatalog, browserTool, finishBrowser, handoffCardInput, prepareBrowser, scrub, siteAnswer, siteCardInput, siteDenied,
   siteRequired, siteUnavailableHere, type Handoff, type SandboxFiles } from "./browser-relay.js";
 import { validAdmission, type RunAdmission, type AdmissionValidator } from "./run-admission.js";
+import { discussionQuestion } from "./partner-text.js";
 import { ownerPrivateRefusal, OWNER_PRIVATE_ONLY, type OwnerPrivatePolicy } from "./owner-private.js";
 
 /** A Feishu bot identity read on the server, directly or through the Cloudflare read broker. */
@@ -54,7 +55,7 @@ export interface PartnerTools {
   finish?(admission: RunAdmission, completed: boolean): Promise<void>;
   /** The result of a call of one of these tools has reached the Host. */
   delivered?(name: string, admission: RunAdmission, callId: string): void;
-  execute(name: string, input: unknown, admission: RunAdmission, callId: string, runId: string): Promise<unknown>;
+  execute(name: string, input: unknown, admission: RunAdmission, callId: string, runId: string, sessionTools?: () => HostTool[]): Promise<unknown>;
 }
 type CurrentInstructions = (base: string, catalog: readonly HostTool[]) => string;
 export class BusinessTools {
@@ -239,7 +240,9 @@ export class BusinessHost extends SandboxHost {
       const extra = scheduledMemory && !toolOutput ? { scheduledMemory } : told;
       const context = request.context;
       const base = context == null ? {} : typeof context === "object" && !Array.isArray(context) ? context : { data: context };
-      const forwarded = { ...request, instructions, ...(added.length ? { tools: [...(request.tools ?? []), ...added] } : {}),
+      // Consume the web command before native kernels can interpret it as a slash command of their own.
+      const forwarded = { ...request, ...(told.discussion ? { input: discussionQuestion(request.input) ?? request.input } : {}),
+        instructions, ...(added.length ? { tools: [...(request.tools ?? []), ...added] } : {}),
         ...(toolOutput ? { toolOutput } : {}),
         ...(Object.keys(extra).length ? { context: { ...base, ...extra } } : {}) };
       return { hash, request: forwarded, sessionKey, added,
@@ -397,7 +400,10 @@ export class BusinessHost extends SandboxHost {
               this.store.set("business_call_receipts", receiptKey, { hash });
             });
             if (productTool) {
-              result = await this.partner!.execute(call.name, call.input, admission, call.id, id);
+              result = await this.partner!.execute(call.name, call.input, admission, call.id, id, () => {
+                const key = this.store.get<{ sessionKey: string }>("business_turn_inputs", grantKey)?.sessionKey;
+                return key ? this.store.get<HostTool[]>("business_session_catalog", key) ?? [] : [];
+              });
               delivered = () => this.partner?.delivered?.(call.name, admission, call.id);
             } else if (call.name === connectedAppDefinition.name) {
               const parsed = connectedAppInput.safeParse(call.input);

@@ -31,9 +31,9 @@ it("resolves current names and keeps both recruiting relationships when a previo
   const f = await partnersFixture(cleanup), end = f.hold();
   const { turn, call } = await ownerTurn(f, f.agent.id);
   const name = "9 号_Trip 🧑🏽‍💻", next = "🎨".repeat(48);
-  expect(await call({ action: "recruit", name: ` ${name} `, duty })).toMatchObject({ status: "recruited", partner: { name } });
+  expect(await call({ recruit: { name: ` ${name} `, duty } })).toMatchObject({ status: "recruited", partner: { name } });
   const first = f.partner(name);
-  expect(await call({ action: "recruit", name: name.toLowerCase(), duty })).toMatchObject({ error: "partner_name_taken" });
+  expect(await call({ recruit: { name: name.toLowerCase(), duty } })).toMatchObject({ error: "partner_name_taken" });
   expect(f.store(store => store.entries("partner_recruits"))).toHaveLength(1);
   // Simulate the name-keyed completed record written by an earlier release.
   f.store(store => {
@@ -42,11 +42,11 @@ it("resolves current names and keeps both recruiting relationships when a previo
     store.delete("partner_recruits", record!.id);
   });
   f.service.updateProfile(alice, first.id, { name: next });
-  expect(await call({ action: "message", to: name, text: "Hello" })).toMatchObject({
-    error: "partner_not_found", instruction: expect.stringContaining("action=roster"), partners: [next],
+  expect(await call({ message: { to: name, text: "Hello" } })).toMatchObject({
+    error: "partner_not_found", instruction: expect.stringContaining("roster"), partners: [next],
   });
-  expect(await call({ action: "recruit", name: next, duty })).toMatchObject({ error: "partner_name_taken" });
-  expect(await call({ action: "recruit", name, duty: "Checks receipts" })).toMatchObject({ status: "recruited" });
+  expect(await call({ recruit: { name: next, duty } })).toMatchObject({ error: "partner_name_taken" });
+  expect(await call({ recruit: { name, duty: "Checks receipts" } })).toMatchObject({ status: "recruited" });
   expect(f.partner(name).id).not.toBe(first.id);
   const partners = (await f.api("/partners")).data.data;
   for (const current of [next, name])
@@ -58,7 +58,7 @@ it("recruits only with a valid name, duty and listed settings, and never changes
   const f = await partnersFixture(cleanup), end = f.hold();
   const { turn, call } = await ownerTurn(f, f.agent.id);
   const refused = async (input: Record<string, unknown>, error: string, more: Record<string, unknown> = {}) =>
-    expect(await call({ action: "recruit", name: "trip", duty, ...input }), JSON.stringify(input)).toMatchObject({ isError: true, error, ...more });
+    expect(await call({ recruit: { name: "trip", duty, ...input } }), JSON.stringify(input)).toMatchObject({ isError: true, error, ...more });
   await refused({ name: "bad/name" }, "partner_name_invalid");
   await refused({ name: "@bad" }, "partner_name_invalid");
   await refused({ name: undefined }, "partner_name_invalid");
@@ -77,18 +77,18 @@ it("recruits only with a valid name, duty and listed settings, and never changes
   // Nothing was created by a refused recruit.
   expect(f.service.agents(alice).map(agent => agent.name)).toEqual(["helper"]);
   // Listed values are used as given; the kernel may be named when it is the recruiter's own.
-  expect(await call({ action: "recruit", name: "trip", duty, kernel: "codex", model: "small", effort: "low" })).toEqual({ status: "recruited",
+  expect(await call({ recruit: { name: "trip", duty, kernel: "codex", model: "small", effort: "low" } })).toEqual({ status: "recruited",
     partner: { name: "trip", duty, kernel: "codex", permissionMode: "default", model: "small", effort: "low" } });
   expect(await settings(f, f.partner("trip").id)).toEqual({ model: "small", effort: "low" });
   // A name in use is not recruited again, whatever else is asked.
-  expect(await call({ action: "recruit", name: "trip", duty: "Something else" })).toMatchObject({ isError: true, error: "partner_name_taken", partner: { name: "trip", duty } });
+  expect(await call({ recruit: { name: "trip", duty: "Something else" } })).toMatchObject({ isError: true, error: "partner_name_taken", partner: { name: "trip", duty } });
   // Left empty, the settings are the recruiter's own. An inherited effort the chosen model does not offer is not kept, and the result says so.
-  expect(await call({ action: "recruit", name: "plain", duty: "Keeps the reading list" })).toMatchObject({ partner: { model: "default", effort: "default" } });
+  expect(await call({ recruit: { name: "plain", duty: "Keeps the reading list" } })).toMatchObject({ partner: { model: "default", effort: "default" } });
   expect(await settings(f, f.partner("plain").id)).toEqual({});
   expect((await f.api(`/agents/${f.agent.id}/model-settings`, { model: "large", effort: "high" }, "alice", undefined, "PUT")).status).toBe(200);
-  expect(await call({ action: "recruit", name: "same", duty: "Files the receipts" })).toMatchObject({ partner: { model: "large", effort: "high" } });
+  expect(await call({ recruit: { name: "same", duty: "Files the receipts" } })).toMatchObject({ partner: { model: "large", effort: "high" } });
   expect(await settings(f, f.partner("same").id)).toEqual({ model: "large", effort: "high" });
-  const lighter = await call({ action: "recruit", name: "lighter", duty: "Looks up opening hours", model: "small" });
+  const lighter = await call({ recruit: { name: "lighter", duty: "Looks up opening hours", model: "small" } });
   expect(lighter).toMatchObject({ partner: { model: "small", effort: "default" }, effortNote: expect.stringContaining('"high"') });
   expect(await settings(f, f.partner("lighter").id)).toEqual({ model: "small" });
   // Every recruit runs in the recruiter's environment: no cloud request was made.
@@ -98,16 +98,16 @@ it("recruits only with a valid name, duty and listed settings, and never changes
   end(turn);
   // A partner that itself runs in a shared environment recruits into the environment it shares, not into a chain.
   const second = await ownerTurn(f, f.partner("trip").id);
-  expect(await second.call({ action: "recruit", name: "hotels", duty: "Compares hotels" })).toMatchObject({ status: "recruited", partner: { name: "hotels", model: "small", effort: "low" } });
+  expect(await second.call({ recruit: { name: "hotels", duty: "Compares hotels" } })).toMatchObject({ status: "recruited", partner: { name: "hotels", model: "small", effort: "low" } });
   expect((await f.api(`/agents/${f.partner("hotels").id}`)).data.environment).toMatchObject({ sharedFrom: f.agent.id });
   expect((await f.api("/partners")).data.data.find((partner: { name: string }) => partner.name === "hotels")).toMatchObject({ recruitedBy: { id: f.partner("trip").id, name: "trip" }, sharesEnvironmentOf: f.agent.id });
   for (const name of ["helper", "plain"])
-    expect(await second.call({ action: "configure", name, permissionMode: "default" })).toMatchObject({ error: "partner_direct_recruit_required" });
-  expect(await second.call({ action: "configure", name: "trip", permissionMode: "default" })).toMatchObject({ error: "partner_is_self" });
-  expect(await second.call({ action: "configure", name: "hotels", permissionMode: "default" })).toMatchObject({ status: "configured" });
+    expect(await second.call({ configure: { name, permissionMode: "default" } })).toMatchObject({ error: "partner_direct_recruit_required" });
+  expect(await second.call({ configure: { name: "trip", permissionMode: "default" } })).toMatchObject({ error: "partner_is_self" });
+  expect(await second.call({ configure: { name: "hotels", permissionMode: "default" } })).toMatchObject({ status: "configured" });
   end(second.turn);
   const top = await ownerTurn(f, f.agent.id, 1);
-  expect(await top.call({ action: "configure", name: "hotels", permissionMode: "default" })).toMatchObject({ error: "partner_direct_recruit_required" });
+  expect(await top.call({ configure: { name: "hotels", permissionMode: "default" } })).toMatchObject({ error: "partner_direct_recruit_required" });
   end(top.turn);
 }, 60_000);
 
@@ -119,13 +119,13 @@ it("refuses at once a message to a partner that cannot be woken, and enforces me
   expect((await f.api(`/agents/${own.id}/environment/pause`, {})).status).toBe(202);
   await f.until(async () => (await f.api(`/agents/${own.id}/environment`)).data.state === "paused", "paused");
   const { turn, call } = await ownerTurn(f, f.agent.id);
-  expect((await call({ action: "roster" })).partners).toMatchObject([{ name: "archive", duty: "Keeps old documents", status: "paused" }]);
-  expect(await call({ action: "message", to: "archive", text: "Find the contract." })).toMatchObject({ isError: true, error: "partner_unavailable", environment: "paused",
+  expect((await call({ roster: {} })).partners).toMatchObject([{ name: "archive", duty: "Keeps old documents", status: "paused" }]);
+  expect(await call({ message: { to: "archive", text: "Find the contract." } })).toMatchObject({ isError: true, error: "partner_unavailable", environment: "paused",
     instruction: expect.stringContaining("Nothing was sent") });
   expect(f.messages()).toEqual([]);
-  await call({ action: "recruit", name: "trip", duty });
-  expect(await call({ action: "message", to: "trip", text: "x".repeat(16_001) })).toMatchObject({ isError: true, error: "partner_message_too_large", limitBytes: 16_000 });
-  expect((await call({ action: "message", to: "trip", text: "Read the notes." })).status).toBe("sent");
+  await call({ recruit: { name: "trip", duty } });
+  expect(await call({ message: { to: "trip", text: "x".repeat(16_001) } })).toMatchObject({ isError: true, error: "partner_message_too_large", limitBytes: 16_000 });
+  expect((await call({ message: { to: "trip", text: "Read the notes." } })).status).toBe("sent");
   end(turn);
 }, 60_000);
 
@@ -133,56 +133,56 @@ it("finishes a recruit that stopped half way when it is repeated", async () => {
   // A legacy Host can offer this ID without the full native bypass policy.
   const f = await partnersFixture(cleanup, { runtimes: { "personal--bypass": { available: true } } }), end = f.hold();
   const { turn, call } = await ownerTurn(f, f.agent.id);
-  expect(await call({ action: "recruit", name: "unavailable", duty, permissionMode: "bypass" })).toMatchObject({ error: "partner_permission_mode_unavailable" });
+  expect(await call({ recruit: { name: "unavailable", duty, permissionMode: "bypass" } })).toMatchObject({ error: "partner_permission_mode_unavailable" });
   expect(f.partner("unavailable")).toBeUndefined();
   const share = vi.spyOn(f.mau.environments, "beginShared").mockRejectedValueOnce(new Error("environment_coordinator_unavailable"));
-  expect(await call({ action: "recruit", name: "trip", duty })).toMatchObject({ isError: true, error: "partner_recruit_failed", reason: "environment_coordinator_unavailable" });
+  expect(await call({ recruit: { name: "trip", duty } })).toMatchObject({ isError: true, error: "partner_recruit_failed", reason: "environment_coordinator_unavailable" });
   // The agent exists without an environment; it is not a partner that can be messaged yet.
-  expect(await call({ action: "message", to: "trip", text: "Hello" })).toMatchObject({ isError: true, error: "partner_unavailable" });
-  expect(await call({ action: "recruit", name: "trip", duty })).toMatchObject({ status: "recruited", partner: { name: "trip", duty } });
+  expect(await call({ message: { to: "trip", text: "Hello" } })).toMatchObject({ isError: true, error: "partner_unavailable" });
+  expect(await call({ recruit: { name: "trip", duty } })).toMatchObject({ status: "recruited", partner: { name: "trip", duty } });
   expect(share).toHaveBeenCalledTimes(2);
   expect(f.service.agents(alice).map(agent => agent.name)).toEqual(["helper", "trip"]);
-  expect(await call({ action: "recruit", name: "trip", duty })).toMatchObject({ isError: true, error: "partner_name_taken" });
+  expect(await call({ recruit: { name: "trip", duty } })).toMatchObject({ isError: true, error: "partner_name_taken" });
   end(turn);
 }, 60_000);
 
 it("dismisses a partner by archiving it and restores it when its name is recruited again", async () => {
   const f = await partnersFixture(cleanup), end = f.hold();
   const { turn, call } = await ownerTurn(f, f.agent.id);
-  await call({ action: "recruit", name: "trip", duty });
+  await call({ recruit: { name: "trip", duty } });
   const trip = f.partner("trip");
   f.mau.facts.mutate(alice, trip.id, { action: "add", content: "Flights are booked for May" });
-  expect(await call({ action: "dismiss", name: "nobody" })).toMatchObject({ isError: true, error: "partner_not_found", partners: ["trip"] });
-  expect(await call({ action: "dismiss", name: "helper" })).toMatchObject({ isError: true, error: "partner_is_self" });
+  expect(await call({ dismiss: { name: "nobody" } })).toMatchObject({ isError: true, error: "partner_not_found", partners: ["trip"] });
+  expect(await call({ dismiss: { name: "helper" } })).toMatchObject({ isError: true, error: "partner_is_self" });
   const admitted = await f.admission(turn);
   expect((await f.mau.partners.turnContext(admitted, true, "session-a")).partners).toContain("- trip:");
-  expect(await call({ action: "dismiss", name: "trip" })).toEqual({ status: "dismissed", name: "trip" });
-  expect(await call({ action: "dismiss", name: "trip" })).toMatchObject({ status: "dismissed" });
+  expect(await call({ dismiss: { name: "trip" } })).toEqual({ status: "dismissed", name: "trip" });
+  expect(await call({ dismiss: { name: "trip" } })).toMatchObject({ status: "dismissed" });
   // Hidden from the roster and from what a turn is shown, listed on request, and not messaged.
-  expect((await call({ action: "roster" })).partners).toEqual([]);
-  expect((await call({ action: "roster", includeDismissed: true })).partners).toMatchObject([{ name: "trip", status: "dismissed", dismissedAt: expect.any(String) }]);
+  expect((await call({ roster: {} })).partners).toEqual([]);
+  expect((await call({ roster: { includeDismissed: true } })).partners).toMatchObject([{ name: "trip", status: "dismissed", dismissedAt: expect.any(String) }]);
   // Only a session that previously saw a partner needs to be told the roster is now empty.
   expect(await f.mau.partners.turnContext(admitted, false, "session-a")).toEqual({});
   expect(await f.mau.partners.turnContext(admitted, true, "session-a")).toEqual({ partners: "No other partners." });
   expect(await f.mau.partners.turnContext(admitted, true, "session-a")).toEqual({});
   expect(await f.mau.partners.turnContext(admitted, true, "session-b")).toEqual({});
-  expect(await call({ action: "message", to: "trip", text: "Any news?" })).toMatchObject({ isError: true, error: "partner_dismissed" });
+  expect(await call({ message: { to: "trip", text: "Any news?" } })).toMatchObject({ isError: true, error: "partner_dismissed" });
   // Nothing was deleted: the agent, its memory and its conversation are as they were.
   expect((await f.api(`/agents/${trip.id}`)).data).toMatchObject({ agent: { id: trip.id, name: "trip" }, duty, dismissed: expect.any(String) });
   expect(f.mau.facts.read(alice, trip.id).entries).toEqual(["Flights are booked for May"]);
   // Recruiting the name brings the same partner back; its duty stays the one it has.
-  expect(await call({ action: "recruit", name: "trip", duty: "Plans every trip" })).toMatchObject({ status: "restored", partner: { name: "trip", duty },
+  expect(await call({ recruit: { name: "trip", duty: "Plans every trip" } })).toMatchObject({ status: "restored", partner: { name: "trip", duty },
     dutyKept: expect.any(String), next: NEXT.restored("trip") });
   expect(f.partner("trip").id).toBe(trip.id);
-  expect((await call({ action: "roster" })).partners).toMatchObject([{ name: "trip", duty, status: "idle" }]);
+  expect((await call({ roster: {} })).partners).toMatchObject([{ name: "trip", duty, status: "idle" }]);
   // A restored partner keeps its own model settings: the recruiter's are not written over them, a value that is given is.
   expect((await f.api(`/agents/${trip.id}/model-settings`, { model: "small", effort: "low" }, "alice", undefined, "PUT")).status).toBe(200);
   expect((await f.api(`/agents/${f.agent.id}/model-settings`, { model: "large", effort: "high" }, "alice", undefined, "PUT")).status).toBe(200);
-  await call({ action: "dismiss", name: "trip" });
-  expect(await call({ action: "recruit", name: "trip", duty })).toMatchObject({ status: "restored", partner: { model: "small", effort: "low" } });
+  await call({ dismiss: { name: "trip" } });
+  expect(await call({ recruit: { name: "trip", duty } })).toMatchObject({ status: "restored", partner: { model: "small", effort: "low" } });
   expect(await settings(f, trip.id)).toEqual({ model: "small", effort: "low" });
-  await call({ action: "dismiss", name: "trip" });
-  expect(await call({ action: "recruit", name: "trip", duty, model: "large" })).toMatchObject({ status: "restored", partner: { model: "large", effort: "low" } });
+  await call({ dismiss: { name: "trip" } });
+  expect(await call({ recruit: { name: "trip", duty, model: "large" } })).toMatchObject({ status: "restored", partner: { model: "large", effort: "low" } });
   expect(await settings(f, trip.id)).toEqual({ model: "large", effort: "low" });
   expect(f.mau.facts.read(alice, trip.id).entries).toEqual(["Flights are booked for May"]);
   // The owner dismisses and restores from the console with the same effect; another account cannot.
@@ -190,16 +190,16 @@ it("dismisses a partner by archiving it and restores it when its name is recruit
   expect((await f.api("/partners")).data.data.map((partner: { name: string; status: string }) => [partner.name, partner.status])).toEqual([["helper", "working"], ["trip", "dismissed"]]);
   expect((await f.api(`/agents/${trip.id}/restore`, {}, "bob")).status).toBe(404);
   expect((await f.api(`/agents/${trip.id}/restore`, {})).data).toMatchObject({ dismissed: null });
-  expect((await call({ action: "roster" })).partners).toHaveLength(1);
+  expect((await call({ roster: {} })).partners).toHaveLength(1);
   end(turn);
   // A returned result cannot dismiss a partner or choose a permission mode.
   const permissionResults: unknown[] = [];
   f.respond(async (next: Turn) => {
     if (f.name(next.agentId) === "trip") return "Nothing new.";
-    if (!next.delivered?.results) { await next.call("partners", { action: "message", to: "trip", text: "Any news?" }); return "Asked."; }
-    permissionResults.push(await next.call("partners", { action: "configure", name: "trip", permissionMode: "bypass" }),
-      await next.call("partners", { action: "recruit", name: "extra", duty, permissionMode: "bypass" }));
-    return JSON.stringify(await next.call("partners", { action: "dismiss", name: "trip" }));
+    if (!next.delivered?.results) { await next.call("partners", { message: { to: "trip", text: "Any news?" } }); return "Asked."; }
+    permissionResults.push(await next.call("partners", { configure: { name: "trip", permissionMode: "bypass" } }),
+      await next.call("partners", { recruit: { name: "extra", duty, permissionMode: "bypass" } }));
+    return JSON.stringify(await next.call("partners", { dismiss: { name: "trip" } }));
   });
   await f.say(f.agent.id, "Ask trip for news");
   const back = await f.turnOf(f.agent.id, 2);
@@ -216,15 +216,15 @@ it("lets a turn that handles a partner's message read the roster but not recruit
   f.respond(async (turn: Turn) => {
     if (f.name(turn.agentId) !== "trip") {
       if (turn.delivered?.results) return "Relayed.";
-      await turn.call("partners", { action: "recruit", name: "trip", duty });
-      await turn.call("partners", { action: "message", to: "trip", text: "Who else works with us?" });
+      await turn.call("partners", { recruit: { name: "trip", duty } });
+      await turn.call("partners", { message: { to: "trip", text: "Who else works with us?" } });
       return "Asked.";
     }
-    inner = await Promise.all([turn.call("partners", { action: "roster" }),
-      turn.call("partners", { action: "recruit", name: "more", duty: "Helps the trip partner" }),
-      turn.call("partners", { action: "message", to: "helper", text: "Do it for me" }),
-      turn.call("partners", { action: "dismiss", name: "helper" }),
-      turn.call("partners", { action: "configure", name: "helper", permissionMode: "bypass" })]);
+    inner = await Promise.all([turn.call("partners", { roster: {} }),
+      turn.call("partners", { recruit: { name: "more", duty: "Helps the trip partner" } }),
+      turn.call("partners", { message: { to: "helper", text: "Do it for me" } }),
+      turn.call("partners", { dismiss: { name: "helper" } }),
+      turn.call("partners", { configure: { name: "helper", permissionMode: "bypass" } })]);
     return "Only helper.";
   });
   await f.say(f.agent.id, "Ask the trip partner who else works with us");
@@ -240,11 +240,11 @@ it("works only from the owner's private conversation: other owner turns read the
   const f = await partnersFixture(cleanup);
   let results: any[] = [];
   f.respond(async (turn: Turn) => {
-    results = await Promise.all([turn.call("partners", { action: "roster" }),
-      turn.call("partners", { action: "recruit", name: "trip", duty }),
-      turn.call("partners", { action: "configure", name: "trip", permissionMode: "bypass" }),
-      turn.call("partners", { action: "message", to: "trip", text: "Hello" }),
-      turn.call("partners", { action: "dismiss", name: "trip" })]);
+    results = await Promise.all([turn.call("partners", { roster: {} }),
+      turn.call("partners", { recruit: { name: "trip", duty } }),
+      turn.call("partners", { configure: { name: "trip", permissionMode: "bypass" } }),
+      turn.call("partners", { message: { to: "trip", text: "Hello" } }),
+      turn.call("partners", { dismiss: { name: "trip" } })]);
     return "done";
   });
   // Work the owner submits through Router's API is the owner's, but it is not a message in the owner's conversation:
@@ -273,8 +273,8 @@ it("works only from the owner's private conversation: other owner turns read the
 it("refuses a further message when four of a sender's messages wait for replies, and does not queue it", async () => {
   const f = await partnersFixture(cleanup), end = f.hold();
   const { turn, call } = await ownerTurn(f, f.agent.id);
-  await call({ action: "recruit", name: "trip", duty });
-  const send = (text: string) => call({ action: "message", to: "trip", text });
+  await call({ recruit: { name: "trip", duty } });
+  const send = (text: string) => call({ message: { to: "trip", text } });
   const sent = [];
   // What a session was shown names the partner and its duty. A partner that starts working and messages that wait
   // change neither, so the session is not shown it again: the roster action answers how a partner is doing.
@@ -282,14 +282,14 @@ it("refuses a further message when four of a sender's messages wait for replies,
   expect((await f.mau.partners.turnContext(admitted, true, "session")).partners).toBe(`Other partners:\n- trip: ${JSON.stringify(duty)}`);
   for (const n of [1, 2, 3, 4]) sent.push(await send(`Question ${n}`));
   expect(sent.map(result => result.status)).toEqual(["sent", "sent", "sent", "sent"]);
-  expect((await call({ action: "roster" })).partners).toMatchObject([{ name: "trip", status: "working", waiting: { messages: 4 } }]);
+  expect((await call({ roster: {} })).partners).toMatchObject([{ name: "trip", status: "working", waiting: { messages: 4 } }]);
   expect(await f.mau.partners.turnContext(admitted, true, "session")).toEqual({});
   expect(await send("Question 5")).toMatchObject({ isError: true, error: "partner_message_limit_reached",
     waiting: sent.map(result => ({ messageId: result.messageId, to: "trip" })), instruction: expect.stringContaining("Nothing was queued") });
-  expect(await call({ action: "recruit", name: "more", duty: "Helps" })).toMatchObject({ status: "recruited" });
-  expect(await call({ action: "message", to: "more", text: "Question 6" })).toMatchObject({ isError: true, error: "partner_message_limit_reached" });
+  expect(await call({ recruit: { name: "more", duty: "Helps" } })).toMatchObject({ status: "recruited" });
+  expect(await call({ message: { to: "more", text: "Question 6" } })).toMatchObject({ isError: true, error: "partner_message_limit_reached" });
   expect(f.messages()).toHaveLength(4);
-  expect((await call({ action: "roster" })).waitingForReplies).toHaveLength(4);
+  expect((await call({ roster: {} })).waitingForReplies).toHaveLength(4);
   expect((await f.api("/partners")).data.data.find((partner: { name: string }) => partner.name === "trip")).toMatchObject({ status: "working", waiting: { messages: 4, approvals: 0 } });
   // The partner handles them one after another in its conversation. When one has ended, there is room again.
   const first = await f.turnOf(f.partner("trip").id);
@@ -304,8 +304,8 @@ it("stops a line of messages that results keep extending without the owner", asy
   const asked: any[] = [];
   f.respond(async (turn: Turn) => {
     if (f.name(turn.agentId) === "trip") return "Ask me again.";
-    if (!turn.delivered?.results) await turn.call("partners", { action: "recruit", name: "trip", duty });
-    asked.push(await turn.call("partners", { action: "message", to: "trip", text: `Round ${asked.length + 1}` }));
+    if (!turn.delivered?.results) await turn.call("partners", { recruit: { name: "trip", duty } });
+    asked.push(await turn.call("partners", { message: { to: "trip", text: `Round ${asked.length + 1}` } }));
     return `Round ${asked.length} sent.`;
   });
   await f.say(f.agent.id, "Keep asking trip");
@@ -315,7 +315,7 @@ it("stops a line of messages that results keep extending without the owner", asy
   expect(f.messages().map(message => f.record(message.id).origin.chain).sort()).toEqual([0, 1, 2, 3]);
   // The owner's next message starts a new line.
   f.respond(async (turn: Turn) => f.name(turn.agentId) === "trip" ? "Fine." : turn.delivered?.results ? "Done."
-    : JSON.stringify(await turn.call("partners", { action: "message", to: "trip", text: "A new request" })));
+    : JSON.stringify(await turn.call("partners", { message: { to: "trip", text: "A new request" } })));
   await f.say(f.agent.id, "Ask once more");
   await f.until(async () => (await f.answers(f.agent.id)).some(answer => answer.includes('"status":"sent"')), "new line");
 }, 90_000);
@@ -325,8 +325,8 @@ it("gives a partner's turn what the sending turn could use within the partner's 
   privateFile(join(f.directory, "caller.json"), key.privateJwk);
   const end = f.hold();
   const first = await ownerTurn(f, f.agent.id);
-  await first.call({ action: "recruit", name: "trip", duty });
-  await first.call({ action: "recruit", name: "plain", duty: "Keeps the reading list" });
+  await first.call({ recruit: { name: "trip", duty } });
+  await first.call({ recruit: { name: "plain", duty: "Keeps the reading list" } });
   end(first.turn);
   const trip = f.partner("trip"), plain = f.partner("plain");
   await f.until(async () => (await f.answers(f.agent.id)).length === 1, "first turn ended");
@@ -349,8 +349,8 @@ it("gives a partner's turn what the sending turn could use within the partner's 
       // The turn that brings the results back is not the owner's own turn either.
       if (turn.delivered?.results) { keep("helper results", [await turn.call("connected_apps", { action: "tools" }), await turn.call("connected_apps", personal)]); return "Reported."; }
       keep("helper owner", [await turn.call("connected_apps", personal)]);
-      await Promise.all([turn.call("partners", { action: "message", to: "trip", text: "Check the calendar" }),
-        turn.call("partners", { action: "message", to: "plain", text: "Check the mail" })]);
+      await Promise.all([turn.call("partners", { message: { to: "trip", text: "Check the calendar" } }),
+        turn.call("partners", { message: { to: "plain", text: "Check the mail" } })]);
       return "Asked both.";
     }
     const owners = !turn.delivered?.message;

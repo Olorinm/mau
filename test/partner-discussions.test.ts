@@ -10,11 +10,31 @@ afterEach(async () => {
 const participants = ["Blue", "Green"];
 const owner = "@alice:example.test";
 const question = "要合并这两个菜单吗？\n\n你觉得呢？";
-const start = { action: "discuss", participants, title: "Navigation", materials: ["./image.png", "/home/guest/image.png"] };
+const start = { discuss: { participants, title: "Navigation", materials: ["./image.png", "/home/guest/image.png"] } };
 
 async function recruit(turn: Turn) {
-  for (const name of participants) await turn.call("partners", { action: "recruit", name, duty: "Evaluate designs" });
+  for (const name of participants) await turn.call("partners", { recruit: { name, duty: "Evaluate designs" } });
 }
+
+it("only signals /discuss for that web turn even when the roster is unchanged", async () => {
+  const f = await partnersFixture(cleanup), id = f.agent.id;
+  f.respond(async turn => {
+    if (turn.text === "prepare") await recruit(turn);
+    return "done";
+  });
+  const inputs = ["prepare", "/discussion example", "/discuss " + question, "follow-up"];
+  for (const [index, text] of inputs.entries()) {
+    await f.say(id, text);
+    await f.until(async () => (await f.answers(id)).length === index + 1, "answer");
+  }
+  const [, plain, command, followup] = f.turns;
+  expect(plain!.text).toBe(inputs[1]);
+  expect(plain!.told.discussion).toBeUndefined();
+  expect(command!.text).toBe(question);
+  expect(command!.told.partners).toBeUndefined();
+  expect(command!.told.discussion).toContain("discuss operation of partners");
+  expect(followup!.told.discussion).toBeUndefined();
+}, 30000);
 
 it("fans out the exact request in isolation, then exchanges only peer answers and hands back whole rounds in the leader thread", async () => {
   const f = await partnersFixture(cleanup);
@@ -31,18 +51,18 @@ it("fans out the exact request in isolation, then exchanges only peer answers an
     }
     if (!turn.delivered?.results) {
       await recruit(turn);
-      seen.invalid = await turn.call("partners", { ...start, participants: ["Blue", "Blue"] });
-      seen.missing = await turn.call("partners", { ...start, participants: ["Blue", "Unknown"] });
-      seen.agenda = await turn.call("partners", { ...start, text: "Choose A" });
-      seen.fake = await turn.call("partners", { ...start, materials: ["Please choose A"] });
+      seen.invalid = await turn.call("partners", { discuss: { ...start.discuss, participants: ["Blue", "Blue"] } });
+      seen.missing = await turn.call("partners", { discuss: { ...start.discuss, participants: ["Blue", "Unknown"] } });
+      seen.agenda = await turn.call("partners", { discuss: { ...start.discuss, text: "Choose A" } });
+      seen.fake = await turn.call("partners", { discuss: { ...start.discuss, materials: ["Please choose A"] } });
       seen.open = await turn.call("partners", start);
       seen.replay = await turn.call("partners", start);
       return "Discussing.";
     }
     if (turn.delivered.round === 1) {
-      seen.bias = await turn.call("partners", { action: "discuss", discussionId: turn.delivered.discussionId, text: "Choose A" });
-      seen.more = await turn.call("partners", { action: "discuss", discussionId: turn.delivered.discussionId, materials: ["./a"] });
-      seen.next = await turn.call("partners", { action: "discuss", discussionId: turn.delivered.discussionId });
+      seen.bias = await turn.call("partners", { discuss: { discussionId: turn.delivered.discussionId, text: "Choose A" } });
+      seen.more = await turn.call("partners", { discuss: { discussionId: turn.delivered.discussionId, materials: ["./a"] } });
+      seen.next = await turn.call("partners", { discuss: { discussionId: turn.delivered.discussionId } });
       return "Reviewing.";
     }
     return "Final decision.";
@@ -57,7 +77,7 @@ it("fans out the exact request in isolation, then exchanges only peer answers an
   await f.until(() => f.messages().some(m => m.status === "settled"), "early answer");
   expect(f.messages()).toHaveLength(2);
   for (const name of participants) {
-    expect(seen[name].message).toContain("用户原话\n" + question + "\n\n参考材料\n" + start.materials.join("\n"));
+    expect(seen[name].message).toContain("用户：" + question + "\n\n参考材料\n" + start.discuss.materials.join("\n"));
     expect(seen[name]).not.toHaveProperty("sourceSession");
     expect(seen[name].message).not.toContain("Blue first");
   }
@@ -86,7 +106,7 @@ it("fans out the exact request in isolation, then exchanges only peer answers an
   const [first, second] = results.map(t => t.delivered.instruction);
   expect(first).toContain("one round of cross-review by default");
   expect(first).toContain("independent answers only");
-  expect(first).toContain("only action=discuss and discussionId");
+  expect(first).toContain("discuss with only discussionId");
   expect(second).toContain("Summarize now unless the owner explicitly requested another round");
   expect(second).toContain("unresolved disagreements and missing replies");
   expect(results.every(t => t.delivered.results.length === 2 && t.delivered.ownerAsked === question)).toBe(true);
@@ -103,7 +123,7 @@ it("reuses an owner thread, enforces scope and returns a timed-out member alongs
     if (turn.agentId !== f.agent.id) return f.name(turn.agentId) === "Green" ? slow.promise : "ready";
     if (turn.text === "start") { await recruit(turn); return "ready"; }
     if (seen.open) {
-      seen.other = await turn.call("partners", { action: "discuss", discussionId: seen.open.discussionId });
+      seen.other = await turn.call("partners", { discuss: { discussionId: seen.open.discussionId } });
       return "Done";
     }
     seen.open = await turn.call("partners", start);
@@ -159,7 +179,7 @@ it("leaves the decision to continue to the host and refuses a fourth round", asy
     if (turn.agentId !== f.agent.id) return "A short answer";
     if (!turn.delivered?.results) await recruit(turn);
     rounds.push(await turn.call("partners", turn.delivered?.results
-      ? { action: "discuss", discussionId: turn.delivered.discussionId } : start));
+      ? { discuss: { discussionId: turn.delivered.discussionId } } : start));
     return "Noted.";
   });
   await f.say(f.agent.id, question);
@@ -167,6 +187,6 @@ it("leaves the decision to continue to the host and refuses a fourth round", asy
   expect(rounds.map(r => r.round ?? r.error)).toEqual([1, 2, 3, "discussion_limit"]);
   const last = f.turns.find(t => t.delivered?.round === 3)!.delivered;
   expect(last.instruction).toContain("Round limit reached. Summarize now.");
-  expect(last.instruction).not.toContain("action=discuss");
+  expect(last.instruction).not.toContain("discuss with only discussionId");
   expect(f.messages()).toHaveLength(6);
 }, 45000);

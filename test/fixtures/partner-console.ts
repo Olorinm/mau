@@ -14,13 +14,13 @@ export async function partnerConversations(f: PartnersFixture, hub: string = f.a
   const end = f.hold();
   await f.say(hub, "帮我安排十月去首尔的行程，签证也确认一下");
   const turn = await f.turnOf(hub);
-  await turn.call("partners", { action: "roster" });
-  await turn.call("partners", { action: "recruit", name: "korea-trip", duty: tripDuty });
-  const recruited = await turn.call("partners", { action: "message", to: "korea-trip", text: tripMessage });
-  await turn.call("partners", { action: "recruit", name: "visa", duty: "负责签证材料和办理进度" });
-  const asked = await turn.call("partners", { action: "message", to: "visa", text: visaQuestion });
+  await turn.call("partners", { roster: {} });
+  await turn.call("partners", { recruit: { name: "korea-trip", duty: tripDuty } });
+  const recruited = await turn.call("partners", { message: { to: "korea-trip", text: tripMessage } });
+  await turn.call("partners", { recruit: { name: "visa", duty: "负责签证材料和办理进度" } });
+  const asked = await turn.call("partners", { message: { to: "visa", text: visaQuestion } });
   // A refusal, as the model gets it: nobody has this name.
-  expect(await turn.call("partners", { action: "message", to: "flights", text: "查一下直飞的航班" })).toMatchObject({ isError: true, error: "partner_not_found" });
+  expect(await turn.call("partners", { message: { to: "flights", text: "查一下直飞的航班" } })).toMatchObject({ isError: true, error: "partner_not_found" });
   const trip = f.partner("korea-trip"), visa = f.partner("visa");
   const booking = await f.turnOf(trip.id), checking = await f.turnOf(visa.id);
   end(booking, tripAnswer);
@@ -40,7 +40,7 @@ export async function openPartnerTurn(f: PartnersFixture, scene: Awaited<ReturnT
   const before = f.turns.length;
   await f.say(scene.hub, text);
   const turn = await f.until(() => f.turns.slice(before).find(item => item.agentId === scene.hub), "owner turn");
-  const sent = await turn.call("partners", { action: "message", to: "korea-trip", text: "入住人改成两位，改好后给酒店发确认邮件。" });
+  const sent = await turn.call("partners", { message: { to: "korea-trip", text: "入住人改成两位，改好后给酒店发确认邮件。" } });
   const work: Turn = await f.until(() => f.turns.slice(before).find(item => item.agentId === scene.trip.id), "partner turn");
   return { turn, work, message: f.record(sent.messageId as string) };
 }
