@@ -1,3 +1,4 @@
+import { recovery } from "./recovery";
 import { ApiError, request, type PartnerRef } from "./http";
 
 /*
@@ -168,7 +169,7 @@ export function ledgerApi(token: string, base = ledgerBase) {
   const signalOf = (signal?: AbortSignal) => signal ? { signal } : {};
   return {
     me: (signal?: AbortSignal) => request<LedgerMe>(base + "/me", { token, ...signalOf(signal) }),
-    socketTicket: () => request<{ ticket: string; expiresAt: string }>(base + "/socket-tickets", { token, body: {} }),
+    socketTicket: () => request<{ ticket: string; expiresAt: string }>(base + "/socket-tickets", { token, body: {}, replay: true }),
     chats: (cursor?: string | null, signal?: AbortSignal) => request<{ data: ChatSummary[]; next: string | null }>(
       base + "/chats?" + new URLSearchParams({ archived: "false", ...(cursor ? { cursor } : {}) }), { token, ...signalOf(signal) }),
     openDm: (agentId: string) => request<ChatSummary>(base + "/chats/dm", { token, body: { agentId } }),
@@ -185,7 +186,7 @@ export function ledgerApi(token: string, base = ledgerBase) {
     },
     send: (chatId: string, body: SendRequest) => {
       if (!keyPattern.test(body.idempotencyKey)) throw new ApiError("invalid_idempotency_key", 0);
-      return request<SendResponse>(chat(chatId) + "/messages", { token, body });
+      return request<SendResponse>(chat(chatId) + "/messages", { token, body, replay: true });
     },
     redact: (chatId: string, eventId: string, idempotencyKey: string) => {
       if (!keyPattern.test(idempotencyKey)) throw new ApiError("invalid_idempotency_key", 0);
@@ -203,7 +204,7 @@ export function ledgerApi(token: string, base = ledgerBase) {
     turn: (chatId: string, turnId: string, signal?: AbortSignal) => request<TurnDetail>(chat(chatId) + "/turns/" + encodeURIComponent(turnId), { token, ...signalOf(signal) }),
     cancelTurn: (chatId: string, turnId: string) => request<CancelResponse>(chat(chatId) + "/turns/" + encodeURIComponent(turnId) + "/cancel", { token, body: {} }),
     steer: (chatId: string, turnId: string, text: string, idempotencyKey = newIdempotencyKey()) =>
-      request<SteerResponse>(chat(chatId) + "/turns/" + encodeURIComponent(turnId) + "/steer", { token, body: { idempotencyKey, text } }),
+      request<SteerResponse>(chat(chatId) + "/turns/" + encodeURIComponent(turnId) + "/steer", { token, replay: true, body: { idempotencyKey, text } }),
     answerCard: (chatId: string, cardId: string, answer: AnswerRequest) => {
       if (!keyPattern.test(answer.idempotencyKey)) throw new ApiError("invalid_idempotency_key", 0);
       return request<AnswerResponse>(chat(chatId) + "/cards/" + encodeURIComponent(cardId) + "/answer", { token, body: answer });
@@ -228,32 +229,36 @@ export function ledgerApi(token: string, base = ledgerBase) {
     async uploadAttachment(file: Blob, name: string, options: AbortSignal | UploadOptions = {}): Promise<AttachmentRef> {
       const { signal, onProgress, maxBytes } = options instanceof AbortSignal ? { signal: options } as UploadOptions : options;
       if (maxBytes !== undefined && file.size > maxBytes) throw new ApiError("attachment_too_large", 413);
-      const headers = {
-        // An edge login (Cloudflare Access) has no token: no bearer, the edge adds its JWT.
-        Accept: "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        "Content-Type": file.type || "application/octet-stream",
-        "X-File-Name": "UTF-8''" + encodeURIComponent(name),
-        "X-Sha256": await sha256Hex(file),
-      };
-      if (typeof XMLHttpRequest === "function") return xhrUpload(base + "/attachments", file, headers, onProgress, signal);
-      const response = await fetch(base + "/attachments", {
-        // Same-origin cookies let an edge access gate (Cloudflare Access) pass the request.
-        method: "POST", credentials: "same-origin", redirect: "error", body: await file.arrayBuffer(), headers,
-        ...signalOf(signal),
-      }).catch(() => { throw new ApiError(signal?.aborted ? "upload_aborted" : "network_error", 0); });
-      if (!response.ok) throw await failure(response);
-      const ref = await response.json() as AttachmentRef;
-      onProgress?.(file.size, file.size);
-      return ref;
+      return recovery.run(token, false, async token => {
+        const headers = {
+          // An edge login (Cloudflare Access) has no token: no bearer, the edge adds its JWT.
+          Accept: "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          "Content-Type": file.type || "application/octet-stream",
+          "X-File-Name": "UTF-8''" + encodeURIComponent(name),
+          "X-Sha256": await sha256Hex(file),
+        };
+        if (typeof XMLHttpRequest === "function") return xhrUpload(base + "/attachments", file, headers, onProgress, signal);
+        const response = await fetch(base + "/attachments", {
+          // Same-origin cookies let an edge access gate (Cloudflare Access) pass the request.
+          method: "POST", credentials: "same-origin", redirect: "error", body: await file.arrayBuffer(), headers,
+          ...signalOf(signal),
+        }).catch(() => { throw new ApiError(signal?.aborted ? "upload_aborted" : "network_error", 0); });
+        if (!response.ok) throw await failure(response);
+        const ref = await response.json() as AttachmentRef;
+        onProgress?.(file.size, file.size);
+        return ref;
+      }, signal);
     },
     /** An img can load the URL directly with an edge session. A local session needs the bearer header on download. */
     directImageUrl: (attachmentId: string) => token ? undefined : attachmentUrl(attachmentId, base),
     async downloadAttachment(attachment: string | Pick<AttachmentRef, "attachmentId">, signal?: AbortSignal): Promise<Blob> {
-      const response = await fetch(attachmentUrl(attachment, base), {
-        credentials: "same-origin", redirect: "error", headers: token ? { Authorization: `Bearer ${token}` } : {}, ...signalOf(signal),
-      }).catch(() => { throw new ApiError("network_error", 0); });
-      if (!response.ok) throw await failure(response);
-      return response.blob();
+      return recovery.run(token, true, async token => {
+        const response = await fetch(attachmentUrl(attachment, base), {
+          credentials: "same-origin", redirect: "error", headers: token ? { Authorization: `Bearer ${token}` } : {}, ...signalOf(signal),
+        }).catch(() => { throw new ApiError("network_error", 0); });
+        if (!response.ok) throw await failure(response);
+        return response.blob();
+      }, signal);
     },
   };
 }
@@ -486,6 +491,7 @@ const retryable = (error: unknown) => !(error instanceof ApiError) || error.stat
 
 export interface LedgerClientOptions {
   socket: SocketFactory;
+  onReconnectAttempt?(attempt: number): void;
   socketUrl?: (ticket: string) => string;
   clock?: LedgerClock;
   idempotencyKey?: () => string;
@@ -915,6 +921,7 @@ export class LedgerClient {
     this.stopped = true;
     for (const key of [...this.resend.keys()]) this.cancelResend(key);
     this.clock.clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = undefined;
     this.clock.clearTimeout(this.heartbeat);
     const socket = this.socket;
     this.socket = undefined;
@@ -924,7 +931,7 @@ export class LedgerClient {
   }
   private async dial() {
     if (this.stopped) return;
-    this.connection = { ...this.connection, state: this.connection.attempt ? "reconnecting" : "connecting" };
+    this.connection = { ...this.connection, state: this.connection.attempt || this.connection.state === "open" ? "reconnecting" : "connecting" };
     this.notify();
     let ticket: string;
     try {
@@ -942,7 +949,20 @@ export class LedgerClient {
     socket.onclose = (event) => { if (this.socket === socket) this.closed(event.code); };
     socket.onerror = () => undefined;
   }
+  /** Wake a stopped socket after a session change, or skip its current backoff.
+   * Never race an in-flight ticket or replace an already connected stream. */
+  reconnect() {
+    if (this.stopped) { this.connect(); return; }
+    if (!this.socket && this.reconnectTimer !== undefined) {
+      this.clock.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+      void this.dial();
+    }
+  }
   private stop(error: string) {
+    // A live console can regain access without remounting. Avoid hammering a
+    // forbidden ticket endpoint while still allowing permission changes.
+    if (this.options.onReconnectAttempt) return this.schedule(30_000);
     this.stopped = true;
     this.connection = { ...this.connection, state: "closed", error };
     this.notify();
@@ -950,13 +970,14 @@ export class LedgerClient {
   private schedule(minimum = 0) {
     if (this.stopped) return;
     const attempt = this.connection.attempt++;
+    this.options.onReconnectAttempt?.(attempt + 1);
     const ceiling = Math.min(this.options.maxBackoffMs ?? 30_000, 1000 * 2 ** attempt);
     // Full jitter in [ceiling/2, ceiling] so many tabs do not reconnect together after a restart.
     const delay = Math.max(minimum, Math.round(ceiling / 2 + this.clock.random() * ceiling / 2));
     this.connection = { ...this.connection, state: "reconnecting" };
     this.notify();
     this.clock.clearTimeout(this.reconnectTimer);
-    this.reconnectTimer = this.clock.setTimeout(() => void this.dial(), delay);
+    this.reconnectTimer = this.clock.setTimeout(() => { this.reconnectTimer = undefined; void this.dial(); }, delay);
   }
   private closed(code: number) {
     this.socket = undefined;
@@ -1018,6 +1039,7 @@ export class LedgerClient {
         if (hello.epoch !== this.connection.epoch) for (const state of this.states.values()) state.inflight.clear();
         if (typeof hello.heartbeatMs === "number" && hello.heartbeatMs > 0) this.heartbeatMs = hello.heartbeatMs;
         this.connection = { state: "open", attempt: 0, ...(hello.epoch ? { epoch: hello.epoch } : {}) };
+        this.options.onReconnectAttempt?.(0);
         this.beat();
         this.request("subscribe", [...this.open]);
         this.notify();

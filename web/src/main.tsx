@@ -6,13 +6,10 @@ import {
   useEffect,
   useCallback,
   useMemo,
-  useRef,
   useState,
 } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  MutationCache,
-  QueryCache,
   QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
@@ -28,6 +25,7 @@ import "@olorinm/agent-ui/pages.css";
 import "@olorinm/agent-ui/app.css";
 import "./styles.css";
 import { ApiError } from "./api/http";
+import { recovery } from "./api/recovery";
 import { App } from "./app";
 import {
   dictionaries,
@@ -65,14 +63,8 @@ function Root() {
           ),
     [language, t],
   );
-  const expired = useRef<() => void>(() => {});
   const [client] = useState(() => {
-    const unauthorized = (error: unknown) => {
-      if (error instanceof ApiError && error.status === 401) expired.current();
-    };
     return new QueryClient({
-      queryCache: new QueryCache({ onError: unauthorized }),
-      mutationCache: new MutationCache({ onError: unauthorized }),
       defaultOptions: {
         queries: {
           // Client errors are answers, not transient failures.
@@ -86,7 +78,7 @@ function Root() {
       },
     });
   });
-  useEffect(() => startBuildVersionWatcher(import.meta.env.DEV ? "dev" : __MAU_BUILD_ID__, () => !client.isMutating() && !document.querySelector('[role="dialog"],form') && !document.activeElement?.matches("input,textarea,[contenteditable=true]")), [client]);
+  useEffect(() => startBuildVersionWatcher(import.meta.env.DEV ? "dev" : __MAU_BUILD_ID__, () => recovery.snapshot() === "online" && !client.isMutating() && !document.querySelector('[role="dialog"],form') && !document.activeElement?.matches("input,textarea,[contenteditable=true]")), [client]);
   return (
     <I18n.Provider value={i18n}>
       <ChatProvider translate={translate}>
@@ -94,11 +86,7 @@ function Root() {
           <FrontendProvider language={language} theme={theme}>
             <ConfirmProvider>
               <ToastProvider>
-                <App
-                  onExpired={(handler) => {
-                    expired.current = handler;
-                  }}
-                />
+                <App />
               </ToastProvider>
             </ConfirmProvider>
           </FrontendProvider>

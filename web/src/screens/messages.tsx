@@ -1,3 +1,4 @@
+import { ConnectionNotice } from "./connection-notice";
 import { useQuery } from "@tanstack/react-query";
 import { LoadingSurface } from "@olorinm/agent-ui/pages";
 import { Button } from "@olorinm/agent-ui/app";
@@ -22,8 +23,8 @@ export function MessagesScreen(props: MessagesProps) {
     retry: false,
     staleTime: 5 * 60_000,
   });
-  if (me.isPending) return <LoadingSurface label={t("common.loading")} />;
-  if (me.isError) return (
+  if (me.isPending) return <><LoadingSurface label={t("common.loading")} /><ConnectionNotice floating /></>;
+  if (!me.data) return (
     <div className="mau-error" role="alert">
       {errorMessage(t, me.error instanceof ApiError ? me.error.code : "request_failed")}
       <Button disabled={me.isFetching} onClick={() => void me.refetch()}>{t("common.retry")}</Button>

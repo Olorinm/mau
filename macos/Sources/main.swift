@@ -123,6 +123,11 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
     private var isQuitting = false
     private var healthTimer: Timer?
+    // A verified URL contains only the instance-scoped desktop bearer.
+    private var issued: URL?
+    private var verifying = false
+    private var renewalRequested = false
+    private var lastRestart = Date.distantPast
 
     private lazy var directSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
@@ -249,7 +254,7 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         let viewMenuItem = NSMenuItem()
         let viewMenu = NSMenu(title: "显示")
         viewMenu.addItem(withTitle: "刷新页面", action: #selector(reloadPage), keyEquivalent: "r")
-        let reconnectItem = viewMenu.addItem(withTitle: "带令牌重新连接", action: #selector(reconnectWithToken), keyEquivalent: "r")
+        let reconnectItem = viewMenu.addItem(withTitle: "重新连接", action: #selector(reconnect), keyEquivalent: "r")
         reconnectItem.keyEquivalentModifierMask = [.command, .option]
         viewMenu.addItem(.separator())
         viewMenu.addItem(withTitle: "实际大小", action: #selector(zoomReset), keyEquivalent: "0")
@@ -301,7 +306,7 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
 
         menu.addItem(.separator())
         menu.addItem(withTitle: "重启 Mau 后台服务", action: #selector(restartServiceAction), keyEquivalent: "")
-        menu.addItem(withTitle: "带令牌重新连接", action: #selector(reconnectWithToken), keyEquivalent: "")
+        menu.addItem(withTitle: "重新连接", action: #selector(reconnect), keyEquivalent: "")
         menu.addItem(withTitle: "在浏览器中打开", action: #selector(openInBrowser), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "打开工作区目录", action: #selector(openWorkspacesFolder), keyEquivalent: "")
@@ -322,12 +327,43 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
     private func startStatusPolling() {
         healthTimer = Timer.scheduledTimer(withTimeInterval: 15.0, repeats: true) { [weak self] _ in
             guard let self = self else { return }
-            self.verifiedConsoleURL { url in
-                DispatchQueue.main.async {
-                    self.serviceStatusMenuItem?.title = url != nil
-                        ? "后台服务：运行中 (\(self.endpointLabel()))"
-                        : "后台服务：未响应"
-                }
+            self.refreshSession()
+        }
+    }
+
+    // Share a single challenge between health checks and on-demand renewals.
+    private func refreshSession(requested: Bool = false) {
+        renewalRequested = renewalRequested || requested
+        guard !verifying else { return }
+        verifying = true
+        let previous = issued
+        verifiedConsoleURL { [weak self] url, unavailable in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.verifying = false
+                let requested = self.renewalRequested
+                self.renewalRequested = false
+                guard previous == self.issued else { return }
+                self.serviceStatusMenuItem?.title = url == nil
+                    ? "后台服务：未响应" : "后台服务：运行中 (\(self.endpointLabel()))"
+                guard let previous, let page = self.webView.url, self.isMauLocalOrigin(page),
+                      requested || (url != nil && previous != url) else { return }
+                let token = url?.fragment?.dropFirst("token=".count)
+                // Isolated world, main frame only. Recheck origin and the previous
+                // session at delivery time in case navigation raced verification.
+                self.webView.callAsyncJavaScript("""
+                    if (location.origin !== origin || sessionStorage.getItem("mau.localToken") !== previous) return false;
+                    window.dispatchEvent(new CustomEvent("mau:desktop-session", {detail: value}));
+                    return sessionStorage.getItem("mau.localToken") === value;
+                    """, arguments: [
+                        "origin": self.config.baseURL.absoluteString,
+                        "previous": String(previous.fragment?.dropFirst("token=".count) ?? ""),
+                        "value": token.map(String.init) ?? (unavailable ? "unavailable" : "refused")
+                    ], in: nil, in: .defaultClient) { [weak self] result in
+                        guard case .success(let accepted) = result, accepted as? Bool == true,
+                              let url, self?.issued == previous else { return }
+                        self?.issued = url
+                    }
             }
         }
     }
@@ -340,16 +376,16 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         return token.isEmpty ? nil : token
     }
 
-    private func verifiedConsoleURL(completion: @escaping (URL?) -> Void) {
+    private func verifiedConsoleURL(completion: @escaping (URL?, Bool) -> Void) {
         let base = config.baseURL
         let challenge = UUID().uuidString.lowercased()
         var endpoint = URLComponents(url: config.infoURL, resolvingAgainstBaseURL: false)
         endpoint?.queryItems = [URLQueryItem(name: "desktopChallenge", value: challenge)]
-        guard let url = endpoint?.url, let ownerKey = readOwnerToken() else { completion(nil); return }
+        guard let url = endpoint?.url, let ownerKey = readOwnerToken() else { completion(nil, false); return }
         directSession.dataTask(with: url) { data, response, _ in
             guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url == url,
-                  let data = data else { completion(nil); return }
-            completion(DesktopLogin.consoleURL(base: base, data: data, challenge: challenge, ownerKey: ownerKey))
+                  let data = data else { completion(nil, response == nil); return }
+            completion(DesktopLogin.consoleURL(base: base, data: data, challenge: challenge, ownerKey: ownerKey), false)
         }.resume()
     }
 
@@ -381,13 +417,14 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         if attempt == 0 {
             config = MauRuntimeConfig.resolve()
         }
-        verifiedConsoleURL { [weak self] url in
+        verifiedConsoleURL { [weak self] url, _ in
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.serviceStatusMenuItem?.title = url != nil
                     ? "后台服务：运行中 (\(self.endpointLabel()))"
                     : "后台服务：启动中…"
                 if let url = url {
+                    self.issued = url
                     self.webView.load(URLRequest(url: url))
                     return
                 }
@@ -443,8 +480,12 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         connectOrStartService(kickstartIfDown: true)
     }
 
-    @objc private func reconnectWithToken() {
+    @objc private func reconnect() {
         showMainWindow()
+        if issued != nil, let url = webView.url, isMauLocalOrigin(url) {
+            refreshSession(requested: true)
+            return
+        }
         showLoadingScreen(message: "正在重新连接 Mau…")
         connectOrStartService(kickstartIfDown: true)
     }
@@ -467,7 +508,7 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
 
     @objc private func openInBrowser() {
         config = MauRuntimeConfig.resolve()
-        verifiedConsoleURL { url in
+        verifiedConsoleURL { url, _ in
             DispatchQueue.main.async {
                 if let url = url { NSWorkspace.shared.open(url) }
                 else { self.showMainWindow(); self.showLoadingScreen(message: "无法验证本机 Mau 服务，请检查或重启后台服务。") }
@@ -560,6 +601,14 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
             return
         }
         switch action {
+        case "renewSession", "reconnect":
+            guard issued != nil else { return }
+            refreshSession(requested: true)
+        case "restartService":
+            guard let session = body["session"] as? String, issued?.fragment == "token=" + session,
+                  Date().timeIntervalSince(lastRestart) >= 10 else { return }
+            lastRestart = Date()
+            kickstartLaunchAgent(forceRestart: true)
         case "openUrl":
             guard let raw = body["url"] as? String,
                   let url = URL(string: raw),

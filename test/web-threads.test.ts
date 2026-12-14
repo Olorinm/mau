@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { chromium, expect as see, type Page } from "@playwright/test";
+import { chromium, expect as see, type Page, type WebSocketRoute } from "@playwright/test";
 import { SPENT_IDLE_MS, SPENT_TOKENS, type SessionUse } from "../src/partner-sessions.js";
 import { continuedText } from "../src/partner-text.js";
 import { partnersFixture, type PartnersFixture, type Turn } from "./fixtures/partners.js";
@@ -75,6 +75,41 @@ it.skipIf(!built)("opens a thread without a cached DM, reports failure, and igno
   expect(opens).toBe(3);
   expect(errors).toEqual([]);
 }, 60_000);
+
+it.skipIf(!built)("refreshes the roster once per restored socket and keeps the selected DM and draft", async () => {
+  const f = await partnersFixture(cleanup, { webRoot });
+  const { page, errors } = await browser(f);
+  const sockets: WebSocketRoute[] = [];
+  let loads = 0;
+  await page.route("**/web/chats?*", route => { loads++; return route.continue(); });
+  await page.routeWebSocket(/\/_agent-router\/v1\/web\/socket/, socket => {
+    const server = socket.connectToServer();
+    server.onMessage(message => {
+      if (typeof message === "string" && message.includes('"hello"')) sockets.push(socket);
+      socket.send(message);
+    });
+  });
+  await openChat(page, f, f.agent.id);
+  const draft = page.locator(".opengrove-question");
+  await draft.fill("保留这段草稿");
+  await expect.poll(() => sockets.length).toBe(1);
+  expect(loads).toBe(1);
+  // A restart waits for backoff. A renewed Access ticket can dial again immediately.
+  for (const [index, code] of [1012, 4401].entries()) {
+    const refreshed = page.waitForResponse("**/web/chats?*");
+    await sockets[index]!.close({ code });
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("mau:session-restored"));
+      window.dispatchEvent(new Event("mau:session-restored"));
+    });
+    await refreshed;
+    await see(chip(page, f.agent.id)).toHaveAttribute("aria-current", "true");
+    await see(draft).toHaveValue("保留这段草稿");
+    expect(sockets).toHaveLength(index + 2);
+    expect(loads).toBe(index + 2);
+  }
+  expect(errors).toEqual([]);
+}, 30_000);
 
 it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: its first round where it began with one line that opens it, the thread in the main area, and a box to write in it", async () => {
   const f = await partnersFixture(cleanup, { webRoot });
@@ -180,14 +215,16 @@ it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: i
   // return to the box, and sending them again is the same message: the partner does one turn, not two.
   before = f.turns.length;
   const ofTrip = (item: Turn) => item.agentId === scene.trip.id, replies = `**/agents/${scene.trip.id}/sessions/${sessionId}/messages`;
+  // Drop both the original and its one automatic, same-key recovery attempt.
   let sent = 0;
-  await page.route(replies, async (route) => { if (++sent > 2) return route.continue(); await route.fetch(); await route.abort(); });
+  const keys = new Set<string>();
+  await page.route(replies, async (route) => { keys.add(route.request().postDataJSON().key); if (++sent > 4) return route.continue(); await route.fetch(); await route.abort(); });
   await box.fill("再加一份早餐。"); await box.press("Enter");
   const breakfast = await f.until(() => f.turns.slice(before).find(ofTrip), "the turn of the reply whose answer was lost");
   await see(box).toHaveValue("再加一份早餐。");
   // Sent again on the same page, and that answer is lost too.
   await box.press("Enter");
-  await expect.poll(() => sent).toBe(2);
+  await expect.poll(() => sent).toBe(4);
   await see(box).toHaveValue("再加一份早餐。");
   // The sign-in has run out: "sign in again" keeps what was written and reloads the page. The words come back with
   // the key they were sent under, so the third sending is still the same message.
@@ -202,7 +239,7 @@ it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: i
   await see(panel).toContainText("已加早餐。");
   await see(panel.locator(".mau-chat-title small")).toHaveText("korea-trip · helper 发起 · 共 4 轮");
   await f.settle(600);
-  expect(sent).toBe(3); expect(f.turns.slice(before).filter(ofTrip)).toHaveLength(1);
+  expect(sent).toBe(5); expect(keys.size).toBe(1); expect(f.turns.slice(before).filter(ofTrip)).toHaveLength(1);
 
   // The session has grown large and nobody used it for a day: it goes on in a new context. On the page it is the same
   // thread, with a divider where the context changed, and the box writes in it as before.

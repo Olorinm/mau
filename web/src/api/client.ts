@@ -217,10 +217,10 @@ export function mauApi(token: string) {
         + (page.before ? `?before=${encodeURIComponent(page.before)}${page.limit ? `&limit=${page.limit}` : ""}` : ""), { token }),
     /** Open a thread with a partner as the owner, on a message when `quote` carries one. The same key is the same thread. */
     openSession: (id: string, body: { text: string; key: string; quote?: { by: string; text: string } }) =>
-      request<{ id: string; chatId: string; title: string; eventId: string; turnId: string }>(mau + agent(id) + "/sessions", { token, body }),
+      request<{ id: string; chatId: string; title: string; eventId: string; turnId: string }>(mau + agent(id) + "/sessions", { token, body, replay: true }),
     /** Write in one of a partner's sessions as the owner. The same key is the same turn. */
     replyInSession: (id: string, sessionId: string, body: { text: string; key: string }) =>
-      request<{ eventId: string; turnId: string }>(mau + agent(id) + "/sessions/" + encodeURIComponent(sessionId) + "/messages", { token, body }),
+      request<{ eventId: string; turnId: string }>(mau + agent(id) + "/sessions/" + encodeURIComponent(sessionId) + "/messages", { token, body, replay: true }),
     /** Archive a partner (it keeps everything and leaves the roster), or bring it back. */
     editAgent: (id: string, change: { name?: string; duty?: string | null; permissionMode?: PermissionMode; restartPermissionSession?: string; figure?: string | null }) =>
       request<AgentSummary>(mau + agent(id), { token, method: "PATCH", body: change }),

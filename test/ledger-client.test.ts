@@ -316,6 +316,7 @@ it("reconnects with jittered backoff, a fresh ticket and replay after the last s
   expect(texts(client)).toEqual(["before", "while away", "after backpressure"]);
   // 4401 asks for a new ticket once (an edge JWT renewed by Access continues); a second 4401 within a minute is final.
   server.live.serverClose(4401);
+  expect(client.connection.state).toBe("reconnecting");
   await tick(1); await tick(1);
   expect(server.sockets).toHaveLength(4);
   expect(client.connection.state).toBe("open");
@@ -334,6 +335,30 @@ it("stops with access_session_expired when the re-ticket after 4401 meets an exp
   await tick(1); await tick(120_000);
   expect(client.connection).toMatchObject({ state: "closed", error: "access_session_expired" });
   expect(server.sockets).toHaveLength(1);
+});
+
+it.each([401, 403])("restores the console socket and replays missed events after ticket refusal %i", async status => {
+  const server = new FakeLedger();
+  const attempts: number[] = [];
+  const client = new LedgerClient(server, {
+    socket: server.socket, socketUrl: ticket => "wss://console.test/socket?ticket=" + ticket,
+    onReconnectAttempt: attempt => attempts.push(attempt),
+  });
+  await client.openChat(chatId);
+  client.connect(); await tick();
+  const issue = server.socketTicket.bind(server);
+  server.socketTicket = async () => { throw new ApiError("refused", status); };
+  server.live.serverClose(4401);
+  await tick(1);
+  expect(client.connection.state).toBe("reconnecting");
+  server.append(say("missed"), {}, false);
+  server.socketTicket = issue;
+  client.reconnect(); client.reconnect();
+  await tick(1);
+  expect(server.sockets).toHaveLength(2);
+  expect(texts(client)).toEqual(["missed"]);
+  expect(attempts).toEqual([0, 1, 0]);
+  client.disconnect();
 });
 
 it("backs off exponentially while the socket cannot be opened", async () => {

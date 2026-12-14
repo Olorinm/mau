@@ -1,3 +1,4 @@
+import { recovery } from "./recovery";
 /** A partner the server names beside an error code. */
 export interface PartnerRef { id: string; name: string }
 /** A stable error code from Mau or Router. Messages are never shown raw. */
@@ -16,14 +17,25 @@ export const accessExpiredEvent = "mau:access-session-expired";
 
 const code = /^[A-Za-z0-9_]+$/;
 
-export async function request<T>(url: string, options: {
+interface RequestOptions {
+  replay?: boolean;
   token?: string;
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
   signal?: AbortSignal;
   timeoutMs?: number;
   credentials?: "omit" | "same-origin";
-} = {}): Promise<T> {
+}
+export function request<T>(url: string, options: RequestOptions = {}): Promise<T> {
+  if (options.token === undefined) return raw<T>(url, options);
+  const replay = options.replay ?? (options.method ?? (options.body === undefined ? "GET" : "POST")) === "GET";
+  return recovery.run(options.token, replay, token => raw<T>(url, { ...options, token }), options.signal);
+}
+export async function probeAccount(token: string) {
+  return (await raw<{ owner: string }>("/_mau/v1/account", { token, timeoutMs: 4500 })).owner;
+}
+
+async function raw<T>(url: string, options: RequestOptions): Promise<T> {
   const method = options.method ?? (options.body === undefined ? "GET" : "POST");
   // Bound the whole response, including its body.
   const deadline = new AbortController();
@@ -45,7 +57,8 @@ export async function request<T>(url: string, options: {
     });
     // APIs never redirect; a redirect means the edge access session expired and the page must sign in again.
     if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
-      globalThis.dispatchEvent?.(new Event(accessExpiredEvent));
+      if (options.token) throw new ApiError("unexpected_redirect", response.status);
+      if (options.token === undefined) globalThis.dispatchEvent?.(new Event(accessExpiredEvent));
       throw new ApiError("access_session_expired", 0);
     }
     if (response.status === 204) return null as T;

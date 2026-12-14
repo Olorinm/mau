@@ -1,3 +1,5 @@
+import { recovery, sendingBlocked } from "../api/recovery";
+import { ConnectionNotice } from "./connection-notice";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type DragEvent } from "react";
 import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -288,6 +290,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const zh = language === "zh-CN";
   const { toast } = useToast();
   const queries = useQueryClient();
+  const phase = useSyncExternalStore(recovery.subscribe, recovery.snapshot);
+  const sendDisabled = sendingBlocked(phase);
   const agents = useQuery({ queryKey: ["agents", session.owner], queryFn: () => mauApi(session.token).agents(),
     // Provisioning and lifecycle changes are durable server operations; poll faster only while one runs.
     refetchInterval: (query) => query.state.data?.some((item) => item.environment?.busy) ? 1000
@@ -297,7 +301,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const partnerViews = useQuery({ queryKey: ["partners", session.owner], queryFn: () => mauApi(session.token).partners(), retry: false,
     refetchInterval: (query) => query.state.data?.some((item) => item.waiting.messages || item.waiting.approvals) ? 3000 : 10_000 });
   const api = useMemo(() => ledgerApi(session.token), [session.token]);
-  const client = useMemo(() => new LedgerClient(api, { socket: (url) => new WebSocket(url) as unknown as LedgerSocket }), [api]);
+  const client = useMemo(() => new LedgerClient(api, { onReconnectAttempt: attempt => recovery.socket(attempt), socket: (url) => new WebSocket(url) as unknown as LedgerSocket }), [api]);
   useSyncExternalStore(client.subscribe, client.getVersion);
   // Composer uploads (ADR 0005 16.5): each file is uploaded when it is picked, pasted or dropped.
   const limitsRef = useRef(limits);
@@ -308,15 +312,24 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   }), [api]);
   useSyncExternalStore(uploads.subscribe, uploads.getVersion);
   const [dragging, setDragging] = useState(false);
-  useEffect(() => { client.connect(); return () => client.disconnect(); }, [client]);
-  // Use the console's bounded retries for transient errors, then refresh once per socket recovery.
+  useEffect(() => {
+    const reconnect = () => client.reconnect();
+    globalThis.addEventListener("mau:session-restored", reconnect);
+    client.connect();
+    return () => { globalThis.removeEventListener("mau:session-restored", reconnect); client.disconnect(); };
+  }, [client]);
+  // Keep bounded query retries. Recovery already replays blocked reads and wakes the socket.
   const chats = useQuery({ queryKey: ["ledger-chats", session.token], queryFn: ({ signal }) => client.loadChats(signal) });
   const connection = client.connection.state;
-  const previousConnection = useRef(connection);
+  const indexAtDisconnect = useRef<number | null>(null);
   useEffect(() => {
-    if (connection === "open" && previousConnection.current === "reconnecting") void chats.refetch({ cancelRefetch: false });
-    previousConnection.current = connection;
-  }, [connection, chats.refetch]);
+    // Refresh once on a new hello, unless the index was already refreshed during recovery.
+    if (connection === "reconnecting") indexAtDisconnect.current ??= chats.dataUpdatedAt;
+    if (connection === "open" && indexAtDisconnect.current !== null) {
+      if (indexAtDisconnect.current === chats.dataUpdatedAt) void chats.refetch({ cancelRefetch: false });
+      indexAtDisconnect.current = null;
+    }
+  }, [connection, chats.dataUpdatedAt, chats.refetch]);
   const names = new Map(agents.data?.map(({ agent }) => [agent.id, agent.name]) ?? []);
   // Each partner is drawn with the figure the owner chose for it, wherever it appears.
   useEffect(() => { for (const item of agents.data ?? []) choosePixelAvatar(item.agent.id, item.figure ?? undefined); }, [agents.data]);
@@ -446,9 +459,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     onError: (failed, input) => { if (failed instanceof ApiError && failed.code === "session_busy") setBusyReset(input.chatId); },
   });
   const quiet = (failed: unknown) => failed instanceof ApiError && failed.code === "session_busy" ? null : failed;
-  const connectionError = client.connection.state === "closed" && client.connection.error;
   const error = agents.error ?? chats.error ?? uploadError ?? quiet(reset.error)
-    ?? (connectionError ? new ApiError(connectionError, 401) : null) ?? (view?.error ? new ApiError(view.error, 0) : null);
+    ?? (view?.error ? new ApiError(view.error, 0) : null);
   const failure = error ? (
     <p role="alert" className="mau-error">
       {errorMessage(t, error instanceof ApiError ? error.code : "request_failed")}
@@ -1222,7 +1234,9 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
             </header>
           )}
           messages={openedMessages}
+          dock={<ConnectionNotice />}
           composer={{
+            sendDisabled,
             value: drafts[chat.chatId] ?? "",
             onChange: (value) => setDrafts((values) => ({ ...values, [chat.chatId]: value })),
             placeholder: t("threads.reply"),
@@ -1253,7 +1267,9 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
           </header>
         )}
         messages={[]}
+        dock={<ConnectionNotice />}
         composer={{
+          sendDisabled,
           value: drafts[draftKey] ?? "",
           onChange: (value) => setDrafts((values) => ({ ...values, [draftKey]: value })),
           placeholder: t("threads.first"),
@@ -1306,12 +1322,13 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         <CollectionEmptyState label={zh ? "对话" : "Conversations"} loading={!failure && (chats.isPending || agents.isPending)} illustration="messages"
           title={t("agents.empty")} description={t("agents.emptyDetail")}
           actions={[{ label: t("agents.create"), variant: "primary", onClick: () => setCreating(true) }]}
-          notice={failure} />
+          notice={<>{failure}<ConnectionNotice floating /></>} />
       ) : (
         <div className="mau-stage" data-page={page} data-read-only={current && !canSend ? "" : undefined}
           ref={seam.stage} data-roster-mode={rosterMode}
           style={{ "--mau-roster-width": `${profile && !compact ? Math.max(seam.width, ROSTER_DEFAULT) : seam.drawn}px` } as CSSProperties}
           {...(page === "chat" || page === "profile" ? { "data-app-page": "" } : {})}>
+          {page === "list" ? <ConnectionNotice floating /> : null}
           <ChatRoster sections={sections} current={threadPage || draftPage ? undefined : currentKey} onPick={pick} mode={rosterMode}
             label={zh ? "全部对话" : "All conversations"} searchLabel={zh ? "搜索" : "Search"} emptyLabel={zh ? "没有找到" : "Nothing found"} addLabel={zh ? "新建" : "New"}
             dismissed={{ names: dismissedEntries.map(entry => entry.title), matches: count => t("partners.dismissedMatches", { count }),
@@ -1374,7 +1391,6 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
                     <Button onClick={() => uploads.remove(current.chatId, item.id)}>{zh ? "移除" : "Remove"}</Button>
                   </span>)}
                 </p> : null}
-                {client.connection.state === "reconnecting" ? <p className="mau-muted">{zh ? "正在重新连接…" : "Reconnecting…"}</p> : null}
               </>}
               {...(!view.loaded ? { empty: <LoadingSurface label={t("common.loading")} /> } : {})}
               messages={messages}
@@ -1386,10 +1402,11 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
                   answers={currentAnswers}
                   onOpenPartner={openPartner}
                 />
-              ) : null}</>}
+              ) : null}<ConnectionNotice /></>}
               {...(!canSend ? { trailing: <p className="mau-read-only-note">{zh ? "这个对话只能查看，不能在这里回复。" : "This conversation can be read here, not replied to."}</p> }
                 : room.hint(drafts[current.chatId] ?? "") ? { trailing: <p role="status" className="mau-mention-hint">{room.hint(drafts[current.chatId] ?? "")}</p> } : {})}
               composer={{
+                sendDisabled,
                 value: drafts[current.chatId] ?? "",
                 onChange: (value) => setDrafts((values) => ({ ...values, [current.chatId]: value })),
                 disabled: !canSend || (openNewThread.isPending && openNewThread.variables.draftKey === current.chatId),
@@ -1416,6 +1433,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
             <>
               {header}
               {failure}
+              {!compact ? <ConnectionNotice floating /> : null}
               {start.isPending || chats.isPending ? <LoadingSurface label={t("common.loading")} />
                 : <EmptyState illustration="messages" title={zh ? "选一个伙伴开始对话" : "Pick a partner to start"} />}
             </>

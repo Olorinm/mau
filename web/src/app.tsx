@@ -1,7 +1,7 @@
 import { useThemePreference } from "./theme";
 import { MauMark } from "./mau-mark";
-import { useEffect, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, PartnerAvatar, PartnerAvatarAppearanceProvider, useCompactLayout, useToast } from "@olorinm/agent-ui/app";
 import { useAvatarAppearance } from "./avatar";
 import { mauApi } from "./api/client";
@@ -13,7 +13,8 @@ import {
   type Boot,
   type Session,
 } from "./api/session";
-import { accessExpiredEvent } from "./api/http";
+import { probeAccount } from "./api/http";
+import { authBlocked, recovery } from "./api/recovery";
 import { errorMessage, useI18n } from "./i18n";
 import { MessagesScreen } from "./screens/messages";
 import { CreateAppScreen } from "./screens/product-pages";
@@ -27,7 +28,7 @@ import {
 } from "@olorinm/agent-ui/pages";
 import { ProductIcon } from "@olorinm/agent-ui/app";
 
-export function App({ onExpired }: { onExpired(handler: () => void): void }) {
+export function App() {
   const { t, language } = useI18n();
   const [theme] = useThemePreference();
   const [avatarAppearance] = useAvatarAppearance();
@@ -35,17 +36,29 @@ export function App({ onExpired }: { onExpired(handler: () => void): void }) {
   const queries = useQueryClient();
   const [boot, setBoot] = useState<Boot>();
   const [session, setSession] = useState<Session | null>(null);
-  // Edge login (Cloudflare Access): no login page; an expired Access session shows a banner instead.
-  const [accessExpired, setAccessExpired] = useState(false);
+  const phase = useSyncExternalStore(recovery.subscribe, recovery.snapshot);
+  const paused = authBlocked(phase);
   useEffect(() => {
-    let active = true;
+    if (!paused) return;
+    // Pause existing Query intervals without enqueuing mutations as offline work.
+    focusManager.setFocused(false);
+    return () => focusManager.setFocused(undefined);
+  }, [paused]);
+  useEffect(() => {
+    let active = true, stop: (() => void) | undefined;
     void bootSession().then((result) => {
       if (!active) return;
       setBoot(result);
-      if (result.mode === "edge" || result.mode === "local") setSession(result.session);
+      if (result.mode !== "edge" && result.mode !== "local") return;
+      stop = recovery.start(result.session, probeAccount, () => {
+        // A query with cached data can still report its old error while its read resumes.
+        void queries.refetchQueries({ type: "active", predicate: q => q.state.status === "error" }, { cancelRefetch: false });
+        globalThis.dispatchEvent(new Event("mau:session-restored"));
+      });
+      setSession(result.session);
     });
-    return () => { active = false; };
-  }, []);
+    return () => { active = false; stop?.(); };
+  }, [queries]);
   const settingsRoute = useSettingsRoute();
   // Landing parameters (the OAuth callback's ?view=connectors&oauth=…) apply once: they reopen the settings page the
   // owner started from, and are removed so a reload does not repeat them.
@@ -74,15 +87,6 @@ export function App({ onExpired }: { onExpired(handler: () => void): void }) {
   const compact = useCompactLayout();
   // `?agent=<id>` opens the conversation with that partner.
   const [conversationTarget, setConversationTarget] = useState<string | undefined>(() => new URLSearchParams(location.search).get("agent") ?? undefined);
-  const current = useRef(session);
-  current.current = session;
-  useEffect(() => {
-    const expired = () => { if (current.current) setAccessExpired(true); };
-    globalThis.addEventListener(accessExpiredEvent, expired);
-    return () => globalThis.removeEventListener(accessExpiredEvent, expired);
-  }, []);
-  // A 401 means the Access session ended: there is no sign-in page to return to, the banner offers the re-login.
-  useEffect(() => onExpired(() => { if (current.current) setAccessExpired(true); }), [onExpired]);
   const signOut = () => {
     if (!session) return;
     logout(session);
@@ -90,6 +94,12 @@ export function App({ onExpired }: { onExpired(handler: () => void): void }) {
     setSession(null);
   };
   if (!boot) return null;
+  if (boot.mode === "edge-failed" && boot.code === "local_token_required")
+    return <main className="mau-access-page" role="status">
+      <MauMark size={72} />
+      <p>{language === "zh-CN" ? "请从 Mau 桌面应用重新打开这个页面。" : "Reopen this page from the Mau desktop app."}</p>
+      <p className="mau-muted">{t("error.local_token_required")}</p>
+    </main>;
   if (boot.mode === "edge-denied" || boot.mode === "edge-failed")
     return (
       <main className="mau-access-page" role="alert">
@@ -137,6 +147,13 @@ export function App({ onExpired }: { onExpired(handler: () => void): void }) {
       }
     >
       <PartnerAvatarAppearanceProvider appearance={avatarAppearance}>
+      <div className="mau-window">
+      {session.edge && phase === "edge-auth" ? (
+        <div className="mau-access-banner" role="status" aria-live="polite">
+          <span>{t("access.expired")}</span>
+          <button type="button" onClick={reloadForAccess}>{t("access.relogin")}</button>
+        </div>
+      ) : null}
       <AppShell
         logo={<MauMark weight={26} />}
         label={zh ? "主导航" : "Navigation"}
@@ -159,12 +176,6 @@ export function App({ onExpired }: { onExpired(handler: () => void): void }) {
           else if (id === "me") openSettings({ section: matchMedia("(max-width: 640px)").matches ? null : "general" });
         }}
       >
-        {accessExpired ? (
-          <div className="mau-access-banner" role="alert">
-            <span>{t("access.expired")}</span>
-            <Button variant="primary" onClick={reloadForAccess}>{t("access.relogin")}</Button>
-          </div>
-        ) : null}
         <MessagesScreen
           session={session}
           initialAgentId={conversationTarget}
@@ -181,6 +192,7 @@ export function App({ onExpired }: { onExpired(handler: () => void): void }) {
           onCancel={() => setCreateOpen(false)}
         />
       </AppShell>
+      </div>
       </PartnerAvatarAppearanceProvider>
     </FrontendProvider>
   );

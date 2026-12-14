@@ -69,6 +69,7 @@ export interface ComposerCommand {
   onSubmit?(args: string): void;
 }
 export type ConversationComposer = ComponentProps<typeof ChatComposer> & {
+  sendDisabled?: boolean;
   onAttachmentClick?(): void;
   onFiles?(files: File[]): void;
   attachments?: readonly ComposerAttachment[];
@@ -140,7 +141,7 @@ export function Conversation({
     input.current?.focus();
   };
   const submit = () => {
-    if (composer.disabled || !(composer.value.trim() || composer.attachments?.length)) return;
+    if (composer.disabled || composer.sendDisabled || !(composer.value.trim() || composer.attachments?.length)) return;
     // The send button can also be used to complete a prefix on touch devices.
     if (commandOpen && !exact) {
       selectCommand(commands[Math.min(activeCommand, commands.length - 1)]!);
@@ -266,7 +267,7 @@ export function Conversation({
           onRemoveCommand: removeCommand,
           disabled: composer.disabled,
           canSend:
-            !composer.disabled &&
+            !composer.disabled && !composer.sendDisabled &&
             !!(composer.value.trim() || composer.attachments?.length),
           attachments: (composer.attachments ?? []).map((item) => ({
             id: item.id,

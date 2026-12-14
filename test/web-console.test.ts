@@ -783,10 +783,11 @@ it.skipIf(!built)(
     await helper.click();
     await page.getByPlaceholder("发送消息…").fill("hello from Mau");
     await page.getByRole("button", { name: "发送消息", exact: true }).click();
-    // The unsent message stays in the conversation with its state and can be given up.
+    // A transient 503 keeps the optimistic message in place without flashing an error.
     const unsent = page.locator(".room-chat-message.from-user", { hasText: "hello from Mau" });
-    await see(unsent).toContainText("发送失败，正在重试…");
-    await see(unsent.getByRole("button", { name: "放弃", exact: true })).toBeVisible();
+    await see(unsent).toBeVisible();
+    await see(unsent).not.toContainText("发送失败");
+    await see(page.locator(".mau-access-banner, .mau-connection")).toHaveCount(0);
     await see(
       page
         .locator(".room-chat-stream")
@@ -1223,6 +1224,7 @@ it.skipIf(!built)(
     // Let the initial roster finish before intercepting the next agents request from settings.
     await see(agentChip(page, f.agent.id)).toBeVisible();
     // An expired Access session turns API calls into redirects: the banner offers a re-login reload.
+    await page.route("**/_mau/v1/account", route => route.fulfill({ status: 401 }));
     let redirected = false;
     await page.route("**/_mau/v1/agents", route => {
       redirected = true;
@@ -1230,9 +1232,10 @@ it.skipIf(!built)(
     });
     await page.evaluate(() => { location.hash = "#/settings/channels"; });
     // Manual redirects are opaque to fetch. Wait for the app to handle this one while settings cover the banner.
-    const banner = page.getByRole("alert", { includeHidden: true }).filter({ hasText: "登录已过期" });
+    const banner = page.getByRole("status", { includeHidden: true }).filter({ hasText: "登录已过期" });
     await see(banner).toBeAttached();
     expect(redirected).toBe(true);
+    await page.unroute("**/_mau/v1/account");
     await page.getByRole("button", { name: "关闭设置" }).click();
     await see(banner).toBeVisible();
     await page.unroute("**/_mau/v1/agents");
@@ -1259,7 +1262,7 @@ it.skipIf(!built)(
     await page.evaluate(() => { location.hash = "#/settings/channels"; });
     await refused;
     await page.getByRole("button", { name: "关闭设置" }).click();
-    await see(page.getByRole("alert").filter({ hasText: "登录已过期" })).toBeVisible();
+    await see(page.getByRole("status").filter({ hasText: "登录已过期" })).toBeVisible();
     await see(page.getByLabel("密码")).toHaveCount(0);
     // "重新登录" reloads; with a renewed Access session the console is back without the banner.
     await context.setExtraHTTPHeaders(f.edgeHeaders());

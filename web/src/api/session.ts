@@ -1,3 +1,4 @@
+import { localTokenKey } from "./recovery";
 import { ApiError, request } from "./http";
 
 /**
@@ -17,7 +18,7 @@ export type Boot =
 /** Only a same-origin path is followed for the Access logout. */
 const logoutPath = (value: unknown) => typeof value === "string" && /^\/[^/\\]/.test(value) ? value : "/cdn-cgi/access/logout";
 
-const localTokenKey = "mau.localToken";
+
 /**
  * The local owner token. `mau local` prints the console's address with the token in its fragment, which a browser
  * sends to no server. It is moved to this tab's sessionStorage and taken out of the address at once.
