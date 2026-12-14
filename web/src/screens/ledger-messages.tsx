@@ -229,9 +229,13 @@ function LedgerTurnSurface({ api, chatId, turn, token, fallback, onInsertPrompt,
     ...(terminal ? { staleTime: Infinity } : {}),
     refetchInterval: (query) => query.state.error || terminal ? false : 3000,
   });
-  if (!detail.data && !incoming) return detail.error || terminal
-    ? fallback ? <ChatMarkdown markdown={fallback} /> : null
-    : <WorkingSurface fallback={fallback} waiting={waiting} />;
+  // Keep a delivered answer in its bubble while details load. Bare text can briefly
+  // fit a whole page in the viewport and trigger a spurious request for older messages.
+  if (!detail.data && !incoming) {
+    if (!terminal && !detail.error) return <WorkingSurface fallback={fallback} waiting={waiting} />;
+    if (!fallback) return null;
+    if (!terminal) return <ChatMarkdown markdown={fallback} />;
+  }
   // keepPreviousData can still describe a running turn after its terminal event arrived.
   const status = terminal ? turn.state : detail.data?.state ?? turn.state;
   const task: TaskLike = { id: turn.turnId, status, runs: detail.data?.runs ?? [] };

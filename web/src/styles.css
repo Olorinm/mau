@@ -402,6 +402,10 @@ body {
 .mau-stage .room-chat-stream {
   width: min(820px, calc(100% - 56px));
 }
+/* Even a single translated frame moves the reading anchor when older messages appear. */
+@media (prefers-reduced-motion: reduce) {
+  .mau-stage .room-chat-message { animation: none; }
+}
 /* The composer card is the focus target. app.css loads after the frontend sheet, so its general focus outline
    would otherwise draw a blue box around the text field inside the card. */
 .room-composer .opengrove-question:focus-visible {
