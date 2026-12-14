@@ -113,8 +113,10 @@ it.skipIf(!built)("shows what partners send each other as their own words, and t
   // The partners tool in the run's process: one readable line per action, the partner's name leading to it.
   const run = page.locator(".mau-run").first();
   const summary = run.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle");
-  await see(summary).toHaveText("招募了 korea-trip · 转给 korea-trip · 招募了 visa · 另有 1 项 · 1 个错误");
+  // Older Router versions omit the count. The detailed actions still load on demand.
+  await see(summary).toHaveText(/^执行过程(?: · 6 次工具调用)?$/);
   await summary.click();
+  await see(summary).toHaveText("招募了 korea-trip · 转给 korea-trip · 招募了 visa · 另有 1 项 · 1 个错误");
   // The steps are the rows of the opened line itself: nothing stands between it and them.
   await see(run.locator(".thread-activity-toggle")).toHaveCount(0);
   const rows = run.locator(".thread-activity-row");
@@ -666,8 +668,10 @@ it.skipIf(!built)("the English console calls them partners, in conversations, ac
   const { page, errors } = await browser(f, "en-US");
   await openChat(page, f, f.agent.id);
   const run = page.locator(".mau-run").first();
-  await see(run.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle")).toHaveText("Recruited korea-trip · Passed it to korea-trip · Recruited visa · and 1 more · 1 error");
-  await run.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle").click();
+  const summary = run.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle");
+  await see(summary).toHaveText(/^Process(?: · 6 tool calls)?$/);
+  await summary.click();
+  await see(summary).toHaveText("Recruited korea-trip · Passed it to korea-trip · Recruited visa · and 1 more · 1 error");
   await see(run.locator(".thread-activity-row-title")).toHaveText(["Looked at the partners", "Recruited korea-trip", "Passed it to korea-trip", "Recruited visa", "Passed it to visa", "Could not pass it to flights"]);
   await see(run.getByRole("alert")).toHaveText("Partner not found.");
   const answered = page.locator("article.from-agent").last().locator(".og-disclosure--room-run");

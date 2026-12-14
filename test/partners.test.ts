@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { PARTNERS_DESCRIPTION, incoming, returned } from "../src/partner-text.js";
+import { DEFAULT_AGENTS_MD, PARTNERS_DESCRIPTION, incoming, returned } from "../src/partner-text.js";
 import { newIdempotencyKey } from "../web/src/api/ledger";
 import { alice } from "./fixtures/mau.js";
 import { partnersFixture, type Turn } from "./fixtures/partners.js";
@@ -12,6 +12,23 @@ afterEach(async () => {
   vi.unstubAllGlobals(); vi.restoreAllMocks();
 });
 const duty = "Plans the Korea trip and tracks its bookings";
+
+it("sends only the owner's input as new content, including after ten completed turns", async () => {
+  const f = await partnersFixture(cleanup), id = f.agent.id;
+  f.respond(() => "Received.");
+  for (let i = 0; i < 11; i++) {
+    const text = `Owner request ${i}`;
+    await f.say(id, text);
+    const { body } = await f.turnOf(id, i);
+    expect(body.input).toBe(text);
+    expect(body.context).toBeUndefined();
+    expect(body.sessionId).toBe(f.turns[0]!.body.sessionId);
+    expect(body.instructions).toBe(f.turns[0]!.body.instructions);
+    expect(body.tools).toEqual(f.turns[0]!.body.tools);
+    await f.until(async () => (await f.answers(id)).length === i + 1, "answer");
+    await f.mau.completedTurns.tick();
+  }
+}, 45_000);
 
 it("recruits a partner for the owner's topic, hands it the request and brings its reply back to the owner", async () => {
   const f = await partnersFixture(cleanup);
@@ -28,8 +45,7 @@ it("recruits a partner for the owner's topic, hands it the request and brings it
   });
   await f.say(f.agent.id, "Plan a Korea trip for me");
   const hub = await f.turnOf(f.agent.id);
-  // A conversation's first turn is shown who the owner's other partners are without calling a tool.
-  expect(hub.told.partners).toBe('The owner has no other partners (you are "helper").');
+  expect(hub.body.context).toBeUndefined();
   expect(hub.body.tools.map((tool: { name: string }) => tool.name)).toEqual(["channel", "partners", "memory", "session_search", "proactive_work"]);
   const trip = await f.until(() => f.partner("korea-trip"), "recruit");
   const work = await f.turnOf(trip.id);
@@ -57,7 +73,7 @@ it("recruits a partner for the owner's topic, hands it the request and brings it
   // Opened by a partner's message, the session has the product's tools and the memory snapshot an owner's message would
   // give it. It has no channel to write on: its answer goes back to the sender.
   expect(work.body.tools.map((tool: { name: string }) => tool.name)).toEqual(["partners", "memory", "session_search", "proactive_work"]);
-  expect(work.body.instructions).toContain("Name: korea-trip\nDuty: " + duty); expect(work.body.instructions).toContain("<MEMORY.md>");
+  expect(work.body.instructions).toContain("Name: korea-trip\nDuty: " + duty); expect(work.body.instructions).not.toContain("<MEMORY.md>");
   expect(work.told.partners).toBeUndefined();
   // The result returns as a turn of the sender in the conversation the owner asked in, and its answer goes to the owner there.
   const back = await f.turnOf(f.agent.id, 1);
@@ -67,10 +83,11 @@ it("recruits a partner for the owner's topic, hands it the request and brings it
     yourMessage: "The owner wants a five-day Korea trip in spring. Draft an itinerary and say what you still need.", status: "completed", took: expect.stringMatching(/^\d+ s$/),
     answer: "Draft: five days in Seoul. Missing: the travel dates." }]);
   expect(back.body.toolOutput.name).toBe("partners");
+  expect(Object.keys(back.told)).toEqual(["partners"]);
   expect(back.body.sessionId).toBe(hub.body.sessionId);
   // The partners changed since this conversation was shown them, so it is shown them again: names and duties, and
   // neither a status nor the reply that this very turn hands over.
-  expect(back.told.partners).toBe(`The owner's other partners (you are "helper"):\n- korea-trip: ${JSON.stringify(duty)}`);
+  expect(back.told.partners).toBe(`Other partners:\n- korea-trip: ${JSON.stringify(duty)}`);
   await f.until(async () => (await f.answers(f.agent.id)).length === 2, "answer to the owner");
   expect(await f.answers(f.agent.id)).toEqual(["I recruited korea-trip for this and will report when it answers.",
     "The trip partner drafted five days in Seoul and needs your travel dates."]);
@@ -206,12 +223,15 @@ it("continues a conversation in a new session, once nothing runs in it, when its
   f.store(store => {
     for (const { id, value } of store.entries<Array<{ name: string }>>("business_session_catalog"))
       store.set("business_session_catalog", id, value.map(tool => tool.name === "partners" ? { ...tool, description: "An earlier description." } : tool));
+    for (const { id } of store.entries("business_session_instructions"))
+      store.set("business_session_instructions", id, "Original session rules");
     store.delete("partner_rotations", "partners");
   });
   // A turn that runs is not cancelled for it: it keeps the session it has.
   await f.say(f.agent.id, "Take your time");
   const second = await f.turnOf(f.agent.id, 1);
   expect(second.body.sessionId).toBe(first.body.sessionId);
+  expect(second.body.instructions).toBe("Original session rules");
   expect(f.store(store => store.get<{ agents: unknown[] }>("partner_rotations", "partners"))!.agents).toEqual([{ owner: "@alice:example.test", agentId: f.agent.id }]);
   await f.until(() => release, "running turn"); release!();
   await f.until(() => f.store(store => store.get<{ agents: unknown[] }>("partner_rotations", "partners"))!.agents.length === 0, "rotation");
@@ -219,6 +239,7 @@ it("continues a conversation in a new session, once nothing runs in it, when its
   await f.say(f.agent.id, "And now?");
   const third = await f.turnOf(f.agent.id, 2);
   expect(third.body.sessionId).not.toBe(first.body.sessionId);
+  expect(third.body.instructions).toContain(DEFAULT_AGENTS_MD);
   expect(third.body.tools.find((tool: { name: string }) => tool.name === "partners").description).toBe(PARTNERS_DESCRIPTION);
   expect((await f.events(f.agent.id)).filter(event => event.kind === "window")).toHaveLength(1);
   // It is done once: the session that began with the current description stays.

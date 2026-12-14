@@ -129,3 +129,29 @@ it.skipIf(!built)("creates a partner on the owner's computer, shows its pairing 
   await see(chip(page, laptop.id).locator(".agent-pixel-avatar")).toHaveAttribute("data-state", "offline");
   expect(errors).toEqual([]);
 }, 90_000);
+
+it.skipIf(!built)("opens a linked partner topic using the same /thread composer and reuses it on reply", async () => {
+  const f = await partnersFixture(cleanup, { webRoot });
+  const created = await f.api("/agents", { name: "linked", kind: "external" }), id = created.data.agent.id;
+  const computer = await linkComputer(f.base, created.data.pairing.code, cleanup, { partnerSessions: true });
+  computer.respond(turn => "回复 " + turn.body.input);
+  await f.until(async () => (await f.api("/agents/" + id)).data.partnerSessions, "link reports session support");
+  const { page, errors } = await browser(f);
+  await page.goto(f.base + "?agent=" + encodeURIComponent(id));
+  await see(chip(page, id)).toHaveAttribute("aria-current", "true");
+  const main = page.getByRole("textbox", { name: "发送消息…" });
+  await main.fill("/");
+  await page.getByRole("option", { name: /\/thread/ }).click();
+  await main.press("Enter");
+  const input = page.locator('[data-thread-page="draft"] textarea');
+  await input.fill("话题一");
+  await input.press("Enter");
+  const thread = page.locator('[data-thread-page^="ps-"]');
+  await see(thread.locator("article.from-agent").last()).toContainText("回复 话题一");
+  await thread.locator("textarea").fill("继续一");
+  await thread.locator("textarea").press("Enter");
+  await see(thread.locator("article.from-agent").last()).toContainText("回复 继续一");
+  expect(computer.turns).toHaveLength(2);
+  expect(computer.turns[1]!.body.sessionId).toBe(computer.turns[0]!.body.sessionId);
+  expect(errors).toEqual([]);
+}, 35000);

@@ -111,6 +111,7 @@ it("serves a local Mau to the bearer of the token only: product routes, Router's
 function localCheckout() {
   const root = temporary(), bin = join(root, "bin"), home = join(root, "home");
   execFileSync(process.execPath, [join(repository, "node_modules/typescript/bin/tsc"), "-p", join(repository, "tsconfig.json"), "--outDir", join(root, "dist"), "--declaration", "false", "--sourceMap", "false"], { stdio: "pipe" });
+  symlinkSync(join(repository, "src/default-agents.md"), join(root, "dist/default-agents.md"));
   for (const path of ["node_modules", "examples", "components.json", ".packages", "package.json"]) symlinkSync(join(repository, path), join(root, path));
   mkdirSync(bin); mkdirSync(join(home, ".codex"), { recursive: true });
   const docker = (script: string) => writeFileSync(join(bin, "docker"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });

@@ -1,10 +1,10 @@
 # Mau CLI
 
 Install Node.js 24 or later, then install the client archive (`olorinm-mau-cli-VERSION.tgz`) attached to a release
-on the [Releases page](https://github.com/Olorinm/mau/releases). For example, for version 0.1.0-alpha.88:
+on the [Releases page](https://github.com/Olorinm/mau/releases). For example, for version 0.1.0-alpha.89:
 
 ```sh
-npm install --global https://github.com/Olorinm/mau/releases/download/v0.1.0-alpha.88/olorinm-mau-cli-0.1.0-alpha.88.tgz
+npm install --global https://github.com/Olorinm/mau/releases/download/v0.1.0-alpha.89/olorinm-mau-cli-0.1.0-alpha.89.tgz
 mau --version
 ```
 

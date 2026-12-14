@@ -30,7 +30,7 @@ it("the owner opens a thread with a partner, which names it, sends work out of i
   const listed = async () => (await f.api(path)).data as { data: any[]; active: any[] };
   expect((await listed()).active).toMatchObject([{ id, chatId: `obs:${f.agent.id}:${id}`, title: "Pull last week's signups.", startedBy: { id: "", name: "" }, hot: true, ownerLast: "Pull last week's signups." }]);
   // The partner names it, and sends work out of it: the roster is shown there as in its conversation.
-  expect(first.told.partners).toEqual(expect.stringContaining("The owner has no other partners"));
+  expect(first.body.context).toBeUndefined();
   expect(await first.call("partners", { action: "rename", title: "  Signups by channel " })).toEqual({ status: "renamed", session: id, title: "Signups by channel" });
   expect(await first.call("partners", { action: "thread", title: "Nested" })).toMatchObject({ isError: true, error: "partner_thread_not_available" });
   expect(await first.call("partners", { action: "recruit", name: "data", duty })).toMatchObject({ status: "recruited", partner: { name: "data" } });
@@ -94,8 +94,7 @@ it("a partner takes work out of its conversation into a thread of its own, with 
   expect(work.text).toContain("Continue the owner's task");
   expect(work.text).not.toContain("508 against 529");
   expect(work.text).toContain('You are now in the task thread "Channel drop"');
-  expect(work.told.place).toBeUndefined();
-  expect(work.told.partners).toBeUndefined();
+  expect(work.body.context).toBeUndefined();
   // In the thread it works as in a turn of the owner's: it can send work to partners, and name the thread.
   expect(await work.call("partners", { action: "rename", title: "Referral drop" })).toMatchObject({ status: "renamed", title: "Referral drop" });
   expect((await work.call("partners", { action: "roster" })).isError).toBeUndefined();

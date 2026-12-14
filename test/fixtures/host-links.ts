@@ -13,7 +13,7 @@ interface Run { id: string; sessionId: string; runtimeId: string; status: string
 
 /** Enroll a computer with a pairing code. It is connected when this returns. */
 export async function linkComputer(base: string, code: string, cleanup: Array<() => unknown>,
-  device: { name?: string; platform?: string; runtime?: { id: string; kernel: string } } = {}) {
+  device: { partnerSessions?: boolean; tokens?: number; name?: string; platform?: string; runtime?: { id: string; kernel: string } } = {}) {
   const runtime = device.runtime ?? { id: "local", kernel: "claude" };
   const response = await fetch(base + HOST_LINK_ENROLL_PATH, { method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ code, deviceName: device.name ?? "laptop", platform: device.platform ?? "darwin", runtime }) });
@@ -24,7 +24,7 @@ export async function linkComputer(base: string, code: string, cleanup: Array<()
   const answer = (method: string, path: string, body: any): { status: number; body: unknown } => {
     const url = new URL(path, "http://host.local"), [, , area, id, action, callId] = url.pathname.split("/");
     if (path === "/v1/health") return { status: 200, body: { ok: true, protocolVersion: 1, capabilities: { runIdempotency: true } } };
-    if (path === "/v1/runtimes") return { status: 200, body: { runtimes: [{ id: runtime.id }] } };
+    if (path === "/v1/runtimes") return { status: 200, body: { runtimes: [{ id: runtime.id, ...(device.partnerSessions ? { partnerSessions: true } : {}) }] } };
     // Like Agent Kit's Host on a link: runs only, and a run of text only.
     if (area !== "runs") { refused.push(`${method} ${url.pathname}`); return { status: 403, body: { error: "link_route_not_allowed" } }; }
     const view = ({ requestKey: _key, ...run }: Run) => run;
@@ -50,6 +50,10 @@ export async function linkComputer(base: string, code: string, cleanup: Array<()
     const run = runs.get(id!);
     if (!run) return { status: 404, body: { error: "run_not_found" } };
     if (!action) return { status: 200, body: view(run) };
+    if (action === "events" && device.tokens) return { status: 200, body: { events: [{ sequence: 1, event: {
+      type: "native.notification", runId: run.id, threadId: "local", turnId: run.id,
+      notification: { method: "session/update", params: { update: { sessionUpdate: "usage_update", used: device.tokens } } },
+    } }], cursor: 1, hasMore: false, historyTruncated: false, liveGap: false } };
     if (action === "events") return { status: 200, body: { events: [], cursor: Number(url.searchParams.get("after")), hasMore: false, historyTruncated: false, liveGap: false } };
     if (action === "calls" && !callId) return { status: 200, body: { calls: calls.filter(call => call.runId === run.id) } };
     if (action === "calls") {

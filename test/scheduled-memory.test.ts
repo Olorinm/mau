@@ -50,7 +50,8 @@ function fixture() {
 }
 const request = (event: string, sessionId = "schedule-session") => ({
   sessionId, runtimeId: "native", instructions: "Stable role", input: "", requestKey: `request-${event}`, admission: schedule(event),
-  context: { source: { kind: "schedule", reference: event }, conversationId: "owner-main" },
+  context: { source: "scheduled_rule", timeZone: "Asia/Shanghai", previous: [{ cursor: "last" }],
+    scheduledAt: "2026-11-01T01:00:00Z", deadline: "2026-11-01T01:10:00Z" },
   toolOutput: { namespace: "mau", name: "proactive_work", retain: false,
     output: JSON.stringify({ source: { kind: "schedule", reference: event }, message: "Check today's relevant mail." }) },
 });
@@ -66,8 +67,7 @@ it("puts fresh screened memory in the native scheduled tool output without chang
   expect(output).toMatchObject({ source: { kind: "schedule", reference: "first" }, message: "Check today's relevant mail." });
   expect(memory).toMatchObject({ mode: "read_only", usage: { used: 25, limit: 4000 }, blocked: 0, overCapacity: false });
   expect(memory.text).toContain("Prefers a concise digest."); expect(memory.text).toContain("never permission");
-  const { text: _text, ...metadata } = memory;
-  expect(body.context.scheduledMemory).toEqual(metadata); expect(body.context.scheduledMemory).not.toHaveProperty("text");
+  expect(body.context).toEqual(request("first").context);
   expect(readFileSync(f.path)).toEqual(before);
   expect(f.store.entries("employee_memory_snapshots")).toEqual([]);
   expect(JSON.stringify(f.partner.definitions)).toBe(definitions);
@@ -136,6 +136,7 @@ it("filters poisoned notes and omits an over-capacity memory from scheduled inpu
 it("uses complete per-turn context for text turns and excludes disabled or mismatched admissions", async () => {
   const f = fixture(); f.memory.mutate(owner, agentId, { action: "add", content: "Relevant knowledge." }); await f.host.connect();
   const { toolOutput: _tool, ...text } = request("text"); await f.host.start({ ...text, input: "Do scheduled work" });
+  expect(f.requests[0].context).toMatchObject(text.context);
   expect(f.requests[0].context.scheduledMemory.text).toContain("Relevant knowledge."); expect(f.requests[0].toolOutput).toBeUndefined();
   expect(f.partner.scheduledContext(ownerAdmission)).toBeUndefined();
   expect(f.partner.scheduledContext({ ...schedule("foreign"), owner: "bob" })).toBeUndefined();

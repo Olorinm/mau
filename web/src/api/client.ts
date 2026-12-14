@@ -38,6 +38,7 @@ export interface AgentSummary {
   /** `external`: it runs on the owner's own computer, which pairs with it; it has no environment. */
   kind: "managed" | "external";
   connection?: DeviceConnection;
+  partnerSessions?: boolean;
   device?: DeviceView | null;
   /** When the partner was dismissed: it keeps its conversation and memory, and is not listed until it is restored. */
   dismissed?: string | null;
@@ -180,7 +181,7 @@ export function mauApi(token: string) {
     options: () => request<{ environments: EnvironmentProfile[] }>(mau + "/options", { token }),
     agents: () => request<{ data: AgentSummary[] }>(mau + "/agents", { token }).then((r) => r.data),
     agent: (id: string) => request<AgentSummary>(mau + agent(id), { token }),
-    /** The partner's fixed instructions (read-only): its environment profile's, or its own text in a shared environment. */
+    /** The partner's read-only AGENTS.md, including Mau's default rules when partner tools are enabled. */
     agentInstructions: (id: string) => request<{ text: string }>(mau + agent(id) + "/instructions", { token }),
     /** The models and efforts the partner's kernel offers and its runtime allows, with the owner's choice. */
     nativeCommands: (id: string) => request<{ commands: Array<{ name: string; description: string }> }>(mau + agent(id) + "/native/commands", { token }),

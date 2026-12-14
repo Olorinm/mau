@@ -275,9 +275,10 @@ try {
   const scheduledMemory = JSON.parse(scheduled.params.toolOutput.output).scheduledMemory;
   assert.equal(scheduledMemory.mode, "read_only");
   assert.match(scheduledMemory.text, /Use concise fixture reports/);
-  const scheduledContext = JSON.parse(scheduled.params.additionalContext.agent_host.value).scheduledMemory;
-  const { text: _memoryText, ...memoryMetadata } = scheduledMemory;
-  assert.deepEqual(scheduledContext, memoryMetadata);
+  const scheduledContext = JSON.parse(scheduled.params.additionalContext.agent_host.value);
+  assert.equal(scheduledContext.timeZone, "Asia/Shanghai");
+  assert.ok(scheduledContext.deadline);
+  assert.equal(scheduledContext.scheduledMemory, undefined);
   assert.equal(scheduled.params.additionalContext.agent_host.kind, "untrusted");
   assert.ok(allNative.some(value => value.method === "thread/start" && value.params.developerInstructions?.includes("Use concise fixture reports")));
   assert.match(JSON.stringify(await api(`/agents/${agent.id}/memory`)), /Use concise fixture reports/);

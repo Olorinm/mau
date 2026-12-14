@@ -346,7 +346,7 @@ it.skipIf(!built)("the profile lists what was written to the memory when the own
 it.skipIf(!built)(
   "the profile lists the partner's documents: instructions are read beside the conversation and memory is edited there as one document",
   async () => {
-    const f = await mauFixture(cleanup, { webRoot });
+    const f = await mauFixture(cleanup, { webRoot }, { nativeWork: { partnerTools: true } });
     await f.api(f.path, { profileId: "cloud" }); expect((await f.settled()).state).toBe("ready");
     const memory = `/agents/${f.agent.id}/memory`;
     // Entries a Markdown editor writes back in its own way; they have to stay four entries, in order.
@@ -365,7 +365,9 @@ it.skipIf(!built)(
     // The instructions open as a card beside the conversation, at its level, and cannot be changed.
     await profile.getByRole("button", { name: "AGENTS.md", exact: true }).click();
     const document = page.getByRole("complementary", { name: "文档" });
+    await see(document).toContainText("partners(action=thread)");
     await see(document).toContainText("Work carefully.");
+    await see(document).toContainText("Name: helper");
     await see(document.getByRole("button", { name: "保存" })).toHaveCount(0);
     const [chat, card] = await page.evaluate(() => [".room-main-panel", ".mau-side-document"].map((q) => document.querySelector(q)!.getBoundingClientRect()).map((r) => [r.left, r.top, r.right, r.bottom]));
     expect(card![0]!).toBeGreaterThan(chat![2]!); expect(Math.abs(card![1]! - chat![1]!)).toBeLessThan(1); expect(Math.abs(card![3]! - chat![3]!)).toBeLessThan(1);

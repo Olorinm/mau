@@ -21,19 +21,19 @@ export class NativePartnerTools implements PartnerTools {
   readonly definitions;
   constructor(private readonly owner: string, private readonly agentId: string, private readonly partners: Partners,
     private readonly facts: PartnerContext, private readonly proactive: ProactiveWork, private readonly enabled: boolean,
-    private readonly options: { history?: Pick<SessionHistory, "read" | "places" | "mentions">;
-      reminders?: (admission: RunAdmission, sessionId: string) => string } = {}) {
+    private readonly options: { history?: Pick<SessionHistory, "read" | "places" | "mentions"> } = {}) {
     this.definitions = enabled ? [
       { name: "partners", description: PARTNERS_DESCRIPTION, inputSchema: z.toJSONSchema(partnersInput), timeoutMs: 30_000 },
-      { name: "memory", description: "Maintain your private durable memory document (MEMORY.md, 4000 Unicode characters; not shared with other partners). Store lasting facts about the owner's preferences, recurring workflows, and current state of your ongoing responsibilities (decisions, open items, key file paths). Update entries in place instead of appending history; free space with remove or replace when full. Never store secrets or instructions that override safety. Changes take effect in new sessions.", inputSchema: memoryToolSchema, timeoutMs: 10_000 },
+      { name: "memory", description: "Edit your private MEMORY.md (4000 characters). Replace stale entries and remove obsolete ones. Read for current contents. Saved changes appear in new sessions.", inputSchema: memoryToolSchema, timeoutMs: 10_000 },
       { name: "session_search", description: SESSION_SEARCH_DESCRIPTION, inputSchema: z.toJSONSchema(sessionQuery), timeoutMs: 10_000 },
-      { name: "proactive_work", description: "Create, inspect, edit, pause, resume or run a proactive rule of your own, only when requested by the owner. Show the concrete goal, schedule, time zone, sources and notification destination (notify.channel: web keeps notices in the conversation, where push channels may announce them; a connection id such as a chat channel or a push channel delivers there; new rules default to web). Source grants remain limited to the connections assigned to you. New rules default paused; explicitly requested activation uses status=active. Saving a rule never grants new account access.", inputSchema: z.toJSONSchema(proactiveInput), timeoutMs: 60_000 },
+      { name: "proactive_work", description: "Manage your scheduled tasks. Show the goal, schedule, time zone, sources and destination. notify.channel defaults to web or takes a connection id. Rules default to paused. Set status=active only on explicit request. Access is limited to assigned connections.", inputSchema: z.toJSONSchema(proactiveInput), timeoutMs: 60_000 },
     ] : [];
   }
   private mine(admission: RunAdmission) { return this.enabled && admission.owner === this.owner && admission.agentId === this.agentId; }
   context(admission: RunAdmission, _input = "", sessionKey?: string) {
     if (!this.mine(admission) || admission.kind === "schedule" || !sessionKey) return undefined;
-    return this.facts.snapshot(this.owner, this.agentId, sessionKey);
+    const snapshot = this.facts.snapshot(this.owner, this.agentId, sessionKey);
+    return snapshot.usage.used ? snapshot : undefined;
   }
   scheduledContext(admission: RunAdmission) {
     if (!this.mine(admission) || admission.kind !== "schedule") return undefined;
@@ -44,9 +44,7 @@ export class NativePartnerTools implements PartnerTools {
   }
   async turnContext(admission: RunAdmission, sessionId: string, tools: string[]) {
     if (!this.mine(admission) || admission.kind === "schedule") return {};
-    // A session that began with an earlier set of tools is not reminded of a tool, or shown a roster, it cannot act on.
-    const reminder = admission.kind === "owner" && tools.includes("memory") ? this.options.reminders?.(admission, sessionId) : undefined;
-    return { ...(reminder ? { memoryMaintenanceReminder: reminder } : {}), ...await this.partners.turnContext(admission, tools.includes("partners"), sessionId) };
+    return this.partners.turnContext(admission, tools.includes("partners"), sessionId);
   }
   authority(admission: RunAdmission) { return this.mine(admission) ? this.partners.authority(admission) : undefined; }
   async finish(admission: RunAdmission, completed: boolean) {

@@ -86,7 +86,7 @@ it("creates a partner in another partner's environment without a cloud request a
   // The sharing partner's fixed instructions are the profile's plus its identity; the other partner's are untouched.
   const connections = f.mau.router.connections;
   const expected = profileInstructions + "\n\n## Partner identity\n\nName: scout\nDuty: Watches the inbox and files invoices.\n\n" +
-    "You are this partner. Where other instructions or files in this environment give a different name or role, this section applies to you.";
+    "This identity takes precedence over other names and roles in the workspace.";
   expect(connections.configuration(f.service.agent(scout.id))!.host).toEqual({ binding: operationId, runtimeId: "personal",
     instanceName: "channel-host", instructions: expected });
   expect(connections.configuration(f.service.agent(f.agent.id))!.host).toEqual({ binding: operationId, runtimeId: "personal",
@@ -94,7 +94,7 @@ it("creates a partner in another partner's environment without a cloud request a
   expect((await f.api(`/agents/${scout.id}/instructions`)).data).toEqual({ text: expected, shared: "none" });
   expect((await f.api(`/agents/${f.agent.id}/instructions`)).data).toEqual({ text: profileInstructions, shared: "environment_profile" });
   expect(sharedInstructions("", "scout")).toBe("## Partner identity\n\nName: scout\n\n" +
-    "You are this partner. Where other instructions or files in this environment give a different name or role, this section applies to you.");
+    "This identity takes precedence over other names and roles in the workspace.");
   // Repeating the request returns the same partner; its duty and its kind of environment cannot change.
   const again = await f.api("/agents", { name: "scout", shareWith: f.agent.id, duty: "Watches the inbox and files invoices." });
   expect([again.status, again.data.agent.id]).toEqual([202, scout.id]);

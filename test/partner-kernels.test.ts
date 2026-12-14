@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DurableStore } from "../src/store.js";
 import { privateFile } from "../src/files.js";
-import { KERNEL_KEPT, OTHER_KERNELS, incoming } from "../src/partner-text.js";
+import { DEFAULT_AGENTS_MD, KERNEL_KEPT, OTHER_KERNELS, incoming } from "../src/partner-text.js";
 import { codexAccount } from "../src/environments.js";
 import { alice, mauFixture } from "./fixtures/mau.js";
 import { partnersFixture, type PartnersFixture, type Turn } from "./fixtures/partners.js";
@@ -70,6 +70,22 @@ it("a Codex partner recruits a Claude partner into its environment; the message 
   expect(host(f.agent.id)).toMatchObject({ binding: operationId, runtimeId: "personal" });
   expect((await f.mau.environments.files(writer.id, operationId)).directory).toBe((await f.mau.environments.files(f.agent.id, operationId)).directory);
   expect([hub.body.runtimeId, work.body.runtimeId]).toEqual(["personal", "claude"]);
+  // The read-only AGENTS.md is also the beginning of each Host request, even with no duty or lazy tools.
+  for (const turn of [hub, work]) {
+    const doc = (await f.api(`/agents/${turn.agentId}/instructions`)).data.text;
+    expect(doc.startsWith(DEFAULT_AGENTS_MD + "\n\nWork carefully.")).toBe(true);
+    expect(doc).toContain("partners(action=thread)");
+    expect(doc).toContain("Name: " + f.name(turn.agentId));
+    expect(turn.body.instructions.startsWith(doc)).toBe(true);
+    expect(turn.body.instructions.split(DEFAULT_AGENTS_MD)).toHaveLength(2);
+    expect(turn.body.instructions.split("## Partner identity")).toHaveLength(2);
+    expect(doc).not.toContain("<MEMORY.md>");
+    expect(doc).not.toContain("Use the channel tool");
+  }
+  expect(hub.body.instructions).toContain("Use the channel tool");
+  expect(hub.body.input).toBe("Have this week's letter drafted");
+  expect(hub.body.context).toBeUndefined();
+  expect(work.told).toEqual({ partnerMessage: { id: seen.sent.messageId, intent: "relay" } });
   // A runtime without native tool output is given the message as text behind Router's notice, with the partner's
   // model selection, the product tools and its memory, and Mau records the input as delivered, not as a person's.
   const record = f.record(seen.sent.messageId);
@@ -77,7 +93,7 @@ it("a Codex partner recruits a Claude partner into its environment; the message 
   expect(work.body.input).toBe(JSON.stringify({ from: { partner: "helper" }, ...incoming(record) }));
   expect(work.body.settings).toEqual({ model: "claude-small" });
   expect(work.body.tools.map((tool: { name: string }) => tool.name)).toEqual(["partners", "memory", "session_search", "proactive_work"]);
-  expect(work.body.instructions).toContain("Name: writer\nDuty: Writes the weekly letter"); expect(work.body.instructions).toContain("<MEMORY.md>");
+  expect(work.body.instructions).toContain("Name: writer\nDuty: Writes the weekly letter"); expect(work.body.instructions).not.toContain("<MEMORY.md>");
   expect(f.store(store => store.get<{ inputRole: string }>("business_turn_inputs", `${writer.id}:${operationId}:${work.runId}`))).toMatchObject({ inputRole: "tool" });
   // The result returns to the recruiter on its own kernel. What the partner's turn was submitted with stays on the message record.
   const back = await f.turnOf(f.agent.id, 1);
@@ -267,7 +283,7 @@ it("sets up an environment with one kernel with the shared model services and th
     instructions: "Work carefully.\nAnswer in the owner's language.", binding: operationId } }] }, null, 2) + "\n");
   expect(channels(scout.id)).toBe(JSON.stringify({ agents: [{ agentId: scout.id, connections: [], host: { binding: operationId, runtimeId: "personal", instanceName: "channel-host",
     instructions: "Work carefully.\nAnswer in the owner's language.\n\n## Partner identity\n\nName: scout\nDuty: Watches the inbox\n\n" +
-      "You are this partner. Where other instructions or files in this environment give a different name or role, this section applies to you." } }] }, null, 2) + "\n");
+      "This identity takes precedence over other names and roles in the workspace." } }] }, null, 2) + "\n");
 }, 60_000);
 
 it("uploads the private files of each kernel in a multi-kernel profile", async () => {

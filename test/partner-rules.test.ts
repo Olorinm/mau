@@ -154,17 +154,18 @@ it("dismisses a partner by archiving it and restores it when its name is recruit
   f.mau.facts.mutate(alice, trip.id, { action: "add", content: "Flights are booked for May" });
   expect(await call({ action: "dismiss", name: "nobody" })).toMatchObject({ isError: true, error: "partner_not_found", partners: ["trip"] });
   expect(await call({ action: "dismiss", name: "helper" })).toMatchObject({ isError: true, error: "partner_is_self" });
+  const admitted = await f.admission(turn);
+  expect((await f.mau.partners.turnContext(admitted, true, "session-a")).partners).toContain("- trip:");
   expect(await call({ action: "dismiss", name: "trip" })).toEqual({ status: "dismissed", name: "trip" });
   expect(await call({ action: "dismiss", name: "trip" })).toMatchObject({ status: "dismissed" });
   // Hidden from the roster and from what a turn is shown, listed on request, and not messaged.
   expect((await call({ action: "roster" })).partners).toEqual([]);
   expect((await call({ action: "roster", includeDismissed: true })).partners).toMatchObject([{ name: "trip", status: "dismissed", dismissedAt: expect.any(String) }]);
-  expect((await f.mau.partners.turnContext(await f.admission(turn), true)).partners).toBe('The owner has no other partners (you are "helper").');
-  // A session reads who the partners are once and again when that changes; another session has not read it yet.
-  const admitted = await f.admission(turn);
-  expect((await f.mau.partners.turnContext(admitted, true, "session-a")).partners).toContain("The owner has no other partners");
+  // Only a session that previously saw a partner needs to be told the roster is now empty.
+  expect(await f.mau.partners.turnContext(admitted, false, "session-a")).toEqual({});
+  expect(await f.mau.partners.turnContext(admitted, true, "session-a")).toEqual({ partners: "No other partners." });
   expect(await f.mau.partners.turnContext(admitted, true, "session-a")).toEqual({});
-  expect((await f.mau.partners.turnContext(admitted, true, "session-b")).partners).toContain("The owner has no other partners");
+  expect(await f.mau.partners.turnContext(admitted, true, "session-b")).toEqual({});
   expect(await call({ action: "message", to: "trip", text: "Any news?" })).toMatchObject({ isError: true, error: "partner_dismissed" });
   // Nothing was deleted: the agent, its memory and its conversation are as they were.
   expect((await f.api(`/agents/${trip.id}`)).data).toMatchObject({ agent: { id: trip.id, name: "trip" }, duty, dismissed: expect.any(String) });
@@ -278,7 +279,7 @@ it("refuses a further message when four of a sender's messages wait for replies,
   // What a session was shown names the partner and its duty. A partner that starts working and messages that wait
   // change neither, so the session is not shown it again: the roster action answers how a partner is doing.
   const admitted = await f.admission(turn);
-  expect((await f.mau.partners.turnContext(admitted, true, "session")).partners).toBe(`The owner's other partners (you are "helper"):\n- trip: ${JSON.stringify(duty)}`);
+  expect((await f.mau.partners.turnContext(admitted, true, "session")).partners).toBe(`Other partners:\n- trip: ${JSON.stringify(duty)}`);
   for (const n of [1, 2, 3, 4]) sent.push(await send(`Question ${n}`));
   expect(sent.map(result => result.status)).toEqual(["sent", "sent", "sent", "sent"]);
   expect((await call({ action: "roster" })).partners).toMatchObject([{ name: "trip", status: "working", waiting: { messages: 4 } }]);

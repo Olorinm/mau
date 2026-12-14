@@ -53,7 +53,7 @@ function Interaction({ call, claimId, api, active, onAnswered, controls }: {
 /** The fields a run surface reads; a Router task or a ledger turn (TurnDetail) both provide them. */
 export interface TaskLike {
   id: string; status: string; cancelRequested?: boolean;
-  runs: ReadonlyArray<{ claimId: string; runId: string | null; phase: string }>;
+  runs: ReadonlyArray<{ claimId: string; runId: string | null; phase: string; toolCount?: number }>;
 }
 
 function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, controls, partnerLink, incoming, waiting }: { task: TaskLike; run?: TaskLike["runs"][number] | undefined; waiting?: string | undefined; token: string; agentId: string; fallback: string; onInsertPrompt(prompt: string): void; controls?: RunControls | undefined;
@@ -74,10 +74,12 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
   const uncertain = run?.phase === "unknown" || task.status === "unknown";
   const terminal = uncertain || ["completed", "failed", "canceled", "rejected"].includes(task.status);
   const key = ["run", token, agentId, claimId];
-  // Finished runs are read from Router's copy, so history loads without waking the partner.
-  // They never change again: read every page before publishing (one paint, not one per page)
-  // and keep the result, so reopening a conversation does not read it again.
-  const query = useQuery({ queryKey: key, enabled: canRead, retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false,
+  const [opened, setOpened] = useState(false);
+  // The ledger already has the delivered reply. Fetch a finished process
+  // only on expansion, or finish draining a stream we are already following.
+  const query = useQuery<Awaited<ReturnType<RunReader["refresh"]>>>({ queryKey: key,
+    enabled: q => canRead && (!terminal || opened || q.state.data?.detail.run.status === "running" || !!q.state.data?.more),
+    retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false,
     queryFn: async ({ signal }) => {
       let result = await reader.refresh(signal);
       while (terminal && result.more) result = await reader.refresh(signal);
@@ -103,11 +105,13 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     : active ? pending ? zh ? "等待你的回应" : "Waiting for your response" : task.cancelRequested ? zh ? "正在停止…" : "Stopping…" : zh ? "正在执行" : "Running"
     : data?.detail.run.outcome?.error === "model_refusal" ? zh ? "模型拒绝了这次请求" : "Model refused the request"
     : status === "completed" ? zh ? "已完成" : "Completed" : status === "cancelled" ? zh ? "已取消" : "Cancelled" : zh ? "执行未完成" : "Execution failed");
-  // Older runs without Router's copy need the partner awake; expanding the row wakes it.
+  // A sleeping partner is woken only by an explicit expansion.
   const sleeping = !data && terminal && query.error instanceof ApiError && query.error.code === "environment_not_ready";
   // Until a finished run's process arrives, hold its place with the same collapsed row.
-  const placeholder = canRead && !data && terminal && (sleeping || query.isPending);
-  const [opened, setOpened] = useState(false);
+  const placeholder = canRead && !data && terminal;
+  const processLabel = run?.toolCount
+    ? (zh ? `执行过程 · ${run.toolCount} 次工具调用` : `Process · ${run.toolCount} tool ${run.toolCount === 1 ? "call" : "calls"}`)
+    : zh ? "执行过程" : "Process";
   const wake = useMutation({
     mutationFn: async () => {
       const api = mauApi(token);
@@ -130,7 +134,7 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
       wakeRun();
     }
   }, [opened, sleeping, wakeRun]);
-  const failure = sleeping ? null : query.error ?? cancel.error ?? wake.error;
+  const failure = cancel.error ?? (opened ? wake.error : null) ?? (sleeping || (terminal && !opened) ? null : query.error);
   const diagnosticLabels: Record<string, string> = zh
     ? { mcp: "MCP 工具", plugin: "插件", auth: "登录或凭据", runtime: "内核运行" }
     : { mcp: "MCP tools", plugin: "Plugin", auth: "Login or credentials", runtime: "Runtime" };
@@ -139,7 +143,7 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     const code = info?.params?.category;
     return info?.method === "host/diagnostic" && code && Object.hasOwn(diagnosticLabels, code) ? [code] : [];
   }));
-  const answer = active ? data?.view.text : data?.detail.run.answer || data?.view.text;
+  const answer = active ? data?.view.text : data?.detail.run.answer || data?.view.text || fallback;
   const interactions = calls.map(call => ({call, request: describeInteraction({method: call.name, params: call.input} as NativeRequest)}));
   // A refused call of a product tool says why in words; the partners tool always does, whatever its code.
   const parts = data ? normalizePartFileLinks(projectHostMessage(data.view.events, {active, answer: answer ?? "", detailsLabel: zh ? "参数与结果" : "Input and output",
@@ -169,9 +173,10 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     <RunMessage id={claimId} parts={parts} fallbackText={data ? "" : normalizeFileMarkdownLinks(fallback)}
       onProcessToggle={setOpened}
       {...(placeholder ? {placeholder: {
-        label: wake.isPending ? zh ? "正在唤醒伙伴…" : "Waking the partner…" : zh ? "执行过程" : "Process",
+        label: wake.isPending ? zh ? "正在唤醒伙伴…" : "Waking the partner…" : processLabel,
         content: sleeping ? <p className="mau-muted">{wake.isPending ? zh ? "伙伴醒来后会自动加载执行过程。" : "The process loads once the partner is awake."
-          : zh ? "展开即可唤醒伙伴并加载执行过程。" : "Expand to wake the partner and load the process."}</p> : null,
+          : <>{zh ? "伙伴暂时不可用。" : "Partner unavailable. "}<Button onClick={() => wake.mutate()}>{zh ? "重试唤醒" : "Retry wake-up"}</Button></>}</p>
+          : opened && query.isFetching ? <p className="mau-muted">{zh ? "正在加载步骤…" : "Loading steps…"}</p> : null,
       }} : {})}
       status={uncertain && !data ? "interrupted" : !data && !terminal ? query.error ? "failed" : "running" : active ? "running" : status === "completed" ? "done" : status === "cancelled" ? "interrupted" : "failed"}
       {...((!data && !terminal && query.error) || uncertain || status === "cancelled" || status === "failed" ? {statusText: label} : {})}
@@ -215,6 +220,6 @@ export function TaskSurface({ task, token, agentId, fallback, onInsertPrompt, co
   // arrives. Keep its component mounted so both the process and the message stay open.
   const runs = task.runs.length ? task.runs : [undefined];
   return <>{runs.map((run, index) => <RunSurface key={index === 0 ? task.id : run?.claimId}
-    task={task} run={run} token={token} agentId={agentId} fallback={fallback} waiting={waiting}
+    task={task} run={run} token={token} agentId={agentId} fallback={index === runs.length - 1 ? fallback : ""} waiting={waiting}
     onInsertPrompt={onInsertPrompt} controls={controls} partnerLink={partnerLink} incoming={index === 0 ? incoming : undefined} />)}</>;
 }

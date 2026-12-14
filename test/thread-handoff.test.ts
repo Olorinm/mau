@@ -14,20 +14,23 @@ it("forks once after the tool result, keeps main free, and routes only explicit 
   const f = await partnersFixture(cleanup), end = f.hold(), id = f.agent.id;
   await f.say(id, task);
   const first = await f.turnOf(id), opened = await first.call("partners", move);
-  expect(first.told.place).toContain("Main web");
+  expect(first.body.context).toBeUndefined();
+  expect(first.body.instructions).toContain("partners(action=thread)");
   expect(await first.call("partners", move)).toMatchObject({ session: opened.session });
   expect(f.forks).toHaveLength(0);
   end(first, "Moved");
   const job = await f.turnOf(id, 1);
   expect(job.text).toContain("receipt Q7");
   expect(job.body.instructions).toEqual(first.body.instructions);
-  expect(job.told.partners).toBeUndefined();
-  expect(job.told.place).toBeUndefined();
+  expect(job.body.context).toBeUndefined();
+  expect(job.text).toContain("You are now in the task thread");
   expect(f.forks).toHaveLength(1);
   expect(job.body.tools).toEqual(first.body.tools);
   await f.say(id, "What is 3 + 4?");
   const main = await f.turnOf(id, 2);
   expect(main.body.sessionId).toEqual(first.body.sessionId);
+  expect(main.body.context).toBeUndefined();
+  expect(main.body.instructions).toEqual(first.body.instructions);
   expect(await main.call("partners", { action: "status", session: opened.session })).toMatchObject({ status: "running" });
   expect(f.steers).toEqual([]);
   end(main, "7");
@@ -78,14 +81,14 @@ it("forwards a roster change during handoff once, independently of the main conv
   const f = await partnersFixture(cleanup), end = f.hold(), id = f.agent.id;
   await f.say(id, task);
   const source = await f.turnOf(id);
-  expect(source.told.partners).toContain("no other partners");
+  expect(source.body.context).toBeUndefined();
   expect(await source.call("partners", { action: "recruit", name: "data", duty: "Check experiment results" }))
     .toMatchObject({ status: "recruited" });
   const { session } = await source.call("partners", move);
   end(source);
   const job = await f.turnOf(id, 1);
   expect(job.told.partners).toContain("- data:");
-  expect(job.told.place).toBeUndefined();
+  expect(Object.keys(job.told)).toEqual(["partners"]);
   end(job, "Ready");
   await f.until(async () => (await f.thread(id, session)).some(e => e.kind === "message" && e.text === "Ready"), "idle");
   await f.say(id, extra);
@@ -93,8 +96,7 @@ it("forwards a roster change during handoff once, independently of the main conv
   expect(main.told.partners).toBe(job.told.partners);
   await main.call("partners", { action: "steer", session });
   const next = await f.turnOf(id, 3);
-  expect(next.told.partners).toBeUndefined();
-  expect(next.told.place).toBeUndefined();
+  expect(next.body.context).toBeUndefined();
   end(next); end(main);
 }, 60_000);
 
@@ -111,8 +113,8 @@ it("a kernel without fork receives the original, in-turn supplements and receipt
   expect(job.text).toContain(extra);
   expect(job.text).toContain("receipt Q7");
   expect(job.text).toContain("session_search");
-  expect(job.told.partners).toEqual(source.told.partners);
-  expect(job.told.place).toContain("existing web thread");
+  expect(job.body.context).toBeUndefined();
+  expect(job.text).toContain("first turn of the thread");
   expect((await f.thread(id, session)).length).toBeGreaterThan(0);
   end(job);
 }, 45_000);

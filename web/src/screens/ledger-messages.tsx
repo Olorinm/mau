@@ -483,8 +483,9 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   // A dismissed partner keeps its conversation and is put away from the list.
   const activeAgents = (agents.data ?? []).filter((item) => !item.dismissed);
   // Each partner's hot threads stand under its row in the list, whichever conversation is on screen.
-  const managed = activeAgents.filter(item => item.kind !== "external");
-  const hotLists = useQueries({ queries: managed.map(({ agent }) => ({ queryKey: ["partner-threads-hot", session.owner, agent.id],
+  const threadHistory = (agents.data ?? []).filter(item => item.kind !== "external" || item.partnerSessions);
+  const withThreads = threadHistory.filter(item => !item.dismissed);
+  const hotLists = useQueries({ queries: withThreads.map(({ agent }) => ({ queryKey: ["partner-threads-hot", session.owner, agent.id],
     queryFn: () => mauApi(session.token).sessions(agent.id), retry: false, refetchInterval: 15_000 })) });
   const summaries = new Map(list.map((chat) => [chat.chatId, chat]));
   // How a thread stands, from what is known of it: a reply runs, an approval or a question waits for the owner, something is unread.
@@ -502,7 +503,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     wantThread.current = want;
     setSelected(chat.chatId);
   };
-  const threadRows = new Map(managed.map(({ agent }, index) => {
+  const threadRows = new Map(withThreads.map(({ agent }, index) => {
     const page = hotLists[index]?.data, seen = new Set<string>();
     const rows = [...page?.active ?? [], ...page?.data ?? []].flatMap((thread): ThreadRow[] => {
       if (seen.has(thread.id)) return [];
@@ -537,8 +538,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   }, [profile, profileSummary, agents.isSuccess]);
   // The sessions the partner on screen works in beside this conversation. Each is a thread of this page: its first
   // round stands in the conversation where it began, and the rest opens beside it.
-  const threadAgent = current?.kind === "dm" && currentAgent && agents.data?.some(item => item.agent.id === currentAgent && item.kind !== "external") ? currentAgent : undefined;
-  const canOpenThread = managed.some(item => item.agent.id === threadAgent);
+  const threadAgent = current?.kind === "dm" && currentAgent && threadHistory.some(item => item.agent.id === currentAgent) ? currentAgent : undefined;
+  const canOpenThread = withThreads.some(item => item.agent.id === threadAgent);
   // The threads of each partner the page has been given, page by page: the list is the server's, which keeps it however long it grows.
   const [books, setBooks] = useState<Record<string, ThreadBook<PartnerThread>>>({});
   const given = useRef(books);

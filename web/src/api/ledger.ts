@@ -125,7 +125,7 @@ export interface RedactResponse { status: "accepted" | "duplicate"; event: ChatE
 export interface TurnDetail {
   turnId: string; chatId: string; agentId: string; state: string; admission: string;
   inputEventIds: string[]; finalEventId: string | null; cardIds: string[];
-  runs: Array<{ claimId: string; runId: string | null; phase: "submitting" | "running" | "finished" | "unknown"; error: string | null }>;
+  runs: Array<{ claimId: string; runId: string | null; toolCount?: number; phase: "submitting" | "running" | "finished" | "unknown"; error: string | null }>;
 }
 export type AnswerBody = { choiceId: string } | { text: string } | { result: unknown };
 export type AnswerRequest = { idempotencyKey: string } & AnswerBody;

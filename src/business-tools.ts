@@ -42,8 +42,7 @@ export interface PartnerTools {
   context(admission: RunAdmission, input: string, sessionKey?: string): unknown;
   scheduledContext?(admission: RunAdmission): ScheduledMemoryContext | undefined;
   /**
-   * What a turn is told beside its input: a memory reminder, the roster, notes partners left. Keys become context
-   * members. `tools` names the product tools of the turn's session, which may have begun with an earlier set.
+   * Roster changes and session continuation. `tools` names the session's original product tools.
    */
   turnContext?(admission: RunAdmission, sessionId: string, tools: string[]): Promise<Record<string, unknown>>;
   inheritRoster?(source: string, target: string): void;
@@ -57,6 +56,7 @@ export interface PartnerTools {
   delivered?(name: string, admission: RunAdmission, callId: string): void;
   execute(name: string, input: unknown, admission: RunAdmission, callId: string, runId: string): Promise<unknown>;
 }
+type CurrentInstructions = (base: string, catalog: readonly HostTool[]) => string;
 export class BusinessTools {
   private readonly readers = new Map<string, { owner: string; reader: BotReader }>();
   private admissionValidator?: AdmissionValidator;
@@ -95,7 +95,7 @@ export class BusinessTools {
   private skills?: (agentId: string, owner: string, binding: string) => Promise<unknown>;
   /** The connectors' skills and CLI commands are brought into the environment before a run starts. */
   setSkills(sync: (agentId: string, owner: string, binding: string) => Promise<unknown>) { this.skills = sync; }
-  host(agentId: string, owner: string, binding: string, http: ServiceHttp, instructions?: (base: string) => string): HostPort {
+  host(agentId: string, owner: string, binding: string, http: ServiceHttp, instructions?: CurrentInstructions): HostPort {
     const entry = this.readers.get(agentId);
     const bot = entry?.owner === owner ? entry.reader : undefined, appReader = this.apps?.reader(agentId, owner);
     const partner = this.partnerTools?.(agentId, owner);
@@ -164,10 +164,10 @@ const approvalUnavailableHere = (refusal: Record<string, unknown>) => {
 const approvalRequired = z.object({ status: z.literal("approval_required"), operationId: z.string().min(1).max(64),
   expiresAt: z.string().optional() }).passthrough();
 class SandboxHost extends HttpAgentHost {
-  currentInstructions?: ((base: string) => string) | undefined;
+  currentInstructions?: CurrentInstructions | undefined;
   beforeStart?: () => Promise<unknown>;
   override async start(input: Parameters<HostPort["start"]>[0]) {
-    return this.submit({ ...input, instructions: this.currentInstructions?.(input.instructions) ?? input.instructions });
+    return this.submit({ ...input, instructions: this.currentInstructions?.(input.instructions, []) ?? input.instructions });
   }
   protected async submit(input: Parameters<HostPort["start"]>[0]) {
     await this.beforeStart?.().catch((error: unknown) => console.warn(JSON.stringify({ event: "agent_skills_sync_failed",
@@ -213,31 +213,36 @@ export class BusinessHost extends SandboxHost {
         ...(admission && admission.kind !== "schedule" ? this.partner?.definitions ?? [] : [])];
       return this.store.get<typeof proposed>("business_session_catalog", sessionKey) ?? proposed;
     };
-    const prepare = (added: ReturnType<typeof catalog>, told: Record<string, unknown>) => {
+    const fixedInstructions = (added: ReturnType<typeof catalog>) => {
+      const frozen = this.store.get<string>("business_session_instructions", sessionKey);
+      if (frozen !== undefined) return frozen;
+      // Earlier releases persisted only the memory portion of the session.
       const previous = this.store.get<string>("business_session_memory", sessionKey);
       const snapshot = previous === undefined && admission ? this.partner?.context(admission, input.input, sessionKey) : undefined;
       const memory = previous ?? (snapshot && typeof snapshot === "object" && "text" in snapshot && typeof snapshot.text === "string" ? snapshot.text : "");
-      const duty = this.currentInstructions?.(request.instructions) ?? request.instructions;
-      const instructions = [duty, memory].filter(Boolean).join("\n\n");
+      const duty = this.currentInstructions?.(request.instructions, added) ?? request.instructions;
+      return [duty, memory].filter(Boolean).join("\n\n");
+    };
+    const prepare = (added: ReturnType<typeof catalog>, told: Record<string, unknown>) => {
+      const instructions = fixedInstructions(added);
       // Admission is consumed here; native model input cannot grant itself access.
       const scheduledMemory = admission?.kind === "schedule" ? this.partner?.scheduledContext?.(admission) : undefined;
       let toolOutput = request.toolOutput;
-      let memoryContext: ScheduledMemoryContext | Omit<ScheduledMemoryContext, "text"> | undefined = scheduledMemory;
       if (scheduledMemory && toolOutput) {
         let original = toolOutput.output;
         if (typeof original === "string") { try { original = JSON.parse(original); } catch { /* Plain text is also valid tool output. */ } }
-        // Put the full read-only view in the actual tool result consumed by the
-        // native turn; additionalContext carries only metadata, not a second copy.
+        // Deliver the read-only snapshot once, in the native result when available.
         const body = original && typeof original === "object" && !Array.isArray(original) ? original : { taskOutput: original };
         toolOutput = { ...toolOutput, output: JSON.stringify({ ...body, scheduledMemory }) };
-        const { text: _text, ...metadata } = scheduledMemory; memoryContext = metadata;
       }
+      // Keep the original task details (e.g. time zone and cursor) when adding per-turn data.
+      const extra = scheduledMemory && !toolOutput ? { scheduledMemory } : told;
+      const context = request.context;
+      const base = context == null ? {} : typeof context === "object" && !Array.isArray(context) ? context : { data: context };
       const forwarded = { ...request, instructions, ...(added.length ? { tools: [...(request.tools ?? []), ...added] } : {}),
         ...(toolOutput ? { toolOutput } : {}),
-        // Router records the agent, conversation and source on the run; what the model reads is the per-turn context
-        // itself: the roster, tells and notes it may act on.
-        ...(Object.keys(told).length || memoryContext ? { context: { ...told, ...(memoryContext ? { scheduledMemory: memoryContext } : {}) } } : {}) };
-      return { hash, request: forwarded, sessionKey, memory, added,
+        ...(Object.keys(extra).length ? { context: { ...base, ...extra } } : {}) };
+      return { hash, request: forwarded, sessionKey, added,
         ...(admission ? { admission } : {}) };
     };
     let selected = requestId ? this.store.get<ReturnType<typeof prepare>>("business_run_requests", requestId) : undefined;
@@ -253,8 +258,7 @@ export class BusinessHost extends SandboxHost {
       }
     }
     const run = await this.submit(selected.request);
-    this.store.insert("business_session_memory", sessionKey, selected.memory);
-    this.store.set("business_session_catalog", sessionKey, selected.added);
+    this.freezeSession(sessionKey, selected.request.instructions, selected.added);
     this.saveGrant(run.id, selected.admission);
     // Only an owner's turn has a human's input. Delivered input is a tool output, or text for a runtime that takes no tool output.
     this.store.set("business_turn_inputs", `${this.scope}:${run.id}`, { sessionKey, sessionId: input.sessionId,
@@ -262,15 +266,20 @@ export class BusinessHost extends SandboxHost {
     await this.observed(run);
     return run;
   }
+  private freezeSession(key: string, instructions: string, tools: unknown) {
+    this.store.transaction(() => {
+      this.store.insert("business_session_instructions", key, instructions);
+      this.store.insert("business_session_catalog", key, tools);
+    });
+  }
   override async findRun(runtimeId: string, requestKey: string) {
     const run = await super.findRun(runtimeId, requestKey);
     if (run) {
-      const pending = this.store.get<{ request: { sessionId: string; input: string; instructions: string; toolOutput?: unknown }; sessionKey: string; memory: string; added: unknown; admission?: RunAdmission }>(
+      const pending = this.store.get<{ request: { sessionId: string; input: string; instructions: string; toolOutput?: unknown }; sessionKey: string; added: unknown; admission?: RunAdmission }>(
         "business_run_requests", `${this.scope}:${runtimeId}:${requestKey}`);
       if (pending) {
         if (run.runtimeId !== runtimeId || run.sessionId !== pending.request.sessionId) throw new RouterError("business_run_scope_mismatch", 409);
-        this.store.set("business_session_catalog", pending.sessionKey, pending.added);
-        this.store.insert("business_session_memory", pending.sessionKey, pending.memory);
+        this.freezeSession(pending.sessionKey, pending.request.instructions, pending.added);
         this.store.set("business_turn_inputs", `${this.scope}:${run.id}`, { sessionKey: pending.sessionKey, sessionId: pending.request.sessionId,
           input: pending.request.toolOutput ? JSON.stringify(pending.request.toolOutput) : pending.request.input, inputRole: delivered(pending.admission, pending.request.toolOutput) ? "tool" : "user" });
         this.saveGrant(run.id, pending.admission);
@@ -279,8 +288,10 @@ export class BusinessHost extends SandboxHost {
     }
     return run;
   }
-  override async get(id: string) {
-    const run = await super.get(id); await this.observed(run); return run;
+  override async get(id: string, options?: { readOnly: true }) {
+    const run = await super.get(id);
+    if (!options?.readOnly) await this.observed(run);
+    return run;
   }
   private async observed(run: Awaited<ReturnType<HostPort["get"]>>) {
     this.partner?.observe?.(run);
@@ -324,12 +335,11 @@ export class BusinessHost extends SandboxHost {
       throw error;
     });
     if (input.action === "fork" && input.sessionId && input.targetSessionId) {
-      // A fork inherits its complete tool binding. Keep that catalog even when the
-      // child's next admitted run has narrower permissions than its parent.
-      const catalog = this.store.get("business_session_catalog", `${this.scope}:${input.sessionId}`);
-      if (catalog) this.store.set("business_session_catalog", `${this.scope}:${input.targetSessionId}`, catalog);
-      const instructions = this.store.get<string>("business_session_memory", `${this.scope}:${input.sessionId}`);
-      if (instructions !== undefined) this.store.set("business_session_memory", `${this.scope}:${input.targetSessionId}`, instructions);
+      // A native fork inherits the exact prompt and catalog. Permissions are checked per run.
+      for (const collection of ["business_session_catalog", "business_session_instructions", "business_session_memory"]) {
+        const value = this.store.get(collection, `${this.scope}:${input.sessionId}`);
+        if (value !== undefined) this.store.set(collection, `${this.scope}:${input.targetSessionId}`, value);
+      }
       // A fork at an earlier entry may predate the last roster sent to the source.
       if (!input.entryId && !input.beforeEntryId) this.partner?.inheritRoster?.(input.sessionId, input.targetSessionId);
     }
@@ -347,9 +357,12 @@ export class BusinessHost extends SandboxHost {
   private ownsCall(call: HostCall) {
     return [feishuDefinition, connectedAppDefinition, ...(this.partner?.definitions ?? [])].some(tool => sameTool(tool, call));
   }
-  override async calls(id: string): ReturnType<HostPort["calls"]> {
+  override async calls(id: string, options?: { readOnly: true }): ReturnType<HostPort["calls"]> {
     // Synthetic IDs belong to Mau. A sandbox Host listing one could put its own text on Mau's approval.
     const calls = (await super.calls(id)).filter(call => ![APPROVAL_PREFIX, HANDOFF_PREFIX, SITE_PREFIX].some(prefix => call.id.startsWith(prefix)));
+    const visible = calls.filter(call => call.kind !== "tool" || !this.ownsCall(call));
+    // Reopening history must neither start a tool nor poll/settle a product approval.
+    if (options?.readOnly) return visible;
     for (const call of calls) {
       if (!this.ownsCall(call) || call.kind !== "tool" || call.status !== "pending") continue;
       const pendingKey = `${id}:${call.id}`;
@@ -413,7 +426,7 @@ export class BusinessHost extends SandboxHost {
       await operation;
     }
     const cards = [...await this.approvals?.synthetic(id, calls, this.desk(id)) ?? [], ...this.handoffCards(id), ...await this.siteCards(id, calls)];
-    return [...calls.filter(call => !this.ownsCall(call) || call.kind !== "tool"), ...cards];
+    return [...visible, ...cards];
   }
   /** Synthetic IDs are answered here and never forwarded to Host. */
   override async resolve(id: string, callId: string, result: unknown) {

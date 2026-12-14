@@ -115,7 +115,8 @@ without `send` conversations are read-only.
 - A failed send keeps the draft for a retry with the same idempotency key.
 - "New chat" starts a fresh session, and settings can clear a chat's history, when Router offers `reset`.
 - An Agent's instructions (`AGENTS.md`, read-only) and its memory (`MEMORY.md`, edited as one
-  document) open beside the conversation.
+  document) open beside the conversation. With partner tools enabled, the instructions include Mau's
+  default rules, the environment profile and the partner's identity and duty. A new session uses the current instructions. Existing sessions keep their original instructions. Workspace files stay unchanged.
 
 Host health alone does not verify message routing; live acceptance must send a
 message through the console and observe the Agent's reply.
@@ -145,8 +146,12 @@ Asked reviewer"). Opened, each step is one row that says what was done:
 A row is its title alone. The chevron at its end opens what the step ran, said or printed: the command with its
 output, a thought, a partner's message as it was written, or a tool's arguments and result.
 
-Event cursors resume after a disconnection. A refresh rebuilds the run from retained history and reports
-lost events explicitly; a finished run is read once from Router's archive. Closed or expired interactions
+Finished conversations show the delivered reply and any tool count from the ledger. Expanding the
+process loads Host events through Router. If the Host is unavailable, Router can serve an existing
+archive for that run. With no archive, expanding a sleeping partner’s process requests a wake-up.
+After a disconnect the reader resumes with the cursor for the same source and flags lost steps.
+
+Closed or expired interactions
 are disabled. When an Agent hands its browser to the owner, the live view opens beside the conversation.
 
 The build-version watcher reloads an outdated page only when it is idle: never during a pending change,

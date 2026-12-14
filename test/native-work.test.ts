@@ -37,7 +37,6 @@ it("enabled partner tools cross the native Host call boundary with the run's own
     execute: async (...call: unknown[]) => { asked.push(call); return { you: { name: "helper" }, partners: [] }; } } as unknown as Partners;
   const partner = new NativePartnerTools(owner, agentId, partners, facts, proactive, true, {
     history: { places } as any,
-    reminders: () => "Maintain useful durable notes when appropriate.",
   });
   const http = new class extends ServiceHttp {
     override async request(path: string, options: any = {}): Promise<any> {
@@ -49,13 +48,13 @@ it("enabled partner tools cross the native Host call boundary with the run's own
   }("https://host.fixture", "secret");
   const host = new BusinessHost(http, undefined, store, "tools:binding", undefined, { agentId, owner }, partner);
   const admission = { kind: "owner" as const, agentId, owner, reference: "owner-request" };
-  await host.start({ sessionId: "session", runtimeId: "personal", input: "Start a task", instructions: "Stable role", admission });
+  await host.start({ sessionId: "session", runtimeId: "personal", input: "Start a task", context: { event: "original" }, instructions: "Stable role", admission });
   expect(request.tools.map((t: any) => t.name)).toEqual(["partners", "memory", "session_search", "proactive_work"]);
   expect(request.tools.every((t: any) => t.inputSchema.type === "object")).toBe(true);
   expect(request.admission).toBeUndefined(); expect(request.instructions).toContain("Stable role");
   expect(request.instructions).toContain("Prefers concise summaries"); expect(request.instructions).toContain("/4000 Unicode characters");
   // What the turn is told travels beside its input, not in its instructions or its tool definitions.
-  expect(request.context).toEqual({ memoryMaintenanceReminder: "Maintain useful durable notes when appropriate.", partners: "The owner has no other partners now." });
+  expect(request.context).toEqual({ event: "original", partners: "The owner has no other partners now." });
   expect(request.instructions).not.toContain("no other partners"); expect(JSON.stringify(request.tools)).not.toContain("no other partners");
   pending = [{ id: "roster", runId: "run", kind: "tool", name: "partners", status: "pending",
     deadlineAt: new Date(Date.now() + 60_000).toISOString(), input: { action: "roster", owner: "bob" } }];
@@ -90,7 +89,7 @@ it("enabled partner tools cross the native Host call boundary with the run's own
   await expect(partner.execute("memory", { action: "read" }, admission, "memory-read")).resolves.toMatchObject({ file: "MEMORY.md", entries: ["Prefers concise summaries", "A durable fact"], usage: { limit: 4000 } });
   // A session that began with an earlier set of tools is told nothing about tools it does not have.
   expect(await partner.turnContext(admission, "session", ["work_sessions", "employee_memory"])).toEqual({});
-  expect(await partner.turnContext(admission, "session", ["memory"])).toEqual({ memoryMaintenanceReminder: "Maintain useful durable notes when appropriate." });
+  expect(await partner.turnContext(admission, "session", ["memory"])).toEqual({});
   expect(await partner.turnContext(admission, "session", ["partners"])).toEqual({ partners: "The owner has no other partners now." });
   // What was said is the partner's own record; each session it names is told by its title.
   expect(await partner.execute("session_search", { action: "search", query: "exact phrase" }, admission, "history-search")).toEqual({

@@ -226,7 +226,7 @@ it("continues a session in a new context when it has grown large and cold, and l
   // The turn runs in a new context at the Host, and is told where the earlier part is: one line, nothing of what was said.
   const closest = await f.turnOf(trip.id, 3);
   expect(closest.body.sessionId).not.toBe(hotels.body.sessionId);
-  expect(closest.told).toEqual({ continues: continuedText(session, "Find three hotels in Seoul.") });
+  expect(closest.told).toEqual({ partnerMessage: { id: more.messageId, intent: "relay" }, continues: continuedText(session, "Find three hotels in Seoul.") });
   expect(closest.told.continues).toBe(`This is a new context of the session "Find three hotels in Seoul.": what was said before is in session ${session}.`);
   // The partner sees both parts among its own sessions, the one used last first: the new one stands before the
   // earlier one, which it continues and which is closed.
@@ -242,7 +242,7 @@ it("continues a session in a new context when it has grown large and cold, and l
   const cheapest = await f.turnOf(trip.id, 4);
   expect(cheapest.body.sessionId).toBe(closest.body.sessionId); 
   // A turn the owner started in a thread can send work to partners, so it is shown who they are.
-  expect(cheapest.told).toEqual({ partners: expect.stringContaining("- helper:"), place: "In your existing web thread with the owner." });
+  expect(cheapest.told).toEqual({ partners: expect.stringContaining("- helper:") });
   // The sender may name either part: it is one session.
   expect(await hub.call({ action: "message", to: "trip", session: `${session}.w2`, text: "Book it." })).toMatchObject({ status: "sent", session });
   for (const turn of f.turns) end(turn);

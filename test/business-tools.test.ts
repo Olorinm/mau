@@ -380,3 +380,14 @@ it("enforces a personal connection restriction on a partner return", async () =>
   expect(read).not.toHaveBeenCalled();
 
 });
+
+it("reading finished history filters private tools without executing or delivering them", async () => {
+  const f = fixture();
+  await f.host.start({ ...input, tools, admission });
+  f.setCalls();
+  const calls = await f.host.calls("run", { readOnly: true });
+  expect(calls.map(c => c.name)).toEqual(["channel"]);
+  expect(f.call).not.toHaveBeenCalled();
+  expect(f.resolved).toEqual([]);
+  expect(f.store.entries("business_call_receipts")).toEqual([]);
+});

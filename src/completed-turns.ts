@@ -22,10 +22,6 @@ export class CompletedTurns {
   publicSession(owner: string, agentId: string, hostSessionId: string) {
     return this.store.get<string>("employee_session_aliases", JSON.stringify([owner, agentId, hostSessionId]));
   }
-  memoryReminder(owner: string, agentId: string, sessionId: string) {
-    const count = this.store.get<number>("memory_reminder_turns", JSON.stringify([owner, agentId, sessionId]));
-    return count && count % 10 === 0 ? "Keep lasting preferences, reusable facts and current responsibilities in memory when appropriate." : "";
-  }
   start() { this.timer = setInterval(() => { void this.tick(); }, 1000); this.timer.unref(); void this.tick(); }
   async tick() {
     if (this.closed) return;
@@ -47,11 +43,6 @@ export class CompletedTurns {
         await this.used?.(owner, agentId, sessionId, turn.runId).catch(() => undefined);
         this.store.transaction(() => {
           if (this.store.get<Record>("employee_completed_turns", id)?.status !== "queued") return;
-          if (turn.admission.kind === "owner") {
-            const key = JSON.stringify([owner, agentId, sessionId]);
-            const count = this.store.get<number>("memory_reminder_turns", key) ?? 0;
-            this.store.set("memory_reminder_turns", key, count + 1);
-          }
           this.store.set("employee_completed_turns", id, { ...turn, status: "completed" });
         });
       } catch { /* Retain the durable queue for retry; never fail the owner turn. */ }

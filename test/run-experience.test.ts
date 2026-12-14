@@ -8,7 +8,7 @@ afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await c
 const webRoot = fileURLToPath(new URL("../web/dist/", import.meta.url));
 
 const web = "/_agent-router/v1/web";
-type FakeTurn = { state: string; runs: Array<{ claimId: string; runId: string | null; phase: string }> };
+type FakeTurn = { state: string; runs: Array<{ claimId: string; runId: string | null; phase: string; toolCount?: number }> };
 /**
  * Router's owner ledger (agent-router ADR 0005 section 8) for one DM, answered by Playwright: the chat's history and
  * its turns are scripted by the test, while the runs behind them are read through Router's run routes as usual.
@@ -204,17 +204,18 @@ it.skipIf(!existsSync(webRoot + "index.html"))("retains delivered history while 
   await see(surface).toContainText("已经交付的历史回复");
   await see(surface.locator("ol")).toHaveAttribute("start", "4");
   await see(surface).toHaveAttribute("aria-label", "已完成");
-  // History is read once (Router serves finished runs from its copy); a sleeping Host shows the
-  // same collapsed process row as any run, with no error and no polling.
+  // The collapsed process uses only the ledger, without probing a sleeping Host.
   const toggle = surface.getByRole("button", {name: "执行过程"});
   await see(toggle).toBeVisible();
   await see(surface.getByRole("alert")).toHaveCount(0);
   const initial = reads;
-  expect(initial).toBeGreaterThan(0);
+  expect(initial).toBe(0);
   await page.waitForTimeout(3500);
   expect(reads).toBe(initial);
   await toggle.click();
-  await see.poll(() => reads).toBeGreaterThan(initial);
+  // One detail/page pair discovers sleep. Exactly one pair retries after the wake.
+  await see.poll(() => reads).toBe(4);
+  await see(surface.getByRole("button", {name: "重试唤醒"})).toBeVisible();
   await see(surface).toContainText("已经交付的历史回复");
   const afterWake = reads;
   await page.waitForTimeout(3500);
@@ -283,7 +284,7 @@ it.skipIf(!existsSync(webRoot + "index.html"))("paints finished history once: no
     }).observe(document, { subtree: true, childList: true, characterData: true });
   });
   const ledger = await fakeLedger(page, f.agent.id, async () => { await new Promise(r => setTimeout(r, 800));
-    return { state: "completed", runs: [{claimId: "paged-claim", runId, phase: "finished"}] }; });
+    return { state: "completed", runs: [{claimId: "paged-claim", runId, phase: "finished", toolCount: 2}] }; });
   ledger.ask("paged-turn", "分页问题", "running");
   ledger.reply("paged-turn", "分页的历史回复");
   ledger.turn("paged-turn", "completed");
@@ -303,10 +304,16 @@ it.skipIf(!existsSync(webRoot + "index.html"))("paints finished history once: no
   const surface = page.locator(".mau-run");
   await see(surface).toContainText("分页的历史回复");
   await see(surface).toHaveAttribute("aria-label", "已完成");
+  expect(reads).toBe(0);
+  await surface.getByRole("button", {name: "执行过程 · 2 次工具调用"}).click();
   await see.poll(() => reads).toBe(3);
   await see(surface).toContainText("已运行 2 条命令");
   // The collapsed process row only ever reads as a placeholder or the complete summary.
-  expect(await page.evaluate(() => (window as unknown as { seen: unknown }).seen)).toEqual({ doubled: false, loading: false, summaries: ["执行过程", "已运行 2 条命令"] });
+  expect(await page.evaluate(() => (window as unknown as { seen: unknown }).seen)).toEqual({ doubled: false, loading: false, summaries: ["执行过程 · 2 次工具调用", "已运行 2 条命令"] });
+  const toggle = surface.getByRole("button", {name: "已运行 2 条命令"});
+  await see(toggle).toHaveAttribute("aria-expanded", "true");
+  await toggle.click();
+  await toggle.click();
   // The finished run is not read again.
   await page.waitForTimeout(1500);
   expect(reads).toBe(3);
@@ -337,8 +344,11 @@ it.skipIf(!existsSync(webRoot + "index.html"))("notices only lost steps, not sho
   const [clipped, lost] = [page.locator('.mau-run[data-run-id="clipped-claim"]'), page.locator('.mau-run[data-run-id="lost-claim"]')];
   await see(clipped).toContainText("截断的回复");
   await see(clipped.locator(".mau-muted")).toHaveCount(0);
+  await lost.getByRole("button", { name: "执行过程" }).click();
   await see(lost).toContainText("部分执行过程未能保留。");
   await clipped.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle").click();
+  await see(clipped.locator(".thread-activity-row-toggle")).toHaveCount(1);
+  await see(clipped.locator(".mau-muted")).toHaveCount(0);
   // A thought is a row; what was thought opens from it.
   await see(clipped).not.toContainText("先查看目录");
   await clipped.locator(".thread-activity-row-toggle").click();

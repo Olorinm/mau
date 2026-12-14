@@ -8,6 +8,7 @@ import { z } from "zod";
 import { RouterError as WorkError, ServiceHttp, HttpAgentHost, type ConnectionConfiguration, type ManagedService } from "@agent-router/server";
 import type { EnvironmentProvider as ComponentProvider, EnvironmentRef as Ref, ModelCredentialInput } from "@olorinm/agent-environment";
 import { DurableStore } from "./store.js";
+import { DEFAULT_AGENTS_MD } from "./partner-text.js";
 import { privateFile } from "./files.js";
 import { prepareSsh, type SshConnection } from "./ssh.js";
 import type { SandboxFiles } from "./browser-relay.js";
@@ -184,7 +185,7 @@ export const dutySchema = z.string().trim().min(1).max(200).regex(/^[^\p{Cc}\p{Z
  */
 export const sharedInstructions = (profile: string, name: string, duty?: string) =>
   [...(profile ? [profile] : []), `## Partner identity\n\nName: ${name}\n${duty ? `Duty: ${duty}\n` : ""}\n` +
-    "You are this partner. Where other instructions or files in this environment give a different name or role, this section applies to you."].join("\n\n");
+    "This identity takes precedence over other names and roles in the workspace."].join("\n\n");
 // Only what identifies the created environment and its Host endpoint. Labels, owners,
 // instructions, lifetime and bootstrap sources may change without stranding existing Agents.
 const profileHash = (p: Profile) =>
@@ -689,27 +690,28 @@ export class EnvironmentManager {
         }
       : null;
   }
-  /**
-   * The fixed instructions the Agent runs with, for its owner to read. They belong to the environment profile, so
-   * every Agent with an environment on that profile shares them; an Agent without an environment has none. A partner
-   * in a shared environment has its own text: the profile's as it was when the partner was created, then its identity.
-   */
-  turnInstructions(agentId: string, base: string) {
+  /** Render the same AGENTS.md for the console and the Host. Router may append channel guidance to the
+   * configured instructions. Keep that suffix outside the document when refreshing a partner's identity. */
+  turnInstructions(agentId: string, base: string, withPartners: boolean) {
     const agent = this.service.agent(agentId);
-    if (agent.description === undefined) return base;
+    if (!withPartners && agent.description === undefined) return base;
     const share = this.sharedBinding(agentId);
-    if (!share) return sharedInstructions(base, agent.name, agent.description ?? undefined);
-    const holder = this.binding(share.sharedFrom);
-    const profile = holder && this.profile(holder);
-    return sharedInstructions(profile?.instructions ?? "", agent.name, agent.description ?? undefined);
+    const configured = this.configuration.configuration(agent)?.host?.instructions;
+    const original = configured !== undefined && base.startsWith(configured) ? configured : base;
+    const suffix = base.slice(original.length);
+    const holder = share && this.binding(share.sharedFrom);
+    const profile = holder ? this.profile(holder).instructions ?? "" : original;
+    const duty = agent.description === undefined ? this.duty(agentId) : agent.description ?? undefined;
+    const document = sharedInstructions(profile, agent.name, duty);
+    return (withPartners ? DEFAULT_AGENTS_MD + "\n\n" : "") + document + suffix;
   }
-  instructions(owner: string, agentId: string) {
+  instructions(owner: string, agentId: string, withPartners: boolean) {
     const agent = this.service.owned(agentId, owner);
-    if (this.sharedBinding(agentId))
-      return { text: this.turnInstructions(agentId, this.configuration.configuration(agent)?.host?.instructions ?? ""), shared: "none" as const };
-    const record = this.binding(agentId);
-    const profile = record ? this.options.profiles.find((p) => p.id === record.profileId) : undefined;
-    return { text: this.turnInstructions(agentId, profile?.instructions ?? ""), shared: "environment_profile" as const };
+    const shared = this.sharedBinding(agentId);
+    const record = this.binding(shared?.sharedFrom ?? agentId);
+    const base = this.configuration.configuration(agent)?.host?.instructions ?? (record && this.profile(record).instructions) ?? "";
+    return { text: this.turnInstructions(agentId, base, withPartners && Boolean(record)),
+      shared: shared ? "none" as const : "environment_profile" as const };
   }
   private view(record: Binding | undefined) {
     if (!record) return null;

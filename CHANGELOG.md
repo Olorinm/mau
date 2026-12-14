@@ -4,6 +4,15 @@ Notable changes to Mau, newest first. Each version has a GitHub Release with the
 archives. When releasing, add the new section here in the version-bump commit; the Release notes are
 copied from it.
 
+## [0.1.0-alpha.89] - 2026-12-14
+
+- Open a thread from the slash menu and edit the selected command before sending.
+- Mau now includes default partner instructions for substantial tasks, delegation and memory. Partners are instructed to ask for confirmation before writing memory. The separate write approval setting still controls enforcement.
+- New sessions use the current instructions. Existing sessions keep their initial instructions. Roster updates are sent only when needed, and the recurring memory reminder has been removed.
+- External partners can opt in to separate topics, session history and continued work. Existing single-session links keep their previous behavior.
+- Expand completed runs to load their steps on demand. The console supports paging and shows when only partial history is available.
+- Upgrade Agent Kit to 0.11.0-alpha.35 for verified Antigravity compaction, fresh Claude context on each submission and compressed execution history.
+
 ## [0.1.0-alpha.88] - 2026-12-14
 
 - Choose or change a partner's name using letters, numbers, spaces and emoji. The console, API and recruiting tool use the same naming rules. Renaming preserves the partner's identity, history, device pairing and recruiting relationships.

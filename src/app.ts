@@ -21,12 +21,14 @@ import { AgentSkills } from "./agent-skills.js";
 import { PartnerContext, MemoryError } from "./partner-context.js";
 import { ProactiveWork, confirmationCard, confirmationEvent, type ProactivePort } from "./proactive.js";
 import { NativePartnerTools } from "./native-work.js";
+import { PARTNERS_DESCRIPTION } from "./partner-text.js";
 import { Partners, PartnerError, environmentPresence } from "./partners.js";
 import { runContextTokens } from "./context-size.js";
 import { ExternalPartners } from "./external-partners.js";
 import { closeRunApprovals } from "./connector-approvals.js";
 import { SessionHistory, historyQuery } from "./session-history.js";
 import { checkConnector } from "./connector-precheck.js";
+import { watchLinkedTurns } from "./linked-turns.js";
 import { CompletedTurns } from "./completed-turns.js";
 import { NativeRelay } from "./native-relay.js";
 import { ModelSettings } from "./model-settings.js";
@@ -123,7 +125,10 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     hosts: {
       assertReady: (id, binding) => environments.assertReady(id, binding),
       wake: (id, binding) => environments.wake(id, binding),
-      host: (id, binding) => business.host(id, router.service.agent(id).owner, binding, environments.http(id, binding), base => environments.turnInstructions(id, base)),
+      host: (id, binding) => business.host(id, router.service.agent(id).owner, binding, environments.http(id, binding),
+        // Existing sessions keep their original tool catalog until they rotate.
+        (base, catalog) => environments.turnInstructions(id, base, options.nativeWork.partnerTools &&
+          catalog.some(tool => tool.name === "partners" && tool.description === PARTNERS_DESCRIPTION))),
       http: (id, binding) => environments.http(id, binding),
     },
   });
@@ -131,6 +136,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   const externals = new ExternalPartners(businessStore, router.hostLinks, {
     serviceUrl: new URL(config.publicUrl).origin,
     binding: hostOf,
+    watchSessions: async (owner, agentId) => watchLinkedTurns(await sessions(owner, agentId), completedTurns, businessStore),
     bind: async (owner, agentId, host) => {
       // A computer's sessions are its own: pairing one, or ending a pairing, starts the partner's execution sessions afresh.
       if (host) await router.connections.replaceHost(owner, agentId, { ...host, instanceName: "channel-host", instructions: "" });
@@ -256,6 +262,12 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   const proactive = new ProactiveWork(proactiveStore, proactivePort);
   /** How full a session's context was after a run, read from the run's events at the partner's Host without waking it. */
   const contextAfter = async (agentId: string, runId: string) => {
+    const external = router.hostLinks.get(agentId);
+    if (external && externals.supportsSessions(agentId)) {
+      const binding = hostOf(router.service.agent(agentId).owner, agentId)?.binding;
+      if (!binding || !external.online) return undefined;
+      return runContextTokens(new HttpAgentHost(router.hostLinks.http(agentId, binding)), runId);
+    }
     const binding = environments.readyBindings().find(item => item.agentId === agentId);
     return binding ? runContextTokens(new HttpAgentHost(environments.http(agentId, binding.operationId, false, { activity: false })), runId) : undefined;
   };
@@ -338,12 +350,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     return proactive.allows(admission);
   });
   business.setPartnerTools((agentId, owner) => new NativePartnerTools(owner, agentId, partners,
-    facts, proactive, options.nativeWork.partnerTools, { history,
-      reminders: (admission, hostSessionId) => {
-        const sessionId = completedTurns.publicSession(admission.owner, admission.agentId, hostSessionId);
-        return sessionId ? completedTurns.memoryReminder(admission.owner, admission.agentId, sessionId) : "";
-      },
-    }));
+    facts, proactive, options.nativeWork.partnerTools, { history }));
   business.onCompleted(turn => {
     partners.turnCompleted(turn.admission);
     completedTurns.enqueue(turn);
@@ -372,8 +379,9 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     next();
   });
   // A partner on the owner's computer has its own kernel, model, memory, skills and files, and nothing of Mau's:
-  // of a partner's routes it has only itself, its dismissal and its computer.
+  // an opted-in link also exposes its regular thread routes.
   product.use("/agents/:id", (req, res, next) => {
+    if (externals.supportsSessions(String(req.params.id)) && /^\/sessions(?:\/[^/]+\/messages)?$/.test(req.path)) return next();
     if (externals.isOwned(res.locals.owner, String(req.params.id)) && !/^\/(?:dismiss|restore|device(?:\/pair)?)?$/.test(req.path))
       throw new RouterError("not_available_for_external_partner", 409);
     next();
@@ -640,7 +648,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     sshKeyId(publicKey);
     res.json(await environments.prepareSsh(res.locals.owner, String(req.params.id), publicKey));
   });
-  product.get("/agents/:id/instructions", (req, res) => res.json(environments.instructions(res.locals.owner, String(req.params.id))));
+  product.get("/agents/:id/instructions", (req, res) => res.json(environments.instructions(res.locals.owner, String(req.params.id), options.nativeWork.partnerTools)));
   product.get("/agents/:id/model-settings", async (req, res) => res.json(await modelSettings.view(res.locals.owner, String(req.params.id))));
   product.put("/agents/:id/model-settings", async (req, res) => res.json(await modelSettings.select(res.locals.owner, String(req.params.id), req.body)));
   // What a partner can use of the owner's connector connections. Every call of `connected_apps` reads it, so a change

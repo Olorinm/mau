@@ -157,7 +157,7 @@ it("runs the owner's turn at the computer as text only, without Mau's Host, and 
   // Nothing of the turn went into Mau's history, memory or review records.
   await f.settle(300);
   f.store(store => {
-    for (const collection of ["employee_completed_turns", "employee_session_aliases", "business_session_memory", "business_session_catalog", "business_turn_inputs", "business_runs", "partner_activity"])
+    for (const collection of ["employee_completed_turns", "employee_session_aliases", "business_session_memory", "business_session_instructions", "business_session_catalog", "business_turn_inputs", "business_runs", "partner_activity"])
       expect(store.entries<unknown>(collection).filter(entry => entry.id.includes(id) || JSON.stringify(entry.value).includes(id)), collection).toEqual([]);
   });
   // The fixture's own partner still gets everything.
@@ -209,7 +209,7 @@ it("lets the main partner message a partner on the owner's computer, and brings 
   await f.say(f.agent.id, "What is my budget?");
   await f.until(() => said.recruit, "calls");
   // The conversation was shown that this partner is on the owner's own computer, along with the dynamic external note.
-  expect((await f.turnOf(f.agent.id)).told.partners).toBe('The owner\'s other partners (you are "helper"):\n- laptop-agent, on the owner\'s own computer: "Works on the owner\'s laptop"\nNote: partners on the owner\'s own computer have their own files and tools, cannot see this environment\'s files or session history, and do not take local paths; include needed context in your message and ask for what you need back.');
+  expect((await f.turnOf(f.agent.id)).told.partners).toBe('Other partners:\n- laptop-agent, on the owner\'s own computer: "Works on the owner\'s laptop"\nRemote partners cannot see local files or history. Send the needed context and request the result.');
   // The roster marks it and says what its statuses mean.
   expect(said.roster.partners).toMatchObject([{ name: "laptop-agent", external: true, status: "idle", kernel: "claude", model: "default", effort: "default", duty: "Works on the owner's laptop" }]);
   expect(said.roster.externalNote).toBe(EXTERNAL_PARTNERS);
@@ -426,11 +426,103 @@ it("pins what a model is told about a partner on the owner's computer, and where
     "It is connected by the owner, cannot be recruited, and does not message other partners.");
   expect(NEXT.offline).toBe("That computer is not connected now: the message waits until it is, for at most 48 hours. Tell the owner.");
   expect(PARTNERS_DESCRIPTION).not.toContain("owner's own computer");
-  expect(contextText({ you: "desk", roster: [{ name: "laptop-agent", duty: null, external: true }, { name: "trip", duty: null }] }).partners)
-    .toBe('The owner\'s other partners (you are "desk"):\n- laptop-agent, on the owner\'s own computer: no duty recorded\n- trip: no duty recorded\nNote: partners on the owner\'s own computer have their own files and tools, cannot see this environment\'s files or session history, and do not take local paths; include needed context in your message and ask for what you need back.');
+  expect(contextText({ roster: [{ name: "laptop-agent", duty: null, external: true }, { name: "trip", duty: null }] }).partners)
+    .toBe('Other partners:\n- laptop-agent, on the owner\'s own computer: no duty recorded\n- trip: no duty recorded\nRemote partners cannot see local files or history. Send the needed context and request the result.');
   expect(OWNER_APPROVAL).toBe("A message that waits for the owner's approval has not failed and is not stuck: the partner handling it asked the owner before going on, " +
     "and the owner was shown the request, in this conversation when it could be shown here. It continues when the owner answers. " +
     "Tell the owner in one line that it waits for their answer, and end this turn; do not send the message again and do not approve anything yourself.");
   // The deploy step and doctor name Router's two paths without importing Router; they are the same.
   expect(HOST_LINK_PATHS).toEqual({ enroll: HOST_LINK_ENROLL_PATH, socket: HOST_LINK_SOCKET_PATH });
 });
+
+it("uses Mau threads, history and rotation only for an opted-in link, with independent concurrent turns", async () => {
+  const f = await fixture(), end = f.hold();
+  const created = await f.api("/agents", { name: "remote", kind: "external" });
+  const id = created.data.agent.id;
+  const computer = await linkComputer(f.base, created.data.pairing.code, cleanup, { partnerSessions: true, tokens: 210_000 });
+  await f.until(async () => (await f.api("/agents/" + id)).data.partnerSessions, "runtime discovery");
+  await f.say(f.agent.id, "Do not pass my raw prompt to the terminal");
+  const leader = await f.turnOf(f.agent.id), admission = await f.admission(leader);
+  let n = 0;
+  const send = (text: string, into: object) => f.mau.partners.execute(admission,
+    { action: "message", to: "remote", text, ...into }, "send-" + ++n) as Promise<any>;
+  let release!: (answer: string) => void;
+  const waiting = new Promise<string>(resolve => { release = resolve; });
+  computer.respond(turn => JSON.parse(turn.body.input).message === "layout" ? waiting : "done");
+  const a = await send("layout", { title: "Design" });
+  const first = await f.until(() => computer.turns[0], "first session running");
+  const b = await send("chart", {});
+  const second = await f.until(() => computer.turns[1], "second starts before first returns", 280);
+  expect(a.session).toMatch(/^ps-/);
+  expect(b.session).not.toBe(a.session);
+  expect(second.body.sessionId).not.toBe(first.body.sessionId);
+  release("red");
+  async function used(turns: number) {
+    return f.until(async () => {
+      await f.mau.completedTurns.tick();
+      const use = f.mau.partners.sessions.use(id, a.session);
+      return use && use.turns >= turns ? use : undefined;
+    }, "indexed usage", 240);
+  }
+  expect((await used(1)).tokens).toBe(210_000);
+  const listed = await leader.call("session_search", { action: "list", partner: "remote" });
+  expect(listed.sessions).toHaveLength(2);
+  const read = await leader.call("session_search", { action: "read", partner: "remote", sessionId: a.session });
+  expect(JSON.stringify(read)).toContain("layout");
+  expect(JSON.stringify(read)).toContain("red");
+  expect(JSON.stringify(read)).not.toContain("raw prompt");
+  const more = await send("adjust", { session: a.session });
+  expect(more.session).toBe(a.session);
+  expect((await f.until(() => computer.turns[2], "continue")).body.sessionId).toBe(first.body.sessionId);
+  await used(2);
+  expect((await f.api("/agents/" + id + "/sessions")).data.data).toHaveLength(2);
+  const roster = await f.mau.partners.execute(admission, { action: "roster" }, "roster") as any;
+  expect(roster.partners.find((p: any) => p.name === "remote").recentSessions).toHaveLength(2);
+  await f.mau.partners.retire(Date.now() + 13 * 3600000);
+  await send("after rotation", { session: a.session });
+  const rotated = await f.until(() => computer.turns[3], "new execution window");
+  expect(rotated.body.sessionId).not.toBe(first.body.sessionId);
+  expect(rotated.body.sessionId).not.toBe(second.body.sessionId);
+  expect((await f.thread(id, a.session)).some(e => e.kind === "window")).toBe(true);
+  expect((await f.api("/agents/" + id + "/memory")).status).toBe(409);
+  computer.respond(() => "owner answer");
+  const path = "/agents/" + id + "/sessions";
+  const own = await f.api(path, { text: "Direct topic", key: "thread-one" });
+  expect(own.status).toBe(202);
+  const ownerTurn = await f.until(() => computer.turns[4], "open topic");
+  expect(ownerTurn.body.input).toBe("Direct topic");
+  expect(ownerTurn.body.sessionId).not.toBe(rotated.body.sessionId);
+  expect((await f.api(path + "/" + own.data.id + "/messages", { text: "Follow up", key: "reply-one" })).status).toBe(202);
+  const follow = await f.until(() => computer.turns[5], "continue topic");
+  expect(follow.body.sessionId).toBe(ownerTurn.body.sessionId);
+  expect(follow.body.input).toBe("Follow up");
+  end(leader, "Done");
+}, 25000);
+
+it("continues a linked direct conversation, resets its native window on new chat and preserves history", async () => {
+  const f = await fixture(), created = await f.api("/agents", { name: "remote", kind: "external" });
+  const id = created.data.agent.id, path = "/agents/" + id;
+  const computer = await linkComputer(f.base, created.data.pairing.code, cleanup, { partnerSessions: true, tokens: 210_000 });
+  await f.until(async () => (await f.api(path)).data.partnerSessions, "session support");
+  const work = (await f.service.runtime(id)).extension!.sessions!;
+  const main = work.openOwnerConversation().sessionId;
+  computer.respond(turn => "ok-" + turn.body.input);
+  const ask = async (text: string) => {
+    const index = computer.turns.length;
+    await f.say(id, text);
+    await f.until(async () => (await f.answers(id)).includes("ok-" + text), text);
+    return computer.turns[index]!.body.sessionId;
+  };
+  const original = await ask("first");
+  expect(await ask("second")).toBe(original);
+  await f.until(async () => {
+    await f.mau.completedTurns.tick();
+    return f.mau.partners.sessions.use(id, main)?.turns === 2;
+  }, "private usage", 180);
+  expect(f.mau.partners.sessions.use(id, main)?.tokens).toBe(210_000);
+  expect(work.resetOwnerConversation()).toBeTruthy();
+  const fresh = await ask("third");
+  expect(fresh).not.toBe(original);
+  expect((await f.answers(id))).toEqual(["ok-first", "ok-second", "ok-third"]);
+  expect((await f.api(path + "/sessions")).data.data).toHaveLength(0);
+}, 24000);
