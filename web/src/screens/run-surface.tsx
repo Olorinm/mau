@@ -89,11 +89,16 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     refetchInterval: (query) => query.state.error ? false : query.state.data?.more ? 100 : !query.state.data || query.state.data.detail.run.status === "running" ? 1000 : false });
   const cancel = useMutation({ mutationFn: () => controls?.cancel ? controls.cancel() : api.cancel(task.id),
     onSuccess: () => queries.invalidateQueries({ queryKey: ["run-tasks", token, agentId] }) });
-  const data = canRead ? query.data : undefined, active = data?.detail.run.status === "running";
+  // The ledger can finish before the last Host poll. Keep draining the process, but never
+  // let a stale running snapshot hide the delivered reply or keep interactions active.
+  const data = canRead ? query.data : undefined;
+  const staleRun = terminal && data?.detail.run.status === "running";
+  const active = !terminal && data?.detail.run.status === "running";
   const calls = data?.detail.calls.filter((call) => call.kind === "interaction") ?? [];
-  const pending = calls.some((call) => call.status === "pending" && Date.parse(call.deadlineAt) > Date.now());
-  useEffect(() => blockBuildReload(!!active || pending), [active, pending]);
-  const status = data?.detail.run.status ?? (terminal ? task.status === "canceled" ? "cancelled" : task.status : undefined);
+  const pending = active && calls.some((call) => call.status === "pending" && Date.parse(call.deadlineAt) > Date.now());
+  useEffect(() => blockBuildReload(active), [active]);
+  const terminalStatus = task.status === "canceled" ? "cancelled" : task.status;
+  const status = terminal && (!data || staleRun) ? terminalStatus : data?.detail.run.status;
   // A finished task already has its delivered reply, so it never shows a loading state.
   const errorCode = data?.detail.run.outcome?.error;
   const login = errorCode === "native_login_required:opencode"
@@ -146,8 +151,10 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
   const answer = active ? data?.view.text : data?.detail.run.answer || data?.view.text || fallback;
   const interactions = calls.map(call => ({call, request: describeInteraction({method: call.name, params: call.input} as NativeRequest)}));
   // A refused call of a product tool says why in words; the partners tool always does, whatever its code.
-  const parts = data ? normalizePartFileLinks(projectHostMessage(data.view.events, {active, answer: answer ?? "", detailsLabel: zh ? "参数与结果" : "Input and output",
+  const projected = data ? normalizePartFileLinks(projectHostMessage(data.view.events, {active, answer: answer ?? "", detailsLabel: zh ? "参数与结果" : "Input and output",
     describeError: (code, tool) => errorSentence(t, code) ?? (/(^|\.)partners$/.test(tool) ? errorMessage(t, code) : undefined)})) : [];
+  // Replace partial native text with the delivered message while retaining the process rows.
+  const parts = staleRun && fallback ? projected.filter(part => part.type !== "text") : projected;
   for (const {call, request} of interactions) {
     const available = active && call.status === "pending" && Date.parse(call.deadlineAt) > Date.now();
     const chosen = request.choices?.find(choice => sameNativeAnswer(answerInteraction(request, {choice: choice.id}), call.result));
@@ -170,7 +177,7 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
   };
   return <section className="mau-run" data-density="compact" data-run-id={run?.claimId} aria-label={label}>
     {failure ? <p role="alert">{errorMessage(t, failure instanceof ApiError ? failure.code : "request_failed")} <Button onClick={() => void query.refetch()}>{zh ? "重试" : "Retry"}</Button></p> : null}
-    <RunMessage id={claimId} parts={parts} fallbackText={data ? "" : normalizeFileMarkdownLinks(fallback)}
+    <RunMessage id={claimId} parts={parts} fallbackText={!data || staleRun ? normalizeFileMarkdownLinks(fallback) : ""}
       onProcessToggle={setOpened}
       {...(placeholder ? {placeholder: {
         label: wake.isPending ? zh ? "正在唤醒伙伴…" : "Waking the partner…" : processLabel,

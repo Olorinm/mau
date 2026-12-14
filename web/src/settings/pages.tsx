@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { ListRow, ProductIcon, SelectMenu, SettingsPage, SettingsSection, TextButton, useToast } from "@olorinm/agent-ui/app";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ListRow, PartnerAvatar, ProductIcon, SelectMenu, SettingsPage, SettingsSection, TextButton, useToast } from "@olorinm/agent-ui/app";
+import { mauApi, type AgentSummary } from "../api/client";
 import { ApiError } from "../api/http";
 import { ledgerApi, newIdempotencyKey, type ChatSummary } from "../api/ledger";
 import type { Session } from "../api/session";
-import { errorMessage, useI18n, type Language } from "../i18n";
+import { errorMessage, failureMessage, useI18n, type Language } from "../i18n";
 import { useThemePreference } from "../theme";
 import { useAvatarAppearance } from "../avatar";
 import { privacyPolicyUrl } from "./connectors";
@@ -38,6 +39,49 @@ export function ExtensionsPage() {
     <SettingsSection note={zh ? "Mau 尚未接入图形化扩展管理。伙伴可以在自己的环境里安装和使用这些扩展。" : "Graphical extension management is not connected to Mau yet. Partners can install and use extensions in their own environment."}>
       {rows.map(([label, icon]) => <ListRow key={label} icon={<span className="mau-settings-glyph"><ProductIcon name={icon} size={18} /></span>}
         title={label} trailing={<span>{zh ? "尚未接入" : "Not connected"}</span>} />)}
+    </SettingsSection>
+  </SettingsPage>;
+}
+
+export function DismissedPartnersPage({ session }: { session: Session }) {
+  const { t, language } = useI18n();
+  const { toast } = useToast();
+  const queries = useQueryClient();
+  const api = mauApi(session.token);
+  const queryKey = ["agents", session.owner];
+  const agents = useQuery({ queryKey, queryFn: () => api.agents(), retry: false });
+  const subtitle = ({ duty, dismissed }: AgentSummary) => {
+    const date = dismissed ? new Date(dismissed) : undefined;
+    const when = date && Number.isFinite(date.getTime()) ? t("partners.dismissedDate", {
+      date: date.toLocaleDateString(language, { month: "short", day: "numeric" }),
+    }) : undefined;
+    if (!duty && !when) return undefined;
+    return <span className="mau-dismissed-detail">
+      {duty && <span title={duty}>{duty}</span>}{when && <span>{duty ? " · " : ""}{when}</span>}
+    </span>;
+  };
+  const dismissed = agents.data?.filter(item => item.dismissed);
+  const restore = useMutation({
+    mutationFn: (id: string) => api.restoreAgent(id),
+    onSuccess: (restored) => {
+      const { agent } = restored;
+      queries.setQueryData<AgentSummary[]>(queryKey, rows => rows?.map(row => row.agent.id === agent.id ? restored : row));
+      toast({ kind: "success", title: t("partners.restored", { name: agent.name }) });
+      return Promise.all([queries.invalidateQueries({ queryKey }), queries.invalidateQueries({ queryKey: ["partners", session.owner] })]);
+    },
+    onError: (failed) => { if (!(failed instanceof ApiError && failed.status === 401)) toast({ kind: "error", title: failureMessage(t, failed) }); },
+  });
+  return <SettingsPage title={t("partners.dismissedTitle")}>
+    <p className="agent-settings-section-note">{t("partners.dismissedDescription")}</p>
+    <SettingsSection>
+      {agents.isPending ? <ListRow muted title={t("common.loading")} />
+        : agents.isError ? <ListRow muted title={t("partners.dismissedLoadError")}
+          trailing={<TextButton disabled={agents.isFetching} onClick={() => void agents.refetch()}>{t("common.retry")}</TextButton>} />
+        : dismissed?.length ? dismissed.map(item => <ListRow key={item.agent.id} title={item.agent.name} subtitle={subtitle(item)}
+          icon={<PartnerAvatar seed={item.agent.id} fallbackName={item.agent.name} size={32} state="offline" />}
+          trailing={<TextButton disabled={restore.isPending} aria-label={`${t("partners.restoreShort")} · ${item.agent.name}`}
+            onClick={() => restore.mutate(item.agent.id)}>{t("partners.restoreShort")}</TextButton>} />)
+        : <ListRow muted title={t("partners.dismissedEmpty")} subtitle={t("partners.dismissedEmptyDetail")} />}
     </SettingsSection>
   </SettingsPage>;
 }

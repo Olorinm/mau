@@ -35,6 +35,7 @@ import { AttachmentImage } from "./attachment-image";
 import { liveViewUrl } from "../api/live-view";
 import { BrowserSideView, Clamped, DocumentSideView, type PartnerDocument, FileSideView } from "./side-views";
 import { ApprovalDock, ApprovalProcessGroup, isDockedApprovalCard, localizeApprovalChoices, parseApprovalCard } from "./approval-dock";
+import { rosterPreview } from "./roster-preview";
 import { ChatRoster, type ChatEntry, type ChatSection, type ThreadRow, ThreadMark } from "./chat-switcher";
 import { ROSTER_DEFAULT, ROSTER_MAX, ROSTER_MIN, useRosterSeam } from "./roster-seam";
 import { MauMark } from "../mau-mark";
@@ -75,8 +76,6 @@ const grouped = (messages: MessageView[]) => messages.map((message, index) => {
     && threadScope(message.id) === threadScope(previous.id)
     ? { ...message, continued: true } : message;
 });
-/** The words of a reply on one line, without the marks of its formatting. */
-const oneLine = (text: string) => text.replace(/```[\s\S]*?```/g, " ").replace(/[#*`>_~|]/g, "").replace(/\s+/g, " ").trim().slice(0, 240);
 const channelNames: Record<string, [string, string]> = {
   matrix: ["Matrix", "Matrix"], feishu: ["飞书", "Feishu"], "grove-mail": ["邮件", "Mail"], agentmail: ["邮件", "Mail"],
   telegram: ["Telegram", "Telegram"], weixin: ["微信", "WeChat"], schedule: ["定时", "Schedule"],
@@ -231,7 +230,9 @@ function LedgerTurnSurface({ api, chatId, turn, token, fallback, onInsertPrompt,
   if (!detail.data && !incoming) return detail.error || terminal
     ? fallback ? <ChatMarkdown markdown={fallback} /> : null
     : <WorkingSurface fallback={fallback} waiting={waiting} />;
-  const task: TaskLike = { id: turn.turnId, status: detail.data?.state ?? turn.state, runs: detail.data?.runs ?? [] };
+  // keepPreviousData can still describe a running turn after its terminal event arrived.
+  const status = terminal ? turn.state : detail.data?.state ?? turn.state;
+  const task: TaskLike = { id: turn.turnId, status, runs: detail.data?.runs ?? [] };
   return <TaskSurface task={task} token={token} agentId={turn.agentId} fallback={fallback} onInsertPrompt={onInsertPrompt} controls={controls} partnerLink={partnerLink} waiting={waiting} incoming={incoming} />;
 }
 
@@ -308,12 +309,20 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   useSyncExternalStore(uploads.subscribe, uploads.getVersion);
   const [dragging, setDragging] = useState(false);
   useEffect(() => { client.connect(); return () => client.disconnect(); }, [client]);
-  const chats = useQuery({ queryKey: ["ledger-chats", session.token], queryFn: ({ signal }) => client.loadChats(signal), retry: false });
+  // Use the console's bounded retries for transient errors, then refresh once per socket recovery.
+  const chats = useQuery({ queryKey: ["ledger-chats", session.token], queryFn: ({ signal }) => client.loadChats(signal) });
+  const connection = client.connection.state;
+  const previousConnection = useRef(connection);
+  useEffect(() => {
+    if (connection === "open" && previousConnection.current === "reconnecting") void chats.refetch({ cancelRefetch: false });
+    previousConnection.current = connection;
+  }, [connection, chats.refetch]);
   const names = new Map(agents.data?.map(({ agent }) => [agent.id, agent.name]) ?? []);
   // Each partner is drawn with the figure the owner chose for it, wherever it appears.
   useEffect(() => { for (const item of agents.data ?? []) choosePixelAvatar(item.agent.id, item.figure ?? undefined); }, [agents.data]);
 
   const [selected, setSelected] = useState<string>();
+  const pendingDm = useRef<{ agentId: string } | undefined>(undefined);
   // The partner whose profile stands in place of the list of conversations, and the new-partner dialog.
   const [profile, setProfile] = useState<string>();
   // A narrow screen shows one thing at a time: the list, then a conversation, then a profile on top of either.
@@ -361,7 +370,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   }, [activity]);
   // If a selected partner disappears, desktop opens the next conversation and mobile returns to the list.
   useEffect(() => {
-    if (current || !agents.isSuccess || (selected && !chats.isSuccess)) return;
+    if (current || pendingDm.current || !agents.isSuccess || (selected && !chats.isSuccess)) return;
     const partners = new Set(agents.data.flatMap(({ agent, dismissed }) => dismissed ? [] : [agent.id]));
     const first = compact ? undefined : list.find(chat => chat.kind === "dm" && partners.has(chat.agentIds[0] ?? ""))
       ?? list.find(chat => chat.kind === "group") ?? otherChats[0];
@@ -385,24 +394,43 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   // A thread the owner is about to open here: nothing exists until its first words are sent.
   const [draftThread, setDraftThread] = useState<{ quote?: { who: string; text: string } }>();
   useEffect(() => {
-    const want = wantThread.current;
-    wantThread.current = undefined;
+    const want = current?.kind === "dm" && current.agentIds[0] === wantThread.current?.agentId ? wantThread.current : undefined;
+    if (want) wantThread.current = undefined;
     setDraftThread(undefined);
     setSideView((view) => want ? { kind: "thread", ...want } : view?.kind === "file" || view?.kind === "document" || view?.kind === "thread" ? undefined : view);
   }, [current?.chatId]);
   const room = useLedgerGroup({ token: session.token, chat: current, view, agents: agents.data ?? [] });
   const agentName = (agentId: string) => room.group ? room.nameOf(agentId) : names.get(agentId) ?? current?.title ?? agentId;
 
-  const open = (summary: ChatSummary) => { client.updateSummary(summary); setSelected(summary.chatId); };
+  // A click on an existing chat also supersedes an earlier, slower openDm.
+  const cancelOpen = () => { pendingDm.current = undefined; wantThread.current = undefined; };
   const start = useMutation({
-    mutationFn: (agentId: string) => api.openDm(agentId),
-    onSuccess: (summary) => { onStartHandled?.(); open(summary); },
+    mutationFn: ({ agentId }: { agentId: string }) => api.openDm(agentId),
+    onSuccess: (summary, request) => {
+      if (pendingDm.current !== request) return;
+      pendingDm.current = undefined;
+      onStartHandled?.();
+      client.updateSummary(summary);
+      setSelected(summary.chatId);
+    },
+    onError: (error, request) => {
+      if (pendingDm.current !== request) return;
+      cancelOpen();
+      onStartHandled?.();
+      if (!(error instanceof ApiError && error.status === 401)) toast({ kind: "error", title: t("partners.openFailed") });
+    },
   });
+  const startDm = (agentId: string) => {
+    if (pendingDm.current?.agentId === agentId) return;
+    const request = { agentId };
+    pendingDm.current = request;
+    start.mutate(request);
+  };
   const requested = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (initialAgentId && agents.data?.some(({ agent }) => agent.id === initialAgentId) && requested.current !== initialAgentId) {
       requested.current = initialAgentId;
-      start.mutate(initialAgentId);
+      startDm(initialAgentId);
     }
     if (!initialAgentId) requested.current = undefined;
   }, [initialAgentId, agents.data]);
@@ -419,7 +447,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   });
   const quiet = (failed: unknown) => failed instanceof ApiError && failed.code === "session_busy" ? null : failed;
   const connectionError = client.connection.state === "closed" && client.connection.error;
-  const error = agents.error ?? chats.error ?? start.error ?? uploadError ?? quiet(reset.error)
+  const error = agents.error ?? chats.error ?? uploadError ?? quiet(reset.error)
     ?? (connectionError ? new ApiError(connectionError, 401) : null) ?? (view?.error ? new ApiError(view.error, 0) : null);
   const failure = error ? (
     <p role="alert" className="mau-error">
@@ -458,7 +486,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     const last = chat?.lastEvent;
     if (!chat || !last) return undefined;
     const { type, id } = last.sender;
-    return type === "person" || type === "external" || type === "agent" && chat.agentIds.includes(id) ? last.preview : undefined;
+    const participant = type === "person" || type === "external" || type === "agent" && chat.agentIds.includes(id);
+    return participant ? rosterPreview(last.preview, t("partners.tablePreview")) || undefined : undefined;
   };
   const partnerEntry = ({ agent, environment, dismissed, kind, connection }: NonNullable<typeof agents.data>[number]): Entry => {
     const chat = dms.get(agent.id), state = environment?.state ?? "unconfigured", waiting = dismissed ? undefined : views.get(agent.id)?.waiting;
@@ -466,7 +495,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     const device = kind === "external" ? connection ?? "pairing" : undefined, away = device !== undefined && device !== "online";
     // Its sessions are threads of its page, not conversations of their own: what is new or running in one shows here.
     const sessions = list.filter((item) => threadChat(item.chatId) && item.agentIds[0] === agent.id);
-    const working = !away && (!!chat?.activeTurns || !!waiting?.messages || sessions.some((item) => item.activeTurns));
+    const working = !away && (!!chat?.activeTurns || !!waiting?.messages || sessions.some((item) => item.activeTurns) || threadRows.get(agent.id)?.some(row => row.state === "running"));
     // The row shows the newest thing on the partner's page, in its conversation or in one of its threads.
     const latest = [chat, ...sessions].reduce<ChatSummary | undefined>((newest, item) =>
       item?.lastEvent && (!newest?.lastEvent || item.lastEvent.at > newest.lastEvent.at) ? item : newest, undefined) ?? chat;
@@ -496,11 +525,16 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const openRosterThread = (agentId: string, thread: { id: string; chatId: string }) => {
     const want = { agentId, sessionId: thread.id, chatId: thread.chatId };
     setProfile(undefined);
-    setDraftThread(undefined);
-    if (current?.kind === "dm" && current.agentIds[0] === agentId) { setSideView({ kind: "thread", ...want }); return; }
+    if (current?.kind === "dm" && current.agentIds[0] === agentId) {
+      cancelOpen();
+      setDraftThread(undefined);
+      setSideView({ kind: "thread", ...want });
+      return;
+    }
     const chat = dms.get(agentId);
-    if (!chat) return;
     wantThread.current = want;
+    if (!chat) { startDm(agentId); return; }
+    pendingDm.current = undefined;
     setSelected(chat.chatId);
   };
   const threadRows = new Map(withThreads.map(({ agent }, index) => {
@@ -512,12 +546,13 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       // The thread on screen stays in the list while it is open: a row does not vanish under the hand that opened it.
       const open = sideView?.kind === "thread" && sideView.sessionId === thread.id;
       const shown = thread.hot || open || state === "running" || state === "approval" || !!chat?.unread;
-      return shown ? [{ id: thread.id, title: thread.title, last: thread.ownerLast, state, stateLabel: stateLabel(state), unread: !!chat?.unread,
+      return shown ? [{ id: thread.id, title: thread.title, state, unread: !!chat?.unread, stateLabel: state === "unread" ? t("threads.unread") : stateLabel(state),
         current: open, open: () => openRosterThread(agent.id, thread) }] : [];
     });
     return [agent.id, rows] as const;
   }));
   const agentEntries: Entry[] = activeAgents.map(partnerEntry);
+  // Existing conversations and partner links still resolve after dismissal.
   const dismissedEntries: Entry[] = (agents.data ?? []).filter((item) => item.dismissed).map(partnerEntry);
   const chatEntry = (chat: ChatSummary): Entry => ({ key: "chat:" + chat.chatId, title: titleOf(chat), preview: preview(chat),
     time: clock(chat.lastEvent?.at), unread: chat.unread, chat,
@@ -579,10 +614,12 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   }, [client, unreadHead, unreadHead ? client.view(unreadHead).events.length : 0]);
   const threadsLoading = threadList.some((item) => { const read = client.view(item.chatId); return !read.error && !stalled.has(item.chatId) && (!read.loaded || read.hasOlder); });
   const show = (entry: Entry) => {
+    wantThread.current = undefined;
+    if (entry.chat || entry.key === currentKey) pendingDm.current = undefined;
     if (entry.key === currentKey) return;
     setProfile(undefined);
     if (entry.chat) setSelected(entry.chat.chatId);
-    else if (entry.agentId) start.mutate(entry.agentId);
+    else if (entry.agentId) startDm(entry.agentId);
   };
   // The name in a conversation's header leads to who is in it: the partner's profile, or the members of a group.
   const currentEntry = [...allEntries, ...dismissedEntries].find((entry) => entry.key === currentKey);
@@ -597,10 +634,10 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     : currentAgent && names.has(currentAgent) ? () => setProfile((open) => open === currentAgent ? undefined : currentAgent) : undefined;
   // From a thread, a row of the list leads back to a conversation: the partner's own row to its own.
   const pick = (entry: Entry) => {
-    if (sideView?.kind === "thread" || draftThread) {
+    // For a different partner keep the thread on screen until the DM actually opens.
+    if (entry.key === currentKey && (sideView?.kind === "thread" || draftThread)) {
       setSideView((view) => view?.kind === "thread" ? undefined : view);
       setDraftThread(undefined);
-      if (entry.key === currentKey) return;
     }
     show(entry);
   };
@@ -663,14 +700,6 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     if (results) return results.map((result, index) => row(`${eventId}:${index}`, result.partner, "reply", result.answer, resultNote(result)));
     return sent ? [row(eventId, sent.from, sent.intent, sent.text)] : undefined;
   };
-  const restore = useMutation({
-    mutationFn: (entry: Entry) => mauApi(session.token).restoreAgent(entry.agentId!),
-    onSuccess: (_summary, entry) => {
-      toast({ kind: "success", title: t("partners.restored", { name: entry.title }) });
-      return Promise.all([agents.refetch(), partnerViews.refetch()]);
-    },
-    onError: (failed) => { if (!(failed instanceof ApiError && failed.status === 401)) toast({ kind: "error", title: failureMessage(t, failed) }); },
-  });
 
   const insertPrompt = (value: string) => { if (selected) setDrafts((values) => ({ ...values, [selected]: value })); };
   const actorAvatar = (bubble: LedgerBubble) => <PartnerAvatar seed={bubble.sender.id} fallbackName={bubble.sender.name} size={28} animated={false} {...(bubble.sender.type === "person" ? { appearance: "illustrated" as const } : {})} />;
@@ -927,7 +956,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     });
     return messages;
   };
-  const openThread = (thread: PartnerThread) => { if (threadAgent) { setProfile(undefined); setSideView({ kind: "thread", agentId: threadAgent, sessionId: thread.id, chatId: thread.chatId }); } };
+  const openThread = (thread: PartnerThread) => { if (threadAgent) { cancelOpen(); setProfile(undefined); setSideView({ kind: "thread", agentId: threadAgent, sessionId: thread.id, chatId: thread.chatId }); } };
   // Each thread of the partner on screen, once its chat is read: how many rounds it has, and how its last one stands.
   const threadViews = threadList.flatMap((thread) => {
     const chat = client.chats.get(thread.chatId) ?? { chatId: thread.chatId, kind: "observed" as const, title: thread.title, agentIds: [threadAgent!], readOnly: true,
@@ -1169,7 +1198,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
 
   // A thread takes the place of the conversation it belongs to: the same partner, in the thread's own context.
   const gotoThread = (target: { agentId: string; sessionId: string; chatId: string }) => openRosterThread(target.agentId, { id: target.sessionId, chatId: target.chatId });
-  const leaveThread = () => { setSideView((value) => value?.kind === "thread" ? undefined : value); setDraftThread(undefined); };
+  const leaveThread = () => { cancelOpen(); setSideView((value) => value?.kind === "thread" ? undefined : value); setDraftThread(undefined); };
   const threadPage = sideView?.kind === "thread" && opened ? (() => {
     const { thread, chat } = opened;
     return (
@@ -1238,9 +1267,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
 
   const sections: ChatSection[] = [
     { id: "agents", title: zh ? "伙伴" : "Partners", entries: agentEntries,
-      action: { label: t("agents.create"), onSelect: () => setCreating(true) },
-      ...(dismissedEntries.length ? { archived: { label: t("partners.dismissedState"), entries: dismissedEntries,
-        action: { label: t("partners.restoreShort"), pending: restore.isPending, onSelect: (entry: Entry) => restore.mutate(entry) } } } : {}) },
+      action: { label: t("agents.create"), onSelect: () => setCreating(true) } },
     { id: "groups", title: zh ? "群聊" : "Groups", entries: groupEntries,
       action: { label: zh ? "新建群聊" : "New group", onSelect: () => setGrouping(true) } },
     { id: "others", title: zh ? "其他渠道" : "Other channels", entries: otherEntries },
@@ -1248,7 +1275,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const header = (
     <header className="room-header mau-chat-header">
       {compact ? <button type="button" className="mau-header-button" aria-label={zh ? "返回" : "Back"} title={zh ? "返回" : "Back"}
-        onClick={() => { setProfile(undefined); setSelected(undefined); }}><ProductIcon name="back" /></button> : null}
+        onClick={() => { cancelOpen(); setProfile(undefined); setSelected(undefined); }}><ProductIcon name="back" /></button> : null}
       {currentEntry ? <button type="button" className="mau-chat-title" data-chat-key={currentEntry.key} title={currentEntry.title} disabled={!about && !rosterHidden}
         onClick={() => {
           // With the list dismissed, this avatar is how it comes back.
@@ -1287,6 +1314,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
           {...(page === "chat" || page === "profile" ? { "data-app-page": "" } : {})}>
           <ChatRoster sections={sections} current={threadPage || draftPage ? undefined : currentKey} onPick={pick} mode={rosterMode}
             label={zh ? "全部对话" : "All conversations"} searchLabel={zh ? "搜索" : "Search"} emptyLabel={zh ? "没有找到" : "Nothing found"} addLabel={zh ? "新建" : "New"}
+            dismissed={{ names: dismissedEntries.map(entry => entry.title), matches: count => t("partners.dismissedMatches", { count }),
+              label: t("partners.viewDismissed"), open: () => openSettings({ section: "dismissed" }) }}
             {...(compact ? { lead: <div className="mau-roster-lead">
               <MauMark size={30} />
               <button type="button" className="mau-roster-account" aria-label={zh ? "设置" : "Settings"} title={zh ? "设置" : "Settings"} onClick={() => openSettings({ section: null })}>
@@ -1294,7 +1323,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
               </button>
             </div> } : {})}
             onProfile={{ label: zh ? "伙伴资料" : "Partner profile", available: (entry) => entry.key.startsWith("agent:") && names.has(entry.key.slice(6)),
-              open: (entry) => setProfile(entry.key.slice(6)) }}
+              open: (entry) => { cancelOpen(); setProfile(entry.key.slice(6)); } }}
             onBack={() => setProfile(undefined)}
             profile={profileSummary ? { label: zh ? "伙伴资料" : "Partner profile", backLabel: zh ? "全部对话" : "All conversations",
               content: <AgentDetail key={profileSummary.agent.id} session={session} summary={profileSummary}
@@ -1394,7 +1423,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         </div>
       )}
       {creating ? <CreateAgentDialog session={session} partners={activeAgents} onClose={() => setCreating(false)}
-        onCreated={(id) => { setCreating(false); void agents.refetch().then(() => start.mutate(id)); }} /> : null}
+        onCreated={(id) => { setCreating(false); void agents.refetch().then(() => startDm(id)); }} /> : null}
       {withdrawing ? (
         <Dialog open onOpenChange={(value) => { if (!value) setWithdrawing(undefined); }}>
           <DialogContent aria-describedby={undefined}>
@@ -1424,7 +1453,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       <PurgeChatDialog chat={purging} onClose={() => setPurging(undefined)}
         purge={(chatId, cancelActive) => client.purge(chatId, chatId, cancelActive)} />
       <LedgerCreateGroupDialog token={session.token} open={grouping} agents={activeAgents}
-        onOpenChange={setGrouping} onCreated={(summary) => { setGrouping(false); open(summary); }} />
+        onOpenChange={setGrouping} onCreated={(summary) => { setGrouping(false); cancelOpen(); client.updateSummary(summary); setSelected(summary.chatId); }} />
       {room.group && membersOpen ? <LedgerGroupMembersDialog token={session.token} open chat={room.group}
         members={room.members} agents={activeAgents} onOpenChange={setMembersOpen}
         onChanged={(change) => room.applyChange(change, (summary) => client.updateSummary(summary))} /> : null}

@@ -177,7 +177,7 @@ console shows that work in the conversations it belongs to.
   the message it grew from: the owner's own words for one the owner opened, the owner's message that asked for it
   for one the partner opened, and the figure of the partner that sent it for work another partner sent, whose
   message and answer are read in the thread. A reply stays unread until the owner opens the thread. The list of conversations
-  shows a partner's threads under its row while they are in sight: a partner's work runs there, a reply runs, a
+  shows each visible thread as a single title and status mark under its partner. A thread appears while a partner's work runs there, a reply runs, a
   card waits, something is unread, or the owner wrote there within two hours. The server decides the first and the
   last (`hot`), the console the others; nobody puts a thread away by hand, and a thread that left the list is found
   again from its line in the conversation and by search. The mark is on one axis for every row: a walking paw while
@@ -215,7 +215,7 @@ console shows that work in the conversations it belongs to.
   message stands by itself under its partner's figure and name, as it was written. The console takes all of this
   from the `display` Mau records with the event, never from the text written for the model; an event recorded
   without `display` shows its whole text as it is.
-- **The list of conversations** previews a conversation's last event only when a person or the conversation's own
+- **The list of conversations** shows a plain-text preview of the last event only when a person or the conversation's own
   partner wrote it. What another partner sent into it, and a system line, is not a preview.
 - **The `partners` tool in a run's process.** Each call is one row (looked at the partners, recruited, passed on,
   asked, informed, waited, dismissed) under the figure of the partner it names, whose name is a link. The chevron
@@ -228,10 +228,9 @@ console shows that work in the conversations it belongs to.
   too. A card recorded without those members shows the server's text and choices. A card is answered once, and then
   shows whether it was approved, declined, expired, withdrawn or answered elsewhere. A partner that waits for an
   approval says so in the list of conversations.
-- **Dismissed partners** leave the list. A row at the end of the partners opens them, each with
-  its restore, and a search finds them by name. A profile's configuration dismisses and restores a partner, apart
-  from deleting it; a dismissed partner keeps its conversation and memory. Settings leave it out as well: 消息渠道
-  does not list its channels, and a connector's page does not name it among the partners using the connection.
+- **Dismissed partners** leave the conversation list. If a search has no active matches, a link shows the number of dismissed matches and opens **Settings → Dismissed partners**. You can also undo a dismissal from its notification.
+  The partner's profile also supports dismissal and restoration. Dismissal preserves the conversation and memory.
+  Messaging and connector assignments omit dismissed partners.
 - **Profile.** A profile names the partner that recruited it and the partner whose environment it runs in, as
   lines that open that partner's profile. Its configuration shows the kernel the partner itself runs on (partners
   of one environment can run on different kernels), with the models and reasoning efforts of that kernel.
@@ -261,7 +260,7 @@ phone (a drag turns it, a press opens an app). An app opens in a tab of its own.
 
 The account, the last of the destinations at the top (on a phone: beside the mark, above the list), opens the
 settings: a modal over the app with a left navigation: 通用 (language,
-theme, avatars), 连接器, 消息渠道, 身份与配对, 扩展, 数据控制 (clear a chat's history through Router's ledger purge),
+theme, avatars), 连接器, 消息渠道, 身份与配对, 扩展, 已解散伙伴, 数据控制 (clear a chat's history through Router's ledger purge),
 帮助与法律 and 退出 (the edge login's logout). An Agent's own state and configuration are on its profile. 扩展 lists Skills, MCP, kernel plugins, Hooks, Tools and CLI as not connected: Agents install and use
 them in their own environment.
 

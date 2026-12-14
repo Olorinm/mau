@@ -374,6 +374,32 @@ it("restores in-flight text from streams and clears it with the final message", 
   expect(client.view(chatId).inflight).toEqual([]);
 });
 
+it("notifies on openDm and preserves newer DMs and live updates across an older index response", async () => {
+  const { server, client } = setup();
+  const [original] = await client.loadChats();
+  const notify = vi.fn();
+  client.subscribe(notify);
+  const pending = client.loadChats();
+  const opened = { ...original!, chatId: "dm:new", agentIds: ["new"] };
+  client.updateSummary(opened);
+  expect(notify).toHaveBeenCalledTimes(1);
+  client.updateSummary({ ...original!, activeTurns: 1 });
+  await pending;
+  expect(client.chats.get(opened.chatId)).toEqual(opened);
+  expect(client.chats.get(chatId)?.activeTurns).toBe(1);
+  // A fresh, complete snapshot can still remove an archived chat.
+  await client.loadChats();
+  expect(client.chats.has(opened.chatId)).toBe(false);
+  const page = await server.chats();
+  const older = Promise.withResolvers<typeof page>();
+  vi.spyOn(server, "chats").mockReturnValueOnce(older.promise);
+  const slow = client.loadChats();
+  await client.loadChats();
+  older.resolve({ data: [], next: null });
+  await slow;
+  expect(client.chats.has(chatId)).toBe(true);
+});
+
 it("keeps read markers monotonic", async () => {
   const { server, client } = setup();
   for (const text of ["a", "b", "c"]) server.append(say(text), {}, false);

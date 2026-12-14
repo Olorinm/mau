@@ -30,11 +30,58 @@ const openChat = async (page: Page, f: PartnersFixture, agentId: string) => {
   await see(chip(page, agentId)).toHaveAttribute("aria-current", "true");
 };
 
+it.skipIf(!built)("opens a thread without a cached DM, reports failure, and ignores a superseded open", async () => {
+  const f = await partnersFixture(cleanup, { webRoot });
+  const scene = await partnerConversations(f);
+  const { page, errors } = await browser(f);
+  let loads = 0;
+  await page.route("**/web/chats?*", async route => {
+    if (++loads === 1) return route.fulfill({ status: 503, json: { error: "request_failed" } });
+    const response = await route.fetch();
+    const json = await response.json();
+    json.data = json.data.filter((chat: { chatId: string }) => chat.chatId !== f.chat(scene.trip.id));
+    return route.fulfill({ response, json });
+  });
+  await openChat(page, f, scene.hub);
+  const id = f.record(scene.messageIds[0]!).sessionId!;
+  const row = page.locator(`[data-thread-row="${id}"]`), panel = page.locator(`[data-thread-page="${id}"]`);
+  await see(row.locator(".mau-thread-dot")).toBeVisible();
+  expect(loads).toBe(2);
+  let opens = 0;
+  const hold = Promise.withResolvers<void>();
+  await page.route("**/web/chats/dm", async route => {
+    if (++opens === 1) return route.fulfill({ status: 503, json: { error: "request_failed" } });
+    if (opens === 2) {
+      await hold.promise;
+      // Isolate the late HTTP response from the independent chats.updated socket event.
+      return route.fulfill({ json: { chatId: f.chat(scene.trip.id), kind: "dm", agentIds: [scene.trip.id], title: "korea-trip",
+        generation: 1, lastSeq: 0, readSeq: 0, updatedAt: new Date().toISOString(), unread: 0, activeTurns: 0, pendingCards: 0, lastEvent: null, readOnly: false } });
+    }
+    await route.continue();
+  });
+  await row.click();
+  await see(page.getByText("暂时无法打开对话，请重试。")).toBeVisible();
+  await chip(page, scene.trip.id).click();
+  await expect.poll(() => opens).toBe(2);
+  await row.click();
+  await chip(page, scene.hub).click();
+  const late = page.waitForResponse("**/web/chats/dm");
+  hold.resolve();
+  await late;
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await see(chip(page, scene.hub)).toHaveAttribute("aria-current", "true");
+  await row.click();
+  await see(panel).toBeVisible();
+  expect(opens).toBe(3);
+  expect(errors).toEqual([]);
+}, 60_000);
+
 it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: its first round where it began with one line that opens it, the thread in the main area, and a box to write in it", async () => {
   const f = await partnersFixture(cleanup, { webRoot });
   const scene = await partnerConversations(f), title = tripMessage.split("\n")[0]!;
   const sessionId = f.record(scene.messageIds[0]!).sessionId!;
   const { page, errors } = await browser(f);
+  await page.addInitScript(() => localStorage.setItem("mau.rosterWidth", "260"));
   await openChat(page, f, scene.trip.id);
   const main = page.locator(".mau-dropzone:not([data-thread-page]) .room-chat-stream"), panel = page.locator(`[data-thread-page="${sessionId}"]`), entry = main.locator(".mau-thread-entry");
   const listed = page.locator(`.mau-roster [data-thread-row="${sessionId}"]`), back = panel.getByRole("button", { name: "回到对话", exact: true });
@@ -45,6 +92,19 @@ it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: i
   await see(main).not.toContainText("明洞站前酒店");
   await see(entry.locator(".mau-thread-entry-title strong")).toHaveText(title);
   await see(entry.locator(".mau-thread-dot")).toHaveCount(1);
+  await see(listed).toBeVisible();
+  // In a narrow list, only the parent row's unread dot moves over the avatar.
+  const markInRow = () => listed.evaluate(row => {
+    const box = row.getBoundingClientRect(), mark = row.querySelector('[role="img"]')!.getBoundingClientRect();
+    return mark.top >= box.top && mark.bottom <= box.bottom && mark.right <= box.right && mark.left > box.right - 48;
+  });
+  expect(await markInRow()).toBe(true);
+  const seam = page.getByRole("separator", { name: "调整会话列表宽度" });
+  await seam.press("ArrowLeft");
+  await see(listed).toBeHidden();
+  await see(chip(page, scene.trip.id).locator(".mau-thread-dot")).toBeVisible();
+  await see(chip(page, scene.trip.id)).toBeVisible();
+  await seam.press("ArrowRight");
   await see(listed).toBeVisible();
   await entry.click();
   await see(panel).toContainText("明洞站前酒店");
@@ -64,6 +124,11 @@ it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: i
   await see(entry.locator(".mau-thread-mark")).toHaveCount(1);
   await see(listed.locator(".mau-roster-thread-name")).toHaveText(title);
   await see(listed.locator(".mau-thread-mark")).toHaveCount(1);
+  await seam.press("ArrowLeft");
+  await see(chip(page, scene.trip.id).locator(".agent-pixel-avatar")).toHaveAttribute("data-state", "working");
+  await seam.press("ArrowRight");
+  await see(listed).toBeVisible();
+  expect(await markInRow()).toBe(true);
   scene.end(extra, "加床每晚 150 元，需要提前一天说。"); scene.end(asking, "已经问了 korea-trip。");
   scene.end(await f.turnOf(scene.hub, 3), "加床每晚 150 元。");
   await see(main.locator(".room-chat-bubble", { hasText: "加床每晚 150 元，需要提前一天说。" })).toHaveCount(0);
@@ -100,7 +165,8 @@ it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: i
   expect(f.turns.slice(before).filter((item) => item.agentId === scene.hub)).toHaveLength(0);
   // It is open, so what arrives in it is read; the owner wrote in it a moment ago, so it stays under the partner.
   await see(listed.locator(".mau-thread-dot")).toHaveCount(0);
-  await see(listed.locator(".mau-roster-preview")).toHaveText("要靠窗的房间。");
+  await see(listed).toHaveText(title);
+  await see(listed.locator(".mau-roster-preview")).toHaveCount(0);
   // Back in the conversation the owner's words are not there, and the thread is still one line.
   await back.click();
   await see(panel).toHaveCount(0);

@@ -186,7 +186,8 @@ export function AgentDetail(props: {
   const archive = useMutation({
     mutationFn: (action: "dismiss" | "restore") => action === "dismiss" ? mau.dismissAgent(agent.id) : mau.restoreAgent(agent.id),
     onSuccess: (_summary, action) => {
-      toast({ kind: "success", title: t(action === "dismiss" ? "partners.dismissed" : "partners.restored", { name: agent.name }) });
+      toast({ kind: "success", title: t(action === "dismiss" ? "partners.dismissed" : "partners.restored", { name: agent.name }),
+        ...(action === "dismiss" ? { action: { label: t("common.undo"), onClick: () => archive.mutate("restore") } } : {}) });
       return refresh();
     },
     onError: failed,
@@ -309,7 +310,7 @@ export function AgentDetail(props: {
       .map(([action, text], index) => <span key={index} data-action={action}>{action === "add" ? "+ " : "− "}{text}</span>)}</span>}
     subtitle={`${source(mutation)} · ${new Date(mutation.at).toLocaleString(language, { dateStyle: "short", timeStyle: "short" })}`}
     trailing={mutation.undoneAt ? <StatusLine>{t("memory.undone")}</StatusLine>
-      : <TextButton disabled={undo.isPending} onClick={() => undo.mutate(mutation)}>{t("memory.undo")}</TextButton>} />;
+      : <TextButton disabled={undo.isPending} onClick={() => undo.mutate(mutation)}>{t("common.undo")}</TextButton>} />;
   const sharedRow = host ? <ListRow title={t("env.shared")} trailing={partnerValue(host.name, host.id)} /> : null;
   const recruiter = props.partner?.recruitedBy;
   const recruitedRow = recruiter

@@ -559,19 +559,30 @@ export class LedgerClient {
   }
 
   // -- chat index --
+  private indexRequest = 0;
   async loadChats(signal?: AbortSignal) {
+    const request = ++this.indexRequest;
+    const before = new Map(this.chats);
+    const incoming = new Map<string, ChatSummary>();
     let cursor: string | null = null;
-    const seen = new Set<string>();
     do {
       const page: { data: ChatSummary[]; next: string | null } = await this.api.chats(cursor, signal);
-      for (const summary of page.data) { seen.add(summary.chatId); this.updateSummary(summary); }
+      signal?.throwIfAborted();
+      if (request !== this.indexRequest) return [...this.chats.values()];
+      for (const summary of page.data) incoming.set(summary.chatId, summary);
       cursor = page.next;
     } while (cursor);
-    for (const chatId of [...this.chats.keys()]) if (!seen.has(chatId)) this.chats.delete(chatId);
+    // Commit all pages together. An openDm, read or socket update during the request wins over its snapshot.
+    for (const [id, summary] of incoming) if (this.chats.get(id) === before.get(id)) this.applySummary(summary);
+    for (const [id, old] of before) if (!incoming.has(id) && this.chats.get(id) === old) this.chats.delete(id);
     this.notify();
     return [...this.chats.values()];
   }
   updateSummary(summary: ChatSummary) {
+    this.applySummary(summary);
+    this.notify();
+  }
+  private applySummary(summary: ChatSummary) {
     const state = this.states.get(summary.chatId);
     // A summary taken before a read this page has already sent still counts what was read since.
     const ahead = state && state.readSeq > summary.readSeq;
@@ -1026,7 +1037,6 @@ export class LedgerClient {
       }
       case "chats.updated":
         this.updateSummary(data as unknown as ChatSummary);
-        this.notify();
         return;
       case "chat.read": {
         const read = data as { chatId: string; readSeq: number };

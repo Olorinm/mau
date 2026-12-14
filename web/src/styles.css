@@ -519,7 +519,7 @@ button.mau-chat-title:enabled:hover {
 @container mau-roster (max-width: 300px) {
   .mau-roster[data-view="list"] .mau-roster-time { display: none; }
   .mau-roster[data-view="list"] .mau-roster-row { gap: 10px; }
-  .mau-roster[data-view="list"] .mau-roster-meta { position: absolute; top: 3px; left: 36px; visibility: visible !important; }
+  .mau-roster[data-view="list"][data-mode="full"] .mau-roster-row > .mau-roster-meta { position: absolute; top: 3px; left: 36px; visibility: visible !important; }
 }
 /* Giving way under a drag: the words fade as the list is pressed below what they can be read at. */
 .mau-stage[data-roster-mode="full"] .mau-roster[data-view="list"] :is(.mau-roster-text, .mau-roster-top, h3) {
@@ -529,7 +529,7 @@ button.mau-chat-title:enabled:hover {
   overflow-x: hidden;
   padding: 8px 6px 12px;
 }
-.mau-roster[data-mode="strip"] :is(.mau-roster-top, .mau-roster-text, .mau-roster-time, .mau-roster-archive, .mau-roster-restore, .mau-roster-empty, h3 > *) {
+.mau-roster[data-mode="strip"] :is(.mau-roster-top, .mau-roster-text, .mau-roster-time, .mau-roster-threads, .mau-roster-empty, h3 > *) {
   display: none;
 }
 .mau-roster[data-mode="strip"][data-view="list"] h3 {
@@ -538,12 +538,11 @@ button.mau-chat-title:enabled:hover {
   background: var(--c-panel-line, color-mix(in srgb, currentColor 14%, transparent));
 }
 .mau-roster[data-mode="strip"] section:first-of-type h3 { visibility: hidden; margin: 2px 0; }
-.mau-roster[data-mode="strip"] .mau-roster-row,
-.mau-roster[data-mode="strip"] .mau-roster-item[data-trailing] .mau-roster-row {
+.mau-roster[data-mode="strip"] .mau-roster-row {
   justify-content: center;
   padding: 7px 0;
 }
-.mau-roster[data-mode="strip"] .mau-roster-meta { position: absolute; top: 1px; right: 4px; visibility: visible !important; }
+.mau-roster[data-mode="strip"] .mau-roster-row > .mau-roster-meta { position: absolute; top: 1px; right: 4px; visibility: visible !important; }
 /* Away: closed underneath while its copy flies to where it is kept. */
 .mau-roster[data-mode="away"] {
   width: 0;
@@ -817,45 +816,20 @@ button.mau-chat-title:enabled:hover {
   cursor: pointer;
   padding: 0;
 }
-/* Dismissed partners: one quiet row at the end of the section opens them; each can be brought back from its row. */
-.mau-roster-archive {
+.mau-dismissed-detail {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  margin-top: 2px;
-  border: 0;
-  border-radius: var(--r-nav-item);
-  background: none;
-  color: var(--c-text-tertiary);
-  cursor: pointer;
-  font: inherit;
-  font-size: var(--fs-caption);
-  padding: 6px 8px 6px 10px;
-  text-align: left;
+  min-width: 0;
+  white-space: pre;
 }
-.mau-roster-archive:hover {
-  background: var(--c-fill);
-  color: var(--c-text-secondary);
+.mau-dismissed-detail > span[title] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.mau-roster-archive svg {
-  transition: transform 0.15s;
-}
-.mau-roster-archive[aria-expanded="true"] svg {
-  transform: rotate(90deg);
-}
-.mau-roster-item[data-trailing] .mau-roster-row {
-  padding-right: 56px;
-}
-.mau-roster-restore {
-  position: absolute;
-  top: 50%;
-  right: 6px;
-  margin: 0;
-  transform: translateY(-50%);
-  font-size: var(--fs-caption);
-}
+.mau-dismissed-detail > span:not([title]) { flex: none; }
 .mau-roster-empty {
+  display: grid;
+  gap: 6px;
   margin: 12px 8px;
 }
 
@@ -1485,14 +1459,14 @@ button.mau-chat-title:enabled:hover {
 .mau-question-dock .thread-question-options { min-height: 0; overflow-y: auto; }
 .mau-question-dock .thread-question-options:empty { display: none; }
 .mau-question-dock .thread-question-write { flex: none; }
-/*
- * Threads under their partner in the list: the hot ones, in the partner's own column. Each has its title and the
- * owner's last words in it; how it stands is said where a conversation's time is.
- */
+/* The guide sits on the avatar axis. Thread titles line up with the partner's name. */
 .mau-roster-threads {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1px;
-  margin-bottom: 4px;
+  margin: 2px 0 8px 29px;
+  border-left: 1px solid var(--c-border);
+  padding-left: 8px;
 }
 /* The working mark, drawn in pixels like the partners' figures: a paw whose toes step one after another. */
 .mau-thread-mark {
@@ -1541,7 +1515,7 @@ button.mau-chat-title:enabled:hover {
   color: inherit;
   cursor: pointer;
   font: inherit;
-  padding: 6px 10px 6px 62px;
+  padding: 6px 10px 6px 24px;
   text-align: left;
 }
 .mau-roster-thread:hover {
@@ -1551,6 +1525,17 @@ button.mau-chat-title:enabled:hover {
   background: var(--c-surface);
   box-shadow: var(--shadow-tile);
 }
+.mau-roster-thread:not([aria-current="true"]) {
+  color: var(--c-text-secondary);
+}
+.mau-roster-thread[data-unread] .mau-roster-thread-name {
+  color: var(--c-text-primary, var(--c-text));
+}
+@media (pointer: coarse) {
+  .mau-roster-thread { padding-block: 10px; min-height: 40px; }
+}
+[data-theme="dark"] .mau-thread-mark::before { opacity: 1; }
+[data-theme="dark"] .mau-thread-mark i { opacity: .6; }
 .mau-roster-thread-name {
   overflow: hidden;
   font-size: var(--fs-note);
@@ -1558,13 +1543,6 @@ button.mau-chat-title:enabled:hover {
   line-height: 20px;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.mau-roster-thread .mau-roster-preview {
-  min-height: 0;
-  font-size: var(--fs-caption);
-}
-.mau-roster-thread .mau-roster-meta {
-  align-items: center;
 }
 /* In a thread's header: the thread it came from, and the ones it sent work to. */
 .mau-thread-link {

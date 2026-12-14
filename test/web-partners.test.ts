@@ -68,6 +68,34 @@ const notices = (page: Page) => page.getByRole("region", { name: "通知" });
 const workSessions = async (f: PartnersFixture, agentId: string) => (await f.service.runtime(agentId)).extension!.sessions!;
 const grants = { feishu: false, connectedApps: { connections: [] } };
 
+it.skipIf(!built)("shows a delivered reply while the last Host poll fails and another partner starts the next turn", async () => {
+  const f = await partnersFixture(cleanup, { webRoot });
+  const end = f.hold();
+  await f.say(f.agent.id, "请让同伴确认");
+  const first = await f.turnOf(f.agent.id);
+  await first.call("partners", { action: "recruit", name: "notes", duty: "核对笔记" });
+  await first.call("partners", { action: "message", to: "notes", text: "请核对笔记" });
+  const notes = await f.turnOf(f.partner("notes").id);
+  const { page, errors } = await browser(f);
+  await openChat(page, f, f.agent.id);
+  const runs = page.locator(".room-chat-stream .mau-run");
+  await see(runs.first()).toHaveAttribute("aria-label", "正在执行");
+  const claim = await runs.first().getAttribute("data-run-id");
+  // Keep the cached running snapshot even after the ledger reports completion.
+  await page.route(`**/communication/runs/${claim}`, route => route.fulfill({ status: 503, json: { error: "request_failed" } }));
+  await page.waitForResponse(response => response.url().endsWith("/runs/" + claim) && response.status() === 503);
+  end(first, "已请同伴核对。");
+  await see(runs.first()).toContainText("已请同伴核对。");
+  end(notes, "核对完成。");
+  const next = await f.turnOf(f.agent.id, 1);
+  await see(runs.nth(1)).toHaveAttribute("aria-label", "正在执行");
+  await see(runs.first()).toHaveAttribute("aria-label", "已完成");
+  await see(runs.first()).toContainText("已请同伴核对。");
+  end(next, "同伴已确认。");
+  await see(runs.nth(1)).toContainText("同伴已确认。");
+  expect(errors).toEqual([]);
+}, 45_000);
+
 it.skipIf(!built)("shows what partners send each other as their own words, and the partners tool as readable activity", async () => {
   const f = await partnersFixture(cleanup, { webRoot });
   const scene = await partnerConversations(f);
@@ -222,8 +250,8 @@ it.skipIf(!built)("an input recorded without what to show is its whole text; a l
   await see(row(notes.id).locator(".mau-roster-preview")).toHaveText(/^字+$/);
   // A row without a preview says what the partner is doing instead.
   await see(row(f.agent.id).locator(".mau-roster-preview")).toHaveText("正在处理");
-  end(back, "笔记抄好了。");
-  await see(row(f.agent.id).locator(".mau-roster-preview")).toHaveText("笔记抄好了。");
+  end(back, "## **笔记**`抄好了`。[查看](https://example.com) `file_name`");
+  await see(row(f.agent.id).locator(".mau-roster-preview")).toHaveText("笔记抄好了。查看 file_name");
 
   // Inputs as an earlier release recorded them: only the text written for the model. All of it is shown, as it is,
   // under the partner that sent it; one that several partners' results came in has no partner to stand under.
@@ -492,7 +520,7 @@ it.skipIf(!built)("centers every figure in its button and keeps both outer colum
   expect(errors).toEqual([]);
 }, 60_000);
 
-it.skipIf(!built)("a partner is dismissed and restored from its profile and the list, which keeps dismissed partners out of sight", async () => {
+it.skipIf(!built)("dismissed partners leave the roster and can be restored from Settings or their profile", async () => {
   const f = await partnersFixture(cleanup, { webRoot });
   const scene = await partnerConversations(f);
   const long = "负责整理每周的读书笔记和待读清单，" + "把读过的书按主题归档并写一句话摘要，".repeat(9) + "月底汇总。";
@@ -520,39 +548,46 @@ it.skipIf(!built)("a partner is dismissed and restored from its profile and the 
   await see(card.locator(".agent-list-row", { hasText: "删除伙伴" })).toHaveAttribute("data-tone", "danger");
   await card.getByRole("button", { name: "解散伙伴", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "解散 korea-trip？" });
-  await see(dialog).toContainText("对话和记忆会保留，它不再出现在名单里，之后可以恢复。");
+  await see(dialog).toContainText("对话和记忆会保留。之后可在「设置 → 已解散伙伴」中恢复。");
   await dialog.getByRole("button", { name: "解散", exact: true }).click();
   await see(notices(page)).toContainText("已解散 korea-trip");
+  await notices(page).getByRole("button", { name: "撤销", exact: true }).click();
+  await see(card.locator(".mau-profile-state")).toHaveCount(0);
+  await card.getByRole("button", { name: "解散伙伴", exact: true }).click();
+  await dialog.getByRole("button", { name: "解散", exact: true }).click();
   await see(card.locator(".mau-profile-state")).toHaveText("已解散");
   await see(card.getByRole("button", { name: "恢复伙伴", exact: true })).toBeVisible();
   await see(card.getByRole("button", { name: "解散伙伴", exact: true })).toHaveCount(0);
   expect((await f.api(`/agents/${scene.trip.id}`)).data.dismissed).toEqual(expect.any(String));
 
-  // The list: dismissed partners are behind one row at the end of the partners, and each can be restored there.
+  // A dismissed partner is absent even when searching. Restore from Settings without reloading.
   await card.getByRole("button", { name: "全部对话" }).click();
   const list = roster(page), partners = list.getByRole("region", { name: "伙伴" });
   await see(partners.locator("h3")).toContainText("伙伴 · 3");
-  await see(partners.locator(`[data-chat-key="agent:${scene.trip.id}"]`)).toHaveCount(0);
-  const archive = partners.getByRole("button", { name: "已解散 · 1", exact: true });
-  await see(archive).toHaveAttribute("aria-expanded", "false");
-  await archive.click();
-  await see(partners.locator(`[data-chat-key="agent:${scene.trip.id}"]`)).toBeVisible();
-  await see(partners.locator(".mau-roster-row").last()).toHaveAttribute("data-chat-key", `agent:${scene.trip.id}`);
-  // A search finds a dismissed partner by its name.
-  await page.reload();
-  if (await page.locator('.mau-roster[data-view="profile"]').count()) await page.locator(".mau-roster-back").click();
+  await see(list).not.toContainText("已解散");
   await list.getByPlaceholder("搜索").fill("korea");
-  await see(partners.locator(`[data-chat-key="agent:${scene.trip.id}"]`)).toBeVisible();
-  await partners.getByRole("button", { name: "恢复 · korea-trip", exact: true }).click();
-  await see(notices(page)).toContainText("已恢复 korea-trip");
+  await see(list).toContainText("没有找到");
+  await see(list).toContainText("在已解散伙伴中找到 1 个");
+  await list.getByRole("button", { name: "去查看" }).click();
+  await see(page).toHaveURL(/#\/settings\/dismissed$/);
+  const settings = page.getByRole("dialog", { name: "设置" });
+  await see(settings).toContainText("对话和记忆都还在，可随时恢复");
+  await see(settings.locator(".mau-dismissed-detail")).toContainText(/负责韩国游.*· \d+月\d+日解散/);
+  await see(settings.locator(".agent-list-row-title")).toHaveText(["korea-trip"]);
+  await settings.getByRole("button", { name: "恢复 · korea-trip", exact: true }).click();
+  await see(page.getByText("已恢复 korea-trip", { exact: true })).toBeVisible();
+  await see(settings).toContainText("没有已解散的伙伴");
+  await see(settings).toContainText("解散的伙伴会出现在这里，可随时恢复。");
+  await see(chip(page, scene.trip.id)).toBeVisible();
+  await see(settings).toBeVisible();
+  await settings.getByRole("button", { name: "关闭设置" }).click();
+  await see(chip(page, scene.trip.id)).toBeVisible();
   await list.getByPlaceholder("搜索").fill("");
   await see(partners.locator("h3")).toContainText("伙伴 · 4");
-  await see(partners.getByRole("button", { name: /已解散/ })).toHaveCount(0);
   expect((await f.api(`/agents/${scene.trip.id}`)).data.dismissed).toBeNull();
 
-  // The header row leaves a dismissed partner out; its conversation is still there when it is opened from the list.
   expect((await f.api(`/agents/${scene.visa.id}/dismiss`, {})).status).toBe(200);
-  // Settings leave it out too: the channels of each partner, and the partners that use a connection.
+  // Other settings leave it out too: the channels of each partner, and the partners that use a connection.
   await page.route("**/_mau/v1/connector-accounts**", (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/connector-accounts")) return route.fulfill({ json: { configured: true, data: [{ id: "work-gmail", kind: "google", label: "Gmail", state: "connected",
@@ -561,7 +596,6 @@ it.skipIf(!built)("a partner is dismissed and restored from its profile and the 
     return route.fulfill({ json: { state: "connected", verification: "oauth", scopes: [] } });
   });
   await page.goto(f.base + "/#/settings/channels");
-  const settings = page.getByRole("dialog", { name: "设置" });
   await see(settings.locator(".agent-settings-section h3")).toHaveText(["helper", "korea-trip", "notes"]);
   await settings.getByRole("button", { name: "连接器", exact: true }).click();
   await settings.getByRole("button", { name: "Gmail", exact: true }).click();
@@ -569,10 +603,8 @@ it.skipIf(!built)("a partner is dismissed and restored from its profile and the 
   await openChat(page, f, f.agent.id);
   await see(chip(page, scene.trip.id)).toBeVisible();
   await see(chip(page, scene.visa.id)).toHaveCount(0);
-  if (await page.locator('.mau-roster[data-view="profile"]').count()) await page.locator(".mau-roster-back").click();
-  await partners.getByRole("button", { name: "已解散 · 1", exact: true }).click();
-  await partners.locator(`[data-chat-key="agent:${scene.visa.id}"]`).click();
-  await see(chip(page, scene.visa.id)).toHaveAttribute("aria-current", "true");
+  // A direct link still opens its conversation even though the roster has no row for it.
+  await page.goto(f.base + "?agent=" + scene.visa.id);
   await see(page.locator(".room-chat-stream .mau-thread-entry")).toContainText("韩国旅游签证现在要多久能办下来？");
   // Restoring from the profile; a refusal of the server is said in words.
   await page.locator(`button.mau-chat-title[data-chat-key="agent:${scene.visa.id}"]`).click();
@@ -690,14 +722,14 @@ it.skipIf(!built)("the English console calls them partners, in conversations, ac
   await see(card.getByRole("button", { name: "Delete partner", exact: true })).toBeVisible();
   await card.getByRole("button", { name: "Dismiss partner", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Dismiss korea-trip?" });
-  await see(dialog).toContainText("Its conversation and memory are kept. It leaves the list and can be restored later.");
+  await see(dialog).toContainText("Its conversation and memory are kept. You can restore it in Settings → Dismissed partners.");
   await dialog.getByRole("button", { name: "Dismiss", exact: true }).click();
   await see(card.getByRole("button", { name: "Restore partner", exact: true })).toBeVisible();
   await card.getByRole("button", { name: "All conversations" }).click();
   const partners = page.getByRole("complementary", { name: "All conversations" }).getByRole("region", { name: "Partners" });
   await see(partners.locator("h3")).toContainText("Partners · 2");
   await see(partners.getByRole("button", { name: "New", exact: true })).toBeVisible();
-  await see(partners.getByRole("button", { name: "Dismissed · 1", exact: true })).toBeVisible();
+  await see(partners).not.toContainText("Dismissed");
   await see(page.locator("body")).not.toContainText(/\bagents?\b/i);
   expect(errors).toEqual([]);
 }, 90_000);

@@ -19,11 +19,10 @@ export interface ChatEntry {
   /** The partner's threads that are hot: listed under its row, and folded away by the owner. */
   threads?: readonly ThreadRow[] | undefined;
 }
-/** One thread under its partner: its title, the owner's last words in it, and how it stands. */
+/** One thread under its partner: its title and how it stands. */
 export interface ThreadRow {
   id: string;
   title: string;
-  last?: string | undefined;
   state: "running" | "approval" | "unread" | "idle";
   stateLabel: string;
   unread: boolean;
@@ -35,19 +34,18 @@ export interface ChatSection {
   title: string;
   entries: ChatEntry[];
   action?: { label: string; onSelect(): void } | undefined;
-  /** Entries put away from the section (dismissed partners): one row at its end opens them, each with its action. */
-  archived?: { label: string; entries: ChatEntry[]; action: { label: string; pending?: boolean; onSelect(entry: ChatEntry): void } } | undefined;
 }
 
 /**
  * The conversations, one row each, with the last message and what is unread; or one partner's profile on top of
  * them, with the way back. It is the side of a wide window and the first page of a narrow one.
  */
-export function ChatRoster({ sections, current, onPick, label, searchLabel, emptyLabel, addLabel, lead, profile, onProfile, onBack, mode = "full" }: {
+export function ChatRoster({ sections, current, onPick, label, searchLabel, emptyLabel, dismissed, addLabel, lead, profile, onProfile, onBack, mode = "full" }: {
   /** `strip`: avatars only. `away`: kept out of sight, and out of reach of the keyboard. */
   mode?: "full" | "strip" | "away";
   sections: readonly ChatSection[]; current: string | undefined; onPick(entry: ChatEntry): void;
   label: string; searchLabel: string; emptyLabel: string;
+  dismissed: { names: string[]; matches(count: number): string; label: string; open(): void };
   /** What the one button that adds a partner or a group is called. */
   addLabel: string;
   /** What stands above the search of the list: the mark and the account on a narrow screen. */
@@ -61,10 +59,9 @@ export function ChatRoster({ sections, current, onPick, label, searchLabel, empt
   const [search, setSearch] = useState("");
   const query = search.trim().toLowerCase();
   const matches = (entry: ChatEntry) => entry.title.toLowerCase().includes(query);
-  const shown = sections.map((section) => ({ ...section, entries: section.entries.filter(matches),
-    archived: section.archived && { ...section.archived, entries: section.archived.entries.filter(matches) } }));
-  // Sections whose put-away entries are listed; a search that finds one lists them too.
-  const [opened, setOpened] = useState<readonly string[]>([]);
+  const shown = sections.map((section) => ({ ...section, entries: section.entries.filter(matches) }));
+  const empty = !!query && shown.every(section => !section.entries.length);
+  const hiddenMatches = empty ? dismissed.names.filter(name => name.toLowerCase().includes(query)).length : 0;
   const adds = sections.flatMap((section) => section.action ? [section.action] : []);
   const [adding, setAdding] = useState(false);
   const threads = (entry: ChatEntry) => {
@@ -73,11 +70,10 @@ export function ChatRoster({ sections, current, onPick, label, searchLabel, empt
     return (
       <div className="mau-roster-threads">
         {rows.map((item) => (
-          <button key={item.id} type="button" className="mau-roster-thread" data-thread-row={item.id} aria-current={item.current ? "true" : undefined}
+          <button key={item.id} type="button" className="mau-roster-thread" data-thread-row={item.id} data-unread={item.unread || undefined} aria-current={item.current ? "true" : undefined}
             title={item.title} onClick={item.open}>
             <span className="mau-roster-text">
               <span className="mau-roster-thread-name">{item.title}</span>
-              <span className="mau-roster-preview">{item.last}</span>
             </span>
             <span className="mau-roster-meta">
               <ThreadMark state={item.state} label={item.stateLabel} />
@@ -87,22 +83,22 @@ export function ChatRoster({ sections, current, onPick, label, searchLabel, empt
       </div>
     );
   };
-  const row = (entry: ChatEntry, trailing?: ReactNode) => (
+  const row = (entry: ChatEntry) => (
     <Fragment key={entry.key}>
-    <div className="mau-roster-item" data-trailing={trailing ? "" : undefined}>
-      <button type="button" className="mau-roster-row" data-chat-key={entry.key} aria-current={entry.key === current ? "true" : undefined}
-        title={entry.title} onClick={() => onPick(entry)}>
-        {entry.avatar(40)}
-        <span className="mau-roster-text">
-          <span className="mau-roster-name">{entry.title}</span>
-          <span className="mau-roster-preview">{entry.note ? <span className="mau-roster-note">{entry.note}</span> : entry.preview ?? entry.status}</span>
-        </span>
-        {trailing ? null : <span className="mau-roster-meta">{entry.unread ? <i className="mau-thread-dot" role="img" aria-label={String(entry.unread)} /> : null}</span>}
-      </button>
-      {trailing ?? (mode === "full" && onProfile?.available(entry) ? <button type="button" className="mau-roster-info" aria-label={`${onProfile.label} · ${entry.title}`}
-        title={onProfile.label} onClick={() => onProfile.open(entry)}><ProductIcon name="more" size={18} /></button> : null)}
-    </div>
-    {trailing ? null : threads(entry)}
+      <div className="mau-roster-item">
+        <button type="button" className="mau-roster-row" data-chat-key={entry.key} aria-current={entry.key === current ? "true" : undefined}
+          title={entry.title} onClick={() => onPick(entry)}>
+          {entry.avatar(40)}
+          <span className="mau-roster-text">
+            <span className="mau-roster-name">{entry.title}</span>
+            <span className="mau-roster-preview">{entry.note ? <span className="mau-roster-note">{entry.note}</span> : entry.preview ?? entry.status}</span>
+          </span>
+          <span className="mau-roster-meta">{entry.unread ? <i className="mau-thread-dot" role="img" aria-label={String(entry.unread)} /> : null}</span>
+        </button>
+        {mode === "full" && onProfile?.available(entry) ? <button type="button" className="mau-roster-info" aria-label={`${onProfile.label} · ${entry.title}`}
+          title={onProfile.label} onClick={() => onProfile.open(entry)}><ProductIcon name="more" size={18} /></button> : null}
+      </div>
+      {threads(entry)}
     </Fragment>
   );
   if (profile) return (
@@ -119,7 +115,7 @@ export function ChatRoster({ sections, current, onPick, label, searchLabel, empt
       <div className="mau-roster-top">
         <SearchField value={search} onChange={setSearch} placeholder={searchLabel} />
       </div>
-      {shown.map((section, index) => section.entries.length || section.archived?.entries.length || (index === 0 && adds.length && !query) ? (
+      {shown.map((section, index) => section.entries.length || (index === 0 && adds.length && !query) ? (
         <section key={section.id} aria-label={section.title}>
           <h3>
             <span>{section.title} · {section.entries.length}</span>
@@ -132,23 +128,13 @@ export function ChatRoster({ sections, current, onPick, label, searchLabel, empt
                 </MotionMenu>
               ) : null}
           </h3>
-          {section.entries.map((entry) => row(entry))}
-          {section.archived?.entries.length ? (() => {
-            const archived = section.archived, open = opened.includes(section.id) || !!query;
-            return <>
-              <button type="button" className="mau-roster-archive" aria-expanded={open}
-                onClick={() => setOpened((ids) => ids.includes(section.id) ? ids.filter((id) => id !== section.id) : [...ids, section.id])}>
-                <ProductIcon name="next" size={12} />
-                <span>{archived.label} · {archived.entries.length}</span>
-              </button>
-              {open ? archived.entries.map((entry) => row(entry,
-                <TextButton className="mau-roster-restore" disabled={archived.action.pending} aria-label={`${archived.action.label} · ${entry.title}`}
-                  onClick={() => archived.action.onSelect(entry)}>{archived.action.label}</TextButton>)) : null}
-            </>;
-          })() : null}
+          {section.entries.map(row)}
         </section>
       ) : null)}
-      {query && shown.every((section) => !section.entries.length && !section.archived?.entries.length) ? <p className="mau-muted mau-roster-empty">{emptyLabel}</p> : null}
+      {empty ? <div className="mau-muted mau-roster-empty">
+        {emptyLabel}
+        {hiddenMatches > 0 && <div>{dismissed.matches(hiddenMatches)} · <TextButton onClick={dismissed.open}>{dismissed.label}</TextButton></div>}
+      </div> : null}
     </aside>
   );
 }
