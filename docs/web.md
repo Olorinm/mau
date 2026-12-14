@@ -191,6 +191,15 @@ console shows that work in the conversations it belongs to.
   earlier messages and then the threads that began earlier, a page at a time and without a button, and leaves the
   reader where they were. Threads of earlier pages are read, not subscribed to, until something happens in them. A
   reply's key is kept with its draft across "sign in again". Searching a conversation reaches into its threads.
+- **Discussions.** Ask a host to consult two to four partners in a private conversation or an existing thread.
+  Each `partners(action=discuss)` call starts one round in a new or existing thread. Each partner gets the owner's
+  exact words in its own session. On the first call the host can supply paths or links in `materials`.
+  The thread shows each participant's live progress and expandable activity. Call again with the discussion ID
+  alone to exchange the last peer replies verbatim. The host cannot supply an agenda. The host receives all results
+  together, including missing answers after five minutes. By default the first result asks the host to run one
+  cross-review, and the second asks for a summary. You can request independent answers only or an extra review.
+  The host decides whether to continue, up to three rounds in total.
+  New messages in the thread go to the host first.
 - **Figures.** A partner is drawn as a pixel animal. A press on the figure in its profile opens the figures there
   are, and the one chosen is kept with the partner (`figure` of `PATCH /agents/:id`) and shown wherever it appears.
 - **Messages and results.** A partner's message is a turn of a session of the recipient, and its result returns

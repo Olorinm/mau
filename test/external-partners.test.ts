@@ -209,7 +209,7 @@ it("lets the main partner message a partner on the owner's computer, and brings 
   await f.say(f.agent.id, "What is my budget?");
   await f.until(() => said.recruit, "calls");
   // The conversation was shown that this partner is on the owner's own computer, along with the dynamic external note.
-  expect((await f.turnOf(f.agent.id)).told.partners).toBe('Other partners:\n- laptop-agent, on the owner\'s own computer: "Works on the owner\'s laptop"\nRemote partners cannot see local files or history. Send the needed context and request the result.');
+  expect((await f.turnOf(f.agent.id)).told.partners).toBe('Other partners:\n- laptop-agent, on the owner\'s own computer: "Works on the owner\'s laptop"\nRemote partners cannot see local files or history.');
   // The roster marks it and says what its statuses mean.
   expect(said.roster.partners).toMatchObject([{ name: "laptop-agent", external: true, status: "idle", kernel: "claude", model: "default", effort: "default", duty: "Works on the owner's laptop" }]);
   expect(said.roster.externalNote).toBe(EXTERNAL_PARTNERS);
@@ -421,13 +421,13 @@ it("pins what a model is told about a partner on the owner's computer, and where
     about: "Your owner paired this computer so that the agents working for them can send you work. Your final answer goes back to the sender, which cannot see this computer: say what you did, what you found and what is still open.",
     sent: "2026-01-02T03:04:05.000Z", message: "Which files changed today?" });
   expect(EXTERNAL_PARTNERS).toBe("A partner listed with external: true is an agent on the owner's own computer, not in your environment. " +
-    "It has its own files and tools and cannot see your environment's files or session history; never pass local paths, include needed context in your message, and ask for what you need back. " +
+    "It cannot access your local files or history. Only reference files it can access. " +
     "With status offline a message waits until that computer reconnects (tell the owner); with status unpaired nothing can be sent. " +
     "It is connected by the owner, cannot be recruited, and does not message other partners.");
   expect(NEXT.offline).toBe("That computer is not connected now: the message waits until it is, for at most 48 hours. Tell the owner.");
   expect(PARTNERS_DESCRIPTION).not.toContain("owner's own computer");
   expect(contextText({ roster: [{ name: "laptop-agent", duty: null, external: true }, { name: "trip", duty: null }] }).partners)
-    .toBe('Other partners:\n- laptop-agent, on the owner\'s own computer: no duty recorded\n- trip: no duty recorded\nRemote partners cannot see local files or history. Send the needed context and request the result.');
+    .toBe('Other partners:\n- laptop-agent, on the owner\'s own computer: no duty recorded\n- trip: no duty recorded\nRemote partners cannot see local files or history.');
   expect(OWNER_APPROVAL).toBe("A message that waits for the owner's approval has not failed and is not stuck: the partner handling it asked the owner before going on, " +
     "and the owner was shown the request, in this conversation when it could be shown here. It continues when the owner answers. " +
     "Tell the owner in one line that it waits for their answer, and end this turn; do not send the message again and do not approve anything yourself.");
@@ -449,6 +449,8 @@ it("uses Mau threads, history and rotation only for an opted-in link, with indep
   let release!: (answer: string) => void;
   const waiting = new Promise<string>(resolve => { release = resolve; });
   computer.respond(turn => JSON.parse(turn.body.input).message === "layout" ? waiting : "done");
+  expect(await send("", {})).toMatchObject({ error: "partner_message_empty", instruction: expect.stringContaining("verbatim") });
+  expect(computer.turns).toHaveLength(0);
   const a = await send("layout", { title: "Design" });
   const first = await f.until(() => computer.turns[0], "first session running");
   const b = await send("chart", {});
@@ -477,7 +479,9 @@ it("uses Mau threads, history and rotation only for an opted-in link, with indep
   await used(2);
   expect((await f.api("/agents/" + id + "/sessions")).data.data).toHaveLength(2);
   const roster = await f.mau.partners.execute(admission, { action: "roster" }, "roster") as any;
-  expect(roster.partners.find((p: any) => p.name === "remote").recentSessions).toHaveLength(2);
+  const remote = roster.partners.find((p: { name: string }) => p.name === "remote");
+  expect(remote.recentSessions).toHaveLength(2);
+  expect(remote.messageNote).toContain("only text");
   await f.mau.partners.retire(Date.now() + 13 * 3600000);
   await send("after rotation", { session: a.session });
   const rotated = await f.until(() => computer.turns[3], "new execution window");

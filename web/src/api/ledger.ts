@@ -30,7 +30,9 @@ export interface PartnerResult {
   cut?: number;
   durationMs: number;
 }
+export interface DiscussionRound { discussionId: string; round: number; background?: string }
 export interface MessageDisplay {
+  discussion?: DiscussionRound;
   /** A partner's message in the recipient's conversation; `text` is what the sender wrote. */
   partnerMessage?: { id: string; intent: PartnerIntent; from: PartnerRef; text: string };
   /** The results of a partner's messages, in the sender's conversation. */

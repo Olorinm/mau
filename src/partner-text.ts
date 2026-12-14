@@ -9,13 +9,17 @@ import type { PartnerMessage } from "./partners.js";
 
 /** Messages of one sender that may wait for replies at once. A further one is refused, not queued. */
 export const WAITING_LIMIT = 4;
+export const DISCUSSION_LIMIT = 3;
 
 /** The fixed part of the partner's AGENTS.md. Keep the same text in the console and the Host request. */
 export const DEFAULT_AGENTS_MD = readFileSync(new URL("./default-agents.md", import.meta.url), "utf8").trim();
 
 // The catalog is frozen per session. Partners.rotate rolls an old description forward once idle.
 export const PARTNERS_DESCRIPTION = [
-  "Manage partners and threads. action=message includes the owner's words and sourceSession. Share file paths only within a shared workspace.",
+  "Manage partners and threads. Check action=roster for duties and recent sessions.",
+  "For action=message, forward the owner's request verbatim by default, without rewriting or expanding it. Respect the partner's professional judgment. Reuse the recipient's session for related work.",
+  "For action=discuss, stay neutral. The system sends the owner's words for independent answers and exchanges unedited replies in later rounds. Never prescribe options, priorities or a preferred answer.",
+  "Share file paths only within a shared workspace. Recruit only for ongoing duties and dismiss only at the owner's request.",
   "For action=thread, omit to, text and session. Delivered results are final. Failed work is not retried automatically.",
 ].join("\n");
 
@@ -36,7 +40,7 @@ export const KERNEL_KEPT = "This partner already runs on a kernel, which cannot 
  * mean and what it cannot see.
  */
 export const EXTERNAL_PARTNERS = "A partner listed with external: true is an agent on the owner's own computer, not in your environment. " +
-  "It has its own files and tools and cannot see your environment's files or session history; never pass local paths, include needed context in your message, and ask for what you need back. " +
+  "It cannot access your local files or history. Only reference files it can access. " +
   "With status offline a message waits until that computer reconnects (tell the owner); with status unpaired nothing can be sent. " +
   "It is connected by the owner, cannot be recruited, and does not message other partners.";
 
@@ -175,9 +179,42 @@ export function resultView(message: PartnerMessage, answerBytes = 16_000) {
 
 /** Router admits this many bytes for one input; a little is left for what it adds. */
 const RETURN_BYTES = 23_000;
+/** Use a single self-contained message. Session-capable external partners read just this field. */
+export function discussionText(asked: string, background: string | undefined, previous: PartnerMessage[], recipient: string) {
+  const others = previous.filter(m => m.to.agentId !== recipient);
+  return [
+    others.length ? "多方讨论 · 交叉评议。下面是其他参与者上一轮的原始回复，仅供参考。请回到用户原问题，自主判断哪些观点值得回应。可以质疑共同前提、提出其他方案或保留分歧。不要默认对方正确或为了共识而让步。说明你坚持或改变了什么、为什么。"
+      : "多方讨论 · 独立作答。请只根据本题和提供的材料独立判断，给出建议、关键依据和不确定点。不要查阅其他人的回答或历史结论。",
+    "仅讨论，不执行提议。请把最终答案回传给发起人。",
+    "用户原话\n" + asked,
+    ...(background ? ["参考材料\n" + background] : []),
+    ...others.map(m => m.to.name + "\n" + (m.result?.status === "completed" ? m.result.answer : "（未能回复）")),
+  ].join("\n\n");
+}
+
+export const DISCUSSION_REMINDER = "本轮讨论还没有收到你的回复。请把刚才的最终意见回传给发起人，不要重复执行任务。若无法回答，说明原因。";
+
+function discussionInstruction(round: number) {
+  const summary = "When summarizing, give the owner your conclusion and reasons, noting changes of view, unresolved disagreements and missing replies.";
+  if (round >= DISCUSSION_LIMIT) return "Round limit reached. Summarize now. " + summary;
+  const next = round === 1
+    ? "After independent answers, run one round of cross-review by default. Follow the owner's instructions if different, including requests for independent answers only."
+    : "Cross-review is complete. Summarize now unless the owner explicitly requested another round.";
+  return next + " To continue, call partners with only action=discuss and discussionId, then end your turn. Stay neutral. " + summary;
+}
+
+export function roundView(messages: PartnerMessage[]) {
+  const d = messages[0]?.discussion;
+  return d && { discussionId: d.id, round: d.round, ...(d.background ? { background: d.background } : {}) };
+}
 /** What a sender reads when results come back, beside Router's `from`. The answers share what is left of the size Router admits for one input. */
 export function returned(messages: PartnerMessage[]) {
-  const render = (bytes: number) => ({ results: messages.map(message => resultView(message, bytes)) });
+  const round = roundView(messages);
+  const render = (bytes: number) => ({
+    ...(round ? { ...round, ownerAsked: messages[0]!.ownerAsked,
+      instruction: discussionInstruction(round.round) } : {}),
+    results: messages.map(message => resultView(message, bytes)),
+  });
   // Each answer may use an equal share of the room left. Escaping makes some answers longer, so the share shrinks until the whole fits.
   let share = Math.max(200, Math.floor((RETURN_BYTES - Buffer.byteLength(JSON.stringify(render(0)))) / messages.length) - 120), result = render(share);
   while (share > 200 && Buffer.byteLength(JSON.stringify(result)) > RETURN_BYTES) result = render(share = Math.max(200, Math.floor(share * 0.8)));
@@ -207,7 +244,7 @@ export function contextText(input: {
     input.roster.length ? "Other partners:" : "No other partners.",
     ...input.roster.slice(0, SHOWN_PARTNERS).map(partner => `- ${partner.name}${partner.external ? ", on the owner's own computer" : ""}: ${partner.duty ? JSON.stringify(partner.duty) : "no duty recorded"}`),
     ...(input.roster.length > SHOWN_PARTNERS ? [`- and ${input.roster.length - SHOWN_PARTNERS} more: action=roster lists every partner.`] : []),
-    ...(hasExternal ? ["Remote partners cannot see local files or history. Send the needed context and request the result."] : []),
+    ...(hasExternal ? ["Remote partners cannot see local files or history."] : []),
   ].join("\n");
   return { ...(partners ? { partners } : {}) };
 }

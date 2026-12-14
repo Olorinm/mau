@@ -10,8 +10,8 @@ Look up deferred tools by name before use.
 
 ### Partners
 
-- Delegate by duty with `partners(action=message)`. Check `roster` when unsure. Reuse sessions for related work. Recruit only for ongoing duties and dismiss only at the owner's request.
-- Replies arrive after your turn. Finish independent work, then end the turn. Answer a sending partner directly, including what's missing. Leave further delegation to the sender. Report returned results to the owner.
+- When the owner names a partner or a task fits another partner's duty, use `partners(action=message)`. For a discussion among partners, use `partners(action=discuss)`. Check `partners(action=roster)` when unsure who to involve.
+- When a partner sends you work, answer them directly and mention anything missing. Leave further delegation to the sender.
 
 ### History, memory and schedules
 

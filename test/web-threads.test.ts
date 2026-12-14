@@ -357,3 +357,65 @@ it.skipIf(!built)("branches from the assistant's answer and quotes it in the new
   await see(thread).toContainText("继续讨论位置");
   await see(thread.locator("blockquote")).toContainText(answer);
 }, 30_000);
+
+it.skipIf(!built)("shows independent answers, pending peers and the review in a single host thread", async () => {
+  const f = await partnersFixture(cleanup, { webRoot });
+  const slow = Promise.withResolvers<string>();
+  const first = new Set<string>();
+  let session = "";
+  f.respond(async turn => {
+    const name = f.name(turn.agentId);
+    if (turn.agentId !== f.agent.id) {
+      if (first.has(name)) return name + " 复核完成";
+      first.add(name);
+      if (name === "Green") await turn.call("partners", { action: "roster" });
+      return name === "Green" ? slow.promise : "建议暂时保留";
+    }
+    if (turn.delivered?.round === 2) return "最终建议：采用折中方案";
+    if (turn.delivered?.round === 1) {
+      await turn.call("partners", { action: "discuss", discussionId: turn.delivered.discussionId });
+      return "再听听双方意见。";
+    }
+    const participants = ["Blue", "Green"];
+    for (const name of participants) await turn.call("partners", { action: "recruit", name, duty: "Product reviewer" });
+    session = (await turn.call("partners", { action: "discuss", participants, title: "导航设计", materials: ["./desktop.png"] })).session;
+    return "已邀请两位伙伴。";
+  });
+  await f.say(f.agent.id, "这两个区域应该合并吗？");
+  await f.until(() => session && f.messages().some(m => m.status === "settled"), "first");
+  const { page, errors } = await browser(f);
+  await openChat(page, f, f.agent.id);
+  await page.locator(`.mau-thread-entry[data-thread="${session}"]`).click();
+  const panel = page.locator(`[data-thread-page="${session}"]`);
+  const peers = panel.locator('article[data-room-message-id^="peer:"]');
+  await see(peers).toHaveCount(2);
+  const working = peers.filter({ hasText: "Green" }).locator(".mau-run");
+  await see(working).toHaveAttribute("aria-label", "正在执行");
+  const activity = working.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle").first();
+  await activity.click();
+  await see(activity).toHaveAttribute("aria-expanded", "true");
+  await see(panel).not.toContainText("等待回复");
+  await see(panel).toContainText("建议暂时保留");
+  const host = panel.locator('article[data-room-message-id^="host:"]');
+  await see(host).toContainText("./desktop.png");
+  await see(host.locator(".room-chat-author")).toHaveText("helper");
+  await see(host.locator(".agent-pixel-avatar").first()).toBeVisible();
+  await see(panel).not.toContainText("主持人补充");
+  await see(panel).not.toContainText("彼此不可见");
+  slow.resolve("我建议合并");
+  await f.until(async () => (await f.thread(f.agent.id, session)).some(e => e.kind === "message" && e.text.includes("最终建议")), "summary");
+  await see(panel).toContainText("最终建议");
+  await see(panel).toContainText("Green 复核完成");
+  await see(panel).toContainText("Blue 复核完成");
+  await see(panel).not.toContainText("等待回复");
+  await see(panel.locator('[data-kind="discussion"]')).toHaveCount(0);
+  await see(peers).toHaveCount(4);
+  await see(peers.locator(".mau-run")).toHaveCount(4);
+  await see(activity).toHaveAttribute("aria-expanded", "true");
+  await page.reload();
+  await page.locator(`.mau-thread-entry[data-thread="${session}"]`).click();
+  await see(peers.locator(".mau-run")).toHaveCount(4);
+  await see(host).toHaveCount(1);
+  await see(panel).not.toContainText("交叉评议");
+  expect(errors).toEqual([]);
+}, 45000);

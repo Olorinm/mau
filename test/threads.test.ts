@@ -191,6 +191,33 @@ it("forwards the owner's words and sourceSession automatically so text is option
   end(threadTurn, "Asked dev and dismissed.");
 }, 90_000);
 
+it("lets a new recipient resolve a short selection from the prior reply in the sender's thread", async () => {
+  const f = await partnersFixture(cleanup), end = f.hold();
+  const path = `/agents/${f.agent.id}/sessions`;
+  const { id } = (await f.api(path, { text: "导出报表有哪些方案？", key: "options" })).data;
+  const first = await f.turnOf(f.agent.id, 0);
+  await first.call("partners", { action: "recruit", name: "dev", duty: "Engineering" });
+  const plan = "方案 1：导出带列名的 CSV 文件。方案 2：生成可打印的 PDF。";
+  end(first, plan);
+  await f.until(async () => {
+    await f.mau.completedTurns.tick();
+    return (await f.api(path)).data.active?.find((t: PartnerSession) => t.id === id)?.turns === 1;
+  }, "source turn indexed");
+
+  const choice = "选方案 1。";
+  await f.api(`${path}/${id}/messages`, { text: choice, key: "choice" });
+  const lead = await f.turnOf(f.agent.id, 1);
+  const sent = await lead.call("partners", { action: "message", to: "dev" });
+  expect(sent.status).toBe("sent");
+  const work = await f.turnOf(f.partner("dev").id);
+  expect(work.delivered).toMatchObject({ ownerAsked: choice, sourceSession: id });
+  expect(work.delivered).not.toHaveProperty("message");
+  const history = await work.call("session_search", { action: "read", sessionId: work.delivered!.sourceSession });
+  expect(history.turns).toContainEqual(expect.objectContaining({ answered: plan }));
+  end(lead, "Sent.");
+  end(work, "Understood.");
+}, 30000);
+
 it("opens one thread for a full-sized owner message and reads the whole question and answer", async () => {
   const f = await partnersFixture(cleanup), end = f.hold();
   const asked = "问".repeat(3999) + "🌱" + "文".repeat(3985);

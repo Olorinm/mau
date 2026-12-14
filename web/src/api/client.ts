@@ -61,6 +61,7 @@ export interface PartnerView {
  * is empty), the partner opened it itself, or another partner sent the work. `chatId` is the chat its events are read from.
  */
 export interface PartnerThread {
+  discussion?: import("./ledger").DiscussionRound & { members: (PartnerRef & { messageId: string })[] };
   id: string; chatId: string; title: string; startedBy: PartnerRef; createdAt: string; lastAt: string; turns: number; tokens?: number;
   working: boolean;
   /** The owner's last words in it: what the owner remembers it by. */

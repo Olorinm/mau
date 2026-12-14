@@ -69,7 +69,7 @@ const threadScope = (id: string) => /^thread:([^:]+):/.exec(id)?.[1] ?? "";
 const grouped = (messages: MessageView[]) => messages.map((message, index) => {
   const previous = messages[index - 1];
   if (message.id.startsWith("approvals:")) return { ...message, continued: true };
-  return previous && message.role === "assistant" && previous.role === "assistant"
+  return previous && !message.id.startsWith("host:") && message.role === "assistant" && previous.role === "assistant"
     && message.title === previous.title
     && !previous.id.startsWith("approvals:")
     && threadScope(message.id) === threadScope(previous.id)
@@ -640,6 +640,12 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     if (!note.text) return {};
     return note.failed ? { state: "failed", status: <span {...(note.code ? { title: note.code } : {})}>{note.text}</span> } : { state: "note", status: note.text };
   };
+  const hostContext = (round: NonNullable<MessageDisplay["discussion"]>): MessageView[] => {
+    if (!round.background || !threadAgent) return [];
+    return [{ id: "host:" + round.discussionId + ":" + round.round, role: "assistant",
+      ...partnerAuthor({ id: threadAgent, name: agentName(threadAgent) }), copyText: round.background,
+      content: <ChatMarkdown markdown={round.background} /> }];
+  };
   /**
    * What another partner sent, as the first steps of the reply it started: a row under that partner's figure that
    * names it and opens the message as it was written.
@@ -703,24 +709,10 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const branchAction = (who: string, text: string) => ({
     id: "thread", label: t("threads.openHere"), icon: <ThreadIcon />, onSelect: () => beginThread({ who, text }),
   });
-  const transcript = (current: ChatSummary, view: LedgerChatView, fold: LedgerFold, thread?: ThreadMode): MessageView[] => {
-    const answers = new Map(view.answers.map((item) => [item.cardId, item]));
-    const redactions = new Map(view.redactions.map((item) => [item.eventId, item]));
-    const messages: MessageView[] = [];
-    let rounds = 0;
-    const shown = new Set(fold.items.map((item) => item.eventId));
+  const turnRenderer = (chatId: string, view: LedgerChatView, fold: LedgerFold, branch = false, stopInComposer = false) => {
     const finals = new Map(fold.items.flatMap((item) => item.kind === "message" && item.turnId && item.role === "assistant" ? [[item.turnId, item.text] as const] : []));
     // Text Router already streamed for a turn stays on screen while its run loads (no blank between the two).
     for (const item of view.inflight) if (!finals.has(item.turnId) && item.text) finals.set(item.turnId, item.text);
-    const turnsByInput = new Map<string, LedgerTurn[]>();
-    const placed = new Set<string>();
-    for (const turn of fold.turns.values()) {
-      const input = turn.inputEventIds.find((id) => shown.has(id));
-      if (!input) continue;
-      turnsByInput.set(input, [...(turnsByInput.get(input) ?? []), turn]);
-      placed.add(turn.turnId);
-    }
-    const chatId = current.chatId;
     // The run surface answers through the card (one record for every surface); cancel and steer use the turn routes.
     const controlsFor = (turn: LedgerTurn): RunControls => ({
       answer: async (callId: string, request: Parameters<NonNullable<RunControls["answer"]>>[1], answer: Parameters<NonNullable<RunControls["answer"]>>[2]) => {
@@ -732,22 +724,69 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         if (response?.status === "stale") throw new ApiError("card_answer_stale", 409);
       },
       cancel: () => client.cancelTurn(chatId, turn.turnId),
-      ...(current.kind === "dm" && !current.readOnly ? { stopInComposer: true } : {}),
+      ...(stopInComposer ? { stopInComposer: true } : {}),
     });
-    const turnView = (turn: LedgerTurn, incoming?: RunIncoming[]): MessageView => {
+    return (turn: LedgerTurn, incoming?: RunIncoming[]): MessageView => {
       const name = agentName(turn.agentId), partner = agents.data?.find(({ agent }) => agent.id === turn.agentId);
       // A partner on the owner's computer starts the turn when that computer is paired and connected.
       const waiting = partner?.kind === "external" && partner.connection !== "online" ? t(`device.${partner.connection ?? "pairing"}`) : undefined;
       const answer = finals.get(turn.turnId);
       return {
-        ...(!thread && canOpenThread && answer && terminalTurn.includes(turn.state) ? { menuActions: [branchAction(name, answer)] } : {}),
+        ...(branch && answer && terminalTurn.includes(turn.state) ? { menuActions: [branchAction(name, answer)] } : {}),
         id: "turn:" + turn.turnId, role: "assistant", title: name,
         avatar: <PartnerAvatar seed={turn.agentId} fallbackName={name} size={28} animated={false} />,
         copyText: finals.get(turn.turnId) ?? "",
-        body: <LedgerTurnSurface api={api} chatId={current.chatId} turn={turn} token={session.token}
+        body: <LedgerTurnSurface api={api} chatId={chatId} turn={turn} token={session.token}
           fallback={finals.get(turn.turnId) ?? ""} onInsertPrompt={insertPrompt} controls={controlsFor(turn)} partnerLink={partnerLink} waiting={waiting} incoming={incoming} />,
       };
     };
+  };
+
+  // The host ledger contains a round's results, not the participants' actual runs. Subscribe only while
+  // this discussion is open. Match the exact delegation, never a nearby turn or the latest answer.
+  const hostThread = threadList.find(thread => thread.id === openThreadId);
+  const discussionIds = new Set(hostThread?.discussion?.members.map(m => m.messageId));
+  const participants = new Set(hostThread?.discussion?.members.map(m => m.id));
+  if (hostThread) for (const item of foldOnce(client.view(hostThread.chatId)).items) {
+    if (item.redacted || !item.display?.discussion) continue;
+    for (const result of item.display.partnerResults ?? []) {
+      discussionIds.add(result.messageId);
+      participants.add(result.partner.id);
+    }
+  }
+  const peerChats = hostThread?.delegated?.filter(link => participants.has(link.agentId)).map(link => link.chatId).join("\n") ?? "";
+  useEffect(() => {
+    if (!peerChats) return;
+    const ids = peerChats.split("\n");
+    for (const id of ids) void client.openChat(id).catch(() => undefined);
+    return () => { for (const id of ids) client.closeChat(id); };
+  }, [client, peerChats]);
+  const peerTurns = new Map<string, MessageView>();
+  for (const chatId of peerChats ? peerChats.split("\n") : []) {
+    const peer = client.view(chatId), state = foldOnce(peer);
+    const render = turnRenderer(chatId, peer, state);
+    for (const item of state.items) {
+      const id = item.display?.partnerMessage?.id;
+      if (!id || !discussionIds.has(id) || item.redacted || !item.turnId) continue;
+      const turn = state.turns.get(item.turnId);
+      if (turn) peerTurns.set(id, { ...render(turn), id: "peer:" + id });
+    }
+  }
+  const transcript = (current: ChatSummary, view: LedgerChatView, fold: LedgerFold, thread?: ThreadMode): MessageView[] => {
+    const answers = new Map(view.answers.map((item) => [item.cardId, item]));
+    const redactions = new Map(view.redactions.map((item) => [item.eventId, item]));
+    const messages: MessageView[] = [];
+    let rounds = 0;
+    const shown = new Set(fold.items.map((item) => item.eventId));
+    const turnView = turnRenderer(current.chatId, view, fold, !thread && canOpenThread, current.kind === "dm" && !current.readOnly);
+    const turnsByInput = new Map<string, LedgerTurn[]>();
+    const placed = new Set<string>();
+    for (const turn of fold.turns.values()) {
+      const input = turn.inputEventIds.find((id) => shown.has(id));
+      if (!input) continue;
+      turnsByInput.set(input, [...(turnsByInput.get(input) ?? []), turn]);
+      placed.add(turn.turnId);
+    }
     let resolvedApprovals: Array<{ eventId: string; card: Card }> = [];
     const flushResolvedApprovals = () => {
       if (!resolvedApprovals.length) return;
@@ -799,11 +838,17 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       // of the partner that answered. An input recorded without that is shown as its whole text.
       if (item.kind === "message" && item.role === "user" && item.origin === "delegation" && !item.redacted) {
         const { partnerMessage: sent, partnerResults: results } = item.display ?? {};
-        const answering = turnsByInput.get(item.eventId) ?? [], incoming = answering.length && !thread?.panel ? incomingRows(item.eventId, item.display, thread?.title) : undefined;
+        const round = item.display?.discussion;
+        if (round && results) messages.push(...hostContext(round));
+        const answering = turnsByInput.get(item.eventId) ?? [], incoming = answering.length && !thread?.panel && !round ? incomingRows(item.eventId, item.display, thread?.title) : undefined;
         if (incoming) { answering.forEach((turn, index) => messages.push(turnView(turn, index === 0 ? incoming : undefined))); continue; }
-        if (results) results.forEach((result, index) => messages.push({
-          id: `${item.eventId}:${index}`, role: "assistant", ...partnerAuthor(result.partner),
-          ...(result.answer ? { copyText: result.answer, content: <ChatMarkdown markdown={result.answer} /> } : {}), ...resultStatus(result) }));
+        if (results) results.forEach((result, index) => {
+          const peer = round && thread?.panel && peerTurns.get(result.messageId);
+          if (peer) { messages.push({ ...peer, ...resultStatus(result) }); return; }
+          messages.push({
+            id: `${item.eventId}:${index}`, role: "assistant", ...partnerAuthor(result.partner),
+            ...(result.answer ? { copyText: result.answer, content: <ChatMarkdown markdown={result.answer} /> } : {}), ...resultStatus(result) });
+        });
         else if (sent) messages.push({ id: item.eventId, role: "assistant", copyText: sent.text,
           content: thread?.panel && sent.from.id !== current.agentIds[0] ? <Clamped more={t("threads.more")} less={t("threads.less")}><ChatMarkdown markdown={sent.text} /></Clamped> : <ChatMarkdown markdown={sent.text} />,
           ...partnerAuthor(sent.from), subtitle: t(`partners.intent.${sent.intent}`) });
@@ -959,7 +1004,15 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     : earlierThreads ? moreThreads : undefined;
   // The thread open beside the conversation: all of it, and a place to write in it.
   const opened = sideView?.kind === "thread" ? threadViews.find((item) => item.thread.id === sideView.sessionId) : undefined;
-  const openedMessages = opened ? grouped(transcript(opened.chat, opened.view, opened.fold, { panel: true, rounds: opened.rounds })) : [];
+  const panelMessages = opened ? transcript(opened.chat, opened.view, opened.fold, { panel: true, rounds: opened.rounds }) : [];
+  const liveRound = opened?.thread.discussion;
+  if (liveRound && !opened?.fold.items.some(item => item.display?.discussion?.discussionId === liveRound.discussionId && item.display.discussion.round >= liveRound.round)) {
+    panelMessages.push(...hostContext(liveRound));
+    for (const member of liveRound.members) panelMessages.push(peerTurns.get(member.messageId) ?? {
+      id: "peer:" + member.messageId, role: "assistant", ...partnerAuthor(member), body: <WorkingSurface />,
+    });
+  }
+  const openedMessages = grouped(panelMessages);
   // A read receipt belongs to the transcript actually on screen.
   const readingMain = !draftThread && sideView?.kind !== "thread" && view?.loaded;
   const reading = compact && profile ? undefined : opened ? { chatId: opened.chat.chatId, view: opened.view }

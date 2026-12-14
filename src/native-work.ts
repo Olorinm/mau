@@ -70,6 +70,8 @@ export class NativePartnerTools implements PartnerTools {
       }
     }
     if (name === "session_search") {
+      if (this.partners.inDiscussion(admission)) return { isError: true, error: "discussion_history_isolated",
+        instruction: "Use only this discussion's supplied material. No session history is available." };
       const history = this.options.history;
       if (!history) throw new Error("session_search_unavailable");
       let input: ReturnType<typeof parseSessionQuery>;
