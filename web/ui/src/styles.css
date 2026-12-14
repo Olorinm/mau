@@ -164,7 +164,7 @@
   --thread-created-skill-title-fg: var(--c-text);
   --thread-details-border: oklch(from var(--c-overlay-ink) l c h / 0.12);
   --thread-file-link-radius: var(--r-none);
-  --thread-heading-font-size: 17px;
+  --thread-heading-font-size: 18px;
   --thread-heading-strong-font-size: 20px;
   --thread-image-action-bg: oklch(from var(--c-overlay-highlight) l c h / 0.88);
   --thread-image-action-hover-border: oklch(

@@ -24,6 +24,7 @@
 
 /* Bubbles: grey, generously rounded, 15 px body text. Markdown blocks keep their own spacing. */
 .room-chat-bubble {
+  --lh-relaxed: 1.7;
   border-radius: var(--r-bubble);
   font-size: 15px;
   line-height: var(--lh-relaxed);
@@ -31,7 +32,7 @@
 }
 .room-chat-bubble:has(> :is(.thread-md-p, .thread-md-list, .thread-md-heading, .thread-code-block, blockquote, table, hr)) {
   display: grid;
-  gap: 8px;
+  gap: var(--sp-3);
   white-space: normal;
 }
 .room-chat-bubble > .thread-md-p {

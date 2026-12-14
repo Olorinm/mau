@@ -314,7 +314,7 @@
   /* Thread view */
   --thread-body-font-size: var(--fs-md);
   --thread-rich-text-font-size: var(--fs-md);
-  --thread-heading-font-size: 17px;
+  --thread-heading-font-size: 18px;
   --thread-heading-strong-font-size: 20px;
   --thread-heading-strong-font-size: var(--fs-xl);
   --thread-avatar-border: oklch(from var(--c-overlay-ink) l c h / 0.12);

@@ -354,7 +354,6 @@
 }
 
 .room-chat-bubble .thread-text-block {
-  gap: 8px;
   width: 100%;
   max-width: none;
   font-size: inherit;

@@ -138,10 +138,14 @@
   font-size: var(--thread-heading-font-size);
 }
 
-.thread-md-heading.level-3,
+.thread-md-heading.level-3 {
+  margin-top: var(--sp-4);
+  font-size: var(--fs-lg);
+}
+
 .thread-md-heading.level-4 {
   margin-top: var(--sp-4);
-  font-size: var(--fs-base);
+  font-size: 15px;
 }
 
 .thread-text-block > :is(.thread-md-heading, .thread-md-p, .thread-md-list):first-child {
@@ -193,10 +197,15 @@
 
 /* Inline code sits inside whatever surface holds the message, so its fill is derived from
    the text colour instead of a fixed surface step: readable on a bubble and on the page. */
+.thread-md-inline-code {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  background: color-mix(in srgb, currentColor 6.5%, transparent);
+}
+
 .thread-md-inline-code,
 .thread-md-file-link {
   border-radius: var(--r-xs);
-  background: color-mix(in srgb, currentColor 9%, transparent);
   padding: 1px 5px;
   color: inherit;
   font-family: var(--font-mono);
