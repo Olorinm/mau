@@ -2,7 +2,7 @@ import express from "express";
 import { createHash } from "node:crypto";
 import { rateLimit } from "express-rate-limit";
 import { readFileSync } from "node:fs";
-import { dirname, resolve, join } from "node:path";
+import { relative,isAbsolute,dirname, resolve, join } from "node:path";
 import { z } from "zod";
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
@@ -268,18 +268,18 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   };
   const proactive = new ProactiveWork(proactiveStore, proactivePort);
   /** How full a session's context was after a run, read from the run's events at the partner's Host without waking it. */
-  const contextAfter = async (agentId: string, runId: string) => {
+  const contextAfter = async (agentId: string, runId: string, title:(text:string)=>void) => {
     const external = router.hostLinks.get(agentId);
     if (external && externals.supportsSessions(agentId)) {
       const binding = hostOf(router.service.agent(agentId).owner, agentId)?.binding;
       if (!binding || !external.online) return undefined;
-      return runContextTokens(new HttpAgentHost(router.hostLinks.http(agentId, binding)), runId);
+      return runContextTokens(new HttpAgentHost(router.hostLinks.http(agentId, binding)), runId,title);
     }
     const binding = environments.readyBindings().find(item => item.agentId === agentId);
-    return binding ? runContextTokens(new HttpAgentHost(environments.http(agentId, binding.operationId, false, { activity: false })), runId) : undefined;
+    return binding ? runContextTokens(new HttpAgentHost(environments.http(agentId, binding.operationId, false, { activity: false })), runId,title) : undefined;
   };
   const completedTurns = new CompletedTurns(businessStore, history, sessions,
-    async (owner, agentId, sessionId, runId) => partners.sessions.used(owner, agentId, sessionId, await contextAfter(agentId, runId).catch(() => undefined)),
+    async (owner, agentId, sessionId, runId) => partners.sessions.used(owner, agentId, sessionId, await contextAfter(agentId, runId,text=>partners.sessions.suggestTitle(sessionId,owner,agentId,text)).catch(() => undefined)),
     async (agentId, sessionId, reference) => {
       const ledger = (await routerOf(agentId))?.communication?.ledger;
       const display = ledger?.eventByKey(sessionId, "work:" + reference)?.body.display as { threadOpening?: { asked?: string } } | undefined;
@@ -386,6 +386,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   product.use(rateLimit({ windowMs: 60_000, limit: 600, standardHeaders: "draft-8", legacyHeaders: false }));
   // What the owner writes in a thread is as long as a message in a partner's conversation may be, and a thread opened on a message carries that message.
   product.use(/^\/agents\/[^/]+\/sessions(\/[^/]+\/(?:messages|turns\/[^/]+\/(?:steer|cancel)|events\/[^/]+\/redact|cards\/[^/]+\/answer))?$/, express.json({ limit: "64kb" }));
+  product.use("/agents/:id/workspace",express.json({limit:"2mb"}));
   product.use(express.json({ limit: "16kb" }));
   product.use((_req, res, next) => { res.set("Cache-Control", "no-store"); next(); });
   product.get("/info", (req, res) => res.json(edgeIdentity ? { login: "edge", logoutUrl: "/cdn-cgi/access/logout" } : {
@@ -667,6 +668,27 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     res.json({ data: partners.messages(res.locals.owner, filter) });
   });
   // The sessions a partner works in beside its conversation with the owner: one for each piece of work a partner sent it.
+  // Resolve the workspace from the owned environment and a run on that Host.
+  // File traversal, symlinks and stale writes are checked again by Host.
+  product.post("/agents/:id/workspace", async (req,res)=>{
+    const agentId=router.service.owned(String(req.params.id),res.locals.owner).id;
+    const binding=environments.readyBindings().find(b=>b.agentId===agentId);
+    if(!binding) throw new RouterError("environment_not_ready",409);
+    const {runId,path,save}=apiInput.workspace.parse(req.body);
+    const http=environments.http(agentId,binding.operationId,false,{activity:false});
+    const host=new HttpAgentHost(http);
+    const run=await host.get(runId);
+    if(run.id!==runId || run.runtimeId!==binding.runtimeId) throw new RouterError("workspace_unavailable",403);
+    const {cwd}=z.object({cwd:z.string().min(1)}).parse(await host.inspectRuntime(run.runtimeId));
+    const file=isAbsolute(path)?relative(cwd,path):path;
+    if(!file || file.split(/[\\/]/).some(x=>!x || x.startsWith(".")) || file.includes("\0") || isAbsolute(file))
+      throw new RouterError("workspace_unavailable",403);
+    const endpoint="/v1/sessions/"+encodeURIComponent(run.sessionId)+"/files";
+    if(save) await http.request(endpoint,{body:{path:file,encoding:"utf8",content:save.content,expectedRevision:save.revision}});
+    const data=z.object({content:z.string(),revision:z.string()}).parse(await http.request(endpoint+"?encoding=utf8&path="+encodeURIComponent(file)));
+    if(/[\0\ufffd]/.test(data.content)) throw new RouterError("workspace_not_text",415);
+    res.json(data);
+  });
   product.get("/agents/:id/sessions", (req, res) => {
     const owner = res.locals.owner as string;
     const page = z.object({ before: z.string().max(160).optional(), limit: z.coerce.number().int().min(1).max(200).optional() }).parse(req.query);

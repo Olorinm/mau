@@ -1550,8 +1550,10 @@ export class Partners {
     catch (error) { report("partner_thread_watch_failed", error); }
     const working = this.working(owner), names = new Map(this.partners(owner).map(agent => [agent.id, agent.name])), limit = page.limit ?? THREAD_PAGE;
     // Live state is owner-only. The leader sees nothing until submitBatch records the complete round.
+    const waitingFor = new Set<string>();
     const pending = new Map<string, PartnerMessage[]>();
     for (const m of this.outstanding(owner, ["sending", "running", "settled"])) {
+      if(m.from.agentId===agentId && m.status!=="settled") waitingFor.add(sessionOf(m.origin.sessionId));
       if (!m.discussion || m.from.agentId !== agentId) continue;
       const session = m.origin.sessionId;
       working.add(session);
@@ -1566,6 +1568,8 @@ export class Partners {
       return { id: session.id, chatId: `obs:${agentId}:${session.id}`, title: session.title,
       startedBy: { id: session.startedBy.agentId, name: names.get(session.startedBy.agentId) ?? session.startedBy.name },
       createdAt: session.createdAt, ...usage, working: working.has(session.id),
+      ...(session.autoTitle && {autoTitle:true}),
+      ...(waitingFor.has(session.id) && {waitingForPartner:true}),
       ...(pending.has(session.id) ? { discussion: preview(pending.get(session.id)!) } : {}),
       // In sight under the partner while a partner's work runs in it or the owner wrote in it a moment ago. What the
       // console knows of the chat itself (a turn that runs, a card that waits, something unread) keeps it there too.
@@ -1625,7 +1629,7 @@ export class Partners {
     const event = await work.submit({ eventId, sessionId: id, input, ...threadFiles(work, attachments, quote?.eventId),
       // What the owner is shown as the thread's beginning: the owner's own words, and the message they were written on.
       display: { threadOpening: { source, quotes, asked, ...(quote?.eventId ? { sourceEventId: quote.eventId } : {}) } }, admission: { kind: "owner", owner, agentId, reference: eventId } });
-    const session = this.sessions.get(id) ?? this.sessions.open({ id, owner, agentId, title, startedBy: { ...OWNER_STARTED } });
+    const session = this.sessions.get(id) ?? this.sessions.open({ id, owner, agentId, title,autoTitle:true, startedBy: { ...OWNER_STARTED } });
     if (!known && !session.ownerLast) this.sessions.said(id, asked || title, Date.now(), `work:${eventId}`);
     return { id, chatId: `obs:${agentId}:${id}`, title: session.title, eventId, turnId: event.taskId };
   }

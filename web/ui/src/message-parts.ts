@@ -46,6 +46,14 @@ export type ToolPart = {
   kind?: string | undefined;
   /** The files the kernel says the call is about (ACP's `locations`). */
   paths?: string[] | undefined;
+  server?: string;
+  summary?: string;
+  stageSummary?: string;
+  effect?: string;
+  exitCode?: number;
+  durationMs?: number;
+  diffs?: JsonValue[];
+  nativeType?: string;
   input?: JsonValue | undefined;
   status: string;
   result?: JsonValue | undefined;

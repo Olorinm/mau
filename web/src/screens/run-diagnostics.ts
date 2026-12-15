@@ -20,6 +20,11 @@ export function runDiagnostics(events: readonly HostEvent[]) {
   const toolServers = new Map<string, string>();
   for (const event of events) {
     const row = record(event);
+    if (row.type === "diagnostic" && !row.parentCallId) {
+      const trace = text(row.code);
+      if (["hook_failed","tool_search_failed","retry","rate_limit","runtime_error"].includes(trace))
+        details.set("runtime/" + trace, {category:"runtime", trace});
+    }
     if (event.type === "native.notification") {
       const notification = record(row.notification), p = record(notification.params);
       const method = notification.method;

@@ -8,6 +8,6 @@ const buildId = process.env.MAU_WEB_BUILD_ID ?? randomUUID();
 export default defineConfig({
   define: {__MAU_BUILD_ID__: JSON.stringify(buildId)},
   plugins: [react(), {name: "mau-build-version", generateBundle() {this.emitFile({type: "asset", fileName: "version.json", source: JSON.stringify({buildId})});}}],
-  build: { outDir: "dist", emptyOutDir: true },
+  build: { assetsInlineLimit: (path) => /\.(woff2?|ttf)$/.test(path) ? false : undefined, outDir: "dist", emptyOutDir: true },
   server: { proxy: { "/_mau": backend, "/_agent-router": backend } },
 });

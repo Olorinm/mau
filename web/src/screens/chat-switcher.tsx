@@ -1,6 +1,7 @@
 import { Fragment, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { MotionMenu, MotionMenuItem, SearchField } from "@olorinm/agent-ui/pages";
 import { PartnerAvatar, ProductIcon, TextButton } from "@olorinm/agent-ui/app";
+import { pixels } from "./thread-pixels";
 import "../onboarding/onboarding.css";
 
 /** One conversation the owner can switch to: a partner (with or without a chat yet), a group, or another channel's session. */
@@ -35,7 +36,7 @@ export interface RosterSeat {
 export interface ThreadRow {
   id: string;
   title: string;
-  state: "running" | "approval" | "unread" | "idle";
+  state: "sleep" | "running" | "approval" | "unread" | "idle";
   stateLabel: string;
   unread: number;
   current: boolean;
@@ -65,7 +66,7 @@ export function ThreadButton({ onClick, ...props }: Omit<ButtonHTMLAttributes<HT
       const cancel = () => press.abort();
       let wheel = false;
       window.addEventListener("wheel", () => { wheel = true; }, { ...options, passive: true });
-      window.addEventListener("blur", cancel, { signal: press.signal });
+      window.addEventListener("blur", () => { mouse.current = false; cancel(); }, { signal: press.signal });
       window.addEventListener("pointerdown", cancel, options);
       window.addEventListener("pointercancel", cancel, options);
       window.addEventListener("pointerup", up => {
@@ -117,11 +118,18 @@ export function ChatRoster({ sections, current, onPick, label, searchLabel, empt
   const hiddenMatches = empty ? dismissed.names.filter(name => name.toLowerCase().includes(query)).length : 0;
   const adds = sections.flatMap((section) => section.action ? [section.action] : []);
   const [adding, setAdding] = useState(false);
+  const [hovered, setHovered] = useState<{key:string; ids:string[]}>();
   const threads = (entry: ChatEntry) => {
-    const rows = entry.threads ?? [];
+    const live = entry.threads ?? [];
+    // Keep hit targets stable under the pointer. Status and unread marks stay live.
+    const order = hovered?.key === entry.key ? hovered.ids : [];
+    const rank = new Map(order.map((id,index)=>[id,index]));
+    const rows = order.length ? [...live].sort((a,b)=>(rank.get(a.id)??Infinity)-(rank.get(b.id)??Infinity)) : live;
     if (!rows.length) return null;
     return (
-      <div className="mau-roster-threads">
+      <div className="mau-roster-threads"
+        onMouseEnter={()=>setHovered({key:entry.key,ids:live.map(thread=>thread.id)})}
+        onMouseLeave={()=>setHovered(undefined)}>
         {rows.map((item) => (
           <div key={item.id} className="mau-roster-item">
             <ThreadButton className="mau-roster-thread" data-thread-row={item.id} data-unread={item.unread || undefined} aria-current={item.current ? "true" : undefined}
@@ -221,7 +229,7 @@ export function ChatRoster({ sections, current, onPick, label, searchLabel, empt
  * question, a reply not read), the working mark while a reply is being made.
  */
 export function ThreadMark({ state, label }: { state: ThreadRow["state"]; label: string }) {
-  if (state === "running") return <span className="mau-thread-mark" role="img" aria-label={label} title={label}><i /><i /><i /><i /></span>;
+  if (state === "running" || state==="sleep") return <span className="mau-thread-mark" role="img" aria-label={label} title={label}>{pixels[state]}</span>;
   if (state === "approval" || state === "unread") return <i className="mau-thread-dot" role="img" aria-label={label} title={label || undefined} />;
   return null;
 }

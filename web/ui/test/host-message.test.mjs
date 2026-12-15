@@ -11,7 +11,7 @@ test("preserves native IDs, concurrent same-name calls, output and failure inste
  ]);
  assert.deepEqual(parts.filter(p=>p.phase === "call").map(p=>[p.callId,p.status]), [["a","complete"],["b","error"]]);
  assert.equal(parts.find(p=>p.id === "b:result").input.query, "b");
- assert.equal(JSON.parse(parts.find(p=>p.id === "a:result").detail.text).output.output, "found");
+ assert.equal(parts.find(p=>p.id === "a:result").result.output, "found");
 });
 test("publishes live command output, preserves finished native payload and commentary order", () => {
  const events = [native("cmd", "started", {id: "cmd", type: "commandExecution", command: "pwd", cwd: "/work"}),
@@ -19,7 +19,7 @@ test("publishes live command output, preserves finished native payload and comme
  {type: "native.notification", runId: "run", notification: {method: "item/started", params: {item: {id: "note", type: "agentMessage", phase: "commentary"}}}},
  {type: "native.notification", runId: "run", notification: {method: "item/agentMessage/delta", params: {itemId: "note", delta: "Checking"}}}];
  const live = projectHostMessage(events, {active: true});
- assert.equal(JSON.parse(live[0].detail.text).output, "/work\n"); assert.equal(live[1].text, "Checking");
+ assert.equal(live[0].input.aggregatedOutput, "/work\n"); assert.equal(live[1].text, "Checking");
  const complete = projectHostMessage([...events, native("cmd", "finished", {type: "commandExecution", command: "pwd", aggregatedOutput: "/work\n", exitCode: 0})], {answer: "Done"});
  assert.equal(complete[0].status, "complete"); assert.equal(complete.at(-1).text, "Done");
  assert.equal(complete.find(p=>p.phase === "result").result.aggregatedOutput, "/work\n");
@@ -28,7 +28,7 @@ test("anonymous native calls remain unpaired and partial tool results survive in
  const parts = projectHostMessage([native(undefined, "started", {name: "read"}),native(undefined,"finished",{name:"read",content:"unattributed"}),
  native("pi", "started", {toolName:"read", args:{path:"a"}}),native("pi", "updated",{toolName:"read",partialResult:{output:"partial"}})]);
  assert.notEqual(parts[0].callId, parts[1].callId); assert.equal(parts[0].status, "interrupted");
- const pi = parts.find(p=>p.callId === "pi"); assert.equal(pi.input.path,"a"); assert.equal(JSON.parse(pi.detail.text).output.output,"partial");
+ const pi = parts.find(p=>p.callId === "pi"); assert.equal(pi.input.path,"a"); assert.equal(pi.result.output,"partial");
 });
 test("retains approval choice identity/scope and question ids, multiselect and secret fields", () => {
  const request = {kind:"approval", title:"Allow", native:{command:"pwd"}, choices:[{id:"session:opaque",label:"Allow session",scope:"session",allows:true},{id:"no",label:"No",allows:false}]};
@@ -74,25 +74,26 @@ test("text streamed before a tool call becomes commentary for kernels without na
  assert.equal(parts[0].type, "note"); assert.equal(parts[0].text, "Let me check."); assert.equal(parts[0].data.phase, "commentary");
  assert.equal(parts.at(-1).type, "text"); assert.equal(parts.at(-1).text, "Found it.");
 });
-test("finished Codex runs show reasoning from completed items once their deltas are gone", () => {
+test("reasoning content is redacted during streaming and after completion", () => {
  const note = (method, params) => ({type: "native.notification", runId: "run", notification: {method, params: {threadId: "t", ...params}}});
  const completed = note("item/completed", {item: {id: "r1", type: "reasoning", summary: ["Plan the search"], content: []}});
  const finished = projectHostMessage([completed, note("item/completed", {item: {id: "r2", type: "reasoning", summary: [], content: ["Raw step"]}})], {answer: "Done"});
- assert.equal(finished.find(p => p.type === "reasoning").text, "Plan the search\n\nRaw step");
+ assert.equal(finished.find(p => p.type === "reasoning").text, "");
  // Live: streamed fragments are replaced by their completed item, not repeated.
  const live = projectHostMessage([{type: "reasoning.delta", runId: "run", text: "Plan the "}, {type: "reasoning.delta", runId: "run", text: "search"}, completed,
   {type: "reasoning.delta", runId: "run", text: "Next"}], {active: true});
- assert.equal(live.find(p => p.type === "reasoning").text, "Plan the search\n\nNext");
+ assert.equal(live.find(p => p.type === "reasoning").text, "");
 });
 test("Codex dynamic tool results come from contentItems, with JSON text read as its value", () => {
  const item = {type: "dynamicToolCall", id: "exec-1", namespace: null, tool: "connected_apps", arguments: {action: "tools"}};
  const done = {...item, status: "completed", contentItems: [{type: "inputText", text: JSON.stringify({status: "completed", tools: [{name: "gmail"}]})}]};
  const parts = projectHostMessage([{type: "native.tool", runId: "run", callId: "exec-1", tool: "connected_apps", phase: "started", native: item},
   {type: "native.tool", runId: "run", callId: "exec-1", tool: "connected_apps", phase: "finished", native: done}]);
- const detail = JSON.parse(parts.find(p => p.id === "exec-1:call").detail.text);
+ assert.ok(parts.every(part=>!part.detail));
+ const detail = {input:parts.find(p=>p.phase==="call").input,output:parts.find(p=>p.phase==="result").result};
  assert.deepEqual(detail, {input: {action: "tools"}, output: {status: "completed", tools: [{name: "gmail"}]}});
  // Plain text stays text; several items stay a list.
  const text = projectHostMessage([{type: "native.tool", runId: "run", callId: "x", tool: "t", phase: "finished",
   native: {...item, id: "x", contentItems: [{type: "inputText", text: "ok"}, {type: "inputImage", imageUrl: "u"}]}}]);
- assert.deepEqual(JSON.parse(text.find(p => p.id === "x:result").detail.text).output, ["ok", {type: "inputImage", imageUrl: "u"}]);
+ assert.deepEqual(text.find(p => p.id === "x:result").result, ["ok", {type: "inputImage", imageUrl: "u"}]);
 });

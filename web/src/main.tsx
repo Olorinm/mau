@@ -25,6 +25,8 @@ import "@olorinm/agent-ui/pages.css";
 // The design-system tokens and components; after the frontend bundle so the shared surfaces use this version.
 import "@olorinm/agent-ui/app.css";
 import "./styles.css";
+import "katex/dist/katex.min.css";
+import "./process.css";
 import { ApiError } from "./api/http";
 import { recovery } from "./api/recovery";
 import { App } from "./app";

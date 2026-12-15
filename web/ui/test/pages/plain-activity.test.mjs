@@ -67,7 +67,7 @@ test("Codex's own reading of a command decides what the row says", async () => {
   assert.equal(zh.activityItemKind(read), "read");
   assert.equal(zh.activityItemTitle(read), "已读取 billing.py");
   const listed = items(zh, [codex("rg --files -g '*.py'", [{ type: "listFiles", command: "rg --files -g '*.py'", path: null }])])[0];
-  assert.equal(zh.activityItemKind(listed), "search");
+  assert.equal(zh.activityItemKind(listed), "read");
   const searched = items(zh, [codex("rg -n order_total src", [{ type: "search", command: "rg -n order_total src", query: "order_total", path: "src" }])])[0];
   assert.equal(zh.activityItemKind(searched), "search");
   assert.match(zh.activityItemTitle(searched), /order_total/);
@@ -139,10 +139,10 @@ test("a command's result stays with the step it began when the partner spoke in 
     const { createRunModel } = await import("../../" + file);
     const run = createRunModel((key) => key, zh);
     const [started, finished] = codex("git status", [{ type: "unknown", command: "git status" }]);
-    const parts = projectHostMessage([started, { type: "assistant.delta", runId: "run", text: "先看一下。" }, finished], { active: true });
+    const parts = projectHostMessage([started, { type: "assistant.delta", runId: "run", text: "先看一下。" }, finished, {...started, callId: "next"}], { active: true });
     const { processGroups } = run.splitAssistantPartsForSurface(parts, "message");
     // One step, whole in the group its call opened: nothing of it is left after what was said.
-    assert.deepEqual(processGroups.map((group) => group.type === "activity" ? group.parts.map((part) => part.phase) : group.type), [["call", "result"], "note"]);
+    assert.deepEqual(processGroups.map((group) => group.type === "activity" ? group.parts.map((part) => part.phase) : group.type), [["call", "result"], "note", ["call"]]);
     const [entry] = run.processGroupsToActivityEntries(processGroups);
     assert.equal(zh.activityItemOpened(entry.item), "/repo $ git status\n\nok");
   } finally { await rm(file, { force: true }); }

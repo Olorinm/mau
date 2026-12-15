@@ -1,5 +1,6 @@
 import {
   Children,
+  cloneElement,
   createContext,
   isValidElement,
   useContext,
@@ -13,6 +14,9 @@ import ReactMarkdown, {
   defaultUrlTransform,
   type Components,
 } from "react-markdown";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import {Diagram} from "./diagram";
 import remarkGfm from "remark-gfm";
 import { CodeBlock } from "./code-block.js";
 import { useChatLabels } from "./provider.js";
@@ -57,7 +61,8 @@ export function ChatMarkdown(
   // Link and image actions can change on every chat update. Parse only when the text changes.
   const content = useMemo(() => (
     <ReactMarkdown
-      remarkPlugins={[remarkGfm]}
+      remarkPlugins={[remarkGfm,remarkMath]}
+      rehypePlugins={[[rehypeKatex,{trust:false,throwOnError:false,maxExpand:500,maxSize:20}]]}
       components={CHAT_MARKDOWN_COMPONENTS}
       skipHtml
       urlTransform={(url, key) =>
@@ -97,6 +102,7 @@ function MarkdownPre({ children }: { children?: ReactNode }) {
   const code = Children.toArray(children).find(isValidElement<{ className?: string }>);
   const language = code?.props.className?.replace(/^language-/, "").trim() || "text";
   // react-markdown adds one newline to a fenced block. Preserve all authored whitespace.
+  if(language==="mermaid") return <Diagram source={nodeToText(children).trim()} />;
   return <CodeBlock language={language} source={nodeToText(children).replace(/\n$/, "")} />;
 }
 
@@ -195,6 +201,22 @@ function MarkdownOrderedList({ children, start }: { children?: ReactNode; start?
 }
 
 function MarkdownBlockquote({ children }: { children?: ReactNode }) {
+  const alert=/^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i.exec(nodeToText(children));
+  if (alert) {
+    let stripped = false;
+    const strip = (nodes: ReactNode): ReactNode => Children.map(nodes, element => {
+      if (stripped) return element;
+      if (typeof element === "string" && element.trim()) {
+        stripped = true;
+        return element.replace(/^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i, "");
+      }
+      return isValidElement<{children?:ReactNode}>(element) && element.props.children
+        ? cloneElement(element, {}, strip(element.props.children)) : element;
+    });
+    return <blockquote className="thread-md-quote mau-alert" data-alert={alert[1]?.toLowerCase()}>
+      <strong>{alert[1]}</strong>{strip(children)}
+    </blockquote>;
+  }
   return <blockquote className="thread-md-quote">{children}</blockquote>;
 }
 

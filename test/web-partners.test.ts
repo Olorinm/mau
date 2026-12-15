@@ -142,9 +142,9 @@ it.skipIf(!built)("shows what partners send each other as their own words, and t
   const run = page.locator(".mau-run").first();
   const summary = run.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle");
   // Older Router versions omit the count. The detailed actions still load on demand.
-  await see(summary).toHaveText(/^执行过程(?: · 6 次工具调用)?$/);
+  await see(summary).toHaveText(/^(?:已处理|执行过程(?: · 6 次工具调用)?)$/);
   await summary.click();
-  await see(summary).toHaveText("招募了 korea-trip · 转给 korea-trip · 招募了 visa · 另有 1 项 · 1 个错误");
+  await see(summary).toHaveText("已处理");
   // The steps are the rows of the opened line itself: nothing stands between it and them.
   await see(run.locator(".thread-activity-toggle")).toHaveCount(0);
   const rows = run.locator(".thread-activity-row");
@@ -161,9 +161,8 @@ it.skipIf(!built)("shows what partners send each other as their own words, and t
   await see(rows.nth(2).locator(".thread-activity-row-message")).toContainText("订 10 月 3 日到 6 日首尔的酒店");
   await rows.nth(2).getByRole("button", { name: "消息原文" }).click();
   await see(rows.nth(2).locator(".thread-activity-row-message")).toHaveCount(0);
-  // A call that told nobody anything opens as its arguments and the tool's answer.
-  await rows.nth(0).getByRole("button", { name: "参数与结果" }).click();
-  await see(rows.nth(0).locator(".thread-activity-row-full-detail")).toContainText('"roster": {}');
+  // A roster lookup carries no user-facing message.
+  await see(rows.nth(0).getByRole("button", { name: "参数与结果" })).toHaveCount(0);
   await rows.nth(1).locator('[data-partner="korea-trip"]').click();
 
   // In the receiving partner's conversation the work is one line under the sender's figure, which opens its thread.
@@ -575,7 +574,7 @@ it.skipIf(!built)("dismissed partners leave the roster and can be restored from 
   await see(settings.locator(".mau-dismissed-detail")).toContainText(/负责韩国游.*· \d+月\d+日解散/);
   await see(settings.locator(".agent-list-row-title")).toHaveText(["korea-trip"]);
   await settings.getByRole("button", { name: "恢复 · korea-trip", exact: true }).click();
-  await see(page.getByText("已恢复 korea-trip", { exact: true })).toBeVisible();
+  await see(page.getByText("已恢复 korea-trip", { exact: true }).first()).toBeVisible();
   await see(settings).toContainText("没有已解散的伙伴");
   await see(settings).toContainText("解散的伙伴会出现在这里，可随时恢复。");
   await see(chip(page, scene.trip.id)).toBeVisible();
@@ -701,9 +700,9 @@ it.skipIf(!built)("the English console calls them partners, in conversations, ac
   await openChat(page, f, f.agent.id);
   const run = page.locator(".mau-run").first();
   const summary = run.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle");
-  await see(summary).toHaveText(/^Process(?: · 6 tool calls)?$/);
+  await see(summary).toHaveText(/^(?:Processed|Process(?: · 6 tool calls)?)$/);
   await summary.click();
-  await see(summary).toHaveText("Recruited korea-trip · Passed it to korea-trip · Recruited visa · and 1 more · 1 error");
+  await see(summary).toHaveText("Processed");
   await see(run.locator(".thread-activity-row-title")).toHaveText(["Looked at the partners", "Recruited korea-trip", "Passed it to korea-trip", "Recruited visa", "Passed it to visa", "Could not pass it to flights"]);
   await see(run.getByRole("alert")).toHaveText("Partner not found.");
   const answered = page.locator("article.from-agent").last().locator(".og-disclosure--room-run");

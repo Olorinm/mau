@@ -64,7 +64,7 @@ export interface PartnerView {
 export interface PartnerThread {
   discussion?: import("./ledger").DiscussionRound & { members: (PartnerRef & { messageId: string })[] };
   id: string; chatId: string; title: string; startedBy: PartnerRef; createdAt: string; lastAt: string; turns: number; tokens?: number;
-  working: boolean;
+  working: boolean; waitingForPartner?: boolean; autoTitle?: boolean;
   /** The owner's last words in it: what the owner remembers it by. */
   ownerLast?: string;
   /** A partner's work runs in it, or the owner wrote in it within two hours: shown under its partner in the list, as is one with a reply running, a card waiting or something unread. */
@@ -181,6 +181,8 @@ export function mauApi(token: string) {
     updateConnectorSiteAccess: (id: string, change: { webAccess: WebAccess } | { remove: string }) =>
       request<SiteAccess>(mau + "/connector-accounts/" + encodeURIComponent(id) + "/access", { token, method: "PUT", body: change }),
     resetConnectorPolicy: (id: string) => request<ConnectorPolicy>(mau + "/connector-accounts/" + encodeURIComponent(id) + "/policy/reset", { token, body: {} }),
+    workspace: (id:string,runId:string,path:string,save?:{content:string;revision:string})=>
+      request<{content:string;revision:string}>(mau+agent(id)+"/workspace",{token,body:{runId,path,save}}),
     options: () => request<{ environments: EnvironmentProfile[] }>(mau + "/options", { token }),
     agents: () => request<{ data: AgentSummary[] }>(mau + "/agents", { token }).then((r) => r.data),
     agent: (id: string) => request<AgentSummary>(mau + agent(id), { token }),

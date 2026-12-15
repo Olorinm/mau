@@ -21,7 +21,7 @@ test("Codex native subagent items render as agent activity counted once per suba
       const started = tool("s", { type: "subAgentActivity", kind: "started", agentThreadId: "child", agentPath: "/root/trip_plan" }, "complete");
       const completed = tool("c", { type: "subAgentActivity", kind: "completed", agentThreadId: "child", agentPath: "/root/trip_plan" }, "complete");
       const waiting = tool("w", { type: "collabAgentToolCall", tool: "wait" }, "running");
-      assert.equal(model.activityItemKind(started), "agent");
+      assert.equal(model.activityItemKind(started), "collab");
       assert.equal(model.activityItemTitle(started, "complete"), "开始子 Agent trip_plan");
       assert.equal(model.activityItemTitle(completed, "complete"), "子 Agent trip_plan 完成");
       assert.equal(model.activityItemTitle(waiting, "running"), "正在等待 子 Agent");

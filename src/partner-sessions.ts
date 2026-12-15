@@ -29,7 +29,7 @@ export const OWNER_STARTED = { agentId: "", name: "" } as const;
  * new one (`Partners.retire`), and what was said stays one history.
  */
 export interface PartnerSession {
-  id: string; owner: string; agentId: string; title: string; startedBy: { agentId: string; name: string };
+  id: string; owner: string; agentId: string; title: string; autoTitle?:boolean; startedBy: { agentId: string; name: string };
   createdAt: string;
   /** What the owner wrote in it last, and when: the line the owner finds it by, and what keeps it in sight (`HOT_MS`). */
   ownerLast?: { text: string; at: string; source?: string };
@@ -80,7 +80,12 @@ export class PartnerSessions {
     return this.get(id);
   }
   /** The session's name from now on. */
-  rename(id: string, title: string) { return this.change(id, session => ({ ...session, title })); }
+  rename(id: string, title: string) { return this.change(id, session => ({ ...session, title,autoTitle:false })); }
+  suggestTitle(id:string,owner:string,agentId:string,title:string) {
+    const session=this.get(sessionOf(id));
+    if(session?.autoTitle && session.owner===owner && session.agentId===agentId && title.trim())
+      this.rename(session.id,titleOf(title));
+  }
   setArchived(id: string, archived: boolean, through?: number, at = Date.now()) {
     return this.change(id, session => ({ ...session, roster: { state: archived ? "archived" : "restored", at: iso(at),
       ...(through !== undefined ? { through } : {}) } }));

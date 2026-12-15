@@ -1,8 +1,12 @@
+import { ResourceLink } from "./resource-link";
+import { artifactCardToResource } from "./resource-model";
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
-import { Check, ChevronRight, Square } from 'lucide-react';
+import { FileText, Check, ChevronRight, Square } from 'lucide-react';
 import { ActivityRow, Disclosure, type ChatImagePayload } from '../../index';
 import { PartnerLink } from './partner-link';
-import { AgentStateIndicator, Tooltip, type AgentStatePresentation } from '../../app/index';
+import {pixels} from "./cat";
+import type {Step} from "../../process-plan";
+import { Tooltip, type AgentStatePresentation } from '../../app/index';
 import { useI18n, type TranslationFn } from '../presentation/i18n';
 import { TextShimmer } from '../ui/text-shimmer';
 import { ThreadTextBlock } from './message-markdown';
@@ -34,7 +38,7 @@ export interface RunIncoming {
 type RoomPartGroup = AssistantPartGroup;
 type RoomReplyPreview = { text: string; senderName?: string };
 export function createRoomRunPresentation(model: ReturnType<typeof createActivityModel>, run: ReturnType<typeof createRunModel>, presentation: ReturnType<typeof createActivityPresentation>) {
-const { choiceFormFromItem, summarizeActivityItems, activityItemStatus } = model;
+const { choiceFormFromItem, activityItemStatus } = model;
 const { processGroupsToActivityEntries, processGroupsHaveRunningActivity, isNativeAgentCommentaryNote, isConnectorProcessNote } = run;
 const { AssistantProcessBlock, ApprovalInteractionCard, QuestionInteractionCard, renderActivitySummary } = presentation;
 function RoomTextBubble(props: {
@@ -97,15 +101,11 @@ function RoomTextContent(props: {
 
 type RoomRunCancel = { pending: boolean; onCancel(): void };
 
-function RoomRunLeadingControl(props: { presentation?: AgentStatePresentation; cancel?: RoomRunCancel }) {
+function RoomRunLeadingControl(props: { motion?:keyof typeof pixels; presentation?: AgentStatePresentation; cancel?: RoomRunCancel }) {
   const { t } = useI18n();
   const [touchArmed, setTouchArmed] = useState(false);
   const lastPointerTypeRef = useRef("");
-  const presentation = props.presentation ?? {
-    state: "working",
-    label: t("rooms.statusRunning"),
-  };
-  const indicator = <AgentStateIndicator {...presentation} className="room-run-agent-orb" labelVisible={false} />;
+  const indicator = <span className="mau-action" data-motion={props.motion??"think"}>{pixels[props.motion??"think"]}</span>;
   if (!props.cancel) {
     return <span className="room-run-leading-slot">{indicator}</span>;
   }
@@ -186,6 +186,7 @@ type ProcessPlaceholder = {
 function RoomAgentMessageBody(props: {
   /** What another partner sent that this reply answers. */
   incoming?: RunIncoming[];
+  plan?: Step[];
   placeholder?: ProcessPlaceholder;
   onProcessToggle?(open: boolean): void;
   answerGroups: RoomPartGroup[];
@@ -210,7 +211,25 @@ function RoomAgentMessageBody(props: {
 }) {
   const { t } = useI18n();
   const shouldRenderFallbackText = props.fallbackText.trim() && !props.hasTextPart;
-  const processActivityEntries = processGroupsToActivityEntries(props.processGroups);
+  const entries = processGroupsToActivityEntries(props.processGroups);
+  const choice = props.status === "running" ? entries.findLast(({item})=>choiceFormFromItem(item)) : undefined;
+  const processActivityEntries = entries.filter(e=>e!==choice);
+  const pending = (group:AssistantPartGroup)=>(group.type==="question" && group.part.questionStatus==="pending") ||
+    (group.type==="approval" && group.part.approvalStatus==="pending");
+  const links = new Map<string, ChatResourceRef>();
+  const response = [props.fallbackText,...props.answerGroups.flatMap(group=>group.type==="text"?[group.part.text]:[])].join("\n");
+  for (const {item} of entries) {
+    if (props.status!=="done" || model.activityItemStatus(item)!=="complete" || !props.onOpenResource) continue;
+    const edits=model.activityItemKind(item)==="edit" ? (model.editActivityInfo(item)?.fullPaths??[]).map(path=>({
+      id:path, path, title:path.split("/").at(-1) || path, kind:"file", summary:path, uri:"", imageUri:""
+    })) : [];
+    const files=edits.length ? edits : model.activityItemKind(item)==="artifact" ? model.artifactCardsFromItem(item) : [];
+    for (const file of files) {
+      if (!file.path || response.includes("]("+file.path+")") || links.has(file.path)) continue;
+      const resource=artifactCardToResource(file,props.resourceContext);
+      if(resource?.path) links.set(file.path,resource);
+    }
+  }
   const visibleProcessGroups = props.processGroups.filter((group) =>
     roomPartGroupHasDisplay(group, processActivityEntries),
   );
@@ -257,13 +276,18 @@ function RoomAgentMessageBody(props: {
   };
   return (
     <div className="room-chat-agent-stack" ref={agentStackRef}>
-      {visibleProcessGroups.length || props.incoming?.length || props.placeholder ? (
+      {props.answerGroups.filter(pending).map(group=>group.type==="approval" ?
+        <ApprovalInteractionCard key={group.key} part={group.part} onResolveApproval={props.onResolveApproval} /> :
+        group.type==="question" ? <QuestionInteractionCard key={group.key} part={group.part} pendingQuestionIds={props.pendingQuestionIds} onResolveQuestion={props.onResolveQuestion}/> : null)}
+      {choice && <RoomActivityBlock {...props} entries={[choice]} activeChoiceFormKey={choice.groupKey} />}
+      {props.status==="running" && !!props.plan?.length && <Plan steps={props.plan} />}
+      {visibleProcessGroups.length || props.incoming?.length || props.placeholder || props.plan?.length ? (
         <RoomRunDetailsBlock
           incoming={props.incoming}
           placeholder={props.placeholder}
           onProcessToggle={props.onProcessToggle}
           statusText={props.statusText}
-          groups={visibleProcessGroups}
+          plan={props.plan} groups={visibleProcessGroups}
           status={props.status}
           duration={props.duration}
           activeChoiceFormKey={props.activeChoiceFormKey}
@@ -280,7 +304,7 @@ function RoomAgentMessageBody(props: {
           live={props.status === "running"}
         />
       ) : null}
-      {props.answerGroups.map((group) =>
+      {props.answerGroups.filter(group=>!pending(group)).map((group) =>
         group.type === "text" ? (
           <RoomTextBubble
             key={group.part.id}
@@ -324,7 +348,11 @@ function RoomAgentMessageBody(props: {
       ) : null}
       {/* One place for "working": the process row above the reply says what is being done. Only a run that has
           shown no process yet keeps its own line. */}
-      {props.status === "running" && !(visibleProcessGroups.length || props.incoming?.length || props.placeholder) ? (
+      {links.size>0 && <div className="mau-file-links">{[...links].map(([path,resource])=>
+        <ResourceLink key={path} resource={resource} title={path} onOpenResource={props.onOpenResource}>
+          <FileText size={13}/>{path.split("/").at(-1)}
+        </ResourceLink>)}</div>}
+      {props.status === "running" && !(visibleProcessGroups.length || props.incoming?.length || props.placeholder || props.plan?.length) ? (
         <div className="room-chat-thinking-row">
           <RoomRunLeadingControl presentation={props.agentPresentation} cancel={props.cancel} />
           <div
@@ -436,8 +464,15 @@ function RoomCommentaryBlock(props: {
   );
 }
 
+function Plan({steps}:{steps:Step[]}) {
+  return <ol className="mau-run-plan">{steps.map((step,i)=><li data-state={step.status} key={step.stepId+":"+i}>
+    {step.status==="in_progress"?<span className="mau-paw"><i/><i/><i/><i/></span>:<span className="mau-step-circle">{step.status==="completed"?"✓":step.status==="failed"?"!":""}</span>}
+    <span>{step.title}</span></li>)}</ol>;
+}
+
 function RoomRunDetailsBlock(props: {
   incoming?: RunIncoming[];
+  plan?: Step[];
   placeholder?: ProcessPlaceholder;
   onProcessToggle?(open: boolean): void;
   groups: RoomPartGroup[];
@@ -458,7 +493,9 @@ function RoomRunDetailsBlock(props: {
   agentPresentation?: AgentStatePresentation;
 }) {
   const { t } = useI18n();
-  const activityEntries = processGroupsToActivityEntries(props.groups);
+  const allEntries = processGroupsToActivityEntries(props.groups);
+  const choice = props.live ? allEntries.findLast(({item})=>choiceFormFromItem(item)) : undefined;
+  const activityEntries = allEntries.filter(e=>e!==choice);
   const items = activityEntries.map((entry) => entry.item);
   const hasPendingApproval = items.some(
     (item) => item.type === "approval" && item.part.approvalStatus === "pending" && item.part.approvalId,
@@ -475,38 +512,30 @@ function RoomRunDetailsBlock(props: {
   const incoming = props.incoming ?? [];
   // While the run works, the line names the step in hand and how many are behind it; a run that waits for the
   // owner says so instead.
-  const runningItems = items.filter((item) => activityItemStatus(item) === "running");
-  const doneCount = items.length - runningItems.length;
-  const liveAction = hasPendingQuestion || hasPendingApproval || props.agentPresentation?.state === "listening"
-    ? props.agentPresentation?.label ?? t("rooms.statusRunning")
-    : runningItems.length
-      ? summarizeActivityItems(runningItems, { active: true })
-      : props.agentPresentation?.label ?? t("rooms.thinking");
-  const liveSummary = doneCount > 0 && runningItems.length ? `${liveAction} · ${t("activity.doneSteps", { count: doneCount })}` : liveAction;
-  // The collapsed line says who wrote in first, then what the reply did, or how it stands when it did not finish.
-  const settled = props.status !== "failed" && props.status !== "interrupted";
-  const summaryText = [
-    ...incoming.map((row) => row.summary),
-    ...(live
-      ? [liveSummary]
-      : (items.length || incoming.length) && settled
-        ? [
-            items.length
-              ? summarizeActivityItems(items, {
-                  pendingQuestion: hasPendingQuestion,
-                  pendingApproval: hasPendingApproval,
-                  activeChoiceForm: hasActiveChoiceForm,
-                  includeReasoning: false,
-                })
-              : "",
-            props.duration,
-          ]
-        : [props.status === "interrupted" && props.statusText
-            ? props.statusText
-            : props.placeholder && settled ? props.placeholder.label : roomRunSummaryText(props.status, props.duration, live, t)]),
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const {language}=useI18n(), zh=language==="zh-CN";
+  const runningItems = items.filter(item=>activityItemStatus(item)==="running" && item.type!=="reasoning");
+  const focus=runningItems.at(-1);
+  const kind=focus?model.activityItemKind(focus):"reasoning";
+  const tool=focus?.type==="tool"?focus.call:undefined;
+  const awaiting=runningItems.length===1 && kind==="collab" && /wait/i.test(String((tool?.input as {action?:string;tool?:string})?.action??(tool?.input as {tool?:string})?.tool));
+  const motion=awaiting?"nap":kind==="read"||kind==="search"?"scan":kind==="browser"||kind==="collab"?"chase":kind==="reasoning"?"think":"type";
+  const comment=props.groups.findLast(g=>g.type==="note" && isNativeAgentCommentaryNote(g.part));
+  const listening=hasPendingQuestion||hasPendingApproval||props.agentPresentation?.state==="listening";
+  const label=listening ? props.agentPresentation?.label??t("rooms.statusRunning") :
+    props.plan?.find(x=>x.status==="in_progress")?.activeForm || tool?.summary ||
+    (comment?.type==="note"?comment.part.text:"") || (focus?model.activityItemTitle(focus):props.agentPresentation?.label) || t("rooms.thinking");
+  const liveSummary=label.replace(/\s+/g," ").trim().slice(0,80)+(runningItems.length>1?" +"+(runningItems.length-1)+(zh?" 并行":" parallel"):"");
+  const settled=props.status==="done";
+  const total=props.plan?.length??0, done=props.plan?.filter(x=>x.status==="completed").length??0;
+  const rejected=items.some(x=>activityItemStatus(x)==="rejected" || (x.type==="tool" && x.call?.approvalStatus==="rejected"));
+  const origin = incoming.map(row=>row.summary);
+  const summaryText = incoming.length && !items.length && !total && (live || settled)
+    ? [...origin, ...(live && props.agentPresentation?.label === (zh ? "正在执行" : "Running") ? [liveSummary] : [])].join(" · ")
+    : live ? liveSummary : props.placeholder && !items.length && settled ? props.placeholder.label : [
+    ...origin,settled?(zh?"已处理":"Processed"):props.statusText||roomRunSummaryText(props.status,undefined,false,t),props.duration,
+    total?(settled && done===total?"✓ ":"")+done+"/"+total+(zh?" 步":" steps"):"",
+    rejected?(zh?"已拒绝":"Declined"):""
+  ].filter(Boolean).join(" · ");
   return (
     <Disclosure
       variant="room-run"
@@ -515,7 +544,7 @@ function RoomRunDetailsBlock(props: {
       onToggle={props.onProcessToggle}
       leading={
         live || props.cancel ? (
-          <RoomRunLeadingControl presentation={props.agentPresentation} cancel={props.cancel} />
+          <RoomRunLeadingControl motion={motion} presentation={props.agentPresentation} cancel={props.cancel} />
         ) : null
       }
       summary={
@@ -537,6 +566,7 @@ function RoomRunDetailsBlock(props: {
           </div>
         </div>
       ) : null}
+      {!live && !!props.plan?.length && <Plan steps={props.plan}/>}
       {props.placeholder?.content}
       {props.groups.map((group, index) => renderRoomRunGroup(group, props, index, activityEntries))}
     </Disclosure>

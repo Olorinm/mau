@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AgentInteraction, projectHostMessage, projectHostInteraction, placeHostInteraction, type HostInteractionAnswer } from "@olorinm/agent-ui/agent-host";
+import { AgentInteraction, processTimeline, projectHostMessage, projectHostInteraction, placeHostInteraction, type HostInteractionAnswer } from "@olorinm/agent-ui/agent-host";
 import { RunMessage, type ChatResourceAction, type ChatResourceRef, type PartnerLinkResolver, type RunIncoming } from "@olorinm/agent-ui/pages";
 import { Button, useOptionalToast } from "@olorinm/agent-ui/app";
 import { normalizeFileMarkdownLinks, normalizePartFileLinks, openChatResource } from "./resource-open";
@@ -10,6 +10,7 @@ import { blockBuildReload } from "../build-version";
 import { ApiError } from "../api/http";
 import { runApi, RunReader, type RunDetail } from "../api/runs";
 import { errorMessage, errorSentence, useI18n } from "../i18n";
+import {OpenWorkspace} from "./workspace";
 import { runDiagnostics } from "./run-diagnostics";
 import { localizeApprovalChoices } from "./approval-dock";
 
@@ -62,14 +63,18 @@ function Interaction({ call, claimId, api, active, onAnswered, controls }: {
 /** The fields a run surface reads; a Router task or a ledger turn (TurnDetail) both provide them. */
 export interface TaskLike {
   id: string; status: string; cancelRequested?: boolean;
-  runs: ReadonlyArray<{ claimId: string; runId: string | null; phase: string; toolCount?: number }>;
+  runs: ReadonlyArray<{ claimId: string; runId: string | null; phase: string; toolCount?: number; summary?: {durationMs?:number;plan?:{done:number;total:number};rejected?:boolean;externalFailed?:boolean} }>;
 }
 
 function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, controls, partnerLink, incoming, waiting }: { task: TaskLike; run?: TaskLike["runs"][number] | undefined; waiting?: string | undefined; token: string; agentId: string; fallback: string; onInsertPrompt(prompt: string): void; controls?: RunControls | undefined;
   partnerLink?: PartnerLinkResolver | undefined; incoming?: RunIncoming[] | undefined }) {
   const { t, language } = useI18n(), zh = language === "zh-CN";
   const toastContext = useOptionalToast();
+  const openWorkspace=useContext(OpenWorkspace);
   const handleOpenResource = (resource: ChatResourceRef, action?: ChatResourceAction) => {
+    if(resource.path && action==="preview" && run?.runId && openWorkspace) {
+      openWorkspace({kind:"workspace",agentId,runId:run.runId,path:resource.path}); return;
+    }
     openChatResource(resource, action, {
       notify: (title) => toastContext?.toast({ kind: "info", title }),
       zh,
@@ -125,7 +130,14 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
   const sleeping = !data && terminal && query.error instanceof ApiError && query.error.code === "environment_not_ready";
   // Until a finished run's process arrives, hold its place with the same collapsed row.
   const placeholder = canRead && !data && terminal;
-  const processLabel = run?.toolCount
+  const plan = useMemo(()=>processTimeline(data?.view.events??[]).steps,[data?.view.events]);
+  const saved=run?.summary;
+  const duration = saved?.durationMs ?? (data ? Date.parse(String(data.detail.run.finishedAt))-Date.parse(String(data.detail.run.createdAt)):NaN);
+  const durationLabel = Number.isFinite(duration) ? (zh?"用时 ":"")+Math.max(1,Math.round(duration/1000))+(zh?" 秒":"s") : "";
+  const tally=saved?.plan;
+  const processLabel = saved ? [zh?"已处理":"Processed",durationLabel,tally?.total ?
+    (tally.done===tally.total && status==="completed"?"✓ ":"")+tally.done+"/"+tally.total+(zh?" 步":" steps"):"",
+    saved.rejected?(zh?"已拒绝":"Declined"):""].filter(Boolean).join(" · ") : run?.toolCount
     ? (zh ? `执行过程 · ${run.toolCount} 次工具调用` : `Process · ${run.toolCount} tool ${run.toolCount === 1 ? "call" : "calls"}`)
     : zh ? "执行过程" : "Process";
   const wake = useMutation({
@@ -155,8 +167,11 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     ? { mcp: "MCP 工具", plugin: "插件", auth: "登录或凭据", runtime: "内核运行" }
     : { mcp: "MCP tools", plugin: "Plugin", auth: "Login or credentials", runtime: "Runtime" };
   const diagnostics = useMemo(() => runDiagnostics(data?.view.events ?? []), [data?.view.events]);
+  const readable:Record<string,string> = zh
+    ? {hook_failed:"钩子执行失败",tool_search_failed:"工具检索失败",retry:"正在重试",rate_limit:"已达到使用上限",runtime_error:"内核运行错误"}
+    : {hook_failed:"Hook failed",tool_search_failed:"Tool lookup failed",retry:"Retrying",rate_limit:"Rate limit reached",runtime_error:"Runtime error"};
   const notes = diagnostics.details.map(({category, trace}) =>
-    <p key={category + trace} className="mau-muted">{[zh ? "内核诊断" : "Kernel diagnostic", diagnosticLabels[category], trace].filter(Boolean).join(" · ")}</p>);
+    <p key={category + trace} className="mau-muted">{[zh ? "内核诊断" : "Kernel diagnostic", diagnosticLabels[category], readable[trace] ?? trace].filter(Boolean).join(" · ")}</p>);
   const answer = active ? data?.view.text : data?.detail.run.answer || data?.view.text || fallback;
   const interactions = calls.map(call => ({call, request: describeInteraction({method: call.name, params: call.input} as NativeRequest)}));
   // A refused call of a product tool says why in words; the partners tool always does, whatever its code.
@@ -186,7 +201,9 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
   };
   return <section className="mau-run" data-density="compact" data-run-id={run?.claimId} aria-label={label}>
     {failure ? <p role="alert">{errorMessage(t, failure instanceof ApiError ? failure.code : "request_failed")} <Button onClick={() => void query.refetch()}>{zh ? "重试" : "Retry"}</Button></p> : null}
-    <RunMessage id={claimId} parts={parts} fallbackText={!data || staleRun ? normalizeFileMarkdownLinks(fallback) : ""}
+    {interactions.filter(({request,call}) => active && call.status==="pending" && Date.parse(call.deadlineAt)>Date.now() && request.kind !== "approval" && request.kind !== "questions").map(({call}) =>
+      <Interaction key={call.id} call={call} claimId={claimId} api={api} active={active} onAnswered={() => query.refetch()} controls={controls} />)}
+    <RunMessage plan={plan} duration={durationLabel} id={claimId} parts={parts} fallbackText={!data || staleRun ? normalizeFileMarkdownLinks(fallback) : ""}
       onProcessToggle={setOpened}
       {...(placeholder || notes.length ? {placeholder: {
         label: wake.isPending ? zh ? "正在唤醒伙伴…" : "Waking the partner…" : processLabel,
@@ -208,8 +225,7 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
       {[zh ? "MCP 工具调用失败" : "MCP tool call failed", server].filter(Boolean).join(" · ")}
     </p>)}
     {data?.truncated ? <p className="mau-muted">{zh ? "部分执行过程未能保留。" : "Part of the execution process was not retained."}</p> : null}
-    {interactions.filter(({request}) => request.kind !== "approval" && request.kind !== "questions").map(({call}) =>
-      <Interaction key={call.id} call={call} claimId={claimId} api={api} active={active} onAnswered={() => query.refetch()} controls={controls} />)}
+
   </section>;
 }
 

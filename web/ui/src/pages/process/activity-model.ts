@@ -1,4 +1,5 @@
 import type { ReasoningPart, SkillPart, ToolPart } from './parts';
+import { diffLines } from "diff";
 import { formatJson, summarize } from './format';
 import { visitSafeJsonValues } from './safe-json';
 import type { TranslationFn } from '../presentation/i18n';
@@ -20,9 +21,7 @@ export interface ActivityEntry {
 
 export type ActivityRenderNode =
   | { type: "item"; entry: ActivityEntry }
-  | { type: "exploration"; key: string; entries: ActivityEntry[] }
-  | { type: "skill"; key: string; entries: ActivityEntry[] };
-
+  | {type:"stage";key:string;entries:ActivityEntry[]};
 
 export interface ChoiceFormOption {
   value: string;
@@ -127,54 +126,47 @@ const CLAUDE_NATIVE_TOOL_KIND: Record<string, string> = {
 };
 
 
-function clusterTypeForEntry(entry: ActivityEntry): "exploration" | "skill" | null {
-  if (activityItemKind(entry.item) === "skill") return "skill";
-  return entry.item.type === "tool" && activityItemKind(entry.item) === "read" ? "exploration" : null;
-}
-
-
-// A step is one row. Files read one after another are one row that names them, and the skills loaded together
-// are one row; a command, a search and an edit each say what they did on a row of their own.
-function buildActivityRenderNodes(entries: ActivityEntry[]): ActivityRenderNode[] {
-  const nodes: ActivityRenderNode[] = [];
-  let cluster: ActivityEntry[] = [];
-  let clusterType: "exploration" | "skill" | null = null;
-
-  const flush = () => {
-    if (!clusterType) return;
-    if (clusterType === "exploration" && cluster.length === 1) {
-      nodes.push({ type: "item", entry: cluster[0]! });
-    } else if (cluster.length) {
-      nodes.push({
-        type: clusterType,
-        key: `${clusterType}-${cluster[0]?.item.key ?? nodes.length}`,
-        entries: cluster,
-      });
+const internal = new Set(["read","search","command","knowledge","background","skill"]);
+function buildActivityRenderNodes(entries:ActivityEntry[]): ActivityRenderNode[] {
+  const nodes:ActivityRenderNode[]=[];
+  let pending:ActivityEntry[]=[];
+  const flush=()=>{
+    const first=pending[0];
+    if(first) {
+      const single=first.item.type==="tool" && !first.item.call?.stageSummary;
+      if(pending.length===1 && single) nodes.push({type:"item",entry:first});
+      else nodes.push({type:"stage",key:first.groupKey+":"+(first.item.type==="tool"?first.item.call?.callId??first.item.key:first.item.key),entries:pending});
     }
-    cluster = [];
-    clusterType = null;
+    pending=[];
   };
-
-  for (const entry of entries) {
-    const nextClusterType = clusterTypeForEntry(entry);
-    if (nextClusterType) {
-      if (clusterType && clusterType !== nextClusterType) {
-        flush();
-      }
-      clusterType = nextClusterType;
-      cluster.push(entry);
-      continue;
-    }
-    flush();
-    nodes.push({ type: "item", entry });
+  for(const entry of entries){
+    const {item,groupKey}=entry;
+    if(pending[0] && groupKey!==pending[0].groupKey) flush();
+    const part=item.type==="tool"?item.call??item.result:undefined;
+    if(internal.has(activityItemKind(item)) && part?.effect!=="external" && part?.nativeType!=="contextCompaction" &&
+      !part?.approvalStatus && !choiceFormFromItem(item)) pending.push(entry);
+    else { flush(); nodes.push({type:"item",entry}); }
   }
   flush();
   return nodes;
 }
 
+function stageTitle(items:ActivityItem[]) {
+  const summary = items.flatMap(item=>item.type==="tool" && item.call?.stageSummary?[item.call.stageSummary]:[]).at(-1);
+  if(summary) return oneLine(summary,96);
+  const counts=new Map<string,number>();
+  for(const item of items){
+    const kind=activityItemKind(item);
+    const key=kind==="knowledge" && item.type==="tool" && item.call?.toolId==="session_search"?"history":kind;
+    counts.set(key,(counts.get(key)??0)+1);
+  }
+  const labels:Record<string,string>={command:"activity.stage.command",read:"activity.stage.read",search:"activity.stage.search",
+    history:"activity.stage.history",knowledge:"activity.stage.knowledge",background:"activity.stage.background",skill:"activity.stage.skill"};
+  return [...counts].map(([kind,count])=>translate(labels[kind]!,{count})).join(" · ");
+}
 
 function buildActivityItems(allParts: Array<ToolPart | SkillPart | ReasoningPart>): ActivityItem[] {
-  const parts = allParts.filter((part) => part.type !== "tool" || claudeNativeToolName(part.toolId) !== "ToolSearch");
+  const parts = allParts.filter((part) => part.type !== "tool" || claudeNativeToolName(part.toolId) !== "ToolSearch" || part.status === "error");
   const items: ActivityItem[] = [];
   const usedResultIndexes = new Set<number>();
   const resultIndexByCallIndex = new Map<number, number>();
@@ -391,14 +383,6 @@ function summarizeActivityItems(
   if (stats.approvalCount) {
     fragments.push(translate("activity.approvalCount", { count: stats.approvalCount }));
   }
-  if (stats.problemCount) {
-    fragments.push(
-      stats.problemCount === 1
-        ? translate("activity.oneError")
-        : translate("activity.errorCount", { count: stats.problemCount }),
-    );
-  }
-
   if (!fragments.length) {
     if (options.fallbackStatus) {
       fragments.push(options.fallbackStatus);
@@ -463,6 +447,7 @@ function activeActivitySummary(items: ActivityItem[]): string {
       return target ? translate("activity.monitoringTarget", { target }) : translate("activity.monitoringTask");
     case "agent":
       return target ? translate("activity.delegatingTarget", { target }) : translate("activity.delegatingAgent");
+    case "collab": case "knowledge": case "background":
     case "partner":
       return activityItemTitle(runningItem);
     case "browser":
@@ -492,7 +477,7 @@ function primaryActivityKind(items: ActivityItem[]): string {
     "question",
     "planning",
     "agent",
-    "partner",
+    "partner","collab","knowledge","background",
     "edit",
     "search",
     "read",
@@ -517,7 +502,7 @@ function countEditedFiles(items: ActivityItem[]): number {
 
 
 function activityItemTitle(item: ActivityItem): string {
-  const title = stepTitle(item);
+  const title = oneLine(stepTitle(item),item.type==="tool" && activityItemKind(item)==="tool"?48:96);
   if (item.type !== "tool") return title;
   // A step the owner was asked about and did not allow never ran: its row says how the asking ended.
   const tool = item.call || item.result;
@@ -579,6 +564,14 @@ function stepTitle(item: ActivityItem): string {
       target || "skill",
     );
   }
+  if (kind==="knowledge" && tool?.nativeType!=="contextCompaction") {
+    const id=tool?.toolId.replace(/^Run /,"").toLowerCase();
+    const action=stringValue(recordValue(tool?.input).action);
+    return translate(id==="session_search"?"activity.history":id==="skill"?"activity.loadSkill":
+      action==="read"?"activity.readMemory":"activity.updateMemory");
+  }
+  if (kind==="background") return translate(/schedule|proactive_work/.test(tool?.toolId||"")?"activity.schedule":"activity.background");
+  if (kind==="collab" && tool?.toolId==="channel") return translate("activity.channel");
   if (kind === "monitor") {
     return statusAwareTitle(
       status,
@@ -630,7 +623,7 @@ function stepTitle(item: ActivityItem): string {
       translate("activity.browsedPrefix"),
       target || translate("activity.webWith", { preview: toolPreview(tool) }),
     );
-  if (kind === "agent") return claudeAgentActivityTitle(item, status);
+  if (kind === "agent" || kind==="collab") return claudeAgentActivityTitle(item, status);
   if (kind === "reasoning") {
     if (status === "running") return translate("activity.thinking");
     const elapsed = formatElapsedMs(activityItemElapsedMs(item));
@@ -681,15 +674,16 @@ function readClusterTitle(items: ActivityItem[]): string {
  * partner's message as they were written, a command with what it printed.
  */
 function activityItemOpened(item: ActivityItem): string {
-  if (item.type === "reasoning") return item.part.text;
+  if (item.type === "reasoning") return "";
   if (item.type === "approval") {
     const asked = approvalCommand(item.part);
     return asked.command ? `${asked.cwd ? `${asked.cwd} ` : ""}$ ${asked.command}` : "";
   }
   if (item.type !== "tool") return "";
   const kind = activityItemKind(item);
-  if (kind === "partner") return partnerCall(item)?.text ?? "";
-  if (kind !== "command") return "";
+  if (kind === "partner" || kind==="collab") return partnerCall(item)?.text ?? "";
+  if(kind==="tool") return oneLine(item.call?.summary || item.result?.summary || "",160);
+  if (kind !== "command" && kind!=="background" && item.result?.exitCode===undefined) return "";
   const command = commandText(item.call || item.result);
   if (!command) return "";
   // Codex reports the command twice: as it started, and as it ended with what it printed.
@@ -699,7 +693,7 @@ function activityItemOpened(item: ActivityItem): string {
     : readableResultText(item.result?.result);
   // The directory it ran in stands before the prompt, as a shell shows it.
   const cwd = stringValue(native.cwd);
-  return [`${cwd ? `${cwd} ` : ""}$ ${command}`, printed.trim()].filter(Boolean).join("\n\n");
+  return [`${cwd ? `${cwd} ` : ""}$ ${command}`, [item.result?.exitCode ? "exit "+item.result.exitCode : "",formatElapsedMs(item.result?.durationMs)].filter(Boolean).join(" · "),printed.trim().slice(0,32000)].filter(Boolean).join("\n\n");
 }
 
 function statusAwareTitle(status: string, runningPrefix: string, completedPrefix: string, label: string): string {
@@ -774,10 +768,7 @@ function activityItemDetailDisplay(
     const label = options.full ? compactMultilineDetail(text) : summarize(text, 150);
     return label ? { label } : null;
   }
-  if (item.type === "reasoning") {
-    const label = options.full ? compactMultilineDetail(item.part.text) : summarize(item.part.text, 160);
-    return label ? { label } : null;
-  }
+  if (item.type === "reasoning") return null;
   if (item.type === "approval") {
     const workflowSummary = workflowCreateApprovalSummary(item.part);
     if (approvalTimedOut(item.part)) {
@@ -817,17 +808,13 @@ function activityItemDetailDisplay(
     const label = claudeAgentActivityDetail(item);
     return label ? { label } : null;
   }
-  if (kind === "partner") {
+  if (kind === "partner" || kind === "collab") {
     // What the partner was told, or what it is responsible for; the arguments stay in the row's full detail.
     const text = partnerCall(item)?.text ?? "";
     const label = options.full ? compactMultilineDetail(text) : summarize(compactSingleLine(text), 160);
     return label ? { label } : null;
   }
-  if (kind === "reasoning") {
-    const text = reasoningActivityDetail(item);
-    const label = options.full ? compactMultilineDetail(text) : summarize(text, 160);
-    return label ? { label } : null;
-  }
+  if (kind === "reasoning" || kind==="tool" || kind==="knowledge" || kind==="background") return null;
   const text = readable || activityItemRawText(item);
   const label = options.full ? compactMultilineDetail(text) : summarize(text, 160);
   return label ? { label } : null;
@@ -860,13 +847,11 @@ function activityItemTitleTooltip(item: ActivityItem): string {
   if (item.type === "approval") {
     return item.part.approvalReason || commandText(item.part) || structuredTargetLabel(item.part);
   }
-  if (item.type === "reasoning") {
-    return item.part.text;
-  }
+  if (item.type === "reasoning") return "";
   if (activityItemKind(item) === "agent") {
     return claudeAgentActivityDetail(item);
   }
-  if (activityItemKind(item) === "monitor" || activityItemKind(item) === "partner") {
+  if (activityItemKind(item) === "monitor" || ["partner", "collab"].includes(activityItemKind(item))) {
     return "";
   }
   const fileHints = activityItemFileHints(item);
@@ -934,9 +919,7 @@ function activityItemRawText(item: ActivityItem): string {
       .filter(Boolean)
       .join("\n");
   }
-  if (item.type === "reasoning") {
-    return item.part.text;
-  }
+  if (item.type === "reasoning") return "";
   if (activityItemKind(item) === "agent") {
     return claudeAgentActivityDetail(item);
   }
@@ -994,30 +977,29 @@ function activityItemKind(item: ActivityItem): string {
   if (nativeType === "webSearch") return "search";
   if (nativeType === "imageView") return "read";
   if (nativeType === "imageGeneration") return "artifact";
-  if (nativeType === "contextCompaction") return "memory";
-  if (nativeType === "subAgentActivity" || nativeType === "collabAgentToolCall") return "agent";
+  if (nativeType === "contextCompaction") return "knowledge";
+  if (nativeType === "subAgentActivity" || nativeType === "collabAgentToolCall") return "collab";
   const tool = item.call || item.result;
   const toolId = String(tool?.toolId || "").toLowerCase();
-  if (isPartnersToolId(toolId)) return "partner";
-  if (isSkillInvokeToolId(toolId)) return "skill";
-  const said = KERNEL_KIND[stringValue(tool?.kind)];
-  if (said) return said;
-  if (toolId === "codex.reasoning" || toolId.includes("reasoning")) return "reasoning";
-  if (toolId === "codex.commandexecution") return "command";
-  if (isMonitorToolLabel(tool?.toolId) || isMonitorToolLabel(tool?.title)) return "monitor";
-  const claudeKind = claudeNativeToolKind(tool?.toolId);
-  if (claudeKind) return claudeKind;
-  if (toolId.includes("filechange") || toolId.includes("file_change") || toolId.includes("patch")) return "edit";
-  if (toolId.includes("command") || toolId.includes("exec")) return commandActivityKind(tool) || "command";
-  if (toolId.includes("search")) return "search";
-  if (toolId.includes("read") || toolId.includes("file")) return "read";
-  if (toolId.includes("browser") || toolId.includes("computer")) return "browser";
-  if (toolId.includes("memory")) return "memory";
-  if (toolId.includes("artifact")) return "artifact";
-  if (toolId.includes("plan") || toolId.includes("planning")) return "planning";
-  return "tool";
+  if (isPartnersToolId(toolId)) return "collab";
+  const id=toolId.replace(/^run /,"").replace(/^(?:mcp_agent-host_|mcp__agent_host__|mau\.)/,"");
+  if(tool?.server==="cua_repl") return "browser";
+  if(tool?.server && !["agent_host","agent-host"].includes(tool.server)) return "tool";
+  if (isSkillInvokeToolId(id)) return "skill";
+  if (["session_search","memory","skill"].includes(id)) return "knowledge";
+  if (["partners","threads","channel","agent","task","claude.agent","claude.task"].includes(id)) return "collab";
+  if (["schedule","proactive_work","manage_task","taskoutput","taskstop","bashoutput","killshell"].includes(id)
+    || isMonitorToolLabel(id) || recordValue(tool?.input).run_in_background===true) return "background";
+  const said=KERNEL_KIND[stringValue(tool?.kind)];
+  if(said) return said;
+  if(["filechange","file_change","apply_patch","write_file","edit_file","replace","write","edit"].includes(id)) return "edit";
+  if(["command","commandexecution","codex.commandexecution","exec","execute","shell","run_command"].includes(id)) return commandActivityKind(tool);
+  if(["search","websearch","web_search","grep","rg","glob","find"].includes(id)) return "search";
+  if(["read_file","list_files","list_directory","ls","imageview"].includes(id)) return "read";
+  if(["browser","computer","fetch","webfetch","web_fetch"].includes(id)) return "browser";
+  if(["codex.reasoning","reasoning"].includes(id)) return "reasoning";
+  return claudeNativeToolKind(tool?.toolId) || "tool";
 }
-
 
 function claudeNativeToolKind(toolId: unknown): string {
   const name = claudeNativeToolName(toolId).toLowerCase();
@@ -1025,20 +1007,14 @@ function claudeNativeToolKind(toolId: unknown): string {
 }
 
 
-function cleanToolLabel(title: unknown, toolId: unknown, fallback: string): string {
-  const titleText = stringValue(title);
-  const toolIdText = stringValue(toolId);
-  const titleClaudeName = claudeNativeToolName(titleText);
-  const toolClaudeName = claudeNativeToolName(toolIdText);
-  if (titleClaudeName) {
-    return titleClaudeName;
-  }
-  if (titleText) {
-    return titleText;
-  }
-  return toolClaudeName || toolIdText || fallback;
+function oneLine(text:string,max:number) {
+  const line=text.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\s]+/g," ").trim();
+  return line.length>max?line.slice(0,max-1)+"…":line;
 }
-
+function cleanToolLabel(title: unknown, toolId: unknown, fallback: string): string {
+  const name=(stringValue(title)||stringValue(toolId)).replace(/^Run\s+/i,"").replace(/^(?:mcp_agent-host_|mcp__[^ ]+?__)/,"");
+  return /^[\p{L}\p{N}_.:/-]+$/u.test(name)?oneLine(name,40):fallback;
+}
 
 function approvalTimedOut(part: ToolPart): boolean {
   return /approval request timed out/i.test(part.error || "");
@@ -1190,7 +1166,7 @@ function claudeAgentToolLabel(item: ActivityItem): string {
 
 
 function isPartnersToolId(toolId: string): boolean {
-  return /(?:^|^mcp__agent_host__|\.)(?:partners|threads)$/.test(toolId);
+  return /^(?:mau\.|mcp__agent_host__|(?:run )?mcp_agent-host_)?(?:partners|threads)$/.test(toolId);
 }
 
 
@@ -1318,7 +1294,7 @@ function codexNativeActivityTitle(item: ActivityItem, status: string): string {
       status,
       translate("activity.searchingPrefix"),
       translate("activity.searchedPrefix"),
-      query ? `"${summarize(query, 54)}"` : translate("activity.web"),
+      query ? `"${oneLine(query, 36)}"` : translate("activity.web"),
     );
   }
   if (type === "imageView") {
@@ -1344,43 +1320,6 @@ function codexNativeActivityTitle(item: ActivityItem, status: string): string {
     return status === "running" ? translate("activity.updatingPlan") : translate("activity.updatedPlan");
   }
   return "";
-}
-
-
-function reasoningActivityDetail(item: ActivityItem): string {
-  if (item.type === "reasoning") return item.part.text;
-  if (item.type !== "tool") return "";
-  const values = [item.call?.input, item.result?.result].map(recordValue);
-  const fields = values.flatMap(reasoningSummaryFields);
-  return fields.filter(Boolean).join(" · ");
-}
-
-
-function reasoningSummaryFields(value: Record<string, unknown>): string[] {
-  const summary = value.summary;
-  return [
-    stringValue(value.thinkingText),
-    stringValue(value.thinking_text),
-    stringValue(value.summaryText),
-    stringValue(value.summary_text),
-    typeof summary === "string" ? summary : "",
-    ...(Array.isArray(summary) ? summary.map(reasoningSummaryEntryText) : []),
-    stringValue(value.status),
-  ];
-}
-
-
-function reasoningSummaryEntryText(value: unknown): string {
-  if (typeof value === "string") {
-    return value;
-  }
-  const entry = recordValue(value);
-  return (
-    stringValue(entry.text) ||
-    stringValue(entry.summaryText) ||
-    stringValue(entry.summary_text) ||
-    stringValue(entry.message)
-  );
 }
 
 
@@ -1467,9 +1406,9 @@ function isSkillInvokeToolId(toolId: string): boolean {
 
 
 function searchTargetLabel(tool: ToolPart): string {
-  const query = stringValue(codexNativeItemFromTool(tool).query) || commandActions(tool).map((action) => stringValue(action.query)).find(Boolean) || "";
+  const query = stringValue(recordValue(tool.input).query ?? recordValue(tool.input).pattern) || stringValue(codexNativeItemFromTool(tool).query) || commandActions(tool).map((action) => stringValue(action.query)).find(Boolean) || "";
   if (query) {
-    return `"${summarize(query, 36)}"`;
+    return `"${oneLine(query, 36)}"`;
   }
   const command = commandText(tool);
   const tokens = shellWords(command);
@@ -1513,7 +1452,9 @@ function readTargetLabel(tool: ToolPart): string {
 
 /** A command is named by the programs it ran: the command itself is one click away. */
 function commandTargetLabel(tool: ToolPart): string {
-  return programsLabel(commandText(tool)) || summarize(structuredTargetLabel(tool) || cleanToolLabel(tool.title, tool.toolId, ""), 44);
+  const argv=recordValue(tool.input).argv;
+  const literal=Array.isArray(argv)?argv.filter(x=>typeof x==="string").join(" "):commandText(tool);
+  return oneLine(programsLabel(literal)||translate("activity.kindCommand"),48);
 }
 
 /** "git status、git log 等 4 个": the first programs of a command, and how many there are. */
@@ -1527,27 +1468,34 @@ function programsLabel(command: string): string {
  * The programs of a shell command in the order they run, each once: `cd`, variable assignments and the body of an
  * inline script are not programs, and a separator inside quotes separates nothing.
  */
-function commandPrograms(command: string): string[] {
-  const script = command.search(/<<-?\s*['"]?\w/);
-  const bare = (script < 0 ? command : command.slice(0, script)).replace(/'[^']*'|"[^"]*"/g, "''");
-  const programs: string[] = [];
-  for (const stage of bare.split(/&&|\|\||[;|\n]/)) {
-    const words = stage.trim().split(/\s+/).filter(Boolean);
-    while (words[0] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) words.shift();
-    if (!words[0] || words[0] === "cd") continue;
-    let program = pathBaseName(words[0]);
-    if (PROGRAMS_WITH_SUBCOMMAND.has(program)) {
-      // `git -C /repo status` runs `git status`: an option before the subcommand may take a value.
-      let index = 1;
-      while (words[index]?.startsWith("-")) index += /^-[A-Za-z]$/.test(words[index]!) ? 2 : 1;
-      if (words[index]) program += " " + words[index];
-    } else if (/^python3?$/.test(program)) {
-      const module = words.indexOf("-m");
-      if (module > 0 && words[module + 1]) program += " -m " + words[module + 1];
-      else if (script >= 0 && words.at(-1) === "-") program = translate("activity.inlineScript", { program });
-    }
-    if (!programs.includes(program)) programs.push(program);
+function commandPrograms(command:string):string[] {
+  // Read literal command heads only. No command substitutions, expansion or execution.
+  const programs:string[]=[];
+  let start=0, quote="";
+  const add=(end:number)=>{
+    const words=command.slice(start,end).trim().split(/\s+/);
+    while(words[0] && /^(?:env$|[A-Za-z_]\w*=)/.test(words[0])) words.shift();
+    const head=pathBaseName(words.shift()??"");
+    if (!/^[\w][\w.+-]{0,28}$/.test(head) || head==="cd") return;
+    let label=head;
+    if(/^(?:node|python[23]?|ruby|perl|deno|bun|bash|sh|zsh)$/.test(head) &&
+       words.some(w=>/^(?:-|-[ec]|-lc|<<.*|--eval)$/.test(w))) label=translate("activity.inlineScript",{program:head});
+    else if(PROGRAMS_WITH_SUBCOMMAND.has(head)){
+      while(words[0]?.startsWith("-")) words.splice(0,/^(-C|--prefix|--cwd|-w|--workspace)$/.test(words[0])?2:1);
+      if(words[0] && /^[a-z][\w:-]{0,24}$/.test(words[0])) label+=" "+words[0];
+    } else if(/^python[23]?$/.test(head) && words.includes("-m") && /^[\w.]{1,32}$/.test(words[words.indexOf("-m")+1]??"")) label+=" -m "+words[words.indexOf("-m")+1];
+    if(!programs.includes(label)) programs.push(label);
+  };
+  for(let i=0;i<command.length && i<4096;i++){
+    const c=command[i]!;
+    if(c==="\\" && quote!=="'"){i++;continue}
+    if(quote){if(c===quote) quote="";continue}
+    if(c==="'"||c==='"'){quote=c;continue}
+    if(command.startsWith("<<",i)){add(i+2);return programs}
+    if(c==="\n" || c===";" || c==="|" || c==="&"){add(i);start=i+1}
+    if(programs.length>=32) return programs;
   }
+  add(Math.min(command.length,4096));
   return programs;
 }
 
@@ -1578,7 +1526,7 @@ function approvalLabel(part: ToolPart): string {
 
 
 function commandDescription(tool: ToolPart | undefined): string {
-  const said = stringValue(recordValue(tool?.input).description).trim();
+  const said = oneLine(tool?.summary || stringValue(recordValue(tool?.input).toolSummary) || stringValue(recordValue(tool?.input).description),80);
   return said && !said.includes("\n") ? summarize(said, 96) : "";
 }
 
@@ -1809,11 +1757,12 @@ function commandActivityKind(tool: ToolPart | undefined): string {
   // Codex says what it read its command as; only where it says nothing is the command's first word a guess.
   const read = commandActions(tool).map((action) => stringValue(action.type));
   if (read.length) {
-    if (read.every((type) => type === "read")) return "read";
+    if (read.every((type) => type === "read" || type==="listFiles")) return "read";
     return read.every((type) => type === "read" || type === "search" || type === "listFiles") ? "search" : "command";
   }
   const command = commandText(tool);
   if (!command) return "command";
+  if (/[;&|\n]/.test(command)) return "command";
   const searchesFiles =
     /^(rg|grep|ag|fd|find)\b/.test(command) ||
     (/\b(rg|grep|ag|fd|find)\b/.test(command) && /\b(-n|--files|--glob|--hidden)\b/.test(command));
@@ -2022,6 +1971,7 @@ function uniqueArtifactCards(cards: ActivityArtifactCard[]): ActivityArtifactCar
 
 function codexNativeItemFromActivity(item: ActivityItem): Record<string, unknown> {
   if (item.type !== "tool") return {};
+  if(isCodexNativeItem(recordValue(item.result?.result))) return recordValue(item.result?.result);
   const resultItem = item.result ? codexNativeItemFromTool(item.result) : {};
   if (stringValue(resultItem.type)) return resultItem;
   return item.call ? codexNativeItemFromTool(item.call) : {};
@@ -2039,7 +1989,7 @@ function codexSubagentName(native: Record<string, unknown>): string {
 function countDelegatedAgents(items: ActivityItem[]): number {
   const agents = new Set<string>();
   items.forEach((item, index) => {
-    if (activityItemKind(item) !== "agent") return;
+    if (!["agent","collab"].includes(activityItemKind(item)) || partnerCall(item) || (item.type==="tool" && item.call?.toolId==="channel")) return;
     const native = codexNativeItemFromActivity(item);
     const type = stringValue(native.type);
     if (type === "collabAgentToolCall") return;
@@ -2052,6 +2002,7 @@ function countDelegatedAgents(items: ActivityItem[]): number {
 function activityItemElapsedMs(item: ActivityItem): number | undefined {
   if (item.type === "reasoning") return item.part.elapsedMs;
   if (item.type !== "tool") return undefined;
+  if(item.result?.durationMs!=null) return item.result.durationMs;
   const fromResult =
     numberValue(recordValue(item.result?.result).elapsedMs) ?? numberValue(recordValue(item.result?.input).elapsedMs);
   if (fromResult !== undefined) return fromResult;
@@ -2084,7 +2035,7 @@ function codexNativeItemFromTool(tool: ToolPart | undefined): Record<string, unk
 
 
 function isCodexNativeItem(value: Record<string, unknown>): boolean {
-  return Boolean(stringValue(value.type)) && String(value.type) !== "tool";
+  return ["reasoning","commandExecution","webSearch","fileChange","imageGeneration","imageView","subAgentActivity","collabAgentToolCall","contextCompaction","mcpToolCall","plan"].includes(stringValue(value.type));
 }
 
 
@@ -2126,43 +2077,45 @@ function editActivityInfo(
 //   1. an explicit unified `diff`/`patch` string (codex apply_patch style), parsed by leading +/-/@@;
 //   2. otherwise reconstructed from old/new strings (Claude Edit) or per-edit pairs (MultiEdit).
 // Returns null when there's nothing diff-like to show (caller falls back to no expandable block).
-function editDiffFromItem(item: ActivityItem): EditDiffLine[] | null {
-  if (item.type !== "tool") {
-    return null;
-  }
-  const values = activityItemStructuredValues(item);
-
-  const diffTexts = uniqueStrings(values.flatMap(extractDiffTextsFromValue));
-  if (diffTexts.length) {
-    const lines = parseUnifiedDiffLines(diffTexts.join("\n"));
-    if (lines.length) {
-      return lines;
+const changes = new WeakMap<ActivityItem,{lines:EditDiffLine[];exact:boolean}>();
+function editDiffFromItem(item:ActivityItem):EditDiffLine[] | null {
+  if(item.type!=="tool" || activityItemStatus(item)!=="complete") return null;
+  const cached=changes.get(item);
+  if(cached) return cached.lines.length?cached.lines:null;
+  const result={lines:[] as EditDiffLine[],exact:true};
+  const {lines}=result;
+  const input=recordValue(item.call?.input??item.result?.input);
+  const output=recordValue(item.result?.result);
+  const blocks = item.result?.diffs ?? item.call?.diffs;
+  const files = Array.isArray(output.changes)?output.changes:input.changes;
+  const values=blocks?.length?blocks:Array.isArray(files)&&files.length?files:
+    output.diff || output.patch || output.oldText!==undefined ? [output] :
+    Array.isArray(input.Edits)?input.Edits:Array.isArray(input.edits)?input.edits:[input];
+  for(const entry of values){
+    const row=recordValue(entry);
+    const diff=stringValue(row.diff ?? row.patch);
+    if(diff && /^(?:@@|diff |--- |\*\*\* |[+-])/m.test(diff)){
+      lines.push(...parseUnifiedDiffLines(diff));continue;
+    }
+    const before=row.oldText??row.old_string??row.oldString??row.Target??row.old;
+    const after=row.newText??row.new_string??row.newString??row.Replacement??row.new;
+    if(typeof after!=="string" && typeof before!=="string") continue;
+    if(typeof before!=="string" || typeof after!=="string") result.exact=false;
+    if(values.length>1) lines.push({kind:"meta",text:stringValue(row.path)});
+    const chunks=diffLines(stringValue(before),stringValue(after),{maxEditLength:4000,timeout:150});
+    if(!chunks){ result.exact=false; continue; }
+    for(const chunk of chunks){
+      const kind=chunk.added?"add":chunk.removed?"del":"context";
+      const rows=chunk.value.replace(/\r?\n$/,"").split(/\r?\n/);
+      for(let i=0;i<rows.length;i++){
+        if(kind==="context" && rows.length>8 && i===3){ lines.push({kind:"meta",text:"…"}); i=rows.length-3; }
+        lines.push({kind,text:rows[i]!});
+      }
     }
   }
-
-  const pairs = values.flatMap(extractEditPairsFromValue);
-  if (pairs.length) {
-    const lines: EditDiffLine[] = [];
-    pairs.forEach((pair, index) => {
-      if (index > 0) {
-        lines.push({ kind: "meta", text: "" });
-      }
-      for (const line of String(pair.oldText).split("\n")) {
-        if (pair.oldText === "") break;
-        lines.push({ kind: "del", text: line });
-      }
-      for (const line of String(pair.newText).split("\n")) {
-        if (pair.newText === "") break;
-        lines.push({ kind: "add", text: line });
-      }
-    });
-    if (lines.length) {
-      return lines;
-    }
-  }
-  return null;
+  changes.set(item,result);
+  return lines.length?lines:null;
 }
-
 
 function parseUnifiedDiffLines(text: string): EditDiffLine[] {
   const out: EditDiffLine[] = [];
@@ -2186,67 +2139,25 @@ function parseUnifiedDiffLines(text: string): EditDiffLine[] {
 }
 
 
-function extractEditPairsFromValue(value: unknown, depth = 0): Array<{ oldText: string; newText: string }> {
-  if (depth > 4 || !value || typeof value !== "object") {
-    return [];
-  }
-  if (Array.isArray(value)) {
-    return value.flatMap((item) => extractEditPairsFromValue(item, depth + 1));
-  }
-  const record = value as Record<string, unknown>;
-  const pairs: Array<{ oldText: string; newText: string }> = [];
-  const oldText =
-    stringValue(record.old_string) ||
-    stringValue(record.oldString) ||
-    stringValue(record.oldText) ||
-    stringValue(record.old);
-  const newText =
-    stringValue(record.new_string) ||
-    stringValue(record.newString) ||
-    stringValue(record.newText) ||
-    stringValue(record.new);
-  if (oldText || newText) {
-    pairs.push({ oldText, newText });
-  }
-  // MultiEdit: { edits: [{ old_string, new_string }, ...] }
-  if (Array.isArray(record.edits)) {
-    pairs.push(...record.edits.flatMap((edit) => extractEditPairsFromValue(edit, depth + 1)));
-  }
-  return pairs;
-}
-
-
 function activityItemFileHints(item: ActivityItem): string[] {
-  const values = activityItemStructuredValues(item);
-  return uniqueStrings([...values.flatMap(extractFileHintsFromValue), ...extractFileHints(activityItemRawText(item))]);
+  if(item.type!=="tool") return [];
+  const input=recordValue(item.call?.input??item.result?.input), output=recordValue(item.result?.result);
+  const paths=[...item.call?.paths??[],...item.result?.paths??[]];
+  for(const row of [input,output,...(item.result?.diffs??[]).map(recordValue)]){
+    for(const field of ["path","Path","file","file_path","filePath","filepath","filename","target_path"]){
+      const name=stringValue(row[field]);
+      if(name && !/[\r\n\0]/.test(name)) paths.push(name);
+    }
+    if(Array.isArray(row.changes)) for(const file of row.changes) paths.push(stringValue(recordValue(file).path));
+    if(typeof row.patch==="string") for(const m of row.patch.matchAll(/^\*\*\* (?:Add|Delete|Update) File: ([^\r\n]+)/gm)) paths.push(m[1]!);
+  }
+  return uniqueStrings(paths.filter(Boolean));
 }
-
-
-function activityItemStructuredValues(item: ActivityItem): unknown[] {
-  if (item.type === "reasoning") {
-    return [item.part.text];
-  }
-  if (item.type === "tool") {
-    return [item.call?.input, item.result?.result].filter((value) => value !== undefined);
-  }
-  if (item.type === "approval") {
-    return [item.part.input, item.part.approvalInput].filter((value) => value !== undefined);
-  }
-  if (item.type === "question") {
-    return [item.part.input, item.part.questionInput].filter((value) => value !== undefined);
-  }
-  return [];
+function editStatsFromItem(item:ActivityItem) {
+  const lines=editDiffFromItem(item);
+  if(!lines || !changes.get(item)?.exact) return {};
+  return {added:lines.filter(x=>x.kind==="add").length,removed:lines.filter(x=>x.kind==="del").length};
 }
-
-
-function editStatsFromItem(item: ActivityItem): { added?: number; removed?: number } {
-  const diffs = uniqueStrings(activityItemStructuredValues(item).flatMap(extractDiffTextsFromValue));
-  if (diffs.length) {
-    return editStatsFromText(diffs.join("\n"));
-  }
-  return editStatsFromText(activityItemRawText(item));
-}
-
 
 function aggregateReasoningElapsedMs(items: ActivityItem[]): number | undefined {
   let total = 0;
@@ -2265,76 +2176,8 @@ function aggregateReasoningElapsedMs(items: ActivityItem[]): number | undefined 
 }
 
 
-function editStatsFromText(text: string): { added?: number; removed?: number } {
-  const explicitStats = [...text.matchAll(/(?:^|[^\S\r\n])\+(\d+)[^\S\r\n]+-?(\d+)(?=$|[^\S\r\n])/g)];
-  if (explicitStats.length) {
-    return explicitStats.reduce(
-      (total, match) => ({
-        added: (total.added || 0) + Number(match[1] || 0),
-        removed: (total.removed || 0) + Number(match[2] || 0),
-      }),
-      { added: 0, removed: 0 },
-    );
-  }
-
-  let added = 0;
-  let removed = 0;
-  for (const line of text.split("\n")) {
-    if (line.startsWith("+") && !line.startsWith("+++") && !line.startsWith("***")) {
-      added += 1;
-    } else if (line.startsWith("-") && !line.startsWith("---")) {
-      removed += 1;
-    }
-  }
-  return added || removed ? { added, removed } : {};
-}
-
-
 function pathBaseName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() || path;
-}
-
-
-function extractFileHintsFromValue(value: unknown): string[] {
-  const hints: string[] = [];
-  visitSafeJsonValues(value, ({ value: current, key }) => {
-    if (typeof current !== "string") return true;
-    if (key && isPathHintKey(key.toLowerCase())) hints.push(current);
-    hints.push(...extractFileHints(current));
-    return false;
-  });
-  return hints;
-}
-
-
-function extractDiffTextsFromValue(value: unknown): string[] {
-  const diffs: string[] = [];
-  visitSafeJsonValues(value, ({ value: current, key }) => {
-    const lowerKey = key?.toLowerCase();
-    if (typeof current === "string" && (lowerKey === "diff" || lowerKey === "patch")) {
-      diffs.push(current);
-    }
-  });
-  return diffs;
-}
-
-
-// forwarding-boundary: names the structured-tool field classification used by file hints.
-function isPathHintKey(key: string): boolean {
-  return ["file", "filepath", "file_path", "filename", "path", "target", "target_path"].includes(key);
-}
-
-
-function extractFileHints(text: string): string[] {
-  const patterns = [
-    /\*\*\* (?:Update|Add|Delete) File: ([^\n]+)/g,
-    /(?:^|\n)\s*["']?(?:file|path|target|filename)["']?\s*[:=]\s*["']?([^"',\n}]+)/gi,
-  ];
-  return patterns.flatMap((pattern) =>
-    [...String(text || "").matchAll(pattern)]
-      .map((match) => match[1]?.trim())
-      .filter((value): value is string => Boolean(value)),
-  );
 }
 
 
@@ -2538,5 +2381,5 @@ function askUserQuestionItemsFromInput(input: Record<string, unknown>): unknown[
   }
   return [];
 }
-return { partnerActivityTitle, readClusterTitle, activityItemOpened, buildActivityRenderNodes, buildActivityItems, choiceFormFromItem, summarizeActivityItems, primaryActivityKind, activityItemTitle, activityItemDetail, artifactCardsFromItem, activityItemDetailDisplay, activityItemTitleTooltip, activityItemError, activityItemStatus, activityItemKind, isImageArtifactKind, formatElapsedMs, editActivityInfo, editDiffFromItem, questionPromptLabel, buildQuestionResponse };
+return { stageTitle, partnerActivityTitle, readClusterTitle, activityItemOpened, buildActivityRenderNodes, buildActivityItems, choiceFormFromItem, summarizeActivityItems, primaryActivityKind, activityItemTitle, activityItemDetail, artifactCardsFromItem, activityItemDetailDisplay, activityItemTitleTooltip, activityItemError, activityItemStatus, activityItemKind, isImageArtifactKind, formatElapsedMs, editActivityInfo, editDiffFromItem, questionPromptLabel, buildQuestionResponse };
 }

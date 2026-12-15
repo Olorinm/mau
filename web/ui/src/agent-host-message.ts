@@ -1,3 +1,4 @@
+import { timeline, mergeBackground } from "./process-plan";
 import type { HostEvent, HostInteraction } from "./agent-host.js";
 import type { JsonValue, MessagePart, ToolPart } from "./message-parts.js";
 
@@ -32,17 +33,19 @@ function callSignature(name: string, input: JsonValue): string {
 export function projectHostMessage(events: readonly HostEvent[], options: { active?: boolean; answer?: string; detailsLabel?: string;
   /** What a refused tool call says: the caller's sentence for the error code its result carries, or nothing to keep the row as it is. */
   describeError?(code: string, toolId: string): string | undefined } = {}): MessagePart[] {
+  const {visible,plans,summaries,root} = timeline(events);
+  events = visible;
   const parts = new Map<string, MessagePart>();
   const phases = new Map<string, string>();
   const calls = new Map<string, ToolPart>();
   const hostCalls = new Set<string>();
   const bridgeCalls = new Map<string, string>();
-  let reasoning = "", reasoningTail = "", anonymous = 0, segment = 0, pending = "", rootThread = "";
+  let reasoning = "", reasoningTail = "", anonymous = 0, segment = 0, pending = "", rootThread = root;
   // Deltas are live-only; a completed reasoning item replaces the fragments streamed for it.
   const showReasoning = () => {
     const value = [reasoning, reasoningTail].filter(Boolean).join("\n\n");
     if (value) parts.set("reasoning", { id: "reasoning", type: "reasoning", reasoningId: "reasoning", kernelId: "",
-      kind: "summary", text: value, status: options.active ? "running" : "complete", redacted: false });
+      kind: "summary", text: "", status: options.active ? "running" : "complete", redacted: true });
   };
   // Codex reports each agent message as a native item with a phase; prefer those over
   // the aggregated text stream so commentary is not repeated inside the answer.
@@ -51,18 +54,19 @@ export function projectHostMessage(events: readonly HostEvent[], options: { acti
     return event.type === "native.notification" && item.type === "agentMessage";
   });
   const commentary = (key: string, value: string) => parts.set(key, { id: key, type: "note", tone: "diagnostic",
-    text: value, data: { kind: "agent_message", phase: "commentary" } });
+    text: value, data: { kind: "agent_message", phase: "commentary", source: key.startsWith("commentary:text-") ? "inferred" : "native" } });
   // Text streamed before a tool call is the agent narrating its work, not the answer.
   const flushPending = () => {
     if (!pending.trim()) { pending = ""; return; }
     commentary(`commentary:text-${segment++}`, pending); pending = "";
   };
+  const projected = new Set(events.filter(x=>x.type==="native.tool").map(x=>text(record(x).callId)));
   for (const event of events) {
     const row = event as unknown as Record<string, unknown>;
     if (!nativeMessages && event.type === "assistant.delta") pending += event.text ?? "";
     if (!nativeMessages && event.type === "model.response" && segment === 0) pending = event.text ?? pending;
     if (event.type === "reasoning.delta") {
-      reasoningTail += event.text ?? "";
+      reasoningTail = "redacted";
       showReasoning();
     }
     if (event.type === "native.notification") {
@@ -75,7 +79,12 @@ export function projectHostMessage(events: readonly HostEvent[], options: { acti
       if (notification.method === "item/completed" && item.type === "reasoning") {
         const lines = (value: unknown) => Array.isArray(value) ? value.map(text).filter(Boolean).join("\n\n") : "";
         const value = lines(item.summary) || lines(item.content);
-        if (value) { reasoning = [reasoning, value].filter(Boolean).join("\n\n"); reasoningTail = ""; showReasoning(); }
+        if (value || typeof item.startedAtMs === "number") {
+          reasoning = "redacted"; reasoningTail = ""; showReasoning();
+          const part = parts.get("reasoning");
+          if(part?.type==="reasoning" && typeof item.startedAtMs==="number" && typeof item.completedAtMs==="number")
+            part.elapsedMs=(part.elapsedMs??0)+Math.max(0,item.completedAtMs-item.startedAtMs);
+        }
       }
       if (id && item.phase) phases.set(id, text(item.phase));
       const phase = text(params.phase) || text(item.phase) || phases.get(id);
@@ -95,12 +104,12 @@ export function projectHostMessage(events: readonly HostEvent[], options: { acti
         }
       }
       // Native multi-agent items only arrive as notifications; show them as activity rows.
-      if (id && ["subAgentActivity", "collabAgentToolCall"].includes(text(item.type)) &&
+      if (id && !projected.has(id) && ["subAgentActivity", "collabAgentToolCall","imageView","imageGeneration","contextCompaction"].includes(text(item.type)) &&
           ["item/started", "item/completed"].includes(text(notification.method))) {
         const finished = notification.method === "item/completed";
         const previous = calls.get(id);
         const call: ToolPart = previous ? { ...previous, input: json(item) } : {
-          id: `${id}:call`, type: "tool", phase: "call", toolId: text(item.type), callId: id, title: text(item.type),
+          id: `${id}:call`, type: "tool", phase: "call", toolId: text(item.type), callId: id, title: text(item.type), nativeType:text(item.type),
           input: json(item), status: "running", error: "", approvalId: "", approvalStatus: "", approvalReason: "",
           questionId: "", questionStatus: "", questionPrompt: "" };
         const failed = text(item.status) === "failed";
@@ -110,14 +119,18 @@ export function projectHostMessage(events: readonly HostEvent[], options: { acti
       }
     }
     if (!["native.tool", "tool.started", "tool.finished"].includes(event.type)) continue;
-    flushPending();
     const native = record(row.native);
     const callId = text(row.callId) || text(native.id) || text(native.toolCallId) || text(native.tool_use_id);
     const key = callId || `anonymous:${anonymous++}`;
+    if (!calls.has(key) || row.phase==="started" || native.sessionUpdate==="tool_call_update") flushPending();
+    if (plans.has(key)) continue;
     const previous = calls.get(key);
     const finished = row.phase === "finished" || event.type === "tool.finished";
     const result = record(row.result);
-    const failed = result.success === false || result.ok === false || result.isError === true || result.is_error === true || native.isError === true || native.is_error === true || native.success === false ||
+    const exit = row.exitCode ?? native.exitCode ?? record(native.rawOutput).exit_code ?? record(native.result).exitCode;
+    const duration = row.durationMs ?? native.durationMs ?? native.elapsedMs;
+    const declined = native.status === "declined" || native.status === "rejected";
+    const failed = declined || row.status === "failed" || native.error != null || record(native.result).isError===true || result.success === false || result.ok === false || result.isError === true || result.is_error === true || native.isError === true || native.is_error === true || native.success === false ||
       native.status === "failed" || (typeof native.exitCode === "number" && native.exitCode !== 0);
     const nativeName = text(native.name) || text(native.toolName) || text(native.title) || text(native.type);
     const toolId = text(row.tool) || previous?.toolId || nativeName || "tool";
@@ -125,10 +138,12 @@ export function projectHostMessage(events: readonly HostEvent[], options: { acti
     if (event.type === "native.tool" && native.type === "tool_use" && toolId.startsWith("mcp__agent_host__")) {
       bridgeCalls.set(key, toolId.slice("mcp__agent_host__".length));
     }
+    if(event.type==="native.tool" && native.sessionUpdate && /^(?:Run )?mcp_agent-host_/.test(toolId))
+      bridgeCalls.set(key,toolId.replace(/^(?:Run )?mcp_agent-host_/,""));
     // Keep the structured native item so original command/search/edit presenters can
     // show meaningful summaries, diff lines and results instead of an opaque JSON list.
     const input = row.input ?? (
-      ["commandExecution", "fileChange", "webSearch"].includes(text(native.type)) ? native :
+      ["commandExecution", "fileChange", "webSearch","imageView","imageGeneration","contextCompaction","subAgentActivity","collabAgentToolCall"].includes(text(native.type)) ? native :
       native.arguments ?? native.input ?? native.rawInput ?? native.args ?? previous?.input ?? row.native);
     const output = row.result ?? native.result ?? native.output ?? native.rawOutput ?? native.content ?? contentItems(native.contentItems) ?? (finished ? row.native : undefined);
     // A product tool's refusal is a code inside its answer; only the caller knows what to say for it.
@@ -139,19 +154,27 @@ export function projectHostMessage(events: readonly HostEvent[], options: { acti
     const paths = text(native.sessionUpdate) && Array.isArray(native.locations) ? native.locations.flatMap(place => text(record(place).path) || []) : [];
     const said = { ...(text(native.sessionUpdate) && text(native.kind) ? { kind: text(native.kind) } : previous?.kind ? { kind: previous.kind } : {}),
       ...(paths.length ? { paths } : previous?.paths ? { paths: previous.paths } : {}) };
+    const diffs = row.diffs ?? (Array.isArray(native.content) ? native.content.filter(x=>record(x).type==="diff") : undefined);
+    const serverName = text(row.server) || text(native.server) || /^mcp__(.+?)__/.exec(toolId)?.[1] || previous?.server;
+    const server = serverName && /^[\w.-]{1,48}$/.test(serverName) ? serverName : serverName ? "MCP" : undefined;
     const base: ToolPart = {
+      server, nativeType:text(native.type)||previous?.nativeType, effect:text(row.effect)||previous?.effect,
+      stageSummary:summaries.get(key), summary:text(row.summary)||text(record(input).toolSummary)||text(record(input).description)||previous?.summary,
+      ...(Array.isArray(diffs)&&diffs.length&&{diffs:diffs as JsonValue[]}),
+      ...(typeof exit==="number"&&{exitCode:exit}),...(typeof duration==="number"&&{durationMs:duration}),
       id: `${key}:call`, type: "tool", phase: "call", toolId, callId: key, ...said,
       title: toolId, input: json(input), status: "running", error: "", approvalId: "", approvalStatus: "",
       approvalReason: "", questionId: "", questionStatus: "", questionPrompt: "",
     };
     if (!finished) {
-      const call = previous ? { ...previous, ...said, input: json(input ?? previous.input), toolId, title: toolId } : base;
+      const call = previous ? { ...previous, ...base, ...said, input: json(input ?? previous.input), toolId, title: toolId } : base;
       if (native.partialResult !== undefined) call.result = json(native.partialResult);
       calls.set(key, call); parts.set(call.id, call);
     } else {
-      if (previous) previous.status = failed ? "error" : "complete";
+      const status = declined ? "rejected" : failed ? "error" : "complete";
+      if (previous) previous.status = status;
       parts.set(`${key}:result`, { ...base, id: `${key}:result`, phase: "result", input: previous?.input ?? json(input),
-        result: json(output), status: failed ? "error" : "complete", error });
+        result: json(output), status, error });
     }
   }
   if (bridgeCalls.size && hostCalls.size) {
@@ -169,7 +192,9 @@ export function projectHostMessage(events: readonly HostEvent[], options: { acti
     for (const [id, name] of bridgeCalls) {
       const call = calls.get(id);
       if (!call || call.input === undefined || hostCalls.has(id)) continue;
-      const matches = reports.get(callSignature(name, call.input));
+      const input = {...record(call.input)};
+      if (/^(?:Run )?mcp_agent-host_/.test(call.toolId)) delete input.toolSummary;
+      const matches = reports.get(callSignature(name, Array.isArray(call.input)||typeof call.input!=="object"?call.input:input as JsonValue));
       if (!matches?.length) continue;
       let index = matches.findIndex(report => report.status === call.status);
       // A Host answer can reach the console before the bridge finishes the same call.
@@ -184,16 +209,15 @@ export function projectHostMessage(events: readonly HostEvent[], options: { acti
   if (!options.active) for (const part of parts.values()) {
     if (part.type === "tool" && part.status === "running") part.status = "interrupted";
   }
-  for (const part of parts.values()) {
-    if (part.type !== "tool") continue;
-    const result = parts.get(part.id.replace(/:call$/, ":result"));
-    const output = part.phase === "result" ? part.result : result?.type === "tool" ? result.result : part.result ?? record(part.input).aggregatedOutput;
-    part.detail = {label: options.detailsLabel ?? "Details", text: JSON.stringify({input: part.input ?? null, output: output ?? null}, null, 2)};
-  }
+  mergeBackground(parts);
   const answered = [...parts.values()].some(part => part.type === "text");
   // A running Codex turn has no answer until its final_answer item; the aggregated text
   // would repeat commentary. Finished runs may still fall back to the stored answer.
-  const finalAnswer = answered || (nativeMessages && options.active) ? "" : options.answer ?? pending;
+  let finalAnswer = answered || (nativeMessages && options.active) ? "" : options.answer ?? pending;
+  if(!nativeMessages && segment) {
+    const prefix = [...parts.values()].filter(p=>p.type==="note" && p.id.startsWith("commentary:text-")).map(p=>"text" in p?p.text:"").join("");
+    if (prefix && finalAnswer === prefix + pending && (pending.trim() || options.active)) finalAnswer=pending;
+  }
   if (finalAnswer) parts.set("answer", { id: "answer", type: "text", text: finalAnswer });
   return [...parts.values()];
 }

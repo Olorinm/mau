@@ -84,6 +84,6 @@ export function ResourceLink(props: {
 
 function defaultResourceAction(resource: ChatResourceRef): ChatResourceAction {
   if (resource.origin === "http") return "open";
-  if (resource.origin === "local") return "reveal";
+  if (resource.origin === "local") return "preview";
   return "preview";
 }

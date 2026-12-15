@@ -348,4 +348,5 @@ export function useAgentInteractions() {
 }
 
 
+export {timeline as processTimeline} from "./process-plan.js";
 export { projectHostMessage, projectHostInteraction, placeHostInteraction } from "./agent-host-message.js";
