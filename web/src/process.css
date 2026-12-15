@@ -161,12 +161,6 @@
 .mau-run :is(.thread-activity-row-title,.thread-activity-summary-text,.thread-activity-edit-file,.og-disclosure-toggle>span,.thread-activity-row-title-line){min-width:0;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex-wrap:nowrap}
 .mau-run .thread-activity-edit{flex-wrap:nowrap;min-width:0}
 .mau-run .thread-activity-edit-file-list{overflow:hidden;white-space:nowrap;flex-wrap:nowrap}
-.mau-workspace .af-file-editor{min-height:0;overflow:auto;flex:1}
-.mau-workspace .mau-side-head strong{margin-right:auto;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 
 .mau-roster-threads{gap:0}
 .mau-roster-thread:active{--thread-press:1;scale:var(--thread-press)!important;transform:none!important;transition:none!important}
-
-.mau-file-links{display:flex;flex-wrap:wrap;gap:5px;max-width:100%}
-.mau-file-links .thread-md-file-link{max-width:100%;overflow-wrap:anywhere}
-.mau-workspace .cm-editor{padding:12px 14px}

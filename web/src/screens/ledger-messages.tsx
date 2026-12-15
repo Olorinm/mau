@@ -616,6 +616,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const threadState = (thread: PartnerThread, chat: Pick<ChatSummary, "activeTurns" | "pendingCards" | "unread"> | undefined): ThreadRow["state"] =>
     chat?.pendingCards ? "approval" : thread.waitingForPartner && !chat?.activeTurns ? "sleep" : thread.working || chat?.activeTurns ? "running"
       : chat?.unread ? "unread" : "idle";
+  const threadTitle = (thread: PartnerThread, state: ThreadRow["state"]) =>
+    thread.autoTitle && state === "running" ? (zh ? "正在处理" : "Working") : thread.title;
   const stateLabel = (state: ThreadRow["state"]) => state === "idle" || state === "unread" ? "" : state==="sleep" ? (zh?"等待伙伴回复":"Waiting for partner") : state === "approval" ? t("partners.waitingApproval") : t(`threads.state.${state}`);
   // Select the transcript synchronously. Opening its parent DM may finish later, or already be in flight.
   const openRosterThread = (agentId: string, thread: PartnerThread | { id: string; chatId: string }) => {
@@ -668,7 +670,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       const busy = state === "running" || state === "approval";
       if (thread.archived && !busy) return [];
       const shown = thread.hot || open || busy || !!chat?.unread;
-      return shown ? [{ id: thread.id, title: thread.autoTitle && state==="running" ? (zh?"正在处理":"Working") : thread.title, state, unread: chat?.unread ?? 0, stateLabel: state === "unread" ? t("threads.unread") : stateLabel(state),
+      return shown ? [{ id: thread.id, title: threadTitle(thread, state), state, unread: chat?.unread ?? 0, stateLabel: state === "unread" ? t("threads.unread") : stateLabel(state),
         current: open, open: () => openRosterThread(agent.id, thread),
         ...(!busy && !thread.archived ? { archive: { label: t("threads.archive"), pending: archiving.has(thread.id),
           run: () => archive.mutate({ agentId: agent.id, id: thread.id, archived: true }) } } : {}) }] : [];
@@ -1208,7 +1210,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       <ThreadButton className="mau-thread-entry" data-thread={item.thread.id}
         onClick={() => openThread(item.thread)}>
         <span className="mau-thread-entry-title">
-          <strong>{item.thread.title}</strong>
+          <strong>{threadTitle(item.thread, mark)}</strong>
           <ThreadMark state={mark} label={mark === "unread" ? t("threads.unread") : state} />
           <ProductIcon name="next" size={14} />
         </span>

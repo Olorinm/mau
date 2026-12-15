@@ -12,11 +12,11 @@ import { attachmentKind, formatBytes, type AttachmentRef, type LedgerApi } from 
 import { errorMessage, useI18n } from "../i18n";
 
 
-function SideHead({ title, detail, children, onClose }: { title: string; detail?: string | undefined; children?: React.ReactNode; onClose(): void }) {
+export function SideHead({ title, titleHint, detail, children, onClose }: { title: string; titleHint?: string; detail?: string | undefined; children?: React.ReactNode; onClose(): void }) {
   const { t } = useI18n();
   return (
     <header className="mau-side-head">
-      <div><strong title={title}>{title}</strong>{detail ? <small>{detail}</small> : null}</div>
+      <div><strong title={titleHint ?? title}>{title}</strong>{detail ? <small>{detail}</small> : null}</div>
       {children}
       <button type="button" className="mau-side-close" aria-label={t("common.close")} title={t("common.close")} onClick={onClose}>
         <ProductIcon name="close" size={16} />

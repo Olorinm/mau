@@ -1612,11 +1612,21 @@ button.mau-chat-title:enabled:hover {
   border-radius: var(--r-md);
 }
 .mau-thread-archive:hover { background: var(--c-fill); }
-/* Keep the unread dot inside the open button when the archive control appears. */
-@media (hover: hover) {
-  .mau-roster-thread[data-unread]:has(+ .mau-thread-archive) .mau-roster-meta {
+.mau-roster-thread > .mau-roster-meta {
+  width: 16px;
+  height: 16px;
+  margin-right: 0;
+  place-items: center;
+}
+/* Move only the unread dot, and only while the archive control occupies its slot. */
+.mau-roster-item:has(> .mau-thread-archive:focus-visible) > .mau-roster-thread[data-unread] .mau-roster-meta {
+  visibility: visible;
+  margin-right: 24px;
+}
+@media (any-hover: hover) {
+  .mau-roster-item:hover:has(> .mau-thread-archive) > .mau-roster-thread[data-unread] .mau-roster-meta {
     visibility: visible;
-    margin-right: 20px;
+    margin-right: 24px;
   }
 }
 @media (hover: none) {

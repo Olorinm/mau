@@ -24,9 +24,34 @@ export function Diagram({ source }: { source: string }) {
       .then(async () => {
         const { default: mermaid } = await import("mermaid");
         if (disposed) return;
+        const fill = dark ? "#242429" : "#f4f4f6";
+        const border = dark ? "#3f3f46" : "#d4d4d8";
+        const text = dark ? "#e4e4e7" : "#18181b";
         mermaid.initialize({
           startOnLoad: false,
-          theme: dark ? "dark" : "default",
+          theme: "base",
+          themeVariables: {
+            darkMode: dark,
+            useGradient: false,
+            dropShadow: "none",
+            arrowheadColor: "#71717a",
+            background: "transparent",
+            primaryColor: fill,
+            primaryBorderColor: border,
+            primaryTextColor: text,
+            textColor: text,
+            lineColor: "#71717a",
+            edgeLabelBackground: fill,
+            clusterBkg: fill,
+            clusterBorder: border,
+            fontFamily: "system-ui, sans-serif",
+            fontSize: "14px",
+          },
+          flowchart: { useMaxWidth: false },
+          themeCSS: `
+            .node, .node > *, .cluster rect { filter: none !important; }
+            .node rect, .cluster rect { rx: 8px; ry: 8px; stroke-width: 1px; }
+          `,
           securityLevel: "strict",
           suppressErrorRendering: true,
           htmlLabels: false,

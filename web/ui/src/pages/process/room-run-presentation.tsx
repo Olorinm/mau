@@ -1,7 +1,5 @@
-import { ResourceLink } from "./resource-link";
-import { artifactCardToResource } from "./resource-model";
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
-import { FileText, Check, ChevronRight, Square } from 'lucide-react';
+import { Check, ChevronRight, Square } from 'lucide-react';
 import { ActivityRow, Disclosure, type ChatImagePayload } from '../../index';
 import { PartnerLink } from './partner-link';
 import {pixels} from "./cat";
@@ -216,20 +214,6 @@ function RoomAgentMessageBody(props: {
   const processActivityEntries = entries.filter(e=>e!==choice);
   const pending = (group:AssistantPartGroup)=>(group.type==="question" && group.part.questionStatus==="pending") ||
     (group.type==="approval" && group.part.approvalStatus==="pending");
-  const links = new Map<string, ChatResourceRef>();
-  const response = [props.fallbackText,...props.answerGroups.flatMap(group=>group.type==="text"?[group.part.text]:[])].join("\n");
-  for (const {item} of entries) {
-    if (props.status!=="done" || model.activityItemStatus(item)!=="complete" || !props.onOpenResource) continue;
-    const edits=model.activityItemKind(item)==="edit" ? (model.editActivityInfo(item)?.fullPaths??[]).map(path=>({
-      id:path, path, title:path.split("/").at(-1) || path, kind:"file", summary:path, uri:"", imageUri:""
-    })) : [];
-    const files=edits.length ? edits : model.activityItemKind(item)==="artifact" ? model.artifactCardsFromItem(item) : [];
-    for (const file of files) {
-      if (!file.path || response.includes("]("+file.path+")") || links.has(file.path)) continue;
-      const resource=artifactCardToResource(file,props.resourceContext);
-      if(resource?.path) links.set(file.path,resource);
-    }
-  }
   const visibleProcessGroups = props.processGroups.filter((group) =>
     roomPartGroupHasDisplay(group, processActivityEntries),
   );
@@ -348,10 +332,6 @@ function RoomAgentMessageBody(props: {
       ) : null}
       {/* One place for "working": the process row above the reply says what is being done. Only a run that has
           shown no process yet keeps its own line. */}
-      {links.size>0 && <div className="mau-file-links">{[...links].map(([path,resource])=>
-        <ResourceLink key={path} resource={resource} title={path} onOpenResource={props.onOpenResource}>
-          <FileText size={13}/>{path.split("/").at(-1)}
-        </ResourceLink>)}</div>}
       {props.status === "running" && !(visibleProcessGroups.length || props.incoming?.length || props.placeholder || props.plan?.length) ? (
         <div className="room-chat-thinking-row">
           <RoomRunLeadingControl presentation={props.agentPresentation} cancel={props.cancel} />
