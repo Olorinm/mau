@@ -33,6 +33,11 @@ Cloudflare Access. It prints one JSON document when the service is ready (`url`,
 web console is built, `next`); the server's log goes to stderr. The installed client archive has no server and
 answers `local_requires_source_checkout`. See [local mode](local.md) for what it needs, keeps and does not protect.
 
+On a Mac running the native LaunchAgent, `mau macos restart` waits for a new process and checks service health
+and the web build. If a turn is still active, the command returns `status: scheduled`. Finish the turn so Mau can
+restart once the queue drains. The request expires after five minutes. When the command runs inside Mau and a
+single active conversation can be identified, that conversation receives the restart check result.
+
 ## Sign in
 
 A deployed Mau sits behind Cloudflare Access. Your operator supplies the service URL, maps your Access email (or an

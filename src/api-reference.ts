@@ -25,6 +25,7 @@ const threadMessage = {
 /** The request bodies of `/_mau/v1` that `src/app.ts` validates itself; the routes parse with these and the reference shows them. */
 export const apiInput = {
   empty: z.object({}).strict(),
+  restart: z.object({ pid: z.number().int().positive(), fromHost: z.boolean() }).strict(),
   ruleUpdate: z.object({ expectedVersion: z.number().int().positive(), rule: z.unknown() }).strict(),
   ruleState: z.object({ status: z.enum(["active", "paused"]) }).strict(),
   ruleRun: z.object({ requestId: z.string().min(1).max(160) }).strict(),
@@ -93,6 +94,7 @@ export const mauApiReference: ApiRoute[] = [
   { ...route("GET", "/tokens", "The owner's access tokens, newest first, without their secrets; for the signed-in owner only."), scope: "owner" },
   route("POST", "/tokens", "Create an access token that lets an Access service token of the owner do more than read; the answer has the token, once.", apiInput.newToken, "owner"),
   route("DELETE", "/tokens/:id", "Revoke an access token.", undefined, "owner"),
+  route("POST", "/local/restart", "Ask the local macOS LaunchAgent to restart once active conversations are idle.", apiInput.restart, "owner"),
 
   route("GET", "/agents", "The owner's partners, each with its kind, channel connections, duty, kernel, environment or computer, and dismissal."),
   route("POST", "/agents", "Create a partner with an environment of its own (profileId), in another partner's environment (shareWith), or as an agent on the owner's computer (kind external), which answers with a pairing code.", apiInput.newAgent, "manage"),

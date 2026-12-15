@@ -8,6 +8,7 @@ import { systemRuntime } from "../deploy/effects.js";
 import { DeployError, Source } from "../deploy/source.js";
 import { fail, text, yes, type Command, type Invocation } from "./command.js";
 import { bundleId, existingMauBundle } from "./macos-bundle.js";
+import { probeService, webBuild } from "./restart-probe.js";
 import { configDirectory, readSession } from "./session.js";
 
 const HOST = "127.0.0.1";
@@ -165,6 +166,23 @@ function readAgentState(label: string) {
   return { running, pid: pidMatch ? Number(pidMatch[1]) : null };
 }
 
+export function isNativeLaunchAgent() {
+  return process.platform === "darwin" && process.ppid === 1 && readAgentState(launchAgentLabel("native")).pid === process.pid;
+}
+
+/** Only a CLI running inside this LaunchAgent can ask for a receipt in its own active conversation. */
+function insideAgent(pid: number) {
+  const parents = new Map<number, number>();
+  const output = spawnSync("/bin/ps", ["-axo", "pid=,ppid="], { encoding: "utf8" }).stdout;
+  for (const line of (output ?? "").split("\n")) {
+    const [child, parent] = line.trim().split(/\s+/).map(Number);
+    if (child && parent) parents.set(child, parent);
+  }
+  for (let p = process.ppid, count = 0; p > 1 && count < 100; count++, p = parents.get(p) ?? 0)
+    if (p === pid) return true;
+  return false;
+}
+
 function relaunchDesktopApp(appPath: string) {
   spawnSync("/usr/bin/osascript", ["-e", `tell application id "${bundleId}" to quit`], { stdio: "ignore" });
   spawnSync("/bin/sleep", ["0.4"], { stdio: "ignore" });
@@ -300,7 +318,7 @@ async function statusMacApp({ options }: Invocation) {
   };
 }
 
-async function restartMacAgent({ options, signal }: Invocation) {
+async function restartMacAgent({ options, signal, client }: Invocation) {
   assertMacOS();
   const runtime = systemRuntime();
   const mode = parseMode(text(options.mode));
@@ -309,16 +327,47 @@ async function restartMacAgent({ options, signal }: Invocation) {
   const label = launchAgentLabel(mode);
   const plistPath = join(runtime.home, "Library", "LaunchAgents", `${label}.plist`);
   const target = `gui/${uid()}/${label}`;
-  let result = launchctl("kickstart", "-k", target);
-  if (result.status !== 0 && existsSync(plistPath)) {
-    result = launchctl("bootstrap", `gui/${uid()}`, plistPath);
+  const before = readAgentState(label), session = readSession();
+  let requested = false, expected = webBuild(new Source(runtime).path("web", "dist"));
+  if (mode === "native" && before.pid && session && "login" in session && session.mode === "native" && session.url !== url)
+    return fail("local_session_mismatch");
+  if (mode === "native" && before.pid && await serviceReachable(url)) {
+    if (!session || !("login" in session) || session.url !== url || session.mode !== "native") return fail("local_session_mismatch");
+    const fromHost = insideAgent(before.pid);
+    const reply = await client().call("POST", "/_mau/v1/local/restart", { pid: before.pid, fromHost });
+    if (reply.status === 404) {
+      // One-time upgrade from a service without the idle guard. Never interrupt a running Host.
+      if (fromHost) return fail("restart_requires_idle_service");
+      let cursor: string | undefined;
+      do {
+        const page = await client().get("/_agent-router/v1/web/chats?limit=200" + (cursor ? "&cursor=" + cursor : ""));
+        if (page.data.some((chat: { activeTurns: number }) => chat.activeTurns)) return fail("restart_requires_idle_service");
+        cursor = page.next;
+      } while (cursor);
+    } else {
+      const plan = client().result(reply);
+      if (plan.status === "scheduled") return { ...plan, restarted: false, url, instruction: "Finish this turn. Mau will restart after active turns finish. Do not retry." };
+      if (plan.status !== "restarting") return fail("invalid_restart_response");
+      expected = plan.expected;
+      requested = true;
+    }
   }
-  if (result.status !== 0) {
-    fail("launch_agent_restart_failed", { label, detail: (result.stderr || result.stdout || "").trim(), fix: "mau macos install" });
+  if (!requested) {
+    // Let the supervisor release its store leases before KeepAlive starts the next instance.
+    if (before.pid && mode === "native" && insideAgent(before.pid)) return fail("restart_requires_idle_service");
+    let result = before.pid && mode === "native" ? launchctl("kill", "SIGTERM", target) : launchctl("kickstart", "-k", target);
+    if (result.status !== 0 && existsSync(plistPath)) result = launchctl("bootstrap", `gui/${uid()}`, plistPath);
+    if (result.status !== 0) fail("launch_agent_restart_failed", { label, detail: (result.stderr || result.stdout || "").trim(), fix: "mau macos install" });
   }
-  const reachable = await waitReachable(url, 20_000, signal);
-  const state = readAgentState(label);
-  return { launchAgent: { label, ...state }, restarted: true, url, reachable };
+  for (const deadline = Date.now() + 90_000; !signal.aborted && Date.now() < deadline;) {
+    await delay(500);
+    const state = readAgentState(label);
+    if (!state.running || !state.pid || state.pid === before.pid) continue;
+    const { healthy, buildId } = await probeService(url);
+    if (healthy && await serviceReachable(url) && (!expected || buildId === expected))
+      return { launchAgent: { label, ...state }, restarted: true, url, reachable: true, buildId };
+  }
+  return fail("launch_agent_restart_unconfirmed", { label, url, expected });
 }
 
 async function uninstallMacApp({ options }: Invocation) {
@@ -382,7 +431,7 @@ export const macosCommands: Command[] = [
   },
   {
     path: ["macos", "restart"],
-    summary: "Restart the Mau macOS background LaunchAgent and wait until the local service is ready.",
+    summary: "Restart the macOS LaunchAgent and verify readiness. Native mode schedules the restart if turns are active.",
     options: {
       mode: { type: "string", value: "native|docker", help: "LaunchAgent mode to restart (default: native)." },
       port: { type: "string", value: "PORT", help: "Local port to wait for (default: 8790)." },

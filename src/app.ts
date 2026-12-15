@@ -35,6 +35,7 @@ import { NativeRelay } from "./native-relay.js";
 import { ModelSettings } from "./model-settings.js";
 import { privateConnections, ownerPrivateAdmission } from "./owner-private.js";
 import { chatChannelApplication } from "./feishu-entry.js";
+import { LocalRestart, type RestartService } from "./local-restart.js";
 
 export type { AppDirectory, AppSummary } from "./apps.js";
 
@@ -77,7 +78,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   environments?: () => Promise<Environments>;
   /** The owner's apps, from the deployment's app service. Without it the console is told there is none. */
   apps?: AppDirectory;
-} = {}, serving: { webRoot?: string; desktopProof?(challenge: unknown): { instance: string; proof: string } | undefined } = {}) {
+} = {}, serving: { webRoot?: string; restart?: RestartService; desktopProof?(challenge: unknown): { instance: string; proof: string } | undefined } = {}) {
   const base = dirname(resolve(optionsFile));
   const options = optionsSchema.parse(JSON.parse(readFileSync(optionsFile, "utf8")));
   let environments: EnvironmentManager;
@@ -410,6 +411,14 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     if ((res.locals.principal as OwnerPrincipal).operator) throw new RouterError("owner_sign_in_required", 403);
     return res.locals.owner as string;
   };
+  const restart = serving.restart && new LocalRestart(businessStore, serving.restart, owner =>
+    router.service.agents(owner).map(({ id }) => router.service.hubs.hub(owner).resolve(`dm:${id}`)));
+  product.post("/local/restart", (req, res) => {
+    const owner = tokenOwner(res);
+    if (!restart) throw new RouterError("restart_unavailable", 409);
+    const { pid, fromHost } = apiInput.restart.parse(req.body);
+    res.status(202).json(restart.request(owner, pid, fromHost));
+  });
   product.get("/tokens", (_req, res) => res.json({ data: tokens.list(tokenOwner(res)) }));
   product.post("/tokens", (req, res) => res.status(201).json(tokens.create(tokenOwner(res), req.body)));
   product.delete("/tokens/:id", (req, res) => { tokens.revoke(tokenOwner(res), String(req.params.id)); res.status(204).end(); });
@@ -753,11 +762,11 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
         ...(error instanceof MemoryError ? { details: error.details } : {}) });
   });
   const sshServers = new Set<() => void>();
-  return { app, router, environments, proactive, facts, partners, completedTurns, start: async () => { await connectorRuntime?.start(); await router.start(); proactive.start(); completedTurns.start(); nativeRelay.start(); if (options.nativeWork.partnerTools) partners.start(); },
+  return { app, router, environments, proactive, facts, partners, completedTurns, restart, start: async () => { await connectorRuntime?.start(); await router.start(); proactive.start(); completedTurns.start(); nativeRelay.start(); if (options.nativeWork.partnerTools) partners.start(); },
     // One upgrade listener: Router's ledger event socket (`/_agent-router/v1/web/socket`) first, then SSH, which
     // answers 404 for every other path.
     attach: (server: Server) => { sshServers.add(attachSsh(server, async req => (await authenticateRequest(req)).ownerId,
       (owner, agentId, keyId) => environments.connectSsh(owner, agentId, keyId),
       (req, socket, head) => router.upgrade(req, socket, head))); },
-    close: async () => { for (const close of sshServers) close(); await proactive.close(); await partners.close(); await completedTurns.close(); await nativeRelay.close(); await environments.close(); externals.close(); await router.close(); await connectorRuntime?.close(); proactiveStore.close(); businessStore.close(); } };
+    close: async () => { restart?.close(); for (const close of sshServers) close(); await proactive.close(); await partners.close(); await completedTurns.close(); await nativeRelay.close(); await environments.close(); externals.close(); await router.close(); await connectorRuntime?.close(); proactiveStore.close(); businessStore.close(); } };
 }

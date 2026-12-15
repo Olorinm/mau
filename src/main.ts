@@ -3,6 +3,7 @@ import { loadServiceConfig } from "@agent-router/server";
 import { createMau, startFailure } from "./app.js";
 import { localLogin } from "./local-login.js";
 import { demandServer } from "./cloud-demand.js";
+import { probeService, webBuild } from "./cli/restart-probe.js";
 
 const optionsFile = process.env.MAU_CONFIG_FILE;
 if (!optionsFile) throw new Error("MAU_CONFIG_FILE_required");
@@ -12,8 +13,18 @@ const port = Number(process.env.PORT ?? "8790");
 const authenticate = process.env.MAU_LOCAL_TOKEN_FILE ? localLogin(process.env.MAU_LOCAL_TOKEN_FILE, host, config, optionsFile, port) : undefined;
 const nativeRoot = process.env.MAU_NATIVE_ROOT;
 if (nativeRoot && !authenticate) throw new Error("native_environments_require_local_login");
+const supervisor = Number(process.env.MAU_MACOS_SUPERVISOR_PID);
+const restart = nativeRoot && process.platform === "darwin" && supervisor > 1 && supervisor === process.ppid ? {
+  pid: supervisor, expected: () => webBuild(process.env.MAU_WEB_ROOT),
+  probe: () => probeService(`http://${host}:${port}`),
+  // The supervisor forwards TERM, waits for Mau to release its stores and exits. LaunchAgent KeepAlive starts it again.
+  stop: () => {
+    if (process.ppid !== supervisor) throw new Error("launch_agent_changed");
+    process.kill(supervisor, "SIGTERM");
+  },
+} : undefined;
 const mau = createMau({ ...config, stateDir: process.env.MAU_STATE ?? "state/mau" }, optionsFile, authenticate ? { router: { authenticate } } : {},
-  { ...(process.env.MAU_WEB_ROOT ? { webRoot: process.env.MAU_WEB_ROOT } : {}), ...(authenticate ? { desktopProof: authenticate.desktopProof } : {}) });
+  { ...(restart ? { restart } : {}), ...(process.env.MAU_WEB_ROOT ? { webRoot: process.env.MAU_WEB_ROOT } : {}), ...(authenticate ? { desktopProof: authenticate.desktopProof } : {}) });
 const server = mau.app.listen(port, host);
 mau.attach(server);
 const control = process.env.MAU_DEMAND_TOKEN && !authenticate
@@ -33,5 +44,8 @@ server.once("error", async error => { process.stderr.write(startFailure(error) +
 mau.start().then(() => {
   if (!stopping) control?.listen(8791,host);
   process.stdout.write(JSON.stringify({ event: "mau.started" }) + "\n");
+  if (!stopping && mau.restart) void mau.restart.ready().then(result => {
+    if (result) process.stdout.write(JSON.stringify({ event: "mau.restart_checked", ...result }) + "\n");
+  }).catch(() => process.stderr.write(JSON.stringify({ event: "mau.restart_check_failed" }) + "\n"));
 })
   .catch(async (error: unknown) => { process.stderr.write(startFailure(error) + "\n"); await stop(); process.exitCode = 1; });

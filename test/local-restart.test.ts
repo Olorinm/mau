@@ -1,0 +1,64 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { LocalRestart } from "../src/local-restart.js";
+import { DurableStore } from "../src/store.js";
+import { partnersFixture } from "./fixtures/partners.js";
+
+const cleanup: Array<() => unknown> = [];
+afterEach(async () => {
+  vi.useRealTimers();
+  for (const close of cleanup.splice(0).reverse()) await close();
+  vi.unstubAllGlobals();
+});
+
+async function setup() {
+  const f = await partnersFixture(cleanup), end = f.hold();
+  const owner = "@alice:example.test", agentId = f.agent.id, path = `/agents/${agentId}/sessions`;
+  const { id } = (await f.api(path, { key: "restart", text: "Restart after replying" })).data;
+  const turn = await f.turnOf(agentId);
+  const store = new DurableStore(":memory:", "test"), stop = vi.fn();
+  const ledgers = () => [f.service.hubs.hub(owner).resolve(`dm:${agentId}`)];
+  const service = { pid: 101, expected: () => "new-build", stop, probe: async () => ({ healthy: true, buildId: "new-build" }) };
+  const first = new LocalRestart(store, service, ledgers);
+  cleanup.push(() => { first.close(); store.close(); });
+  const notices = async () => (await f.thread(agentId, id)).filter(item => item.kind === "notice");
+  return { f, id, owner, stop, first, notices, finish: () => end(turn, "Restart scheduled"),
+    boot: (buildId = "new-build") => new LocalRestart(store, { ...service, pid: 102, probe: async () => ({ healthy: true, buildId }) }, ledgers) };
+}
+
+it("waits for the initiating reply, confirms the new build once in that thread and never repeats the turn", async () => {
+  const { f, id, owner, stop, first, finish, notices, boot } = await setup();
+  expect(() => first.request(owner, 42, true)).toThrow("launch_agent_changed");
+  const plan = first.request(owner, 101, true);
+  expect(plan.status).toBe("scheduled");
+  expect(first.request(owner, 101, true).id).toBe(plan.id);
+  await f.settle(1700);
+  expect(stop).not.toHaveBeenCalled();
+  finish();
+  await f.until(() => stop.mock.calls.length, "restart after idle");
+  expect((await f.thread(f.agent.id, id)).some(e => e.kind === "message" && e.text === "Restart scheduled")).toBe(true);
+  expect(await boot().ready()).toMatchObject({ verified: true, id: plan.id });
+  expect(await boot().ready()).toBeUndefined();
+  expect(await notices()).toMatchObject([{ text: expect.stringContaining("new-build") }]);
+  expect(await f.events(f.agent.id)).toEqual([]);
+  expect(stop).toHaveBeenCalledTimes(1);
+  expect(f.turns).toHaveLength(1);
+}, 30_000);
+
+it("never credits another build and never issues a second restart on recovery", async () => {
+  const { f, owner, stop, first, finish, notices, boot } = await setup();
+  first.request(owner, 101, true);
+  finish();
+  await f.until(() => stop.mock.calls.length, "restart requested");
+  expect(await boot("different-build").ready()).toMatchObject({ verified: false });
+  expect(await notices()).toMatchObject([{ text: expect.stringContaining("未能确认") }]);
+  expect(stop).toHaveBeenCalledTimes(1);
+});
+
+it("does not put an unrelated terminal restart into a busy partner's conversation", async () => {
+  const { owner, first, finish, notices, boot } = await setup();
+  first.request(owner, 101, false);
+  first.close();
+  expect(await boot().ready()).toMatchObject({ verified: false });
+  expect(await notices()).toEqual([]);
+  finish();
+});

@@ -14,7 +14,7 @@ import { systemRuntime, type Runtime } from "../deploy/effects.js";
 import { privateFile } from "../files.js";
 import { mau } from "./client.js";
 import { fail, text, type Command, type Invocation } from "./command.js";
-import { findInstalledMacApp } from "./macos.js";
+import { findInstalledMacApp, isNativeLaunchAgent } from "./macos.js";
 import { configDirectory, writeSession } from "./session.js";
 
 /** The namespace of a local Mau's one owner. */
@@ -110,6 +110,7 @@ async function local({ options, note, signal }: Invocation, runtime: Runtime = s
   // The server gets this process's environment without any service setting of another Mau, then its own.
   const inherited = Object.fromEntries(Object.entries(runtime.env).filter(([name]) => !/^(?:AGENT|MAU|MATRIX)_/.test(name)));
   const server = spawn(process.execPath, [source.path("dist", "main.js")], { cwd: source.root, stdio: ["ignore", "pipe", "pipe"], env: { ...inherited,
+    ...(prepared.native && isNativeLaunchAgent() ? { MAU_MACOS_SUPERVISOR_PID: String(process.pid) } : {}),
     ...(prepared.native ? { MAU_NATIVE_ROOT: prepared.path } : {}), MAU_CONFIG_FILE: prepared.config, MAU_STATE: prepared.state, MAU_LOCAL_TOKEN_FILE: tokenFile, HOST, PORT: String(prepared.port),
     AGENT_SERVER_NAME: LOCAL_SERVER, AGENT_SERVICE_URL: `${url}/_agent-router/v1`, ...(prepared.webRoot ? { MAU_WEB_ROOT: prepared.webRoot } : {}) } });
   let log = "";
