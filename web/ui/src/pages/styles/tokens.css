@@ -391,27 +391,17 @@
 
   /* Knowledge view */
   --knowledge-placeholder-fg: var(--c-faint);
-  --knowledge-markdown-fg: var(--c-text);
   --knowledge-selection-bg: oklch(from var(--c-accent) l c h / 0.22);
   --markdown-properties-fg: var(--c-text);
   --markdown-property-row-fg: var(--c-text);
   --markdown-property-icon-fg: var(--c-text-2);
   --markdown-property-key-fg: var(--c-text);
   --markdown-property-value-fg: var(--c-text);
-  --markdown-heading-2-font-size: var(--fs-2xl);
-  --markdown-heading-3-font-size: var(--fs-xl);
-  --markdown-blockquote-border: var(--c-border);
-  --markdown-blockquote-fg: var(--c-text);
-  --markdown-code-fg: var(--c-text);
-  --markdown-inline-code-font-size: var(--fs-md);
-  --markdown-code-font-size: var(--fs-md);
   --markdown-image-action-border: oklch(from var(--c-overlay-highlight) l c h / 0.68);
   --markdown-image-action-bg: oklch(from var(--c-overlay-ink) l c h / 0.78);
   --markdown-image-action-hover-bg: oklch(from var(--c-overlay-ink) l c h / 0.92);
   --markdown-lightbox-bg: oklch(from var(--c-overlay-ink) l c h / 0.74);
   --markdown-lightbox-shadow: 0 24px 80px oklch(from var(--c-overlay-ink) l c h / 0.28);
-  --markdown-link-fg: var(--c-link);
-  --markdown-mobile-font-size: var(--fs-lg);
   --mounted-app-tree-row-radius: var(--r-sm);
   --mounted-app-preview-surface-radius: var(--r-none);
   --mounted-app-preview-action-radius: var(--r-xs);

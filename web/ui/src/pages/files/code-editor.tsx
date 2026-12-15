@@ -23,7 +23,6 @@ import {
 import { yaml } from "@codemirror/lang-yaml";
 import {
   bracketMatching,
-  defaultHighlightStyle,
   HighlightStyle,
   indentOnInput,
   syntaxHighlighting,
@@ -43,8 +42,10 @@ import {
   dropCursor,
   EditorView,
   highlightActiveLine,
+  highlightActiveLineGutter,
   highlightSpecialChars,
   keymap,
+  lineNumbers,
   placeholder,
   ViewPlugin,
   type ViewUpdate,
@@ -91,6 +92,37 @@ interface MarkdownCodeEditorProps {
 export type MarkdownCodeEditorHandle = {
   getValue(): string;
 };
+
+// Crepe embeds CodeMirror for fenced code. Share one palette and let CSS
+// resolve the current scheme without rebuilding the editor or its history.
+export const codeTheme: Extension[] = [
+  syntaxHighlighting(HighlightStyle.define([
+    { tag: [tags.keyword, tags.modifier, tags.operatorKeyword], color: "light-dark(#8236a0, #d7a4ff)" },
+    { tag: [tags.propertyName, tags.attributeName, tags.function(tags.variableName)], color: "light-dark(#1759a5, #89bfff)" },
+    { tag: [tags.string, tags.regexp], color: "light-dark(#11643d, #a1d89b)" },
+    { tag: [tags.number, tags.bool, tags.null, tags.atom], color: "light-dark(#984600, #ffbc7a)" },
+    { tag: [tags.typeName, tags.tagName, tags.className], color: "light-dark(#006a74, #78d8e2)" },
+    { tag: [tags.comment, tags.meta], color: "var(--c-text-secondary)" },
+    { tag: tags.invalid, color: "var(--c-danger-text)" },
+  ])),
+  EditorView.theme({
+    "&": { backgroundColor: "transparent", color: "var(--c-text)", fontSize: "var(--fs-note)" },
+    ".cm-scroller": { fontFamily: "var(--font-mono)" },
+    ".cm-content": { caretColor: "var(--c-text)" },
+    ".cm-cursor": { borderLeftColor: "var(--c-text)" },
+    ".cm-gutters": {
+      backgroundColor: "var(--c-surface)",
+      color: "var(--c-text-secondary)",
+      borderRight: "1px solid var(--c-panel-line)",
+    },
+    ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "var(--c-fill)" },
+    ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
+      backgroundColor: "var(--knowledge-selection-bg)",
+    },
+    ".cm-placeholder": { color: "var(--knowledge-placeholder-fg)" },
+    "&.cm-focused": { outline: "none" },
+  }),
+];
 
 const markdownHighlightStyle = HighlightStyle.define([
   { tag: tags.heading, class: "tok-heading" },
@@ -291,12 +323,14 @@ export const MarkdownCodeEditor = forwardRef<
       highlightSpecialChars(),
       history(),
       drawSelection(),
+      lineNumbers(),
+      highlightActiveLineGutter(),
       highlightActiveLine(),
       dropCursor(),
       indentOnInput(),
       bracketMatching(),
       EditorView.lineWrapping,
-      syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+      ...codeTheme,
       ...languageExtensions,
       editorKeymap,
       placeholder(props.placeholder ?? ""),
@@ -345,49 +379,9 @@ export const MarkdownCodeEditor = forwardRef<
           return false;
         },
       }),
-      EditorView.theme({
-        "&": {
-          background: "transparent",
-          color: "var(--knowledge-markdown-fg)",
-          fontSize: "inherit",
-        },
-        ".cm-scroller": {
-          fontFamily: "inherit",
-          lineHeight: "1.75",
-        },
-        ".cm-content": {
-          padding: "0",
-          caretColor: "var(--knowledge-markdown-fg)",
-          minHeight: "calc(100vh - 230px)",
-        },
-        ".cm-line": {
-          color: "inherit",
-          padding: "0",
-        },
-        ".cm-activeLine": {
-          backgroundColor: "transparent",
-        },
-        ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
-          backgroundColor: "var(--knowledge-selection-bg)",
-        },
-        ".cm-cursor": {
-          borderLeftColor: "var(--knowledge-markdown-fg)",
-        },
-        ".cm-placeholder": {
-          color: "var(--knowledge-placeholder-fg)",
-        },
-        ".cm-gutters": {
-          display: "none",
-        },
-        "&.cm-focused": {
-          outline: "none",
-        },
-      }),
     ];
     if (props.format === "markdown") {
-      base.splice(
-        10,
-        0,
+      base.push(
         syntaxHighlighting(markdownHighlightStyle),
         markdownLivePreviewDecorations,
         pasteURLAsLink,
@@ -520,6 +514,8 @@ function codeMirrorLanguageExtensions(
       return [yaml()];
     case "json":
     case "jsonl":
+    case "jsonc":
+    case "ndjson":
       return [json()];
     case "html":
     case "htm":
@@ -535,6 +531,8 @@ function codeMirrorLanguageExtensions(
     case "mjs":
     case "cjs":
       return [javascript({ jsx: true })];
+    case "mts":
+    case "cts":
     case "typescript":
     case "ts":
     case "tsx":

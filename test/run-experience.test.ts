@@ -321,14 +321,65 @@ it.skipIf(!existsSync(webRoot + "index.html"))("paints finished history once: no
   await see.poll(() => reads).toBe(3);
   await see(surface).toContainText("已运行 2 条命令");
   // The collapsed process row only ever reads as a placeholder or the complete summary.
-  expect(await page.evaluate(() => (window as unknown as { seen: unknown }).seen)).toEqual({ doubled: false, loading: false, summaries: ["执行过程 · 2 次工具调用", "已处理"] });
-  const toggle = surface.getByRole("button", {name: "已处理"});
+  expect(await page.evaluate(() => (window as unknown as { seen: unknown }).seen)).toEqual({ doubled: false, loading: false, summaries: ["执行过程 · 2 次工具调用"] });
+  const toggle = surface.getByRole("button", {name: "执行过程 · 2 次工具调用"});
   await see(toggle).toHaveAttribute("aria-expanded", "true");
   await toggle.click();
   await toggle.click();
   // The finished run is not read again.
   await page.waitForTimeout(1500);
   expect(reads).toBe(3);
+}, 30000);
+
+it.skipIf(!existsSync(webRoot + "index.html"))("keeps plan summaries stable and only animates steps on a live turn", async () => {
+  const f = await mauFixture(cleanup, { webRoot });
+  await f.api(f.path, { profileId: "cloud" });
+  await f.settled();
+  const instance = await chromium.launch();
+  cleanup.push(() => instance.close());
+  const page = await instance.newPage({ locale: "zh-CN", viewport: { width: 1280, height: 1200 }, extraHTTPHeaders: f.edgeHeaders() });
+  const cases = [
+    ["completed", "", "◐"],
+    ["canceled", "已取消 · ", "⏸"],
+    ["failed", "执行未完成 · ", "⏸"],
+  ] as const;
+  const ledger = await fakeLedger(page, f.agent.id, state => ({
+    state, runs: [{ claimId: state, runId: state, phase: state === "running" ? "running" : "finished",
+      summary: { durationMs: 10000, plan: { done: 1, total: 5 } } }],
+  }));
+  for (const state of [...cases.map(([state]) => state), "running"]) {
+    ledger.ask(state, "检查计划 " + state, "running");
+    if (state !== "running") {
+      ledger.reply(state, "已记录 " + state);
+      ledger.turn(state, state);
+    }
+  }
+  await page.route("**/communication/runs/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    const id = path.split("/runs/")[1]!.split("/")[0]!;
+    const steps = ["in_progress", "in_progress", "completed", "failed", "pending"].map((status, i) => ({ title: "步骤 " + i, status }));
+    return route.fulfill({ json: path.endsWith("/events")
+      ? { events: [{ sequence: 1, event: { runId: id, type: "plan", steps } }], cursor: 1, hasMore: false }
+      : { claimId: id, runId: id, run: { id, status: id === "canceled" ? "cancelled" : id }, calls: [] } });
+  });
+  await signIn(page, f.base);
+  await see(page.locator('[data-run-id="running"] .mau-run-plan [data-state=in_progress] .mau-paw')).toHaveCount(2);
+  for (const [state, prefix, icon] of cases) {
+    const run = page.locator(`[data-run-id="${state}"]`);
+    const toggle = run.locator(".og-disclosure--room-run > .og-disclosure-row > button");
+    const expected = prefix + "用时 10 秒 · 1/5 步";
+    await see(toggle).toHaveText(expected);
+    // Earlier disclosures can still be animating above this row. Target the button by keyboard.
+    await toggle.press("Enter");
+    await see(toggle).toHaveAttribute("aria-expanded", "true");
+    await see(run.locator(".mau-run-plan li > span:first-child")).toHaveText([icon, icon, "✓", "!", ""]);
+    await see(run.locator(".mau-run-plan .mau-paw, .mau-run-plan [data-state=in_progress]")).toHaveCount(0);
+    await see(toggle).toHaveText(expected);
+    await toggle.press("Enter");
+    await see(toggle).toHaveAttribute("aria-expanded", "false");
+    await see(run.locator(".mau-run-plan")).toBeHidden();
+    await see(toggle).toHaveText(expected);
+  }
 }, 30000);
 
 it.skipIf(!existsSync(webRoot + "index.html"))("notices only lost steps, not shortened values, and shows reasoning from completed items", async () => {
@@ -448,7 +499,8 @@ it.skipIf(!existsSync(webRoot + "index.html"))("keeps partner questions readable
     await see(run.locator(".og-disclosure--room-run")).toHaveCount(1);
     await see(run.locator(".thread-activity-row-message")).toHaveText("Question completed");
     historyReady.resolve();
-    await see(run.getByRole("button", { name: "收到 chief 的询问 · 已处理" })).toHaveAttribute("aria-expanded", "true");
+    await see(run.locator(".thread-activity-row-title").last()).toContainText("pwd");
+    await see(run.getByRole("button", { name: "收到 chief 的询问", exact: true })).toHaveAttribute("aria-expanded", "true");
     await see(run.locator(".thread-activity-row-message")).toHaveText("Question completed");
   } finally { turnReady.resolve(); historyReady.resolve(); }
 }, 30000);
@@ -677,7 +729,8 @@ for (const theme of ["light", "dark"] as const) it.skipIf(!existsSync(webRoot + 
     const head = page.locator(".mau-workspace .mau-side-head");
     await see(head.locator("div > strong")).toHaveAttribute("title","src/overview.md");
     await see(head.locator(".mau-side-close svg")).toBeVisible();
-    await see(head.locator(".primary-button")).toBeDisabled();
+    await see(head.locator(".mau-side-action")).toHaveCount(0);
+    await see(head.getByRole("button", { name: "保存" })).toHaveCount(0);
     const editor = page.locator(".mau-workspace .markdown-rich-editor .ProseMirror");
     await see(editor.locator("h1")).toHaveText("执行过程");
     await shot("editor");
@@ -686,7 +739,7 @@ for (const theme of ["light", "dark"] as const) it.skipIf(!existsSync(webRoot + 
     const saving=page.waitForRequest(req=>req.url().endsWith("/workspace") && !!req.postDataJSON()?.save);
     await page.locator(".mau-workspace").getByRole("button",{name:"保存"}).click();
     expect((await saving).postDataJSON().save).toMatchObject({content:expect.stringContaining("updated"), revision:"a".repeat(64)});
-    await see(head.locator(".primary-button")).toBeDisabled();
+    await see(head.getByRole("button", { name: "保存" })).toHaveCount(0);
     await head.locator(".mau-side-close").click();
     await see(head).toHaveCount(0);
     expect(errors).toEqual([]);
@@ -696,6 +749,113 @@ for (const theme of ["light", "dark"] as const) it.skipIf(!existsSync(webRoot + 
     throw error;
   }
 },60000);
+
+for (const theme of ["light", "dark"] as const) it.skipIf(!existsSync(webRoot + "index.html"))("routes local files and edits their source in " + theme, async () => {
+  const f = await mauFixture(cleanup, { webRoot });
+  await f.api(f.path, { profileId: "cloud" });
+  await f.settled();
+  const browser = await chromium.launch();
+  cleanup.push(() => browser.close());
+  const page = await browser.newPage({ colorScheme: theme, viewport: { width: 1440, height: 900 }, locale: "zh-CN", extraHTTPHeaders: f.edgeHeaders() });
+  page.setDefaultTimeout(5000);
+  const errors: string[] = [], reads: string[] = [], messages: unknown[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  await page.exposeFunction("recordNative", (value: unknown) => { messages.push(value); });
+  await page.addInitScript(() => {
+    Object.assign(window, { webkit: { messageHandlers: { mauNative: { postMessage: (window as any).recordNative } } } });
+  });
+  const ledger = await fakeLedger(page, f.agent.id, () => ({
+    state: "completed", runs: [{ claimId: "files", runId: "files", phase: "finished" }],
+  }));
+  const external = ["report.HTML", "index.htm", "cover.png", "demo.mp4", "clip.wav", "guide.pdf", "archive.zip", "book.xlsx", "raw.xyz", "out/"];
+  const paths = [...external, "main.ts", "settings.json", "guide.md"];
+  const writes: string[] = [];
+  const saved = new Map<string, string>();
+  const firstWrite = Promise.withResolvers<void>();
+  ledger.ask("files", "请整理项目文件。", "completed");
+  ledger.reply("files", paths.map(name => `[${name}](file:///demo/${name})`).join(" · "));
+  await page.route("**/_mau/v1/agents/*/workspace", async route => {
+    const { path, save } = route.request().postDataJSON();
+    if (save) {
+      writes.push(save.content);
+      await firstWrite.promise;
+      saved.set(path, save.content);
+    } else reads.push(path);
+    const content = path.endsWith(".ts") ? 'const count: number = 12;\nconsole.log("ready");\n'.repeat(80)
+      : path.endsWith(".json") ? '{\n  "enabled": true,\n  "count": 12\n}'
+      : path.endsWith(".md") ? "# 指南\n\n第一段。" : "<title>Demo</title>";
+    return route.fulfill({ json: { content: saved.get(path) ?? content, revision: "a".repeat(64) } });
+  });
+  await signIn(page, f.base);
+  const link = (name: string) => page.locator(`[data-resource-path="/demo/${name}"]`);
+  const panel = page.locator(".mau-workspace");
+  for (const name of external) await link(name).click();
+  await see.poll(() => messages).toEqual(external.map(name => ({ action: "openPath", path: "/demo/" + name })));
+  await see(panel).toHaveCount(0);
+  expect(reads).toEqual([]);
+  await link("report.HTML").click({ button: "right" });
+  const item = (name: string) => page.getByRole("menuitem", { name });
+  await see(item("在 Finder 中显示")).toBeVisible();
+  await see(item("复制路径")).toBeVisible();
+  await item("在侧栏打开源码").click();
+  await see(panel.locator(".cm-content")).toHaveText("<title>Demo</title>");
+  for (const name of ["main.ts", "settings.json"]) {
+    await link(name).click();
+    await see(panel.locator("strong").first()).toHaveText(name);
+    await see(panel.locator(".cm-lineNumbers")).toBeVisible();
+    await see(panel.locator(".cm-activeLineGutter")).toBeVisible();
+    await see.poll(() => panel.locator(".cm-line span").evaluateAll(nodes =>
+      new Set(nodes.map(node => getComputedStyle(node).color)).size)).toBeGreaterThan(1);
+    const style = await panel.locator(".cm-scroller").evaluate(el => {
+      const css = getComputedStyle(el);
+      return { font: css.fontFamily, height: parseFloat(css.lineHeight) / parseFloat(css.fontSize) };
+    });
+    expect(style.font).toContain("monospace");
+    expect(style.height).toBeLessThan(1.6);
+    if (name === "main.ts") {
+      expect(await panel.evaluate(el => [...el.querySelectorAll("*")].filter(node =>
+        /auto|scroll/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight + 1
+      ).map(node => node.classList[0]))).toEqual(["cm-scroller"]);
+      await panel.getByRole("button", { name: "用系统默认程序打开" }).click();
+      await panel.getByRole("button", { name: "在 Finder 中显示" }).click();
+      await see.poll(() => messages.slice(-2)).toEqual(["openPath", "revealPath"].map(action => ({ action, path: "/demo/main.ts" })));
+    }
+    const save = panel.getByRole("button", { name: "保存" });
+    await see(save).toHaveCount(0);
+    await panel.locator(".cm-line").first().click();
+    await page.keyboard.type("x");
+    await see(save).toBeEnabled();
+    expect(await panel.locator("header button").evaluateAll(buttons => buttons.map(button => button.offsetHeight)))
+      .toEqual([32, 32, 32, 32]);
+    const shortcut = theme === "light" ? "Control+s" : "Meta+s";
+    if (name === "main.ts") {
+      await page.keyboard.press(shortcut);
+      await see(save).toHaveAttribute("aria-busy", "true");
+      await see(save).toBeDisabled();
+      await page.keyboard.press(shortcut);
+      await page.keyboard.type("later");
+      firstWrite.resolve();
+      await see(save).toBeEnabled();
+      await see(panel.locator(".cm-line").first()).toContainText("xlater");
+      expect(writes).toHaveLength(1);
+    }
+    await page.keyboard.press(shortcut);
+    await see(save).toHaveCount(0);
+  }
+  await link("guide.md").click();
+  await see(panel.locator(".ProseMirror h1")).toHaveText("指南");
+  const paragraph = panel.locator(".ProseMirror p").first();
+  await paragraph.click();
+  await page.keyboard.type("x");
+  await see(panel.getByRole("button", { name: "保存" })).toBeEnabled();
+  await page.keyboard.press("ControlOrMeta+z");
+  await see(paragraph).toHaveText("第一段。");
+  await see(panel.getByRole("button", { name: "保存" })).toHaveCount(0);
+  expect(writes).toHaveLength(3);
+  expect([...new Set(reads)]).toEqual(["/demo/report.HTML", "/demo/main.ts", "/demo/settings.json", "/demo/guide.md"]);
+  expect(errors).toEqual([]);
+}, 40000);
 
 it.skipIf(!existsSync(webRoot + "index.html"))("recovers progress in place, keeps the committed cursor and separates stop, refresh and terminal delivery", async () => {
   const f = await mauFixture(cleanup, { webRoot });

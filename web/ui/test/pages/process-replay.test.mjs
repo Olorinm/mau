@@ -159,3 +159,33 @@ test("a one-line replacement retains context without deleting unchanged lines", 
     ["context", "del", "add", "context"],
   );
 });
+
+test("a finished process uses the same concise summary before and after opening", () => {
+  const render = props => renderToStaticMarkup(createElement(RunMessage, { id: "summary", parts: [], status: "done", ...props }));
+  const parts = projectHostMessage([{ type: "native.tool", callId: "cmd", phase: "finished",
+    native: { type: "commandExecution", command: "pwd", exitCode: 0 } }]);
+  for (const [props, expected] of [
+    [{}, "Process"],
+    [{ duration: "12s" }, "12s"],
+    [{ duration: "45s", processSummary: { plan: { done: 3, total: 3 } } }, "45s · ✓ 3/3 steps"],
+    [{ duration: "233s", processSummary: { plan: { done: 1, total: 3 } } }, "233s · 1/3 steps"],
+    [{ duration: "18s", processSummary: { rejected: true } }, "18s · Declined"],
+    [{ status: "interrupted", statusText: "Cancelled", duration: "10s" }, "Cancelled · 10s"],
+    [{ status: "interrupted", statusText: "Interrupted, awaiting confirmation" }, "Interrupted, awaiting confirmation"],
+    [{ status: "failed", statusText: "Model refused the request" }, "Model refused the request"],
+    [{ status: "failed", statusText: "Execution failed", duration: "5s" }, "Execution failed · 5s"],
+  ]) {
+    for (const state of [{ placeholder: {} }, { parts }]) {
+      const html = render({ ...props, ...state });
+      assert.ok(html.includes(`<span>${expected}</span>`), html);
+      assert.doesNotMatch(html, /Processed/);
+    }
+  }
+});
+
+test("parallel in-progress steps each have a paw while the turn runs", () => {
+  const plan = ["in_progress", "in_progress", "pending"].map((status, i) => ({ status, title: "Step " + i }));
+  const html = renderToStaticMarkup(createElement(RunMessage, { id: "parallel", status: "running", parts: [], plan }));
+  assert.equal(html.match(/class="mau-paw"/g)?.length, 2);
+  assert.equal(html.match(/data-state="in_progress"/g)?.length, 2);
+});

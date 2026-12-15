@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChatMarkdown } from "@olorinm/agent-ui";
-import { Button, ProductIcon, useToast } from "@olorinm/agent-ui/app";
+import { ProductIcon, useToast } from "@olorinm/agent-ui/app";
 import { FileEditor } from "@olorinm/agent-ui/pages";
 import { mauApi, memoryDelimiter } from "../api/client";
 import { memoryDocument, memoryEntries, memoryOperations } from "../api/memory-document";
@@ -25,6 +25,42 @@ export function SideHead({ title, titleHint, detail, children, onClose }: { titl
   );
 }
 
+type DocumentSave = { dirty: boolean; pending: boolean; submit(): void };
+
+/** Keep the shortcut inside the active panel, including the editor's own keymap. */
+export function DocumentPanel({ workspace, over, save, actions, children, ...head }: ComponentProps<typeof SideHead> & {
+  workspace?: boolean;
+  over?: boolean;
+  save?: DocumentSave | undefined;
+  actions?: ReactNode;
+}) {
+  const zh = useI18n().language === "zh-CN";
+  const canSave = save?.dirty && !save.pending && !over;
+  return (
+    <aside className={`mau-side-card mau-side-view mau-side-document${workspace ? " mau-workspace" : ""}`}
+      aria-label={workspace ? (zh ? "文件编辑器" : "File editor") : (zh ? "文档" : "Document")}
+      data-over={over || undefined}
+      onKeyDownCapture={event => {
+        if (!save || event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.shiftKey ||
+            !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "s") return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (canSave && !event.repeat) save.submit();
+      }}>
+      <SideHead {...head}>
+        {actions}
+        {save && (save.dirty || save.pending) ? (
+          <button type="button" className="mau-side-pill" disabled={!canSave} aria-busy={save.pending}
+            aria-keyshortcuts="Meta+S Control+S" onClick={save.submit}>
+            {zh ? "保存" : "Save"}
+          </button>
+        ) : null}
+      </SideHead>
+      <div className="mau-side-body">{children}</div>
+    </aside>
+  );
+}
+
 /** A long text that shows its first lines, and the rest when asked. A text that fits is shown whole, with nothing to press. */
 export function Clamped({ children, more, less }: { children: ReactNode; more: string; less: string }) {
   const body = useRef<HTMLDivElement>(null);
@@ -44,7 +80,7 @@ export function BrowserSideView({ url, onClose }: { url: string; onClose(): void
   return (
     <aside className="mau-side-card mau-side-view" aria-label={zh ? "接管浏览器" : "Browser handoff"}>
       <SideHead title={zh ? "接管浏览器" : "Browser handoff"} detail={zh ? "操作完成后点画面里的 Done" : "Press Done in the view when finished"} onClose={onClose}>
-        <a className="mau-side-link" href={url} target="_blank" rel="noopener noreferrer">{zh ? "新窗口打开" : "Open in a window"}</a>
+        <a className="mau-side-pill" href={url} target="_blank" rel="noopener noreferrer">{zh ? "新窗口打开" : "Open in a window"}</a>
       </SideHead>
       <iframe className="mau-side-frame" src={url} title={zh ? "浏览器实时画面" : "Live browser view"}
         allow="clipboard-read; clipboard-write" referrerPolicy="no-referrer" />
@@ -70,7 +106,7 @@ export function FileSideView({ api, attachment, onDownload, onClose }: {
   return (
     <aside className="mau-side-card mau-side-view" aria-label={zh ? "文件" : "File"}>
       <SideHead title={attachment.name} detail={formatBytes(attachment.size)} onClose={onClose}>
-        <Button onClick={onDownload}>{zh ? "下载" : "Download"}</Button>
+        <button type="button" className="mau-side-pill" onClick={onDownload}>{zh ? "下载" : "Download"}</button>
       </SideHead>
       <div className="mau-side-body">
         {kind === "image" ? <AttachmentImage api={api} attachment={attachment}
@@ -108,7 +144,6 @@ export function DocumentSideView({ session, agentId, name, onClose }: { session:
   const saved = file ? memoryDocument(file.entries) : undefined;
   // The document as the editor last wrote it; nothing until something is typed.
   const [draft, setDraft] = useState<string>();
-  useEffect(() => { setDraft(undefined); }, [saved]);
   const operations = file && draft !== undefined ? memoryOperations(file.entries, memoryEntries(draft)) : [];
   const used = !file ? 0 : draft === undefined ? file.usage.used : characters(memoryEntries(draft).join(memoryDelimiter));
   const over = !!file && used > file.usage.limit;
@@ -116,24 +151,26 @@ export function DocumentSideView({ session, agentId, name, onClose }: { session:
     mutationFn: async () => {
       // The server takes thirty changes at a time.
       for (let start = 0; start < operations.length; start += 30) await api.changeAgentMemory(agentId, operations.slice(start, start + 30));
+      return draft;
     },
     onSuccess: () => toast({ kind: "success", title: zh ? "已保存，新对话开始时生效" : "Saved. It applies from the next new conversation." }),
     onError: (error) => toast({ kind: "error", title: failure(error) }),
-    onSettled: () => queries.invalidateQueries({ queryKey: ["agent-memory", agentId] }),
+    onSettled: async (submitted, error) => {
+      await queries.invalidateQueries({ queryKey: ["agent-memory", agentId] });
+      // A keyboard save leaves focus in the editor. Preserve anything typed while it was pending.
+      if (!error) setDraft(current => current === submitted ? undefined : current);
+    },
   });
   const loading = target ? memory.isPending : instructions.isPending, error = target ? memory.error : instructions.error;
   return (
-    <aside className="mau-side-card mau-side-view mau-side-document" aria-label={zh ? "文档" : "Document"} data-over={over || undefined}>
-      <SideHead title={name} detail={target ? (file ? `${used} / ${file.usage.limit}` : undefined) : (zh ? "只读" : "Read-only")} onClose={onClose}>
-        {target && file ? <Button variant="primary" disabled={!operations.length || over || save.isPending} onClick={() => save.mutate()}>{zh ? "保存" : "Save"}</Button> : null}
-      </SideHead>
-      <div className="mau-side-body">
-        {loading ? <p className="mau-muted" role="status">{t("common.loading")}</p>
-          : error ? <p className="mau-error" role="alert">{failure(error)}</p>
-          : target ? <FileEditor key={name} value={saved ?? ""} format="markdown" onChange={setDraft} placeholder={zh ? "还没有内容" : "Nothing here yet"} />
-          : instructions.data?.text ? <ChatMarkdown markdown={instructions.data.text} />
-          : <p className="mau-muted">{zh ? "这个伙伴还没有固定说明" : "This partner has no fixed instructions"}</p>}
-      </div>
-    </aside>
+    <DocumentPanel title={name} onClose={onClose} over={over}
+      detail={target ? (file ? `${used} / ${file.usage.limit}` : undefined) : (zh ? "只读" : "Read-only")}
+      save={target && file ? { dirty: operations.length > 0, pending: save.isPending, submit: () => save.mutate() } : undefined}>
+      {loading ? <p className="mau-muted" role="status">{t("common.loading")}</p>
+        : error ? <p className="mau-error" role="alert">{failure(error)}</p>
+        : target ? <FileEditor key={name} value={draft ?? saved ?? ""} format="markdown" onChange={setDraft} placeholder={zh ? "还没有内容" : "Nothing here yet"} />
+        : instructions.data?.text ? <ChatMarkdown markdown={instructions.data.text} />
+        : <p className="mau-muted">{zh ? "这个伙伴还没有固定说明" : "This partner has no fixed instructions"}</p>}
+    </DocumentPanel>
   );
 }

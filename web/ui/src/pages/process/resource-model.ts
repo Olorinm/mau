@@ -1,3 +1,4 @@
+import { isEditorPath } from "../files/standard-file-capabilities";
 import type { ActivityArtifactCard } from "./activity-model";
 const isImageArtifactKind = (kind: string) => /^(image|图片)$/i.test(kind);
 
@@ -14,7 +15,7 @@ export type ChatResourceOrigin =
   | "generated"
   | "http";
 export type ChatResourceSource = "markdown" | "tool" | "artifact" | "citation" | "diff" | "attachment";
-export type ChatResourceAction = "open" | "preview" | "copy-path" | "copy-contents" | "reveal";
+export type ChatResourceAction = "open" | "preview" | "source" | "copy-path" | "copy-contents" | "reveal";
 
 export interface ChatResourceContext {
   origin?: Extract<ChatResourceOrigin, "workspace" | "mounted-app">;
@@ -86,7 +87,7 @@ export function resolveMarkdownFileResource(input: {
   if (!line && (resourcePath === "/" || input.context?.isApplicationRoute?.(resourcePath))) {
     return null;
   }
-  // 工作区外的本机绝对路径只能交给文件管理器定位，不升级为可读取资源。
+  // 绝对路径保留给原生桥接，工作区读写权限由服务端校验。
   if (isAbsoluteLocalPath(resourcePath)) {
     return resourceFromLocalPath({
       key: input.key,
@@ -121,7 +122,7 @@ function isNonFileMarkdownHref(value: string): boolean {
 function looksLikeMarkdownFilePath(path: string): boolean {
   const pathOnly = path.trim().replace(/\\/g, "/").split(/[?#]/)[0] || "";
   if (!pathOnly) return false;
-  if (fileExtension(pathOnly)) return true;
+  if (fileExtension(pathOnly) || isEditorPath(pathOnly)) return true;
   return pathOnly.includes("/");
 }
 
@@ -183,15 +184,21 @@ export function resourceFromMarkdownFile(input: {
     uri: origin === "generated" || origin === "vault" ? input.path : undefined,
     line: input.line,
     source: input.source ?? "markdown",
-    actions: fileResourceActions(origin),
+    actions: fileResourceActions(origin, input.path),
   };
 }
 
 /** 按 origin 显式声明文件类资源可用动作(§9.2)。 */
-function fileResourceActions(origin: ChatResourceOrigin): ChatResourceAction[] {
+function fileResourceActions(origin: ChatResourceOrigin, path: string, artifact?: ActivityArtifactCard): ChatResourceAction[] {
   if (origin === "http") return ["open", "copy-contents"];
   if (origin === "knowledge") return ["preview", "copy-contents"];
-  if (origin === "local") return ["reveal", "copy-path"];
+  if (origin === "local" || origin === "workspace" || origin === "mounted-app") {
+    const actions: ChatResourceAction[] = ["open", "reveal", "copy-path"];
+    const media = artifact && (isImageArtifactKind(artifact.kind) ||
+      /^(?:image\/|video\/|audio\/|application\/(?:pdf|octet-stream|zip)|inode\/directory)/i.test(artifact.mimeType ?? ""));
+    if (!media && isEditorPath(path)) actions.unshift(/\.html?$/i.test(path) ? "source" : "preview");
+    return actions;
+  }
   if (origin === "generated" || origin === "vault") return ["preview", "open", "reveal"];
   return ["preview", "open", "reveal", "copy-path", "copy-contents"];
 }
@@ -220,7 +227,7 @@ function resourceFromLocalPath(input: {
   path: string;
   line?: number;
   source: ChatResourceSource;
-  raw?: unknown;
+  raw?: ActivityArtifactCard;
 }): ChatResourceRef {
   return {
     id: chatResourceId("local-path", `${input.path}:${input.line ?? ""}:${input.key}`),
@@ -231,7 +238,7 @@ function resourceFromLocalPath(input: {
     path: input.path,
     line: input.line,
     source: input.source,
-    actions: fileResourceActions("local"),
+    actions: fileResourceActions("local", input.path, input.raw),
     raw: input.raw,
   };
 }
@@ -306,6 +313,7 @@ export function artifactCardToResource(
       title: card.title,
       subtitle,
       path,
+      actions: fileResourceActions(origin, path, card),
       appId: origin === "mounted-app" ? context?.appId : undefined,
       source: "artifact",
       raw: card,

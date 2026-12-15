@@ -76,6 +76,14 @@ export function ResourceContextMenu(props: {
       role="menu"
       onClick={(event) => event.stopPropagation()}
     >
+      {actions.has("source") ? (
+        <ResourceMenuButton
+          icon={<Eye size={14} />}
+          label={t("thread.resourceSource")}
+          action="source"
+          onAction={props.onAction}
+        />
+      ) : null}
       {actions.has("preview") ? (
         <ResourceMenuButton
           icon={<Eye size={14} />}

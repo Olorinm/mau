@@ -15,6 +15,7 @@ import {
   Download,
   ExternalLink,
   FileArchive,
+  FolderOpen,
   Globe2,
   Info,
   LoaderCircle,
@@ -77,6 +78,7 @@ import {
   DotsThreeIcon,
   DownloadSimpleIcon,
   FileArchiveIcon,
+  FolderOpenIcon,
   GearIcon,
   GlobeIcon,
   InfoIcon,
@@ -150,6 +152,7 @@ export type ProductIconName =
   | "error"
   | "extensions"
   | "external"
+  | "folderOpen"
   | "globe"
   | "info"
   | "kernel"
@@ -209,6 +212,7 @@ const PHOSPHOR_PRODUCT_ICONS = {
   error: XCircleIcon,
   extensions: PuzzlePieceIcon,
   external: ArrowSquareOutIcon,
+  folderOpen: FolderOpenIcon,
   globe: GlobeIcon,
   info: InfoIcon,
   kernel: CpuIcon,
@@ -269,6 +273,7 @@ const LUCIDE_PRODUCT_ICONS = {
   error: XCircle,
   extensions: Package,
   external: ExternalLink,
+  folderOpen: FolderOpen,
   globe: Globe2,
   info: Info,
   kernel: Cpu,

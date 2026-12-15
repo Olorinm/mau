@@ -9,7 +9,7 @@ interface MauNativeBridge {
   postMessage(message: MauNativeMessage): void;
 }
 
-function nativeBridge(): MauNativeBridge | undefined {
+export function nativeBridge(): MauNativeBridge | undefined {
   if (typeof window === "undefined") return undefined;
   const webkit = (window as { webkit?: { messageHandlers?: { mauNative?: MauNativeBridge } } }).webkit;
   return webkit?.messageHandlers?.mauNative;
@@ -126,10 +126,10 @@ function fallbackCopy(value: string): boolean {
 export function openChatResource(
   resource: ChatResourceRef,
   action: ChatResourceAction | undefined,
-  options: { notify?(message: string): void; zh: boolean },
+  options: { notify?(message: string): void; preview?(path: string): void; zh: boolean },
 ): void {
   const bridge = nativeBridge();
-  const effectiveAction = action ?? (resource.origin === "http" ? "open" : resource.origin === "local" ? "reveal" : "preview");
+  const effectiveAction = action ?? "preview";
 
   if (effectiveAction === "copy-path" || effectiveAction === "copy-contents") {
     const target = resource.origin === "http"
@@ -160,13 +160,29 @@ export function openChatResource(
   const path = resource.path;
   if (!path) return;
 
+  // Links and cards both request preview on activation. HTML only offers explicit source access.
+  const file = resource.origin === "local" || resource.origin === "workspace" || resource.origin === "mounted-app";
+  if (file && options.preview && (effectiveAction === "preview" || effectiveAction === "source") &&
+      resource.actions?.includes(effectiveAction)) {
+    options.preview(path);
+    return;
+  }
+  if (effectiveAction === "source") {
+    options.notify?.(options.zh ? "此对话无法预览源码" : "Source preview unavailable in this chat");
+    return;
+  }
+
   if (bridge && path.startsWith("/")) {
-    bridge.postMessage({ action: effectiveAction === "open" ? "openPath" : "revealPath", path });
+    const open = effectiveAction === "open" || (file && effectiveAction === "preview");
+    bridge.postMessage({ action: open ? "openPath" : "revealPath", path });
     return;
   }
 
   void copyText(path).then((copied) => {
-    if (!copied) return;
+    if (!copied) {
+      options.notify?.(options.zh ? `请在本机打开 ${path}` : `Open locally: ${path}`);
+      return;
+    }
     options.notify?.(
       options.zh
         ? "已复制文件路径"

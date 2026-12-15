@@ -14,10 +14,11 @@
 .af-detail-body { min-height:0; overflow:auto; padding:20px; }
 .room-chat-avatar-button:disabled { opacity:1; cursor:default; }
 .room-chat-stream > div { min-width:0; }
-.af-file-editor,.af-file-preview { height:100%; min-height:180px; overflow:auto; }
-.af-file-editor .cm-editor { height:100%; }
-.af-file-editor .milkdown { min-height:100%; }
-.af-file-editor .ProseMirror { white-space:pre-wrap; overflow-wrap:break-word; }
+/* Crepe scrolls as a document. CodeMirror owns its scrollport and virtualizes lines. */
+.af-file-editor { height:100%; min-height:0; overflow:hidden; }
+.af-file-editor > .markdown-rich-editor { height:100%; overflow:auto; }
+.af-file-editor > .knowledge-markdown-codemirror,
+.af-file-editor > .knowledge-markdown-codemirror > .cm-editor { height:100%; }
 @media(max-width:900px) {
  .af-list-detail[data-list-detail="compact"] { grid-template-columns:minmax(0,1fr); }
  .af-list-detail[data-detail-open="true"]>[data-list-panel],.af-list-detail[data-detail-open="false"]>[data-detail-panel] { display:none; }

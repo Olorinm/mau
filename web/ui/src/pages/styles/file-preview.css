@@ -1,244 +1,52 @@
-@container file-preview (width < 760px) {
-
-  .markdown-rich-editor .milkdown-block-handle {
-    border-radius: var(--r-sm);
-    background: var(--c-surface);
-    box-shadow: var(--shadow-sm);
-  }
-}
-
 .markdown-rich-editor .milkdown {
   min-height: 100%;
-  background: transparent;
-  color: var(--og-text);
-  --crepe-color-background: transparent;
-  --crepe-color-on-background: var(--og-text);
-  --crepe-color-surface: var(--c-surface);
-  --crepe-color-surface-low: var(--c-surface-hover);
-  --crepe-color-on-surface: var(--og-text);
-  --crepe-color-on-surface-variant: var(--c-muted);
-  --crepe-color-outline: var(--c-border-strong);
-  --crepe-color-primary: var(--c-accent);
-  --crepe-color-secondary: var(--c-surface-hover);
-  --crepe-color-inline-code: var(--markdown-code-fg);
-  --crepe-color-hover: var(--c-surface-hover);
-  --crepe-color-selected: color-mix(in srgb, var(--c-accent) 18%, transparent);
-  --crepe-color-inline-area: var(--c-border);
+  display: flex;
+  flex-direction: column;
+  --crepe-base-font-size: var(--fs-body);
   --crepe-font-title: var(--font-sans);
   --crepe-font-default: var(--font-sans);
   --crepe-font-code: var(--font-mono);
+  --crepe-color-background: transparent;
+  --crepe-color-on-background: var(--c-text);
+  --crepe-color-surface: var(--c-panel);
+  --crepe-color-surface-low: var(--c-surface-hover);
+  --crepe-color-on-surface: var(--c-text);
+  --crepe-color-on-surface-variant: var(--c-muted);
+  --crepe-color-outline: var(--c-border-strong);
+  --crepe-color-primary: var(--c-action);
+  --crepe-color-secondary: var(--c-surface-hover);
+  --crepe-color-on-secondary: var(--c-text);
+  --crepe-color-inverse: var(--c-text);
+  --crepe-color-on-inverse: var(--c-surface);
+  --crepe-color-inline-code: var(--c-violet);
+  --crepe-color-error: var(--c-danger-text);
+  --crepe-color-hover: var(--c-surface-hover);
+  --crepe-color-selected: color-mix(in srgb, var(--c-accent) 22%, transparent);
+  --crepe-color-inline-area: var(--c-border);
 }
 
-.markdown-rich-editor .milkdown *,
-.markdown-rich-editor .milkdown *::before,
-.markdown-rich-editor .milkdown *::after {
-  box-sizing: border-box;
-}
-
-.markdown-rich-editor .milkdown button,
-.markdown-rich-editor .milkdown input {
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-  color: inherit;
-  font: inherit;
-}
-
-.markdown-rich-editor .milkdown :focus-visible,
-.markdown-rich-editor .milkdown .ProseMirror-focused {
-  outline: none;
-}
-
+/* The side panel already supplies margins. Keep Crepe's paragraph and block spacing. */
 .markdown-rich-editor .milkdown .ProseMirror {
-  display: block;
-  box-sizing: border-box;
-  width: 100%;
-  max-width: 100%;
-  min-height: calc(100vh - 230px);
-  /* The outer editor shell owns scrolling; hidden would create a second scrollport. */
-  overflow-x: clip;
+  flex: 1;
+  min-width: 0;
   padding: 0;
-  color: var(--og-text);
-  font-family: var(--font-sans);
-  font-size: var(--fs-lg);
-  line-height: var(--lh-relaxed);
-  overflow-wrap: break-word;
-  word-break: normal;
   white-space: pre-wrap;
-}
-
-.markdown-rich-editor .milkdown .ProseMirror p,
-.markdown-rich-editor .milkdown .ProseMirror ul,
-.markdown-rich-editor .milkdown .ProseMirror ol,
-.markdown-rich-editor .milkdown .ProseMirror blockquote,
-.markdown-rich-editor .milkdown .ProseMirror pre,
-.markdown-rich-editor .milkdown .ProseMirror table,
-.markdown-rich-editor .milkdown .milkdown-table-block {
-  max-width: min(74ch, 100%);
-  margin: 0 0 16px;
-  overflow-wrap: break-word;
-  word-break: normal;
-}
-
-.markdown-rich-editor .milkdown .ProseMirror p {
-  padding: 0;
-  font: inherit;
-  line-height: inherit;
-}
-
-.markdown-rich-editor .milkdown .ProseMirror h1,
-.markdown-rich-editor .milkdown .ProseMirror h2,
-.markdown-rich-editor .milkdown .ProseMirror h3,
-.markdown-rich-editor .milkdown .ProseMirror h4,
-.markdown-rich-editor .milkdown .ProseMirror h5,
-.markdown-rich-editor .milkdown .ProseMirror h6 {
-  margin: 1.35em 0 0.45em;
-  padding: 0;
-  color: var(--c-text);
-  font-family: var(--font-sans);
-  font-weight: var(--fw-bold);
-  line-height: var(--lh-tight);
-}
-
-.markdown-rich-editor .milkdown .ProseMirror h1:first-child,
-.markdown-rich-editor .milkdown .ProseMirror h2:first-child,
-.markdown-rich-editor .milkdown .ProseMirror h3:first-child {
-  margin-top: 0;
-}
-
-.markdown-rich-editor .milkdown .ProseMirror > .prosemirror-virtual-cursor:first-child + :is(h1, h2, h3) {
-  margin-top: 0;
-}
-
-.markdown-rich-editor .milkdown .ProseMirror h1 {
-  font-size: var(--fs-3xl);
-}
-
-.markdown-rich-editor .milkdown .ProseMirror h2 {
-  font-size: var(--markdown-heading-2-font-size);
-}
-
-.markdown-rich-editor .milkdown .ProseMirror h3 {
-  font-size: var(--markdown-heading-3-font-size);
-}
-
-.markdown-rich-editor .milkdown .ProseMirror h4 {
-  font-size: var(--fs-lg);
-}
-
-.markdown-rich-editor .milkdown .ProseMirror h5 {
-  font-size: var(--fs-md);
-}
-
-.markdown-rich-editor .milkdown .ProseMirror h6 {
-  font-size: var(--fs-base);
-}
-
-.markdown-rich-editor .milkdown .ProseMirror ul,
-.markdown-rich-editor .milkdown .ProseMirror ol {
-  padding-left: 22px;
-}
-
-.markdown-rich-editor .milkdown .ProseMirror li + li {
-  margin-top: 4px;
-}
-
-.markdown-rich-editor .milkdown .ProseMirror ul ul,
-.markdown-rich-editor .milkdown .ProseMirror ul ol,
-.markdown-rich-editor .milkdown .ProseMirror ol ul,
-.markdown-rich-editor .milkdown .ProseMirror ol ol {
-  margin: 6px 0 0;
-}
-
-.markdown-rich-editor .milkdown .ProseMirror blockquote {
-  border-left: 3px solid var(--markdown-blockquote-border);
-  padding-left: 14px;
-  padding-top: 0;
-  padding-bottom: 0;
-  color: var(--markdown-blockquote-fg);
-}
-
-.markdown-rich-editor .milkdown .ProseMirror blockquote::before {
-  content: none;
-}
-
-.markdown-rich-editor .milkdown .ProseMirror del {
-  color: var(--c-muted);
-}
-
-.markdown-rich-editor .milkdown .ProseMirror hr {
-  max-width: min(74ch, 100%);
-  height: auto;
-  margin: 22px 0;
-  border: 0;
-  border-top: 1px solid var(--c-border);
-  background: transparent;
-  padding: 0;
-}
-
-.markdown-rich-editor .milkdown .ProseMirror code {
-  border-radius: var(--r-sm);
-  background: var(--c-surface-hover);
-  padding: 1px 5px;
-  color: var(--markdown-code-fg);
-  font-family: var(--font-mono);
-  font-size: var(--markdown-inline-code-font-size);
   overflow-wrap: anywhere;
-  white-space: break-spaces;
 }
 
-.markdown-rich-editor .milkdown .ProseMirror pre {
-  overflow: auto;
-  max-width: 100%;
-  border: 1px solid var(--c-border);
-  border-radius: var(--r-md);
-  background: var(--c-surface);
-  padding: 12px;
-  color: var(--markdown-code-fg);
-  font-size: var(--markdown-code-font-size);
-  line-height: var(--lh-normal);
+/* Crepe resets list padding for its custom list items. We use native markers. */
+.markdown-rich-editor .milkdown .ProseMirror :is(ul, ol) {
+  padding-inline-start: 1.6em;
 }
 
-.markdown-rich-editor .milkdown .ProseMirror pre code {
-  display: block;
-  background: transparent;
-  padding: 0;
-  white-space: pre;
-}
-
-.markdown-rich-editor .milkdown .milkdown-table-block {
-  overflow-x: auto;
-}
-
-.markdown-rich-editor .milkdown .milkdown-table-block table {
-  width: max-content;
-  min-width: min(100%, 620px);
-  border-collapse: collapse;
-  color: var(--og-text);
-  font-size: var(--fs-base);
-  line-height: var(--lh-normal);
-}
-
-.markdown-rich-editor .milkdown .milkdown-table-block th,
-.markdown-rich-editor .milkdown .milkdown-table-block td {
-  min-width: 96px;
-  border: 1px solid var(--c-border);
-  padding: 7px 10px;
-  text-align: left;
-  vertical-align: top;
-}
-
-.markdown-rich-editor .milkdown .milkdown-table-block th {
-  background: var(--c-surface);
-  color: var(--c-text);
+.markdown-rich-editor .milkdown .ProseMirror > :is(h1, h2, h3, h4, h5, h6) {
+  font-size: 1.05em;
   font-weight: var(--fw-semibold);
+  margin-top: 1em;
 }
-
-.markdown-rich-editor .milkdown .milkdown-table-block td {
-  background: color-mix(in srgb, var(--c-bg) 76%, var(--c-surface));
-}
-
-.markdown-rich-editor .milkdown .crepe-placeholder::before {
-  color: var(--c-muted);
-  opacity: 0.7;
+.markdown-rich-editor .milkdown .ProseMirror > h1 { font-size: 1.55em; }
+.markdown-rich-editor .milkdown .ProseMirror > h2 { font-size: 1.3em; }
+.markdown-rich-editor .milkdown .ProseMirror > h3 { font-size: 1.15em; }
+.markdown-rich-editor .milkdown .ProseMirror > :is(:first-child, .prosemirror-virtual-cursor:first-child + *) {
+  margin-top: 0;
 }

@@ -236,6 +236,9 @@ function isTextLike(mimeType: string, extension: string): boolean {
 }
 
 
+return { resolveStandardFileCapability, unsupportedStandardPreviewCopy };
+}
+
 function fileExtension(path: string): string {
   const match = path.toLowerCase().match(/\.([a-z0-9]+)$/);
   return match?.[1] ?? "";
@@ -247,7 +250,11 @@ const MARKDOWN_EXTENSIONS = new Set(["md", "markdown", "mdx"]);
 const CSS_EXTENSIONS = new Set(["css", "scss", "sass", "less"]);
 
 const TEXT_EXTENSIONS = new Set([
-  "txt",
+  "txt", "text", "rst", "adoc", "tex", "org",
+  "conf", "config", "cfg", "properties", "jsonc", "json5", "ndjson",
+  "mts", "cts", "vue", "svelte", "astro", "m", "mm", "cc", "cxx", "hxx",
+  "lua", "r", "scala", "dart", "ex", "exs", "pl", "ps1", "bat", "cmd",
+  "graphql", "gql", "proto", "gradle", "tf", "diff", "patch", "dockerfile",
   "log",
   "json",
   "jsonl",
@@ -308,5 +315,11 @@ const SPREADSHEET_EXTENSIONS = new Set(["xls", "xlsx", "ods"]);
 const PRESENTATION_EXTENSIONS = new Set(["ppt", "pptx", "odp"]);
 
 const ARCHIVE_EXTENSIONS = new Set(["zip", "tar", "gz", "tgz", "7z", "rar"]);
-return { resolveStandardFileCapability, unsupportedStandardPreviewCopy };
+
+// Only known text paths go to the workspace text API. An unknown suffix may be binary.
+export function isEditorPath(path: string): boolean {
+  const extension = fileExtension(path);
+  const name = path.split("/").at(-1) ?? "";
+  return MARKDOWN_EXTENSIONS.has(extension) || TEXT_EXTENSIONS.has(extension) ||
+    /^(?:README|LICENSE|CHANGELOG|CONTRIBUTING|AUTHORS|NOTICE|Makefile|Dockerfile|Containerfile|Gemfile|Procfile|Jenkinsfile)$/i.test(name);
 }
