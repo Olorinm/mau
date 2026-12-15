@@ -20,7 +20,7 @@ export const defaultPreferences: Preferences = {
   "ui.readingWidth": "standard",
   "session.autoRotate": "balanced",
   "threads.autoHideOwnerAfter": "24h",
-  "threads.autoHideDelegatedAfter": "2h",
+  "threads.autoHideDelegatedAfter": "immediate",
   "partners.defaultPermissionMode": "default",
 };
 

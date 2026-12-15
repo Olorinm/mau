@@ -30,7 +30,7 @@ it("uses owner-specific cold and sidebar thresholds, rejects stale versions and 
     f.api("/preferences", { version, changes }, "alice", undefined, "PATCH");
   expect((await patch({ "ui.fontSize": "huge" })).status).toBe(400);
   expect((await patch({ "partners.defaultPermissionMode": "bypass" })).status).toBe(403);
-  expect((await patch({ "session.autoRotate": "off", "threads.autoHideDelegatedAfter": "immediate" })).status).toBe(200);
+  expect((await patch({ "session.autoRotate": "off", "threads.autoHideDelegatedAfter": "2h" })).status).toBe(200);
   expect((await patch({ "ui.fontSize": "small" })).status).toBe(409);
   f.store((store) => {
     const now = Date.now(),
@@ -47,8 +47,9 @@ it("uses owner-specific cold and sidebar thresholds, rejects stale versions and 
       createdAt: new Date(now - 5000).toISOString(),
     };
     const p = preferences(store, alice);
-    expect(visibleThread(task, now, p)).toBe(false);
-    expect(visibleThread({ ...task, ownerLast: { at: task.createdAt, text: "hello" } }, now, p)).toBe(true);
+    expect(visibleThread(task, now, p)).toBe(true);
+    expect(visibleThread(task, now, preferences(store, "bob"))).toBe(false);
+    expect(visibleThread({ ...task, ownerLast: { at: task.createdAt, text: "hello" } }, now, preferences(store, "bob"))).toBe(true);
   });
   expect((await patch({ "session.autoRotate": null }, 1)).data.data["session.autoRotate"]).toBe("balanced");
 }, 30000);
