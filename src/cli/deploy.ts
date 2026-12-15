@@ -1,3 +1,4 @@
+import { readSession } from "./session.js";
 import { type Command, type Option, type OptionValues } from "./command.js";
 
 const name: Record<string, Option> = {
@@ -39,7 +40,22 @@ export const deployCommands: Command[] = [
     } },
   { path: ["doctor"], summary: "Check this machine, the deployment NAME and, signed in, the running service. Every failed check says how to fix it. Exit code 1 when a check fails.",
     options: { ...name, url: { type: "string", value: "URL", help: "Also check the running service at URL (default: the deployment's). With the URL of the service `mau local` runs: check what local mode needs, and no deployment." } },
-    run: async ({ options }) => {
+    run: async ({ options, client }) => {
+      if (!options.url && !options.dir && !options.name) {
+        const session = readSession();
+        if (process.env.MAU_TARGET === "native" || (session && "login" in session)) {
+          try {
+            const report = await client().get("/_mau/v1/doctor", 15000);
+            if (Array.isArray(report.kernels)) return { ...report, running: true };
+          } catch { /* A missing or stopped local service still allows a machine preflight. */ }
+        }
+        const {preflight} = await import("./preflight.js");
+        try { return await preflight(); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ERR_MODULE_NOT_FOUND") throw error;
+          return {node:process.versions.node,kernels:[],warnings:["Install the Mau runtime for native kernel discovery."]};
+        }
+      }
       const { doctor } = await import("../deploy/index.js");
       const { exitCode, report } = await doctor(given(options, { name: "name", dir: "dir", url: "url" }));
       process.exitCode = exitCode;

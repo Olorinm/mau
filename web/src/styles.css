@@ -456,7 +456,7 @@ body {
 }
 /* Messages and the composer share one centred measure. */
 .mau-stage .room-chat-stream {
-  width: min(820px, calc(100% - 56px));
+  width: min(var(--mau-reading-width, 820px), calc(100% - 56px));
 }
 /* Leave room for the first bubble's toolbar above the message, clear of the header and its search button. */
 .mau-stage .room-chat-stream:has(> .room-chat-message.from-user:first-child) {
@@ -1500,7 +1500,7 @@ button.mau-chat-title:enabled:hover {
 
 /* Native interactive card (`.thread-question-card`) placed above the composer for pending partner approvals. */
 .mau-approval-dock-wrap {
-  width: min(820px, calc(100% - 56px));
+  width: min(var(--mau-reading-width, 820px), calc(100% - 56px));
   margin: 0 auto 4px;
 }
 .mau-approval-dock-wrap .thread-question-card {
@@ -1544,7 +1544,7 @@ button.mau-chat-title:enabled:hover {
   overflow-y: auto;
   overscroll-behavior: contain;
   gap: 8px;
-  width: min(820px, calc(100% - 56px));
+  width: min(var(--mau-reading-width, 820px), calc(100% - 56px));
   margin: 0 auto 6px;
 }
 .mau-question-dock:empty { display: none; }

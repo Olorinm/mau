@@ -46,7 +46,13 @@ const server = createServer(async (req, res) => {
 const failure = async (run) => {
   const error = await run.then(() => assert.fail("the command succeeded"), error => error);
   assert.equal(error.code, 1); assert.equal(error.stdout, "");
-  return JSON.parse(error.stderr.trimEnd().split("\n").at(-1));
+  const {code,message,fixCommand,humanAction,requiresHuman,nextSteps,...legacy} = JSON.parse(error.stderr.trimEnd().split("\n").at(-1));
+  assert.equal(code, legacy.error);
+  assert.equal(typeof message, "string");
+  assert.equal(typeof requiresHuman,"boolean");
+  assert.ok(Array.isArray(nextSteps));
+  assert.ok(!fixCommand || fixCommand === "mau up --wait");
+  return legacy;
 };
 try {
   const [archive] = JSON.parse(execFileSync(process.execPath,
@@ -72,7 +78,7 @@ try {
   const help = (await run({}, "--help")).stdout;
   for (const line of ["mau local [--dir DIR]", "mau login URL", "mau partner create NAME", "mau chat send NAME TEXT", "mau connector assign ID NAME", "mau api [METHOD] [PATH]"]) assert.ok(help.includes(line), line);
   assert.match((await run({}, "channel", "--help")).stdout, /--app-id: feishu: authorize an app that already exists/);
-  assert.deepEqual(await failure(run({}, "agents")), { error: "unknown_command", commands: ["local", "macos", "login", "logout", "whoami", "profiles", "token", "partner", "env", "ssh", "device", "chat", "card", "memory", "channel", "connector", "api", "deploy", "doctor"] });
+  assert.deepEqual(await failure(run({}, "agents")), { error: "unknown_command", commands: ["local", "macos", "login", "logout", "whoami", "profiles", "token", "partner", "env", "ssh", "device", "chat", "card", "memory", "channel", "connector", "api", "deploy", "doctor", "team", "config", "up", "status", "stop"] });
   // The installed client has no server: running Mau on this machine needs the source checkout, and says so.
   assert.equal((await failure(run({}, "local"))).error, "local_requires_source_checkout");
   assert.deepEqual(await failure(run({}, "whoami")), { error: "login_required" });

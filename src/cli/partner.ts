@@ -1,5 +1,5 @@
 import { agentPath, mau, resolvePartner, router } from "./client.js";
-import { assignments, fail, list, noWait, text, yes, type Command } from "./command.js";
+import { CliError, assignments, fail, list, noWait, text, yes, type Command } from "./command.js";
 import { settled } from "./environment.js";
 
 export const partnerCommands: Command[] = [
@@ -14,10 +14,18 @@ export const partnerCommands: Command[] = [
       kernel: { type: "string", value: "KERNEL", help: "With --share: the kernel to run on, when not the environment's main one." },
       external: { type: "boolean", help: "The partner is an agent already installed on your computer; the result has the pairing code and the command to run there." },
       duty: { type: "string", value: "TEXT", help: "One line saying what the partner is responsible for." },
+      model: {type:"string",value:"ID",help:"Select a model once the environment is ready."},
+      effort: {type:"string",value:"LEVEL",help:"Select a supported reasoning level."},
+      "permission-mode": {type:"string",value:"default|ask|auto",help:"Override the new partner's approval mode."},
       ...noWait },
     run: async ({ args, options, client }) => {
       const profileId = text(options.profile), share = text(options.share), kernel = text(options.kernel), duty = text(options.duty);
       if ([profileId, share, options.external].filter(Boolean).length !== 1) fail("choose_profile_share_or_external");
+      const model=text(options.model), effort=text(options.effort), permissionMode=text(options["permission-mode"]);
+      if (permissionMode === "bypass") fail("human_confirmation_required");
+      if (permissionMode !== undefined && !["default","ask","auto"].includes(permissionMode)) fail("invalid_permission_mode");
+      if (options.external && (model || effort || permissionMode)) fail("managed_partner_required");
+      if (options["no-wait"] && (model || effort)) fail("model_requires_wait");
       if (kernel && !share) fail("kernel_requires_share");
       // The service answers a second request for the same name with the partner that exists; here that is a mistake.
       const partners = await client().partners();
@@ -25,10 +33,16 @@ export const partnerCommands: Command[] = [
       if (partners.some(partner => partner.name.normalize() === name)) fail("partner_exists", { name });
       const holder = share === undefined ? undefined : resolvePartner(partners, share);
       const environment = options.external ? { kind: "external" } : holder ? { shareWith: holder.id, ...(kernel ? { kernel } : {}) } : { profileId };
-      const created = await client().post(mau + "/agents", { name, ...environment, ...(duty ? { duty } : {}) });
+      const created = await client().post(mau + "/agents", { name, ...environment, ...(permissionMode ? {permissionMode}:{}), ...(duty ? { duty } : {}) });
       // The pairing code is shown once, here; `mau device pair` makes another.
       if (created.pairing) return created;
-      if (created.environment) await settled(client(), created.agent.id, created.environment, options);
+      try {
+        if (created.environment) await settled(client(), created.agent.id, created.environment, options);
+        if (model || effort) await client().put(agentPath(mau,created.agent.id)+"/model-settings",{model,effort},45000);
+      } catch (error) {
+        if (error instanceof CliError) fail(error.code,{...error.fields,created:created.agent,partial:true});
+        throw error;
+      }
       return client().get(agentPath(mau, created.agent.id));
     } },
   { path: ["partner", "edit"], args: "NAME", summary: "Edit the name or duty of an existing partner.",

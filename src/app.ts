@@ -32,6 +32,8 @@ import { checkConnector } from "./connector-precheck.js";
 import { watchLinkedTurns } from "./linked-turns.js";
 import { CompletedTurns } from "./completed-turns.js";
 import { NativeRelay } from "./native-relay.js";
+import { StarterTeams } from "./starter-teams.js";
+import { patchPreferences, preferences, preferenceView } from "./preferences.js";
 import { ModelSettings } from "./model-settings.js";
 import { privateConnections, ownerPrivateAdmission } from "./owner-private.js";
 import { chatChannelApplication } from "./feishu-entry.js";
@@ -415,13 +417,20 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     if ((res.locals.principal as OwnerPrincipal).operator) throw new RouterError("owner_sign_in_required", 403);
     return res.locals.owner as string;
   };
-  const restart = serving.restart && new LocalRestart(businessStore, serving.restart, owner =>
-    router.service.agents(owner).map(({ id }) => router.service.hubs.hub(owner).resolve(`dm:${id}`)));
+  const ownerLedgers = (owner: string) => router.service.agents(owner).map(({ id }) => router.service.hubs.hub(owner).resolve(`dm:${id}`));
+  const restart = serving.restart && new LocalRestart(businessStore, serving.restart, ownerLedgers);
+  product.get("/local/idle", (_req,res) => {
+    const idle = ownerLedgers(tokenOwner(res)).every(({ledger}) => ledger.sessions().every(({sessionKey}) => {
+      const { queuedInputs, activeTurns } = ledger.busy(sessionKey);
+      return !queuedInputs.length && !activeTurns.length;
+    }));
+    res.json({idle});
+  });
   product.post("/local/restart", (req, res) => {
     const owner = tokenOwner(res);
     if (!restart) throw new RouterError("restart_unavailable", 409);
-    const { pid, fromHost } = apiInput.restart.parse(req.body);
-    res.status(202).json(restart.request(owner, pid, fromHost));
+    const { pid, fromHost, expected } = apiInput.restart.parse(req.body);
+    res.status(202).json(restart.request(owner, pid, fromHost, expected));
   });
   product.get("/tokens", (_req, res) => res.json({ data: tokens.list(tokenOwner(res)) }));
   product.post("/tokens", (req, res) => res.status(201).json(tokens.create(tokenOwner(res), req.body)));
@@ -546,6 +555,18 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     if (result.authorizationUrl) connectorRuntime?.bind(result.authorizationUrl, res);
     res.json(result);
   });
+  const starter = new StarterTeams(businessStore, environments, modelSettings, router.service,
+    id => !!partners.dismissedAt(id), options.environments.execution === "native", options.nativeWork.partnerTools);
+  product.get("/preferences", (_req,res) => res.json(preferenceView(businessStore,res.locals.owner)));
+  product.patch("/preferences", (req,res) => {
+    const webOwner = !res.locals.principal.operator && req.get("sec-fetch-site")==="same-origin" && !!req.get("origin");
+    res.json(patchPreferences(businessStore,res.locals.owner,req.body,webOwner));
+  });
+  product.get("/doctor", async (_req,res) => res.json(await starter.doctor(res.locals.owner)));
+  product.get("/starter-teams/plan", async (_req,res) => res.json(await starter.plan(res.locals.owner)));
+  product.post("/starter-teams/apply", async (req,res) => res.json(await starter.apply(res.locals.owner,req.body)));
+  product.get("/onboarding", (_req,res) => res.json(starter.view(res.locals.owner)));
+  product.post("/onboarding/action", (req,res) => res.json(starter.action(res.locals.owner,req.body)));
   product.get("/options", (_req, res) => res.json({
     environments: environments.profiles(res.locals.owner).map(profile =>
       ({ id: profile.id, label: profile.label, kernel: profile.kernel, kernels: [profile.kernel, ...profile.otherKernels.map(other => other.kernel)], permissionModes: environments.plannedModes(profile) })),
@@ -576,16 +597,17 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     }
     // Asked again for a name that exists, Router answers with that partner: one on the owner's computer gets no environment.
     if (router.service.agents(owner).some(agent => agent.name.normalize() === input.name && externals.has(agent.id))) throw new RouterError("not_available_for_external_partner", 409);
+    const permission = input.permissionMode ?? preferences(businessStore, owner)["partners.defaultPermissionMode"];
     if ("shareWith" in input) {
-      await environments.assertShareable(owner, input.shareWith, input.kernel);
+      await environments.assertShareable(owner, input.shareWith, input.kernel, permission);
       const agent = await router.service.create(owner, input.name);
-      await environments.beginShared(owner, agent.id, input.shareWith, input.duty, input.kernel, input.permissionMode);
+      await environments.beginShared(owner, agent.id, input.shareWith, input.duty, input.kernel, permission);
       res.status(202).json(summary(owner, agent.id)); return;
     }
     const profile = environments.profiles(owner).find(p => p.id === input.profileId);
     if (!profile) throw new RouterError("environment_profile_not_assigned", 403);
     const agent = await router.service.create(owner, input.name);
-    await environments.begin(owner, agent.id, input.profileId, input.duty, input.permissionMode);
+    await environments.begin(owner, agent.id, input.profileId, input.duty, permission);
     res.status(202).json(summary(owner, agent.id));
   });
   product.get("/agents/:id/permission-modes", async (req, res) =>

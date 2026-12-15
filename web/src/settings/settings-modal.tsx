@@ -5,7 +5,7 @@ import { useI18n } from "../i18n";
 import { IdentitySettings } from "../screens/identity-settings";
 import { ChannelsPage } from "./channels";
 import { ConnectorsPage } from "./connectors";
-import { DataControlsPage, DismissedPartnersPage, ExtensionsPage, GeneralPage, HelpPage } from "./pages";
+import { CollaborationPage, DataControlsPage, DismissedPartnersPage, ExtensionsPage, GeneralPage, HelpPage } from "./pages";
 import { closeSettings, openSettings, type SettingsRoute, type SettingsSection } from "./route";
 
 /** 设置 as a modal over the app; its page follows the URL hash (`#/settings/connectors/gmail`). */
@@ -13,6 +13,7 @@ export function SettingsModal({ session, route, onSignOut }: { session: Session;
   const { language, t } = useI18n(), zh = language === "zh-CN";
   const items: SettingsNavItem[] = [
     { id: "general", label: zh ? "通用" : "General", icon: <ProductIcon name="settings" /> },
+    { id: "collaboration", label: zh ? "对话与协作" : "Conversations", icon: <ProductIcon name="rooms" /> },
     { id: "connectors", label: zh ? "连接器" : "Connectors", icon: <ProductIcon name="apps" /> },
     { id: "channels", label: zh ? "消息渠道" : "Messaging", icon: <ProductIcon name="chat" /> },
     { id: "identity", label: zh ? "身份与配对" : "Identities and pairing", icon: <ProductIcon name="identity" /> },
@@ -25,6 +26,7 @@ export function SettingsModal({ session, route, onSignOut }: { session: Session;
   const page = (section: SettingsSection) => {
     switch (section) {
       case "general": return <GeneralPage />;
+      case "collaboration": return <CollaborationPage />;
       case "connectors": return <ConnectorsPage session={session} {...(route.item ? { item: route.item } : {})} />;
       case "channels": return <ChannelsPage session={session} />;
       case "identity": return <IdentitySettings session={session} />;

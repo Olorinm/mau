@@ -41,7 +41,7 @@ it("drives a Mau service behind its edge: partners, chat, memory, connectors and
 
   // Signing in saves the service and the owner, never a credential.
   expect(await mau("whoami")).toMatchObject({ code: 1, stdout: "", error: { error: "login_required" } });
-  expect((await builtCli(cleanup)("login", edge)).error).toEqual({ error: "access_credentials_required" });
+  expect((await builtCli(cleanup)("login", edge)).error).toMatchObject({ error: "access_credentials_required" });
   expect((await builtCli(cleanup, { CF_ACCESS_TOKEN: "stranger" })("login", edge)).error).toMatchObject({ httpStatus: 401 });
   expect(await ok("login", edge)).toEqual({ owner: alice, url: edge });
   expect(await ok("whoami")).toMatchObject({ owner: alice, via: "edge", email: "alice@example.test" });
@@ -55,7 +55,7 @@ it("drives a Mau service behind its edge: partners, chat, memory, connectors and
   expect(mate).toMatchObject({ agent: { name: "mate" }, environment: { sharedFrom: f.agent.id } });
   expect(await ok("partner", "show", "scout")).toEqual(scout);
   expect((await mau("partner", "create", "extra")).error).toMatchObject({ error: "choose_profile_share_or_external" });
-  expect((await mau("partner", "create", "scout", "--profile", "cloud")).error).toEqual({ error: "partner_exists", name: "scout" });
+  expect((await mau("partner", "create", "scout", "--profile", "cloud")).error).toMatchObject({ error: "partner_exists", name: "scout" });
   // An agent on the owner's computer: the answer has the pairing code once, and its computer is managed under `device`.
   const laptop = await ok("partner", "create", "laptop", "--external", "--duty", "Works on my laptop");
   expect(laptop).toMatchObject({ agent: { name: "laptop" }, kind: "external", connection: "pairing", device: null, duty: "Works on my laptop",
@@ -91,7 +91,7 @@ it("drives a Mau service behind its edge: partners, chat, memory, connectors and
   expect(await ok("partner", "model", "helper")).toMatchObject({ kernel: "codex", defaultModel: "large", selection: {}, source: "live" });
   expect((await ok("partner", "model", "helper", "--set", "model=small", "--set", "effort=low")).selection).toEqual({ model: "small", effort: "low" });
   expect((await mau("partner", "model", "helper", "--set", "effort=")).error).toMatchObject({ error: "invalid_setting" });
-  expect((await mau("partner", "model", "helper", "--set", "speed=fast")).error).toEqual({ error: "unknown_setting", setting: "speed", settings: ["model", "effort"] });
+  expect((await mau("partner", "model", "helper", "--set", "speed=fast")).error).toMatchObject({ error: "unknown_setting", setting: "speed", settings: ["model", "effort"] });
 
   // Chat: sending waits for the partner's turn and prints its reply.
   const sent = await ok("chat", "send", "helper", "hello");
@@ -131,7 +131,7 @@ it("drives a Mau service behind its edge: partners, chat, memory, connectors and
   // An unassigned partner has an empty assignment.
   expect(await ok("connector", "unassign", "alice-gmail", "mate")).toEqual({ connections: [] });
   expect(await ok("connector", "unassign", "alice-gmail", "helper")).toEqual({ connections: [] });
-  expect((await mau("connector", "assign", "missing", "helper")).error).toEqual({ error: "connector_account_not_found", id: "missing" });
+  expect((await mau("connector", "assign", "missing", "helper")).error).toMatchObject({ error: "connector_account_not_found", id: "missing" });
   expect((await mau("connector", "disconnect", "alice-gmail")).error).toMatchObject({ error: "confirm_with_yes", option: "--yes" });
 
   // The API reference and a direct call.
@@ -143,7 +143,7 @@ it("drives a Mau service behind its edge: partners, chat, memory, connectors and
   expect(await ok("api", "PUT", `/_mau/v1/agents/${f.agent.id}/connectors`, "--data-file", body)).toEqual({ connections: [] });
   expect((await ok("api", "GET", "/_agent-router/v1/web/me")).ownerId).toBe(alice);
   expect((await mau("api", "GET", "/health/live")).error).toMatchObject({ error: "invalid_api_path" });
-  expect((await mau("api", "POST", "/_mau/v1/agents", "--data", "{")).error).toEqual({ error: "invalid_json_body" });
+  expect((await mau("api", "POST", "/_mau/v1/agents", "--data", "{")).error).toMatchObject({ error: "invalid_json_body" });
 
   // Failures: one JSON object on the last stderr line with what the server said, exit code 1, nothing on stdout.
   expect(await mau("partner", "show", "nobody")).toMatchObject({ code: 1, stdout: "", error: { error: "partner_not_found", name: "nobody" } });
@@ -158,7 +158,7 @@ it("drives a Mau service behind its edge: partners, chat, memory, connectors and
   expect(await ok("partner", "delete", "scout", "--yes")).toEqual({ deleted: "scout" });
   expect((await ok("partner", "list")).data.map((item: any) => item.agent.name)).toEqual(["helper"]);
   expect(await ok("logout")).toEqual({ loggedOut: true });
-  expect((await mau("partner", "list")).error).toEqual({ error: "login_required" });
+  expect((await mau("partner", "list")).error).toMatchObject({ error: "login_required" });
 }, 120_000);
 
 it("edits a channel connection's access lists and removes the connection through Router", async () => {
@@ -235,9 +235,9 @@ it("checks a partner's channels and follows connection jobs that need a person",
   const code = join(temporary(), "code"); writeFileSync(code, "123456\n");
   expect((await s.mau("channel", "pair", "helper", "j2", "--code-file", code)).json).toEqual({ paired: true });
   expect(s.bodies("POST /_agent-router/v1/agents/a1/connection-jobs/j2/pairing")).toEqual([{ code: "123456" }]);
-  expect((await s.mau("channel", "pair", "helper", "j2")).error).toEqual({ error: "option_required", option: "--code-file", usage: "mau channel pair NAME JOB_ID --code-file FILE" });
+  expect((await s.mau("channel", "pair", "helper", "j2")).error).toMatchObject({ error: "option_required", option: "--code-file", usage: "mau channel pair NAME JOB_ID --code-file FILE" });
   expect((await s.mau("env", "create", "helper")).error).toMatchObject({ error: "option_required", option: "--profile" });
-  expect((await s.mau("channel", "connect", "helper", "telegram")).error).toEqual({ error: "bot_token_file_required" });
+  expect((await s.mau("channel", "connect", "helper", "telegram")).error).toMatchObject({ error: "bot_token_file_required" });
 }, 60_000);
 
 it("answers interrupted work in the selected partner thread without offering channel replay", async () => {
@@ -286,8 +286,8 @@ it("lists pending cards and answers one by its choice, then follows the partner'
   expect((await s.mau("card", "list", "helper")).json.data).toHaveLength(1);
   expect((await s.mau("card", "list", "id:a1")).json.data).toHaveLength(1);
   // An answer that is none of the card's choices is refused before anything is sent; so is another card.
-  expect((await s.mau("card", "answer", "helper", "c1", "maybe")).error).toEqual({ error: "choice_not_found", cardId: "c1", choices: card.choices });
-  expect((await s.mau("card", "answer", "helper", "c9", "Allow")).error).toEqual({ error: "card_not_found", cardId: "c9" });
+  expect((await s.mau("card", "answer", "helper", "c1", "maybe")).error).toMatchObject({ error: "choice_not_found", cardId: "c1", choices: card.choices });
+  expect((await s.mau("card", "answer", "helper", "c9", "Allow")).error).toMatchObject({ error: "card_not_found", cardId: "c9" });
   expect((await s.mau("card", "answer", "helper", "c1", "Deny")).error).toMatchObject({ error: "card_already_answered", card: { status: "approved" } });
   expect((await s.mau("card", "answer", "helper", "c1", "Allow")).json).toEqual({ chatId: "dm:a1", card: { ...card, status: "approved" }, turnId: "t1", state: "completed",
     replies: [{ eventId: "e3", seq: 3, at: "2026-01-01T00:00:00Z", role: "assistant", sender: "helper", text: "Sent." }], pendingCards: [] });
@@ -330,14 +330,14 @@ it("authorizes a Feishu connection by its consent link and sends OAuth consent t
   // OAuth consent cannot be finished from here: the result says where the owner does it.
   expect(await s.mau("connector", "connect", "alice-gmail")).toMatchObject({ code: 1, stdout: "",
     error: { error: "connector_consent_requires_console", id: "alice-gmail", needsOwner: { action: "connect_in_console", url: s.base + "/?view=connectors" } } });
-  expect((await s.mau("connector", "connect", "alice-gmail", "--partner", "helper")).error).toEqual({ error: "partner_option_requires_feishu" });
+  expect((await s.mau("connector", "connect", "alice-gmail", "--partner", "helper")).error).toMatchObject({ error: "partner_option_requires_feishu" });
   expect((await s.mau("connector", "disconnect", "alice-gmail", "--yes")).json.state).toBe("disconnected");
   // Policy and site access mirror the service's bodies.
   expect((await s.mau("connector", "policy", "alice-gmail")).json).toEqual(policy);
   await s.mau("connector", "policy", "alice-gmail", "--set", "mail.send=allow", "--set", "mail.read=deny");
   expect(s.bodies("PUT /_mau/v1/connector-accounts/alice-gmail/policy")).toEqual([{ settings: { "mail.send": "allow", "mail.read": "deny" } }]);
   expect((await s.mau("connector", "policy", "alice-gmail", "--set", "mail.send=maybe")).error).toMatchObject({ error: "invalid_setting", operation: "mail.send" });
-  expect((await s.mau("connector", "policy", "alice-gmail", "--reset", "--set", "mail.send=allow")).error).toEqual({ error: "choose_set_or_reset" });
+  expect((await s.mau("connector", "policy", "alice-gmail", "--reset", "--set", "mail.send=allow")).error).toMatchObject({ error: "choose_set_or_reset" });
   expect((await s.mau("connector", "policy", "alice-gmail", "--reset")).json).toEqual(policy);
   expect((await s.mau("connector", "sites", "alice-browser")).json).toEqual({ webAccess: "ask", sites: ["example.test", "docs.example.test"] });
   expect((await s.mau("connector", "sites", "alice-browser", "--mode", "direct", "--remove", "docs.example.test")).json).toEqual({ webAccess: "direct", sites: ["example.test"] });

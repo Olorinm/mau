@@ -23,3 +23,6 @@ web/ui/.local
 !NOTICE
 !THIRD_PARTY_NOTICES
 !components.json
+
+!config/
+!config/starter-teams.json

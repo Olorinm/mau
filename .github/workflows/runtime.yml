@@ -1,0 +1,77 @@
+name: Runtime archives
+on:
+  workflow_dispatch:
+    inputs:
+      agent:
+        type: boolean
+        default: false
+        description: Run a billable live coding agent in an isolated test container
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        runner: [macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24.22.2
+      - run: npm install --global npm@11.16.0
+      - run: node scripts/bootstrap.mjs
+      - run: npm run build && npm run build:web
+      - run: node scripts/pack-runtime.mjs
+      - run: sh scripts/verify-runtime.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mau-${{ matrix.runner }}
+          path: .packages/mau-*.tar.gz*
+          include-hidden-files: true
+          if-no-files-found: error
+      - if: inputs.agent && runner.os == 'Linux'
+        name: README-only live installation
+        env:
+          CODEX_API_KEY: ${{ secrets.MAU_ACCEPTANCE_OPENAI_KEY }}
+        run: |
+          test -n "$CODEX_API_KEY"
+          mkdir -p "$RUNNER_TEMP/demo/docs"
+          cp README.md "$RUNNER_TEMP/demo/"
+          cp docs/INSTALL_FOR_AGENT.md "$RUNNER_TEMP/demo/docs/"
+          cp scripts/install.sh .packages/
+          docker run --rm -e CODEX_API_KEY -e MAU_ARCHIVE_DIR=/release \
+            -v "$PWD/.packages:/release:ro" -v "$RUNNER_TEMP/demo:/demo:ro" node:24-bookworm sh -ec '
+            npm install -g @openai/codex@0.177.3
+            cp -r /demo /tmp/demo && cd /tmp/demo
+            export PATH="$HOME/.local/bin:$PATH"
+            codex exec --skip-git-repo-check --sandbox danger-full-access "Follow README.md to install Mau using the local CI archive and start it without a browser. Verify mau status. Do not print credentials or create a team."
+            mau status | grep "\"healthy\":true"
+            mau stop'
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mau-*
+          merge-multiple: true
+          path: runtime
+      - name: Attach both verified platforms to the tagged release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd runtime
+          sha256sum -c mau-darwin-arm64.tar.gz.sha256 mau-linux-x64.tar.gz.sha256
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" mau-*.tar.gz*
+          else
+            gh release create "$TAG" --verify-tag --draft --generate-notes mau-*.tar.gz*
+          fi

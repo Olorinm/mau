@@ -1,8 +1,9 @@
+import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { CliError, fail, type OptionValues, type Option } from "./command.js";
-import { isLoopback, localHeaders, readSession, removeSession, writeSession, type LocalSession } from "./session.js";
+import { configDirectory, isLoopback, localHeaders, readSession, removeSession, writeSession, type LocalSession } from "./session.js";
 
 export const mau = "/_mau/v1", router = "/_agent-router/v1";
 
@@ -98,7 +99,7 @@ export class Client {
   }
   static logout() { removeSession(); }
   static session(options: OptionValues, signal: AbortSignal) {
-    const session = readSession() ?? fail("login_required");
+    const session = readSession(process.env.MAU_TARGET === "native" ? {MAU_CONFIG_DIR: join(configDirectory(),"native")} : undefined) ?? fail("login_required");
     return new Client(serviceUrl(session.url), options, signal, "login" in session ? session : undefined);
   }
 

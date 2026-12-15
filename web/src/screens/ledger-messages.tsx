@@ -17,6 +17,12 @@ import { Button, Dialog, DialogContent, DialogTitle, PartnerAvatar, choosePixelA
 import { ChatMarkdown, QuestionForm } from "@olorinm/agent-ui";
 import { blockBuildReload } from "../build-version";
 import { mauApi, type PartnerThread } from "../api/client";
+import { useTeam, fromPlan } from "../onboarding/team";
+import { starterKernels, type KernelInfo } from "../onboarding/starter-team";
+import { StarterTeamCanvas } from "../onboarding/starter-team-canvas";
+import { LeaderGuide, LeaderGuideQuestion } from "../onboarding/leader-guide";
+import { DiscussNextStep } from "../onboarding/discuss-next-step";
+import { KernelLoginDialog } from "../onboarding/kernel-login-dialog";
 import { ApiError, type PartnerRef } from "../api/http";
 import { answerInteraction } from "@olorinm/agent-host/interactions";
 import {
@@ -633,6 +639,26 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const groupEntries = list.filter((chat) => chat.kind === "group").map(chatEntry);
   const otherEntries = otherChats.map(chatEntry);
   const allEntries = [...agentEntries, ...groupEntries, ...otherEntries];
+  const {guide,plan,apply,action,single} = useTeam(session, agents.isSuccess && agents.data.length===0);
+  const [kernelLogin,setKernelLogin] = useState<{kernel:KernelInfo;seat:string}>();
+  const delegateDraft = useRef<string | undefined>(undefined);
+  const guideFailed = (error:unknown) => toast({kind:"error",title:failureMessage(t,error)});
+  const finishGuide = () => void action("skip").catch(guideFailed);
+  const startTeam = (template:"starter"|"blank") => apply.mutate(template,{
+    onSuccess:async next=>{
+      if (template==="blank") {setCreating(true); return;}
+      await agents.refetch();
+      if (next.leaderId) startDm(next.leaderId);
+    },onError:guideFailed,
+  });
+  useEffect(()=>{
+    const replay=()=>void action("replay").then(next=>{
+      if (next.leaderId) {setProfile(undefined);setSideView(undefined);startDm(next.leaderId);}
+      else if (activeAgents.length) toast({kind:"error",title:zh?"当前还没有初始小队":"No starter team yet"});
+    }).catch(guideFailed);
+    window.addEventListener("mau:replay",replay);
+    return ()=>window.removeEventListener("mau:replay",replay);
+  });
   const currentKey = !current ? undefined : current.kind === "dm" ? "agent:" + current.agentIds[0] : "chat:" + current.chatId;
   // The profile card follows the conversation; it closes on one that has no single partner.
   const currentAgent = current && current.kind !== "group" ? current.agentIds[0] : undefined;
@@ -1360,6 +1386,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       reset.mutate({ chatId: current.chatId, cancelActive: false });
     }),
     ...(canOpenThread && threadAgent ? [localCommand("thread", zh ? "新建话题，可直接发送文字或附件" : "Start a thread with text or attachments", (args) => {
+      if (guide?.stage==="welcome" && currentAgent===guide.leaderId) finishGuide();
       if (args || uploads.list(current.chatId).length) sendThreadOpening(threadAgent, current.chatId, args);
       else { clearDraft(current.chatId); beginThread(); }
     })] : []),
@@ -1373,7 +1400,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       && !(canDiscuss && command.name.toLowerCase() === "discuss"))
       .map(command => ({ ...command, id: "native:" + command.name })),
   ] : undefined;
-  const onSend = (newTurn = false) => {
+  const onSend = async (newTurn = false) => {
     if (!current) return;
     const text = drafts[current.chatId] ?? "", chatId = current.chatId;
     // Wait for uploads; a send carries only uploaded files.
@@ -1388,6 +1415,13 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       void client.steer(chatId, runningTurn.turnId, text.trim())
         .then(({ status }) => { if (status === "unsupported") asMessage(); }, asMessage);
       return;
+    }
+    if (guide?.stage==="welcome" && currentAgent===guide.leaderId) {
+      if (delegateDraft.current===chatId && text.trim() && !text.startsWith("/")) {
+        try {await action("delegate",text);}
+        catch (error) {guideFailed(error);return;}
+      } else finishGuide();
+      delegateDraft.current=undefined;
     }
     // Router stores the message (one key per intent, reused on retry).
     const attachments = uploads.take(chatId);
@@ -1494,6 +1528,24 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       action: { label: zh ? "新建群聊" : "New group", onSelect: () => setGrouping(true) } },
     { id: "others", title: zh ? "其他渠道" : "Other channels", entries: otherEntries },
   ];
+  const leader = current?.kind==="dm" && currentAgent && canSend && currentAgent===guide?.leaderId
+    ? {id:currentAgent,name:agentName(currentAgent)} : undefined;
+  const peers=guide?.peers ?? [];
+  const tourFree = !!leader && !!view?.loaded && !pendingApprovalCards.length && !runningTurn;
+  const welcome = tourFree && guide?.stage==="welcome" && peers.length>0;
+  const discuss = tourFree && guide?.stage==="discuss" && guide.canDiscuss && canDiscuss;
+  const shownMessages:MessageView[] = welcome && leader ? [...messages, {
+    id:"host:onboarding-guide",role:"assistant",...partnerAuthor(leader),copyText:"",content:<LeaderGuide leader={leader}/>,
+  }] : messages;
+  const seats = plan ? fromPlan(plan) : [];
+  const rosterSeats = single ? seats.filter(s=>!guide?.members?.[s.role]).map(s=>{
+    const kernel=s.wants ?? s.kernel ?? starterKernels[s.prefers[0]!], name=s.name[zh?0:1];
+    return {key:"seat:"+s.role,name,seed:s.seed,note:s.kernel ? (zh?"点击补齐小队":"Finish setup")
+      : zh?"登录 "+kernel.product+" 激活":"Sign in to "+kernel.product,
+      onSelect:()=>s.kernel?startTeam("starter"):setKernelLogin({kernel,seat:name})};
+  }) : [];
+  const showCanvas = plan?.enabled && guide && ((guide.partial && guide.stage!=="done") ||
+    guide.stage==="pending" && !allEntries.length && !dismissedEntries.length && !failure && !agents.isPending && !chats.isPending);
   const header = (
     <header className="room-header mau-chat-header">
       {compact ? <button type="button" className="mau-header-button" aria-label={zh ? "返回" : "Back"} title={zh ? "返回" : "Back"}
@@ -1524,7 +1576,9 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
 
   return (
     <>
-      {!allEntries.length && !dismissedEntries.length ? (
+      {showCanvas ? <StarterTeamCanvas seats={seats} pending={apply.isPending}
+        onStart={()=>startTeam("starter")} onBlank={()=>startTeam("blank")} />
+        : !allEntries.length && !dismissedEntries.length ? (
         <CollectionEmptyState label={zh ? "对话" : "Conversations"} loading={!failure && (chats.isPending || agents.isPending)} illustration="messages"
           title={t("agents.empty")} description={t("agents.emptyDetail")}
           actions={[{ label: t("agents.create"), variant: "primary", onClick: () => setCreating(true) }]}
@@ -1535,7 +1589,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
           style={{ "--mau-roster-width": `${profile && !compact ? Math.max(seam.width, ROSTER_DEFAULT) : seam.drawn}px` } as CSSProperties}
           {...(page === "chat" || page === "profile" ? { "data-app-page": "" } : {})}>
           {page === "list" ? <ConnectionNotice floating /> : null}
-          <ChatRoster sections={sections} current={threadPage || draftPage ? undefined : currentKey} onPick={pick} mode={rosterMode}
+          <ChatRoster seats={rosterSeats} sections={sections} current={threadPage || draftPage ? undefined : currentKey} onPick={pick} mode={rosterMode}
             label={zh ? "全部对话" : "All conversations"} searchLabel={zh ? "搜索" : "Search"} emptyLabel={zh ? "没有找到" : "Nothing found"} addLabel={zh ? "新建" : "New"}
             dismissed={{ names: dismissedEntries.map(entry => entry.title), matches: count => t("partners.dismissedMatches", { count }),
               label: t("partners.viewDismissed"), open: () => openSettings({ section: "dismissed" }) }}
@@ -1550,6 +1604,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
             onBack={() => setProfile(undefined)}
             profile={profileSummary ? { label: zh ? "伙伴资料" : "Partner profile", backLabel: zh ? "全部对话" : "All conversations",
               content: <AgentDetail key={profileSummary.agent.id} session={session} summary={profileSummary}
+                standingIn={Object.values(guide?.members ?? {}).some(member=>member.id===profileSummary.agent.id && member.fallback)}
                 partners={agents.data ?? []} partner={views.get(profileSummary.agent.id)} onPartner={setProfile}
                 document={sideView?.kind === "document" && sideView.agentId === profileSummary.agent.id ? sideView.name : undefined}
                 onDocument={(name) => setSideView(name ? { kind: "document", agentId: profileSummary.agent.id, name } : undefined)} /> } : undefined} />
@@ -1578,8 +1633,13 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
               header={header}
               notice={uploadNotice(current.chatId)}
               {...(!view.loaded ? { empty: <LoadingSurface label={t("common.loading")} /> } : {})}
-              messages={messages}
-              dock={<>{pendingApprovalCards.length ? (
+              messages={shownMessages}
+              dock={<>{welcome ? <LeaderGuideQuestion teammates={peers} thread={canOpenThread} discuss={!!guide?.canDiscuss && canDiscuss}
+                onSkip={finishGuide} onTry={(text,delegate)=>{delegateDraft.current=delegate?current.chatId:undefined;insertPrompt(text);}}/>
+                : discuss && leader ? <DiscussNextStep leader={leader} reviewers={peers.slice(0,2)}
+                  onPrefill={text=>{insertPrompt(text.replace("上面的方案","以下问题").replace("the plan above","this question")+"\n"+(guide?.question??""));finishGuide();}}
+                  onLogin={kernel=>setKernelLogin({kernel,seat:""})} onDismiss={finishGuide}/> : null}
+                {pendingApprovalCards.length ? (
                 <ApprovalDock
                   client={client}
                   chatId={current.chatId}
@@ -1622,6 +1682,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
           )} />
         </div>
       )}
+      <KernelLoginDialog kernel={kernelLogin?.kernel} seat={kernelLogin?.seat} onClose={()=>setKernelLogin(undefined)}/>
       {creating ? <CreateAgentDialog session={session} partners={activeAgents} onClose={() => setCreating(false)}
         onCreated={(id) => { setCreating(false); void agents.refetch().then(() => startDm(id)); }} /> : null}
       {withdrawing ? (

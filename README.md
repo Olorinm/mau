@@ -1,5 +1,8 @@
 <div align="center">
 
+**For coding agents** — Install and start Mau using [the agent installation guide](docs/INSTALL_FOR_AGENT.md), then verify `mau status`.
+
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/mau-dark.svg">
   <img src="docs/images/mau.svg" width="96" height="96" alt="Mau">

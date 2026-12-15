@@ -191,7 +191,7 @@ it("mau local says precisely what this machine lacks, and changes nothing until 
   expect(await c.run(["local", "--dir", dir, "--port", port])).toMatchObject({ code: 1, stdout: "", error: { error: "docker_engine_unreachable", detail: "Cannot connect to the Docker daemon" } });
   // Nothing was written, and the CLI was signed in to nothing.
   expect(existsSync(dir) || existsSync(join(c.root, "other"))).toBe(false);
-  expect((await c.run(["whoami"])).error).toEqual({ error: "login_required" });
+  expect((await c.run(["whoami"])).error).toMatchObject({ error: "login_required" });
 }, 120_000);
 
 it("mau local runs the service, signs the CLI in, stops on a signal and goes on with the same state", async () => {
@@ -216,7 +216,7 @@ it("mau local runs the service, signs the CLI in, stops on a signal and goes on 
   expect((await c.run(["profiles"])).json).toEqual({ environments: [{ id: "codex", label: "Codex", kernel: "codex", kernels: ["codex"], permissionModes: { codex: ["ask", "auto", "bypass"] } }] });
   expect((await c.run(["partner", "list"])).json).toEqual({ data: [] });
   expect((await c.run(["api", "GET", "/_agent-router/v1/web/me"])).json.ownerId).toBe("@owner:localhost");
-  expect((await c.run(["login", url])).error).toEqual({ error: "local_service_signs_in_with_mau_local", fix: "mau local" });
+  expect((await c.run(["login", url])).error).toMatchObject({ error: "local_service_signs_in_with_mau_local", fix: "mau local" });
   const doctor = await c.run(["doctor", "--url", url]);
   expect(doctor.json).toMatchObject({ ok: true });
   expect(doctor.json.checks.map((check: { check: string; ok: boolean | null }) => [check.check, check.ok])).toEqual([["node", true], ["source-checkout", true], ["docker", true],

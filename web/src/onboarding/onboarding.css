@@ -1,0 +1,251 @@
+/* Onboarding: the empty room, the first conversation, the one next step, and the model tags of the list.
+   Everything is drawn with the tokens of @olorinm/agent-ui/app, so light and dark follow the theme. There are no
+   boxes of its own here: surfaces are the page's, lines are hairlines, and the only filled control is the one
+   primary button. */
+
+/* ---- The Mau cat: it blinks now and then, looks at the seat under the pointer (`--mau-cat-look`, which
+   styles.css already turns into the eyes' offset), and hops when the pointer is on it. ---- */
+.mau-onb-cat { display: inline-grid; place-items: center; transform-origin: 50% 100%; }
+.mau-onb-cat .mau-mark-eyes { animation: mau-onb-blink 5.6s infinite; }
+.mau-onb-cat:hover svg { transform-origin: 50% 100%; animation: agent-pixel-avatar-hop 0.7s ease-in-out infinite; }
+@keyframes mau-onb-blink {
+  0%, 91%, 97%, 100% { scale: 1 1; }
+  94% { scale: 1 0.08; }
+}
+
+/* ---- The empty room: a starter team ---- */
+.mau-onb-team {
+  position: relative;
+  display: grid;
+  flex: 1;
+  min-height: 100%;
+  box-sizing: border-box;
+  overflow: auto;
+  place-items: center;
+  padding: var(--sp-8) var(--sp-5);
+}
+.mau-onb-team-inner { display: grid; justify-items: center; width: min(600px, 100%); text-align: center; }
+.mau-onb-team h1 {
+  margin: var(--sp-4) 0 0;
+  color: var(--c-text-strong);
+  font-size: 26px;
+  font-weight: var(--fw-semibold);
+  letter-spacing: -0.02em;
+  line-height: var(--lh-tight);
+}
+
+.mau-onb-seats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sp-1);
+  width: 100%;
+  /* Room for the bubble an animal speaks in. */
+  margin: calc(var(--sp-8) + var(--sp-2)) 0 0;
+  padding: 0;
+  list-style: none;
+}
+/* The animals arrive one after another. */
+.mau-onb-seat {
+  display: grid;
+  align-content: start;
+  justify-items: center;
+  min-width: 0;
+  animation: mau-onb-arrive 460ms cubic-bezier(0.3, 1.45, 0.5, 1) both;
+  animation-delay: calc(var(--mau-onb-order, 0) * 80ms + 60ms);
+}
+@keyframes mau-onb-arrive {
+  from { opacity: 0; translate: 0 12px; scale: 0.9; }
+}
+.mau-onb-seat-main {
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  width: 100%;
+  border: 0;
+  border-radius: var(--r-card);
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  padding: var(--sp-4) var(--sp-2) var(--sp-4);
+  transition: background var(--motion-fast, 120ms) ease;
+}
+.mau-onb-seat-main:hover { background: var(--c-fill); }
+/* The chosen seat is the list's own selected row: the surface, lifted by a tile's shadow. */
+.mau-onb-seat-main[aria-expanded="true"] { background: var(--c-surface); box-shadow: var(--shadow-tile); }
+.mau-onb-seat-figure { position: relative; display: grid; width: 64px; height: 64px; margin-bottom: var(--sp-3); place-items: center; border-radius: 50%; }
+.mau-onb-seat-main strong { font-size: var(--fs-body); font-weight: var(--fw-semibold); line-height: 1.4; }
+
+/* What an animal says of itself: a small, crisp bubble that pops over its head while the pointer (or the keyboard)
+   is on it. It is drawn in the text colour on either theme, so it reads as the one loud thing on the page. */
+.mau-onb-quip {
+  position: absolute;
+  bottom: calc(100% + 9px);
+  left: 50%;
+  z-index: 1;
+  border-radius: 9px;
+  background: var(--c-text-strong);
+  color: var(--c-bg);
+  font-size: 12px;
+  font-weight: var(--fw-medium);
+  line-height: 1;
+  opacity: 0;
+  padding: 7px 10px;
+  pointer-events: none;
+  scale: 0.5;
+  transform-origin: 50% 100%;
+  translate: -50% 6px;
+  transition: opacity 90ms ease, scale 240ms cubic-bezier(0.3, 1.7, 0.5, 1), translate 240ms cubic-bezier(0.3, 1.7, 0.5, 1);
+  white-space: nowrap;
+}
+.mau-onb-quip::after {
+  position: absolute;
+  top: calc(100% - 4px);
+  left: calc(50% - 4px);
+  width: 8px;
+  height: 8px;
+  border-radius: 1.5px;
+  background: inherit;
+  content: "";
+  rotate: 45deg;
+}
+.mau-onb-seat-main:is(:hover, :focus-visible) .mau-onb-quip { opacity: 1; scale: 1; translate: -50% 0; }
+
+/* A seat nobody can fill yet: an empty place marked out, its animal asleep. */
+.mau-onb-seat[data-state="waiting"] .mau-onb-seat-figure { outline: 1px dashed var(--c-line-12); outline-offset: 7px; }
+.mau-onb-seat[data-state="waiting"] strong { color: var(--c-text-tertiary); }
+.mau-onb-seat-wait { margin-top: var(--sp-1); color: var(--c-action, var(--c-link)); font-size: var(--fs-caption); }
+.mau-onb-seat-main:hover .mau-onb-seat-wait { text-decoration: underline; text-underline-offset: 3px; }
+.mau-onb-seat-note {
+  margin-top: -6px;
+  border: 0;
+  background: none;
+  color: var(--c-text-tertiary);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--fs-caption);
+  padding: 2px 6px;
+}
+.mau-onb-seat-note:hover { color: var(--c-text); text-decoration: underline; text-underline-offset: 3px; }
+
+/* The duty of the chosen seat opens under the row, at the height it needs. */
+.mau-onb-duty { display: grid; grid-template-rows: 0fr; width: 100%; transition: grid-template-rows 260ms cubic-bezier(0.2, 0.9, 0.3, 1); }
+.mau-onb-duty[data-open] { grid-template-rows: 1fr; }
+.mau-onb-duty > div { min-height: 0; overflow: hidden; }
+.mau-onb-duty p {
+  max-width: 34em;
+  margin: var(--sp-2) auto 0;
+  color: var(--c-text-secondary);
+  font-size: var(--fs-note);
+  line-height: 1.65;
+  padding: var(--sp-2) var(--sp-2) 0;
+  text-wrap: pretty;
+}
+.mau-onb-duty code {
+  display: block;
+  margin-top: var(--sp-2);
+  color: var(--c-text-tertiary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.01em;
+}
+
+.mau-onb-actions { display: grid; justify-items: center; gap: var(--sp-3); margin-top: var(--sp-7); }
+.mau-onb-actions .primary-button { min-width: 208px; min-height: 40px; padding-inline: var(--sp-6); }
+
+/* ---- Signing a kernel in ---- */
+.mau-onb-command {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  width: 100%;
+  border: 0;
+  border-radius: var(--r-md);
+  background: var(--c-surface-sunken);
+  color: var(--c-text);
+  cursor: pointer;
+  font: inherit;
+  padding: 12px 14px;
+}
+.mau-onb-command code { font-family: var(--font-mono); font-size: var(--fs-body); user-select: all; }
+.mau-onb-command span { color: var(--c-text-tertiary); font-size: var(--fs-caption); }
+.mau-onb-command:hover span { color: var(--c-text); }
+.mau-onb-login-note { margin: 0; color: var(--c-text-tertiary); font-size: var(--fs-caption); line-height: 1.6; }
+
+/* ---- The Leader's opening, a message of the conversation: two lines and the three moves between them ---- */
+.mau-onb-guide { display: grid; gap: var(--sp-2); max-width: 30em; }
+.mau-onb-guide p { margin: 0; }
+.mau-onb-guide ol { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; counter-reset: mau-onb-move; }
+.mau-onb-guide li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  border-radius: 10px;
+  counter-increment: mau-onb-move;
+  margin-inline: -8px;
+  padding: 2px 8px;
+  transition: background var(--motion-fast, 120ms) ease;
+}
+.mau-onb-guide li:hover { background: var(--c-fill); }
+.mau-onb-guide li > span::before {
+  display: inline-grid;
+  width: 20px;
+  height: 20px;
+  margin-right: 8px;
+  border-radius: 6px;
+  background: var(--c-fill-strong);
+  color: var(--c-text-secondary);
+  content: counter(mau-onb-move);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  place-items: center;
+  vertical-align: 1px;
+}
+.mau-onb-guide strong { margin-right: 8px; font-weight: var(--fw-semibold); }
+.mau-onb-guide .agent-text-button { flex: none; white-space: nowrap; }
+
+/* ---- The next step, asked as every question above the composer is ----
+   The frontend sheet strips `.thread-question-card` to a bare surface (no border, no shadow), which is right inside
+   the composer's own card and leaves this one white on white. Here the card stands alone above the composer, so it
+   keeps a hairline, its corners and a soft shadow, on either theme. */
+.mau-onb-next { animation: slide-up var(--dur-normal, 220ms) var(--ease-entrance, ease-out); }
+.mau-approval-dock-wrap.mau-onb-next .thread-question-card.mau-approval-dock {
+  border: 1px solid var(--c-border-strong);
+  border-radius: 20px;
+  background: var(--c-surface-raised, var(--c-surface));
+  box-shadow: var(--shadow-sm), 0 6px 20px -12px oklch(from var(--c-text) l c h / 0.18);
+  padding: 14px 12px 12px 16px;
+}
+
+.mau-roster-seat { opacity: 0.9; }
+.mau-roster-seat .mau-roster-name { color: var(--c-text-tertiary); font-weight: var(--fw-medium); }
+.mau-roster-seat .mau-roster-preview { color: var(--c-action, var(--c-link)); }
+.mau-roster-seat-figure { display: inline-grid; flex: none; place-items: center; border-radius: 50%; outline: 1px dashed var(--c-line-12); outline-offset: -1px; }
+.mau-roster-seat-figure .agent-pixel-avatar { scale: 0.72; }
+
+@media (max-width: 640px) {
+  .mau-onb-team { padding: var(--sp-6) var(--sp-3); place-items: start center; }
+  .mau-onb-team h1 { font-size: 22px; }
+  .mau-onb-seat-figure { scale: 0.86; margin-bottom: var(--sp-1); }
+  .mau-onb-quip { font-size: 11px; }
+  .mau-onb-seat-main { padding-inline: 2px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mau-onb-cat .mau-mark-eyes, .mau-onb-cat:hover svg, .mau-onb-seat, .mau-onb-next { animation: none; }
+  .mau-onb-duty, .mau-onb-seat-main, .mau-onb-quip { transition: none; }
+}
+
+/* ---- Native QuestionForm dock above the composer + crisp hairline composer border in light mode ---- */
+.mau-onb-qdock { animation: slide-up var(--dur-normal, 220ms) var(--ease-entrance, ease-out); }
+.mau-onb-qdock .thread-question-card {
+  border: 1px solid var(--c-border-strong);
+  box-shadow: var(--shadow-sm);
+}
+.room-composer .opengrove-composer {
+  --room-workspace-composer-surface-border: var(--c-border-strong);
+  border: 1px solid var(--c-border-strong);
+}
+
+.mau-guide-skip { color: var(--c-text-secondary); background: transparent; border: 0; cursor: pointer; font-size: var(--fs-caption); margin: 4px auto; }

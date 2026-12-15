@@ -1,0 +1,85 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { Session } from "../api/session";
+import { request } from "../api/http";
+import { newIdempotencyKey } from "../api/ledger";
+import { starterSeats, starterKernels, type KernelId, type StarterSeat, type StarterRole } from "./starter-team";
+
+interface Guide {
+  version: number;
+  stage: "pending" | "welcome" | "discuss" | "done";
+  leaderId?: string;
+  partial: boolean;
+  question?: string;
+  members?: Record<string, { id: string; kernel: string; fallback?: boolean }>;
+  canDiscuss: boolean;
+  peers: { id: string; name: string; kernel: string }[];
+}
+interface Plan {
+  enabled: boolean;
+  kernels: KernelId[];
+  seats: Array<{
+    role: StarterRole;
+    state: StarterSeat["state"];
+    preferred: KernelId;
+    kernel?: KernelId;
+    model?: string;
+    duty: string;
+  }>;
+}
+export function fromPlan(plan: Plan): StarterSeat[] {
+  return plan.seats.map((item) => {
+    const spec = starterSeats.find((s) => s.role === item.role)!;
+    return {
+      ...spec,
+      duty: [item.duty, spec.duty[1]],
+      state: item.state,
+      ...(item.kernel ? { kernel: { ...starterKernels[item.kernel], model: item.model ?? "default" } } : {}),
+      ...(item.state === "active" ? {} : { wants: starterKernels[item.preferred] }),
+    };
+  });
+}
+export function useTeam({ token, owner }: Session, empty: boolean) {
+  const root = "/_mau/v1",
+    key = ["onboarding", owner],
+    queries = useQueryClient();
+  const update = (next: Guide) =>
+    queries.setQueryData<Guide>(key, (old) => (old && old.version > next.version ? old : next));
+  const guide = useQuery({
+    queryKey: key,
+    queryFn: () => request<Guide>(root + "/onboarding", { token }),
+    retry: false,
+    refetchInterval: (q) => (q.state.data?.stage === "welcome" ? 3500 : 30000),
+  });
+  const single = !!guide.data?.members && Object.keys(guide.data.members).length === 2;
+  const plan = useQuery({
+    queryKey: ["starter-plan", owner],
+    queryFn: () => request<Plan>(root + "/starter-teams/plan", { token }),
+    enabled: empty || single || !!guide.data?.partial,
+    retry: false,
+    refetchInterval: single ? 30000 : false,
+  });
+  const apply = useMutation({
+    mutationFn: (template: "starter" | "blank") =>
+      request<Guide>(root + "/starter-teams/apply", {
+        token,
+        body: { template, key: newIdempotencyKey() },
+        timeoutMs: 300000,
+      }),
+    onSuccess: (next) => {
+      update(next);
+      void queries.invalidateQueries({ queryKey: ["starter-plan", owner] });
+    },
+    onError: () => {
+      void guide.refetch();
+    },
+  });
+  const action = async (action: "replay" | "skip" | "delegate", text?: string) => {
+    const next = await request<Guide>(root + "/onboarding/action", {
+      token,
+      body: { action, version: guide.data?.version ?? 0, key: newIdempotencyKey(), text },
+    });
+    update(next);
+    return next;
+  };
+  return { guide: guide.data, plan: plan.data, apply, action, single };
+}

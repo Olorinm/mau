@@ -18,7 +18,7 @@ function assertMacOS() {
   if (process.platform !== "darwin") fail("macos_required", { platform: process.platform });
 }
 
-function launchAgentLabel(mode: "native" | "docker") {
+export function launchAgentLabel(mode: "native" | "docker") {
   return mode === "native" ? "com.local.mau-native" : "com.local.mau-local";
 }
 
@@ -28,7 +28,7 @@ function parseMode(raw: string | undefined): "native" | "docker" {
   return mode;
 }
 
-function parsePort(raw: string | undefined): number {
+export function parsePort(raw: string | undefined): number {
   const port = Number(raw ?? "8790");
   if (!Number.isInteger(port) || port < 1 || port > 65535) fail("invalid_port", { value: raw });
   return port;
@@ -52,7 +52,7 @@ function cleanServicePath(nodeExec: string, home: string): string {
   return [...new Set(entries.filter(Boolean))].join(":");
 }
 
-function renderLaunchAgentPlist(params: {
+export function renderLaunchAgentPlist(params: {
   label: string;
   nodeExec: string;
   repoRoot: string;
@@ -60,6 +60,7 @@ function renderLaunchAgentPlist(params: {
   dir: string;
   mode: "native" | "docker";
   port: number;
+  managedConfig?: string;
   workspace?: string | undefined;
   hostConfig?: string | undefined;
 }): string {
@@ -92,6 +93,7 @@ ${argsXml}
   <string>${xmlEscape(params.repoRoot)}</string>
   <key>EnvironmentVariables</key>
   <dict>
+    ${params.managedConfig ? "<key>MAU_MANAGED_START</key><string>1</string><key>MAU_CONFIG_DIR</key><string>"+xmlEscape(params.managedConfig)+"</string>" : ""}
     <key>HOME</key>
     <string>${xmlEscape(params.home)}</string>
     <key>LANG</key>
@@ -114,12 +116,12 @@ ${argsXml}
 `;
 }
 
-function uid(): string {
+export function uid(): string {
   if (typeof process.getuid === "function") return String(process.getuid());
   return execFileSync("id", ["-u"], { encoding: "utf8" }).trim();
 }
 
-function launchctl(...args: string[]) {
+export function launchctl(...args: string[]) {
   return spawnSync("/bin/launchctl", args, { encoding: "utf8" });
 }
 
@@ -157,7 +159,7 @@ function resolveAppPath(explicit?: string): string {
   return DEFAULT_APP;
 }
 
-function readAgentState(label: string) {
+export function readAgentState(label: string) {
   const probe = launchctl("print", `gui/${uid()}/${label}`);
   if (probe.status !== 0) return { running: false, pid: null as number | null };
   const output = probe.stdout ?? "";
@@ -171,7 +173,7 @@ export function isNativeLaunchAgent() {
 }
 
 /** Only a CLI running inside this LaunchAgent can ask for a receipt in its own active conversation. */
-function insideAgent(pid: number) {
+export function insideAgent(pid: number) {
   const parents = new Map<number, number>();
   const output = spawnSync("/bin/ps", ["-axo", "pid=,ppid="], { encoding: "utf8" }).stdout;
   for (const line of (output ?? "").split("\n")) {

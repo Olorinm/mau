@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ListRow, PartnerAvatar, ProductIcon, SelectMenu, SettingsPage, SettingsSection, TextButton, useToast } from "@olorinm/agent-ui/app";
+import { ListRow, PartnerAvatar, ProductIcon, SelectMenu, SettingsPage, SettingsSection, TextButton, useConfirm, useToast } from "@olorinm/agent-ui/app";
 import { mauApi, type AgentSummary } from "../api/client";
 import { ApiError } from "../api/http";
 import { ledgerApi, newIdempotencyKey, type ChatSummary } from "../api/ledger";
@@ -11,11 +11,15 @@ import { useAvatarAppearance } from "../avatar";
 import { privacyPolicyUrl } from "./connectors";
 import { PurgeChatDialog } from "../screens/purge-chat-dialog";
 
-/** 通用: language and theme. */
+import { closeSettings } from "./route";
+import { resetPreferences, setPreference, usePreferences, type Preferences } from "./preferences";
+
+/** 通用: language, how the console looks and reads, and the way back into the team introduction. */
 export function GeneralPage() {
   const { language, setLanguage } = useI18n(), zh = language === "zh-CN";
   const [theme, setTheme] = useThemePreference();
   const [avatar, setAvatar] = useAvatarAppearance();
+  const preferences = usePreferences();
   return <SettingsPage title={zh ? "通用" : "General"}>
     <SettingsSection>
       <ListRow title={zh ? "语言" : "Language"} trailing={<SelectMenu label={zh ? "语言" : "Language"} value={language}
@@ -27,6 +31,96 @@ export function GeneralPage() {
         options={[{ value: "pixel", label: zh ? "像素小动物" : "Pixel animals" }, { value: "illustrated", label: zh ? "插画" : "Illustrated" }]}
         onChange={setAvatar} />} />
     </SettingsSection>
+    <SettingsSection title={zh ? "阅读" : "Reading"}>
+      <ListRow title={zh ? "对话字号" : "Conversation text size"}
+        trailing={<SelectMenu label={zh ? "对话字号" : "Conversation text size"} value={preferences["ui.fontSize"]}
+          options={[{ value: "small", label: zh ? "小" : "Small" }, { value: "standard", label: zh ? "标准" : "Standard" }, { value: "large", label: zh ? "大" : "Large" }]}
+          onChange={(value) => setPreference("ui.fontSize", value)} />} />
+      <ListRow title={zh ? "消息宽度" : "Message width"}
+        subtitle={zh ? "只改变对话一栏的宽度，会话列表不变。" : "Changes the conversation column only; the list keeps its width."}
+        trailing={<SelectMenu label={zh ? "消息宽度" : "Message width"} value={preferences["ui.readingWidth"]}
+          options={[{ value: "standard", label: zh ? "标准" : "Standard" }, { value: "wide", label: zh ? "宽屏" : "Wide" }]}
+          onChange={(value) => setPreference("ui.readingWidth", value)} />} />
+    </SettingsSection>
+    <SettingsSection>
+      <ListRow title={zh ? "团队引导" : "Team introduction"}
+        subtitle={zh ? "回到与 Leader 的第一次对话，再走一遍分工与 /discuss。" : "Back to the first conversation with the Leader: delegation, then /discuss."}
+        trailing={<TextButton onClick={() => { closeSettings(); window.dispatchEvent(new Event("mau:replay")); }}>{zh ? "重新体验" : "Replay"}</TextButton>} />
+    </SettingsSection>
+  </SettingsPage>;
+}
+
+/**
+ * 对话与协作: the thresholds and defaults the product itself keeps. How a partner should behave (when to open a
+ * thread, how to write) is said to the partner, not set here.
+ */
+export function CollaborationPage() {
+  const { language, t } = useI18n(), zh = language === "zh-CN";
+  const preferences = usePreferences();
+  const confirm = useConfirm();
+  const select = <K extends keyof Preferences>(key: K, label: string, options: ReadonlyArray<{ value: Preferences[K] & string; label: string; description?: string }>,
+    onChange: (value: Preferences[K] & string) => void = (value) => setPreference(key, value)) =>
+    <SelectMenu label={label} value={preferences[key] as Preferences[K] & string} options={options} onChange={onChange} />;
+  // Skipping approvals for every partner made from now on is the one choice here that is confirmed: it cannot be made from the command line at all.
+  const setPermission = async (mode: Preferences["partners.defaultPermissionMode"]) => {
+    if (mode === "bypass") {
+      const answer = await confirm({
+        title: zh ? "新建的伙伴默认跳过审批？" : "Skip approvals for new partners by default?",
+        body: zh ? "之后新建的伙伴执行命令、改动文件时不再询问你。在本机模式下，它们直接使用这台电脑上你的账号和文件。已有伙伴不受影响。"
+          : "Partners created from now on run commands and change files without asking. In native mode they act with your accounts and files on this computer. Existing partners are not changed.",
+        confirmLabel: zh ? "默认跳过审批" : "Skip by default", danger: true,
+      });
+      if (answer !== "primary") return;
+    }
+    setPreference("partners.defaultPermissionMode", mode);
+  };
+  const autoRotate = zh ? "空闲后自动换用新上下文" : "Fresh context after idle";
+  const ownerThreads = zh ? "我参与的话题" : "Threads I take part in";
+  const delegatedThreads = zh ? "伙伴之间派单的话题" : "Threads partners hand to each other";
+  const permission = zh ? "新建伙伴默认权限" : "Default permission for new partners";
+  return <SettingsPage title={zh ? "对话与协作" : "Conversations"}>
+    <SettingsSection title={zh ? "上下文" : "Context"}>
+      <ListRow title={autoRotate}
+        subtitle={zh ? "对话又长又久未活动时，下一条消息从新的上下文开始；聊天记录和记忆都保留。" : "When a conversation is long and has gone quiet, the next message starts a fresh context. History and memory are kept."}
+        trailing={select("session.autoRotate", autoRotate, [
+          { value: "saving", label: zh ? "节省" : "Saving", description: zh ? "超过 100K 且空闲 4 小时" : "Over 100K and idle 4 hours" },
+          { value: "balanced", label: zh ? "平衡" : "Balanced", description: zh ? "超过 200K 且空闲 12 小时" : "Over 200K and idle 12 hours" },
+          { value: "long", label: zh ? "延长" : "Long", description: zh ? "超过 400K 且空闲 24 小时" : "Over 400K and idle 24 hours" },
+          { value: "off", label: zh ? "关闭" : "Off", description: zh ? "只在你输入 /new 时更换" : "Only when you send /new" },
+        ])} />
+    </SettingsSection>
+    <SettingsSection title={zh ? "侧栏话题" : "Threads in the sidebar"}
+      note={zh ? "收起的话题没有删除：在伙伴的对话里随时能翻到，有新回复时会回到侧栏。" : "A thread that is put away is not deleted: it stays in the partner's conversation, and comes back when it has a new reply."}>
+      <ListRow title={ownerThreads}
+        subtitle={zh ? "你发起或回复过的话题，以及 Leader 为你开的话题。" : "Threads you opened or wrote in, and the ones the Leader opened for you."}
+        trailing={select("threads.autoHideOwnerAfter", ownerThreads, [
+          { value: "2h", label: zh ? "2 小时后收起" : "After 2 hours" },
+          { value: "24h", label: zh ? "24 小时后收起" : "After 24 hours" },
+          { value: "7d", label: zh ? "7 天后收起" : "After 7 days" },
+        ])} />
+      <ListRow title={delegatedThreads}
+        subtitle={zh ? "伙伴把子任务交给另一个伙伴时开的话题，你通常只需要看结果。" : "Opened when one partner hands a subtask to another; you usually only need the result."}
+        trailing={select("threads.autoHideDelegatedAfter", delegatedThreads, [
+          { value: "immediate", label: zh ? "完成后即收起" : "When it is done" },
+          { value: "2h", label: zh ? "2 小时后收起" : "After 2 hours" },
+          { value: "24h", label: zh ? "24 小时后收起" : "After 24 hours" },
+        ])} />
+    </SettingsSection>
+    <SettingsSection title={zh ? "伙伴" : "Partners"}
+      note={preferences["partners.defaultPermissionMode"] === "bypass"
+        ? <span className="mau-settings-warning">{zh ? "新建的伙伴将不经询问执行命令和改动文件。只在你信任的环境里这样设置。" : "New partners will run commands and change files without asking. Use this only in an environment you trust."}</span>
+        : (zh ? "只影响之后新建的伙伴；每个伙伴的权限仍可在它的资料里单独调整。" : "Applies to partners created from now on; each partner's own mode can still be changed in its profile.")}>
+      <ListRow title={permission}
+        trailing={select("partners.defaultPermissionMode", permission, [
+          { value: "default", label: t("permission.default"), description: zh ? "按运行环境自己的策略询问" : "Asks as the environment's own policy says" },
+          { value: "ask", label: t("permission.ask"), description: zh ? "每次操作前都先问你" : "Asks before every operation" },
+          { value: "auto", label: t("permission.auto"), description: zh ? "安全的操作自动放行，其余询问" : "Safe operations pass; the rest ask" },
+          { value: "bypass", label: t("permission.bypass"), description: zh ? "不再询问 · 只能在这里开启" : "Never asks · can only be turned on here" },
+        ], (mode) => void setPermission(mode))} />
+    </SettingsSection>
+    <div className="mau-settings-end">
+      <TextButton tone="neutral" onClick={() => resetPreferences(["session.autoRotate", "threads.autoHideOwnerAfter", "threads.autoHideDelegatedAfter", "partners.defaultPermissionMode"])}>{zh ? "恢复默认" : "Restore defaults"}</TextButton>
+    </div>
   </SettingsPage>;
 }
 

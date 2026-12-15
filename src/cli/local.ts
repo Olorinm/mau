@@ -15,7 +15,7 @@ import { privateFile } from "../files.js";
 import { mau } from "./client.js";
 import { fail, text, type Command, type Invocation } from "./command.js";
 import { findInstalledMacApp, isNativeLaunchAgent } from "./macos.js";
-import { configDirectory, writeSession } from "./session.js";
+import { configDirectory, readSession, writeSession } from "./session.js";
 
 /** The namespace of a local Mau's one owner. */
 export const LOCAL_SERVER = "localhost";
@@ -34,7 +34,7 @@ function sandboxProxy(value: string) {
 }
 
 /** Whether nothing listens on the port yet. */
-const portFree = (port: number) => new Promise<boolean>((done) => {
+export const portFree = (port: number) => new Promise<boolean>((done) => {
   const probe = createServer();
   probe.once("error", () => done(false));
   probe.listen(port, HOST, () => probe.close(() => done(true)));
@@ -70,12 +70,17 @@ async function prepare(options: Invocation["options"], runtime: Runtime, note: I
   if (Number(runtime.nodeVersion.split(".")[0]) < 24) throw new DeployError("node_24_required", `this is Node.js ${runtime.nodeVersion}`, "Install Node.js 24 or later.");
   const port = Number(text(options.port) ?? "8790");
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new DeployError("invalid_port", "--port is a TCP port number");
-  source.assertCheckout("local");
-  if (source.staleArchives(source.pin()).length || !existsSync(source.startHost) || !existsSync(source.officialSkills))
-    throw new DeployError("platform_archives_missing", "the pinned Agent Kit packages are not installed in this checkout", "node scripts/bootstrap.mjs && npm run build");
+
   const mode = text(options.mode) ?? "docker";
   if (mode !== "native" && mode !== "docker") throw new DeployError("invalid_local_mode", mode);
   const native = mode === "native";
+  if (native) {
+    if (!existsSync(source.path("dist","main.js"))) throw new DeployError("native_runtime_missing","Install the Mau runtime.");
+  } else {
+    source.assertCheckout("local");
+    if (source.staleArchives(source.pin()).length || !existsSync(source.startHost) || !existsSync(source.officialSkills))
+      throw new DeployError("platform_archives_missing", "the pinned Agent Kit packages are not installed in this checkout", "node scripts/bootstrap.mjs && npm run build");
+  }
   if (native && (options["codex-auth"] !== undefined || options["sandbox-proxy"] !== undefined))
     throw new DeployError("docker_only_option", "Native kernels use the current user's credentials and network.");
   if (!native && (options.workspace !== undefined || options["host-config"] !== undefined))
@@ -137,7 +142,15 @@ async function local({ options, note, signal }: Invocation, runtime: Runtime = s
     }
     await delay(250);
   }
-  writeSession({ url, owner, login: "local", tokenFile, ...(prepared.native ? { mode: "native" } as const : {}) }, runtime.env, runtime.home);
+  const managed = runtime.env.MAU_MANAGED_START === "1";
+  const session = { url, owner, login: "local" as const, tokenFile, ...(prepared.native ? { mode: "native" } as const : {}) };
+  if (managed) {
+    writeSession(session, { MAU_CONFIG_DIR: prepared.path });
+    privateFile(join(prepared.path,"service.json"), {pid:process.pid,port:prepared.port,root:source.root, managedBy:isNativeLaunchAgent() ? "launchd":"process"});
+  }
+  const existing = readSession(runtime.env,runtime.home);
+  if (!managed || !existing || ("login" in existing && existing.tokenFile===tokenFile))
+    writeSession(session, runtime.env, runtime.home);
   let openedApp: string | undefined;
   if (options.app === true) {
     if (process.platform !== "darwin") note("--app is only supported on macOS; continuing with the web console URL.");
@@ -152,7 +165,7 @@ async function local({ options, note, signal }: Invocation, runtime: Runtime = s
   }
   process.stdout.write(JSON.stringify({ url, owner, dir: prepared.path,
     // The console takes the token from the fragment, which a browser never sends to a server.
-    ...(prepared.webRoot ? { console: `${url}/#token=${token}` } : {}),
+    ...(!managed && prepared.webRoot ? { console: `${url}/#token=${token}` } : {}),
     ...(openedApp ? { app: openedApp } : {}),
     ...(prepared.proxy ? { sandboxProxy: prepared.proxy } : {}),
     next: [...(prepared.profile ? [`mau partner create helper --profile ${prepared.profile}`] : []), 'mau chat send helper "hello"', "mau --help", "mau deploy --hostname HOSTNAME --owner-email EMAIL"],

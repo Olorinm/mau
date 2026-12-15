@@ -48,6 +48,7 @@ export async function doctor(input: DoctorInput, runtime: Runtime = systemRuntim
   await check("node", () => Number(runtime.nodeVersion.split(".")[0]) >= 24 ? good(`Node.js ${runtime.nodeVersion}`) : bad(`Node.js ${runtime.nodeVersion}`, "Install Node.js 24 or later."));
   let checkout = false, revision: string | undefined;
   await check("source-checkout", async () => {
+    if (local?.mode === "native") return good("native runtime");
     if (local) { source.assertCheckout("local"); return good(source.root); }
     try { source.assertCheckout(); revision = await source.revision(); }
     catch (error) { if (error instanceof DeployError) return unknown(`${error.detail}; only a deployment needs it`, error.fix); throw error; }

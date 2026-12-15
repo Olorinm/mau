@@ -1,6 +1,7 @@
 import { Fragment, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { MotionMenu, MotionMenuItem, SearchField } from "@olorinm/agent-ui/pages";
-import { ProductIcon, TextButton } from "@olorinm/agent-ui/app";
+import { PartnerAvatar, ProductIcon, TextButton } from "@olorinm/agent-ui/app";
+import "../onboarding/onboarding.css";
 
 /** One conversation the owner can switch to: a partner (with or without a chat yet), a group, or another channel's session. */
 export interface ChatEntry {
@@ -19,6 +20,16 @@ export interface ChatEntry {
   /** All thread replies, including sessions outside the current page. */
   threadUnread?: number;
   threads?: readonly ThreadRow[] | undefined;
+}
+/** A place in the team that no signed-in kernel fills yet: it is not a partner, and says what would make it one. */
+export interface RosterSeat {
+  key: string;
+  name: string;
+  /** What fills it: 登录 Codex 激活. */
+  note: string;
+  /** The seed its figure is drawn from, asleep. */
+  seed: string;
+  onSelect(): void;
 }
 /** One thread under its partner: its title and how it stands. */
 export interface ThreadRow {
@@ -80,7 +91,9 @@ export function ThreadButton({ onClick, ...props }: Omit<ButtonHTMLAttributes<HT
  * The conversations, one row each, with the last message and what is unread; or one partner's profile on top of
  * them, with the way back. It is the side of a wide window and the first page of a narrow one.
  */
-export function ChatRoster({ sections, current, onPick, label, searchLabel, emptyLabel, dismissed, addLabel, lead, profile, onProfile, onBack, mode = "full" }: {
+export function ChatRoster({ sections, current, onPick, label, searchLabel, emptyLabel, dismissed, addLabel, lead, profile, onProfile, onBack, mode = "full", seats }: {
+  /** Places of the starter team that wait for a sign-in, shown after the partners. */
+  seats?: readonly RosterSeat[] | undefined;
   /** `strip`: avatars only. `away`: kept out of sight, and out of reach of the keyboard. */
   mode?: "full" | "strip" | "away";
   sections: readonly ChatSection[]; current: string | undefined; onPick(entry: ChatEntry): void;
@@ -152,6 +165,17 @@ export function ChatRoster({ sections, current, onPick, label, searchLabel, empt
       </Fragment>
     );
   };
+  const seat = (item: RosterSeat) => (
+    <div key={item.key} className="mau-roster-item mau-roster-seat">
+      <button type="button" className="mau-roster-row" aria-haspopup="dialog" title={item.note} onClick={item.onSelect}>
+        <span className="mau-roster-seat-figure" style={{ width: 40, height: 40 }}><PartnerAvatar seed={item.seed} fallbackName={item.name} size={40} state="offline" animated={false} /></span>
+        <span className="mau-roster-text">
+          <span className="mau-roster-name">{item.name}</span>
+          <span className="mau-roster-preview">{item.note}</span>
+        </span>
+      </button>
+    </div>
+  );
   if (profile) return (
     <aside className="mau-roster agent-page-surface" data-view="profile" aria-label={profile.label}>
       <div className="mau-roster-top">
@@ -180,6 +204,7 @@ export function ChatRoster({ sections, current, onPick, label, searchLabel, empt
               ) : null}
           </h3>
           {section.entries.map(row)}
+          {index === 0 && !query ? seats?.map(seat) : null}
         </section>
       ) : null)}
       {empty ? <div className="mau-muted mau-roster-empty">

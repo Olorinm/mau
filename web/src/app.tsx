@@ -1,5 +1,6 @@
 import { useThemePreference } from "./theme";
 import { MauMark } from "./mau-mark";
+import { connectPreferences } from "./settings/preferences";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, PartnerAvatar, PartnerAvatarAppearanceProvider, useCompactLayout, useToast } from "@olorinm/agent-ui/app";
@@ -36,6 +37,7 @@ export function App() {
   const queries = useQueryClient();
   const [boot, setBoot] = useState<Boot>();
   const [session, setSession] = useState<Session | null>(null);
+  useEffect(() => session ? connectPreferences(session.token, () => toast({kind:"error",title: t("common.retry")})) : undefined, [session?.owner, session?.token]);
   const phase = useSyncExternalStore(recovery.subscribe, recovery.snapshot);
   const paused = authBlocked(phase);
   useEffect(() => {

@@ -1,3 +1,4 @@
+import { preferences, threadRetention, type Preferences } from "./preferences.js";
 import type { DurableStore } from "./store.js";
 
 const SESSIONS = "partner_sessions", USE = "partner_session_use", CONTINUED = "partner_session_continued";
@@ -8,7 +9,13 @@ const SESSIONS = "partner_sessions", USE = "partner_session_use", CONTINUED = "p
  */
 export const SPENT_TOKENS = 200_000, SPENT_IDLE_MS = 12 * 3_600_000;
 /** A thread stays in the owner's list of a partner for this long after the owner last wrote in it. */
-export const HOT_MS = 2 * 3_600_000;
+export const HOT_MS = 24 * 3_600_000;
+export function visibleThread(session: PartnerSession, now: number, p: Preferences, lastAt = session.createdAt) {
+  if (session.roster?.state === "archived") return false;
+  const delegated = !session.ownerLast && !!session.startedBy.agentId && session.startedBy.agentId !== session.agentId;
+  const since = Math.max(Date.parse(session.ownerLast?.at ?? lastAt), session.roster ? Date.parse(session.roster.at) : 0);
+  return now - since < threadRetention(p, delegated);
+}
 /** The sessions of other partners one session's record names as the ones it sent work to. */
 const SENT_LINKS = 20;
 
@@ -83,10 +90,10 @@ export class PartnerSessions {
     return this.store.newest<PartnerSession>(SESSIONS, [{ members: ["owner"], value: owner }, { members: ["agentId"], value: agentId },
       { members: ["roster.state"], value: "archived" }], -1).map(entry => entry.value);
   }
-  restored(owner: string, agentId: string, limit: number, now: number) {
+  restored(owner: string, agentId: string, limit: number, now: number, prefs = preferences(this.store, owner)) {
     return this.store.newest<PartnerSession>(SESSIONS, [{ members: ["owner"], value: owner }, { members: ["agentId"], value: agentId },
       { members: ["roster.state"], value: "restored" }], limit, { by: "roster.at" })
-      .map(entry => entry.value).filter(session => now - Date.parse(session.roster!.at) < HOT_MS);
+      .map(entry => entry.value).filter(session => visibleThread(session, now, prefs));
   }
   /** The owner wrote in the session. */
   said(id: string, text: string, at = Date.now()) { return this.change(id, session => ({ ...session, ownerLast: { text: titleOf(text), at: iso(at) } })); }
@@ -123,10 +130,19 @@ export class PartnerSessions {
     return uses;
   }
   /** The contexts that are large and cold now. */
-  spentUses(now = Date.now()): SessionUse[] { return this.store.entries<SessionUse>(USE).map(entry => entry.value).filter(use => this.spent(use, now)); }
+  spentUses(now = Date.now()): SessionUse[] {
+    const owners = new Map<string, Preferences>();
+    return this.store.entries<SessionUse>(USE).map(entry => entry.value).filter(use => {
+      if (!owners.has(use.owner)) owners.set(use.owner, preferences(this.store, use.owner));
+      return this.spent(use, now, owners.get(use.owner));
+    });
+  }
   /** Large and cold: see `SPENT_TOKENS`. A context whose kernel reports no size is never spent. */
-  spent(use: SessionUse | undefined, now = Date.now()): boolean {
-    return use?.tokens !== undefined && use.tokens > SPENT_TOKENS && now - Date.parse(use.lastAt) > SPENT_IDLE_MS;
+  spent(use: SessionUse | undefined, now = Date.now(), prefs = use && preferences(this.store, use.owner)): boolean {
+    if (!prefs || use?.tokens === undefined || prefs["session.autoRotate"] === "off") return false;
+    const [tokens, idle] = ({saving: [100_000, 4 * 3600000], balanced: [SPENT_TOKENS, SPENT_IDLE_MS],
+      long: [400_000, 24 * 3600000]} as const)[prefs["session.autoRotate"]];
+    return use.tokens > tokens && now - Date.parse(use.lastAt) > idle;
   }
   /** The session went on in a new context: `earlier` is the one that held what was said so far. */
   continued(agentId: string, sessionId: string, earlier: string) {

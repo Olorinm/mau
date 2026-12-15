@@ -9,7 +9,9 @@ import { APPROVAL_DISPLAY_LIMIT, type ApprovalDesk } from "./connector-approvals
 import type { MemorySource } from "./partner-context.js";
 import { dutySchema, permissionModeSchema, type PermissionMode } from "./environments.js";
 import { DISCUSS_COMMAND, DISCUSSION_LIMIT, DISCUSSION_REMINDER, EXTERNAL_PARTNERS, PARTNERS_DESCRIPTION, OWNER_APPROVAL, KERNEL_KEPT, NEXT, OTHER_KERNELS, OPENING_BYTES, QUOTED_ROUNDS, QUOTED_TEXT_BYTES, SESSION_REFUSED, SESSIONS_NOTE, THREAD_OPENED, THREAD_REFUSED, THREADS_DESCRIPTION, WAITING_LIMIT, discussionQuestion, discussionText, roundView, contextText, continuedText, externalIncoming, forwardedText, incoming, noticeText, returned, shortened, threadOpening } from "./partner-text.js";
-import { HOT_MS, OWNER_STARTED, PartnerSessions, earlierContext, sessionOf, titleOf, type PartnerSession, type SessionUse } from "./partner-sessions.js";
+import { guideTurn, guideResult } from "./onboarding.js";
+import { preferences } from "./preferences.js";
+import { visibleThread, OWNER_STARTED, PartnerSessions, earlierContext, sessionOf, titleOf, type PartnerSession, type SessionUse } from "./partner-sessions.js";
 
 const TRANSFERS = "partner_thread_transfers", FORWARDS = "partner_thread_forwards";
 const NO_FORK = new Set(["native_sessions_unsupported", "host_native_sessions_unsupported", "native_session_fork_unsupported",
@@ -1300,20 +1302,24 @@ export class Partners {
   }
 
   /** Only send roster changes in private conversations, including owner threads. */
-  async turnContext(admission: RunAdmission, hasPartners: boolean, sessionKey?: string): Promise<{ partners?: string; continues?: string; discussion?: string }> {
+  async turnContext(admission: RunAdmission, hasPartners: boolean, sessionKey?: string): Promise<{ partners?: string; continues?: string; discussion?: string; delegation?: string }> {
     const turn = this.turn(admission);
     if (!turn) return {};
     const owner = admission.owner, self = admission.agentId;
     // The session went on in a new context (`retire`): a turn there is told where the earlier part is, until one has completed.
     const session = await this.sessionOfTurn(admission, turn).catch(() => undefined);
     const continued = session ? this.sessions.continuation(self, session, admission.reference) : undefined;
-    const instructions: { continues?: string; discussion?: string } = {};
+    const instructions: { delegation?: string; continues?: string; discussion?: string } = {};
     if (continued) instructions.continues = continuedText(continued.earlier, this.sessions.get(continued.sessionId)?.title);
     if (!hasPartners || turn.kind === "message") return instructions;
     if (turn.kind === "owner") {
       const chat = await this.ownerConversation(admission, true).catch(() => undefined);
       if (!chat) return instructions;
       if (chat.asked && discussionQuestion(chat.asked)) instructions.discussion = DISCUSS_COMMAND;
+      else if (chat.asked && !this.sessions.get(chat.origin.sessionId)) {
+        const instruction = guideTurn(this.store, owner, self, admission.reference, chat.asked);
+        if (instruction) instructions.delegation = instruction;
+      }
     }
     const roster = this.summary(owner, false).filter(partner => partner.id !== self);
     const { partners } = contextText({ roster });
@@ -1554,27 +1560,29 @@ export class Partners {
     const preview = (messages: PartnerMessage[]) => ({ ...roundView(messages),
       members: messages.map(m => ({ id: m.to.agentId, name: m.to.name, messageId: m.id })) });
     const now = Date.now(), other = (link: { agentId: string; sessionId: string }) => ({ ...link, chatId: `obs:${link.agentId}:${link.sessionId}` });
-    const view = (session: PartnerSession) => ({ id: session.id, chatId: `obs:${agentId}:${session.id}`, title: session.title,
+    const prefs = preferences(this.store, owner);
+    const view = (session: PartnerSession) => {
+      const usage = this.used(session);
+      return { id: session.id, chatId: `obs:${agentId}:${session.id}`, title: session.title,
       startedBy: { id: session.startedBy.agentId, name: names.get(session.startedBy.agentId) ?? session.startedBy.name },
-      createdAt: session.createdAt, ...this.used(session), working: working.has(session.id),
+      createdAt: session.createdAt, ...usage, working: working.has(session.id),
       ...(pending.has(session.id) ? { discussion: preview(pending.get(session.id)!) } : {}),
       // In sight under the partner while a partner's work runs in it or the owner wrote in it a moment ago. What the
       // console knows of the chat itself (a turn that runs, a card that waits, something unread) keeps it there too.
       ...(session.roster?.state === "archived" ? { archived: true } : {}),
-      hot: working.has(session.id) || (session.roster?.state !== "archived" && (
-        (session.ownerLast !== undefined && now - Date.parse(session.ownerLast.at) < HOT_MS)
-        || (session.roster !== undefined && now - Date.parse(session.roster.at) < HOT_MS))),
+      hot: working.has(session.id) || visibleThread(session, now, prefs, usage.lastAt),
       ...(session.ownerLast ? { ownerLast: session.ownerLast.text } : {}),
       ...(session.from && names.has(session.from.agentId) ? { parent: other(session.from) } : {}),
-      ...(session.sent?.some(link => names.has(link.agentId)) ? { delegated: session.sent.filter(link => names.has(link.agentId)).map(other) } : {}) });
+      ...(session.sent?.some(link => names.has(link.agentId)) ? { delegated: session.sent.filter(link => names.has(link.agentId)).map(other) } : {}) };
+    };
     const began = this.sessions.began(owner, agentId, limit + 1, { before: page.before }), data = began.slice(0, limit).reverse();
     if (page.before !== undefined) return { data: data.map(view), earlier: began.length > limit ? data[0]!.id : null };
     // Something happened in a session when a turn ended in one of its contexts. Contexts of the partner's other sessions are passed over.
     // A thread the owner wrote in a moment ago is among them before its first turn has ended.
     const active = new Map<string, PartnerSession>(), mine = (id: string) => { const session = this.sessions.get(id); return session?.owner === owner && session.agentId === agentId ? session : undefined; };
     for (const id of working) { const session = mine(id); if (session && active.size < ACTIVE_THREADS) active.set(id, session); }
-    for (const session of this.sessions.restored(owner, agentId, ACTIVE_THREADS, now)) if (active.size < ACTIVE_THREADS) active.set(session.id, session);
-    for (const session of began) if (session.roster?.state !== "archived" && session.ownerLast && now - Date.parse(session.ownerLast.at) < HOT_MS && active.size < ACTIVE_THREADS) active.set(session.id, session);
+    for (const session of this.sessions.restored(owner, agentId, ACTIVE_THREADS, now, prefs)) if (active.size < ACTIVE_THREADS) active.set(session.id, session);
+    for (const session of began) if (session.ownerLast && visibleThread(session, now, prefs) && active.size < ACTIVE_THREADS) active.set(session.id, session);
     for (let from = 0, chunk = this.sessions.uses(agentId, 200); active.size < ACTIVE_THREADS && chunk.length; chunk = chunk.length < 200 ? [] : this.sessions.uses(agentId, 200, from += 200))
       for (const use of chunk) { const session = mine(sessionOf(use.sessionId)); if (session && active.size < ACTIVE_THREADS) active.set(session.id, session); }
     return { data: data.map(view), earlier: began.length > limit ? data[0]!.id : null, active: [...active.values()].map(view) };
@@ -2010,6 +2018,8 @@ export class Partners {
       ...(this.sessions.get(sessionOf(batch.origin.sessionId)) ? {} : { reply: batch.reply }),
       admission: { kind: "delegation", owner: batch.owner, agentId: batch.agentId, reference: batch.id,
         toolGrants: { feishu: authorization.feishu, connectedApps: { connections: authorization.connections, ...(authorization.operations ? { operations: authorization.operations } : {}) } } } });
+    for (const message of messages) if (!message.discussion && message.result?.status === "completed" && message.ownerAsked)
+      guideResult(this.store, batch.owner, batch.agentId, message.origin.taskId, message.ownerAsked);
   }
   /** Where the owner is asked for a turn that handles a message: the conversation the message was sent from. */
   private desk(message: PartnerMessage): ApprovalDesk & { request(id: string): Promise<OwnerRequestResult | undefined> } {

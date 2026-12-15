@@ -145,6 +145,12 @@ export class ModelSettings {
     } catch { return prior ? { ...prior.reading, selection: {}, source: "saved" } : { models: [], efforts: [], selection: {}, source: "none" }; }
   }
 
+  /** Read a previously observed Host menu without starting a kernel or changing the selection. */
+  cachedMenu(agentId: string) {
+    const menu = this.menu(agentId);
+    return this.savedMenu(menu?.key ?? agentId, menu?.binding)?.reading;
+  }
+
   /** The runtime's own model as it was last read for the agent, without asking its Host. */
   defaultModel(agentId: string) {
     const menu = this.menu(agentId);

@@ -20,6 +20,26 @@ Creation and `partner edit --name` take a name of up to 48 characters starting w
 Spaces, underscores and hyphens are allowed after the first character.
 `mau help` lists every command. `mau <noun> --help` adds the options of one group.
 
+## Runtime and setup
+
+The full [runtime installer](https://github.com/Olorinm/mau/blob/main/docs/INSTALL_FOR_AGENT.md) includes Node and the Web console.
+Use `mau doctor` to check your machine, then `mau up --wait` to start native Mau. Native partners can access your files and network without container isolation.
+Use `mau status` to check the service and `mau stop` when it is idle. A saved remote login stays in place. Set `MAU_TARGET=native` to use the local service in that case.
+
+```sh
+mau team init --template starter --dry-run
+mau team init --template starter
+mau config list
+mau config get ui.fontSize
+mau config set ui.fontSize large
+mau config reset ui.fontSize
+```
+
+The setup and preferences commands also work through the remote client. A single available starter kernel creates two partners.
+Run team setup again after adding another kernel to fill the last seat. Skipping approvals by default requires confirmation in Web settings.
+Use `--pretty` to indent JSON. Error responses retain `error` and include `code`, `message`, `fixCommand`, `humanAction`, `requiresHuman` and `nextSteps`.
+An absent repair command is reported as `null`.
+
 ## Run Mau on this machine
 
 ```sh
@@ -106,6 +126,7 @@ scope that would allow it. `"access": "owner"` in the edge identity remains the 
 ```sh
 mau profiles                                              # the environment profiles you can use
 mau partner create helper --profile codex --duty "Keeps my calendar"
+mau partner create analyst --profile codex --permission-mode ask --model "$MODEL" --effort high
 mau partner create scout --share helper                   # runs in helper's environment
 mau partner create laptop --external                      # an agent on your computer; prints its pairing code
 mau partner edit laptop --name Workstation --duty "Works on my computer"

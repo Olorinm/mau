@@ -1,0 +1,11 @@
+:root[data-mau-font="small"] .mau-stage .room-chat-stream { --thread-body-font-size: 14px; }
+:root[data-mau-font="large"] .mau-stage .room-chat-stream { --thread-body-font-size: 18px; }
+:root[data-mau-reading="wide"] .mau-stage { --mau-reading-width: 1080px; }
+@media (min-width: 761px) {
+  .mau-stage .room-composer { padding-inline: 28px; }
+  .mau-stage .room-composer .room-composer-og { width: min(var(--mau-reading-width, 820px), 100%); }
+}
+/* 设置 · 对话与协作: the warning under a risky default, and the restore-defaults action. */
+.mau-settings-warning { color: var(--c-warning); }
+.mau-settings-end { display: flex; justify-content: flex-end; margin-top: var(--space-section); }
+.mau-settings-end .agent-text-button { flex: none; margin: 0; font-size: var(--fs-caption); white-space: nowrap; }

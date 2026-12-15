@@ -34,13 +34,13 @@ export class LocalRestart {
     return { busy, running };
   }
 
-  request(owner: string, pid: number, fromHost: boolean) {
+  request(owner: string, pid: number, fromHost: boolean, expected?: string) {
     if (pid !== this.service.pid) throw new RouterError("launch_agent_changed", 409);
     const previous = this.store.get<Intent>(collection, key);
     if (previous && previous.pid === pid && this.timer) return { status: "scheduled", id: previous.id, expected: previous.expected };
     if (previous) throw new RouterError("restart_check_pending", 409);
     const { busy, running } = this.activity(owner);
-    const intent: Intent = { id: randomUUID(), owner, startedAt: Date.now(), pid, expected: this.service.expected(),
+    const intent: Intent = { id: randomUUID(), owner, startedAt: Date.now(), pid, expected: expected ?? this.service.expected(),
       ...(fromHost && running.length === 1 ? { target: running[0]! } : {}) };
     this.store.set(collection, key, intent);
     // A turn's last output can enqueue another turn. Require two consecutive idle checks.

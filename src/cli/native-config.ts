@@ -1,4 +1,4 @@
-// Native startup is a source-checkout command. Load Host only when the user selects this mode.
+// Only the full runtime and source distributions include Host. Load Host only when the user selects this mode.
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";

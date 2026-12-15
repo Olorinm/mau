@@ -1,3 +1,6 @@
+import { preferencePatch } from "./preferences.js";
+import { teamInput } from "./starter-teams.js";
+import { guideAction } from "./onboarding.js";
 import { z } from "zod";
 import { agentProfileName, routerApiReference, routerRouteScope } from "@agent-router/server";
 import { connectInputSchema, policySettingsSchema, siteAccessInputSchema } from "./connector-accounts.js";
@@ -25,7 +28,7 @@ const threadMessage = {
 /** The request bodies of `/_mau/v1` that `src/app.ts` validates itself; the routes parse with these and the reference shows them. */
 export const apiInput = {
   empty: z.object({}).strict(),
-  restart: z.object({ pid: z.number().int().positive(), fromHost: z.boolean() }).strict(),
+  restart: z.object({ pid: z.number().int().positive(), fromHost: z.boolean(), expected: z.string().regex(/^[a-zA-Z0-9._-]{1,128}$/).optional() }).strict(),
   ruleUpdate: z.object({ expectedVersion: z.number().int().positive(), rule: z.unknown() }).strict(),
   ruleState: z.object({ status: z.enum(["active", "paused"]) }).strict(),
   ruleRun: z.object({ requestId: z.string().min(1).max(160) }).strict(),
@@ -86,6 +89,13 @@ const agent = "/agents/:id", account = "/connector-accounts/:id", rule = "/proac
 
 /** Every route `src/app.ts` serves. A test compares it with the routes registered there, so neither can be changed alone. */
 export const mauApiReference: ApiRoute[] = [
+  route("GET", "/preferences", "The owner's settings, available values and version."),
+  route("PATCH", "/preferences", "Change owner preferences. Null restores the default.", preferencePatch, "manage"),
+  route("GET", "/doctor", "The available runtimes and their authentication status when known."),
+  route("GET", "/starter-teams/plan", "Preview the initial team on this service."),
+  route("POST", "/starter-teams/apply", "Create the initial team or finish a partial setup.", teamInput, "manage"),
+  route("GET", "/onboarding", "Current team introduction."),
+  route("POST", "/onboarding/action", "Start, skip or replay the introduction.", guideAction, "manage"),
   { method: "GET", path: "/oauth/callback", scope: "read", summary: "Where a provider sends the owner's browser back after OAuth consent; not under /_mau/v1, not a JSON route, and accepted only from the browser that started the consent." },
   route("GET", "/info", "How to sign in and out; the only route that needs no sign-in."),
   route("GET", "/account", "The signed-in owner."),
@@ -94,6 +104,7 @@ export const mauApiReference: ApiRoute[] = [
   { ...route("GET", "/tokens", "The owner's access tokens, newest first, without their secrets; for the signed-in owner only."), scope: "owner" },
   route("POST", "/tokens", "Create an access token that lets an Access service token of the owner do more than read; the answer has the token, once.", apiInput.newToken, "owner"),
   route("DELETE", "/tokens/:id", "Revoke an access token.", undefined, "owner"),
+  { ...route("GET", "/local/idle", "Check for running turns and pending inputs across the owner's conversations."), scope: "owner" },
   route("POST", "/local/restart", "Ask the local macOS LaunchAgent to restart once active conversations are idle.", apiInput.restart, "owner"),
 
   route("GET", "/agents", "The owner's partners, each with its kind, channel connections, duty, kernel, environment or computer, and dismissal."),

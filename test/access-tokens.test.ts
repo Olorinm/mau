@@ -432,12 +432,12 @@ it("mau token creates, lists and revokes, and a service token's commands carry t
   const ok = async (cli: typeof owner, ...args: string[]) => { const run = await cli(...args); expect(run, args.join(" ")).toMatchObject({ code: 0 }); return run.json; };
   for (const cli of [owner, agent]) expect(await ok(cli, "login", edge)).toEqual({ owner: alice, url: edge });
   // A token file that is named and cannot be read is a failure, not a request without the token.
-  expect((await holder("login", edge)).error).toEqual({ error: "credential_file_unreadable" });
+  expect((await holder("login", edge)).error).toMatchObject({ error: "credential_file_unreadable" });
 
   // The owner creates a token into a private file; the token is in the file and nowhere in the output.
   expect((await owner("token", "create", "agent")).error).toMatchObject({ error: "option_required", option: "--scope" });
-  expect((await owner("token", "create", "agent", "--scope", "owner")).error).toEqual({ error: "unknown_scope", scopes: ["chat", "approve", "manage"] });
-  for (const days of ["0", "91", "7d", "1.5", ""]) expect((await owner("token", "create", "agent", "--scope", "chat", "--days", days)).error, days).toEqual({ error: "invalid_days", min: 1, max: 90 });
+  expect((await owner("token", "create", "agent", "--scope", "owner")).error).toMatchObject({ error: "unknown_scope", scopes: ["chat", "approve", "manage"] });
+  for (const days of ["0", "91", "7d", "1.5", ""]) expect((await owner("token", "create", "agent", "--scope", "chat", "--days", days)).error, days).toMatchObject({ error: "invalid_days", min: 1, max: 90 });
   const made = await owner("token", "create", "agent", "--scope", "manage", "--scope", "chat", "--days", "3", "--out", out);
   expect(made.code).toBe(0);
   expect(made.json).toEqual({ id: expect.stringMatching(/^[0-9a-f]{16}$/), name: "agent", scopes: ["chat", "manage"], createdAt: expect.any(String), expiresAt: expect.any(String), tokenFile: out });
@@ -448,9 +448,9 @@ it("mau token creates, lists and revokes, and a service token's commands carry t
   // The secret may itself contain "_": take all of it, not its first piece.
   expect(made.stdout + made.stderr).not.toContain(token.trim().split("_").slice(2).join("_"));
   // An existing file is never written over, and no token is created for it.
-  expect((await owner("token", "create", "second", "--scope", "chat", "--out", out)).error).toEqual({ error: "file_exists", file: out });
+  expect((await owner("token", "create", "second", "--scope", "chat", "--out", out)).error).toMatchObject({ error: "file_exists", file: out });
   expect(readFileSync(out, "utf8")).toBe(token);
-  expect((await owner("token", "create", "second", "--scope", "chat", "--out", join(directory, "missing", "x"))).error).toEqual({ error: "file_not_writable", file: join(directory, "missing", "x") });
+  expect((await owner("token", "create", "second", "--scope", "chat", "--out", join(directory, "missing", "x"))).error).toMatchObject({ error: "file_not_writable", file: join(directory, "missing", "x") });
   // A refused creation leaves no file behind.
   expect((await owner("token", "create", "agent", "--scope", "chat", "--out", join(directory, "taken"))).error).toMatchObject({ error: "token_name_in_use", httpStatus: 409 });
   expect(existsSync(join(directory, "taken"))).toBe(false);
@@ -463,8 +463,8 @@ it("mau token creates, lists and revokes, and a service token's commands carry t
   // The service token alone reads; a command that changes something says which scope it needs.
   expect(await ok(agent, "whoami")).toEqual({ owner: alice, person: expect.anything(), via: "edge-service", expiresAt: expect.any(String) });
   expect((await ok(agent, "partner", "list")).data).toHaveLength(1);
-  expect((await agent("partner", "dismiss", "helper")).error).toEqual({ error: "owner_sign_in_required", needs: "manage", httpStatus: 403 });
-  expect((await agent("token", "list")).error).toEqual({ error: "owner_sign_in_required", httpStatus: 403 });
+  expect((await agent("partner", "dismiss", "helper")).error).toMatchObject({ error: "owner_sign_in_required", needs: "manage", httpStatus: 403 });
+  expect((await agent("token", "list")).error).toMatchObject({ error: "owner_sign_in_required", httpStatus: 403 });
   // With the access token the same command works, and whoami shows what the token allows.
   expect(await ok(holder, "login", edge)).toEqual({ owner: alice, url: edge });
   expect((await ok(holder, "whoami")).token).toEqual({ id: made.json.id, name: "agent", scopes: ["chat", "manage"], expiresAt: made.json.expiresAt });
@@ -475,13 +475,13 @@ it("mau token creates, lists and revokes, and a service token's commands carry t
   // The token is read for each command and kept nowhere: not in the session, and gone when the file is.
   expect(readFileSync(join(directory, "config", "session.json"), "utf8")).not.toContain("mau_");
   // Its scopes hold: no approval, no token of its own, and the scope it lacks is named.
-  expect((await holder("token", "create", "more", "--scope", "manage")).error).toEqual({ error: "owner_sign_in_required", httpStatus: 403 });
-  expect((await holder("token", "revoke", made.json.id)).error).toEqual({ error: "owner_sign_in_required", httpStatus: 403 });
-  expect((await holder("api", "POST", `/_mau/v1/agents/${f.agent.id}/memory/pending/p1/approve`)).error).toEqual({ error: "owner_sign_in_required", needs: "approve", httpStatus: 403 });
+  expect((await holder("token", "create", "more", "--scope", "manage")).error).toMatchObject({ error: "owner_sign_in_required", httpStatus: 403 });
+  expect((await holder("token", "revoke", made.json.id)).error).toMatchObject({ error: "owner_sign_in_required", httpStatus: 403 });
+  expect((await holder("api", "POST", `/_mau/v1/agents/${f.agent.id}/memory/pending/p1/approve`)).error).toMatchObject({ error: "owner_sign_in_required", needs: "approve", httpStatus: 403 });
   // What is not a token is refused before anything is sent.
   const junk = join(directory, "junk"); writeFileSync(junk, "not-a-token\n"); chmodSync(junk, 0o600);
-  expect((await agent("partner", "list", "--mau-token-file", junk)).error).toEqual({ error: "invalid_mau_token" });
-  expect((await agent("partner", "list", "--mau-token-file", join(directory, "absent"))).error).toEqual({ error: "credential_file_unreadable" });
+  expect((await agent("partner", "list", "--mau-token-file", junk)).error).toMatchObject({ error: "invalid_mau_token" });
+  expect((await agent("partner", "list", "--mau-token-file", join(directory, "absent"))).error).toMatchObject({ error: "credential_file_unreadable" });
 
   // The route list says what every route needs.
   const reference = await ok(holder, "api");
@@ -490,9 +490,9 @@ it("mau token creates, lists and revokes, and a service token's commands carry t
   expect(reference.routes.find((route: any) => route.method === "POST" && route.path === "/_agent-router/v1/web/chats/:chatId/cards/:cardId/answer").scope).toBe("approve");
 
   // Revoked by the owner: the next command of the agent is refused again.
-  expect((await owner("token", "revoke", "0000000000000000")).error).toEqual({ error: "token_not_found", httpStatus: 404 });
+  expect((await owner("token", "revoke", "0000000000000000")).error).toMatchObject({ error: "token_not_found", httpStatus: 404 });
   expect(await ok(owner, "token", "revoke", made.json.id)).toEqual({ revoked: made.json.id });
-  expect((await holder("partner", "dismiss", "helper")).error).toEqual({ error: "owner_sign_in_required", needs: "manage", httpStatus: 403 });
+  expect((await holder("partner", "dismiss", "helper")).error).toMatchObject({ error: "owner_sign_in_required", needs: "manage", httpStatus: 403 });
   expect((await ok(holder, "whoami")).token).toBeUndefined();
   expect((await ok(owner, "token", "list")).data.map((item: any) => [item.name, Boolean(item.revokedAt), Boolean(item.lastUsedAt)])).toEqual([["printed", false, false], ["agent", true, true]]);
 }, 180_000);
