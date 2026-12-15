@@ -110,3 +110,23 @@ describe("openChatResource", () => {
     expect(notify).toHaveBeenCalledWith("已复制文件路径");
   });
 });
+
+it("copies local HTML on the web, reserves source for explicit requests and reports blocked clipboard access", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined), notify = vi.fn(), preview = vi.fn();
+  vi.stubGlobal("window", {});
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const html = {
+    id: "page", kind: "file", origin: "local", title: "index.htm", path: "/demo/index.htm",
+    actions: ["source", "open", "reveal", "copy-path"],
+  } satisfies Parameters<typeof openChatResource>[0];
+  const options = { zh: true, notify, preview };
+  openChatResource(html, "preview", options);
+  await vi.waitFor(() => expect(notify).toHaveBeenCalledWith("已复制文件路径"));
+  expect(writeText).toHaveBeenCalledWith(html.path);
+  expect(preview).not.toHaveBeenCalled();
+  openChatResource(html, "source", options);
+  expect(preview).toHaveBeenCalledWith(html.path);
+  writeText.mockRejectedValueOnce(new Error("denied"));
+  openChatResource(html, "open", options);
+  await vi.waitFor(() => expect(notify).toHaveBeenCalledWith(expect.stringContaining(html.path)));
+});

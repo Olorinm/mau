@@ -672,6 +672,7 @@ for (const theme of ["light", "dark"] as const) it.skipIf(!existsSync(webRoot + 
     const head = page.locator(".mau-workspace .mau-side-head");
     await see(head.locator("div > strong")).toHaveAttribute("title","src/overview.md");
     await see(head.locator(".mau-side-close svg")).toBeVisible();
+    await see(head.locator(".mau-side-action")).toHaveCount(0);
     await see(head.locator(".primary-button")).toBeDisabled();
     const editor = page.locator(".mau-workspace .markdown-rich-editor .ProseMirror");
     await see(editor.locator("h1")).toHaveText("执行过程");
@@ -691,3 +692,77 @@ for (const theme of ["light", "dark"] as const) it.skipIf(!existsSync(webRoot + 
     throw error;
   }
 },60000);
+
+for (const theme of ["light", "dark"] as const) it.skipIf(!existsSync(webRoot + "index.html"))("routes local files and edits their source in " + theme, async () => {
+  const f = await mauFixture(cleanup, { webRoot });
+  await f.api(f.path, { profileId: "cloud" });
+  await f.settled();
+  const browser = await chromium.launch();
+  cleanup.push(() => browser.close());
+  const page = await browser.newPage({ colorScheme: theme, viewport: { width: 1440, height: 900 }, locale: "zh-CN", extraHTTPHeaders: f.edgeHeaders() });
+  page.setDefaultTimeout(5000);
+  const errors: string[] = [], reads: string[] = [], messages: unknown[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  await page.exposeFunction("recordNative", (value: unknown) => { messages.push(value); });
+  await page.addInitScript(() => {
+    Object.assign(window, { webkit: { messageHandlers: { mauNative: { postMessage: (window as any).recordNative } } } });
+  });
+  const ledger = await fakeLedger(page, f.agent.id, () => ({
+    state: "completed", runs: [{ claimId: "files", runId: "files", phase: "finished" }],
+  }));
+  const external = ["report.HTML", "index.htm", "cover.png", "demo.mp4", "clip.wav", "guide.pdf", "archive.zip", "book.xlsx", "raw.xyz", "out/"];
+  const paths = [...external, "main.ts", "settings.json", "guide.md"];
+  ledger.ask("files", "请整理项目文件。", "completed");
+  ledger.reply("files", paths.map(name => `[${name}](file:///demo/${name})`).join(" · "));
+  await page.route("**/_mau/v1/agents/*/workspace", route => {
+    const { path } = route.request().postDataJSON();
+    reads.push(path);
+    const content = path.endsWith(".ts") ? 'const count: number = 12;\nconsole.log("ready");\n'.repeat(80)
+      : path.endsWith(".json") ? '{\n  "enabled": true,\n  "count": 12\n}'
+      : path.endsWith(".md") ? "# 指南\n\n第一段。" : "<title>Demo</title>";
+    return route.fulfill({ json: { content, revision: "a".repeat(64) } });
+  });
+  await signIn(page, f.base);
+  const link = (name: string) => page.locator(`[data-resource-path="/demo/${name}"]`);
+  const panel = page.locator(".mau-workspace");
+  for (const name of external) await link(name).click();
+  await see.poll(() => messages).toEqual(external.map(name => ({ action: "openPath", path: "/demo/" + name })));
+  await see(panel).toHaveCount(0);
+  expect(reads).toEqual([]);
+  await link("report.HTML").click({ button: "right" });
+  const item = (name: string) => page.getByRole("menuitem", { name });
+  await see(item("在 Finder 中显示")).toBeVisible();
+  await see(item("复制路径")).toBeVisible();
+  await item("在侧栏打开源码").click();
+  await see(panel.locator(".cm-content")).toHaveText("<title>Demo</title>");
+  for (const name of ["main.ts", "settings.json"]) {
+    await link(name).click();
+    await see(panel.locator("strong").first()).toHaveText(name);
+    await see(panel.locator(".cm-lineNumbers")).toBeVisible();
+    await see(panel.locator(".cm-activeLineGutter")).toBeVisible();
+    await see.poll(() => panel.locator(".cm-line span").evaluateAll(nodes =>
+      new Set(nodes.map(node => getComputedStyle(node).color)).size)).toBeGreaterThan(1);
+    const style = await panel.locator(".cm-scroller").evaluate(el => {
+      const css = getComputedStyle(el);
+      return { font: css.fontFamily, height: parseFloat(css.lineHeight) / parseFloat(css.fontSize) };
+    });
+    expect(style.font).toContain("monospace");
+    expect(style.height).toBeLessThan(1.6);
+    if (name === "main.ts") {
+      expect(await panel.evaluate(el => [...el.querySelectorAll("*")].filter(node =>
+        /auto|scroll/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight + 1
+      ).map(node => node.classList[0]))).toEqual(["cm-scroller"]);
+      await panel.getByRole("button", { name: "用系统默认程序打开" }).click();
+      await panel.getByRole("button", { name: "在 Finder 中显示" }).click();
+      await see.poll(() => messages.slice(-2)).toEqual(["openPath", "revealPath"].map(action => ({ action, path: "/demo/main.ts" })));
+    }
+    await panel.locator(".cm-line").first().click();
+    await page.keyboard.type("x");
+    await see(panel.getByRole("button", { name: "保存" })).toBeEnabled();
+  }
+  await link("guide.md").click();
+  await see(panel.locator(".ProseMirror h1")).toHaveText("指南");
+  expect(reads).toEqual(["/demo/report.HTML", "/demo/main.ts", "/demo/settings.json", "/demo/guide.md"]);
+  expect(errors).toEqual([]);
+}, 40000);

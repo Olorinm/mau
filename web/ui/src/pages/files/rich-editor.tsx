@@ -1,4 +1,3 @@
-import "./editor.css";
 import {
   forwardRef,
   useCallback,
@@ -15,6 +14,7 @@ import { replaceAll, $prose } from "@milkdown/kit/utils";
 import { Plugin } from "@milkdown/kit/prose/state";
 
 import {
+  codeTheme,
   MarkdownCodeEditor,
   type MarkdownCodeEditorHandle,
   type MarkdownEditorSelection,
@@ -127,6 +127,7 @@ export const MarkdownRichEditor = forwardRef<
         [CrepeFeature.TopBar]: false,
       },
       featureConfigs: {
+        [CrepeFeature.CodeMirror]: { theme: codeTheme },
         [CrepeFeature.BlockEdit]: {
           blockHandle: {
             getOffset: () => (hasBlockGutter() ? 32 : 8),
@@ -232,7 +233,6 @@ export const MarkdownRichEditor = forwardRef<
               throw new Error(
                 "Milkdown editor view was not ready after create",
               );
-            view.dom.classList.add("markdown-preview");
           });
           if (props.autoFocus) {
             crepe.editor.action((ctx) => {

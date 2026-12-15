@@ -1,9 +1,10 @@
 import { createContext, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { FileEditor } from "@olorinm/agent-ui/pages";
-import { Button } from "@olorinm/agent-ui/app";
+import { Button, ProductIcon } from "@olorinm/agent-ui/app";
 import { mauApi } from "../api/client";
 import { useI18n } from "../i18n";
+import { nativeBridge } from "./resource-open";
 import { SideHead } from "./side-views";
 
 export type WorkspaceTarget = { kind: "workspace"; agentId: string; runId: string; path: string };
@@ -28,10 +29,24 @@ export function WorkspaceSideView({ target, token, close }: { target: WorkspaceT
       edit((current) => (current === content ? undefined : current));
     },
   });
+  const bridge = nativeBridge();
+  const localPath = file.data?.localPath ?? (path.startsWith("/") ? path : undefined);
+  const openLabel = zh ? "用系统默认程序打开" : "Open with default app";
+  const revealLabel = zh ? "在 Finder 中显示" : "Reveal in Finder";
   const format = path.split(".").at(-1)?.toLowerCase() ?? "text";
   return (
     <aside className="mau-side-card mau-side-view mau-side-document mau-workspace" aria-label={zh ? "文件编辑器" : "File editor"}>
       <SideHead title={path.split("/").at(-1) || path} titleHint={path} onClose={close}>
+        {bridge && localPath ? <>
+          <button type="button" className="mau-side-action" title={openLabel} aria-label={openLabel}
+            onClick={() => bridge.postMessage({ action: "openPath", path: localPath })}>
+            <ProductIcon name="external" size={16} />
+          </button>
+          <button type="button" className="mau-side-action" title={revealLabel} aria-label={revealLabel}
+            onClick={() => bridge.postMessage({ action: "revealPath", path: localPath })}>
+            <ProductIcon name="folderOpen" size={16} />
+          </button>
+        </> : null}
         <Button
           variant="primary"
           disabled={!file.data || draft === undefined || draft === file.data.content || save.isPending}

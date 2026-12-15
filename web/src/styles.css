@@ -14,7 +14,7 @@ body {
 @media (pointer: coarse) {
   :is(
     .opengrove-action, .room-message-toolbar-button, .room-composer-reply-close,
-    .mau-header-button, .room-header-tool-button, .mau-side-close,
+    .mau-header-button, .room-header-tool-button, :is(.mau-side-close, .mau-side-action),
     .room-message-search-field button, .rooms-search-clear, .mau-roster h3 button,
     .agent-circle-button, .agent-segmented button, .thread-question-card-nav button,
     .thread-resource-card-action, .agent-composer-send
@@ -829,7 +829,7 @@ button.mau-chat-title:enabled:hover {
   flex: 1;
   min-width: 0;
 }
-.mau-side-close,
+:is(.mau-side-close, .mau-side-action),
 .mau-roster[data-view="list"] h3 button {
   display: grid;
   flex: none;
@@ -841,13 +841,13 @@ button.mau-chat-title:enabled:hover {
   line-height: 1;
   place-items: center;
 }
-.mau-side-close {
+:is(.mau-side-close, .mau-side-action) {
   width: 30px;
   height: 30px;
   border-radius: 50%;
   background: var(--c-surface);
 }
-.mau-side-close:hover,
+:is(.mau-side-close, .mau-side-action):hover,
 .mau-roster[data-view="list"] h3 button:hover {
   background: var(--c-fill);
   color: var(--c-text);
@@ -1182,13 +1182,18 @@ button.mau-chat-title:enabled:hover {
   grid-template-columns: minmax(320px, 2fr) minmax(480px, 3fr);
 }
 
-/* A document being edited gets more room than a file being read. */
-.mau-stage > .rooms-view[data-members-open="true"]:has(.mau-side-document) {
-  grid-template-columns: minmax(320px, 1fr) minmax(360px, 520px);
+/* A document shares the available space with chat on desktop and overlays it on mobile. */
+@media (min-width: 901px) {
+  .mau-stage > .rooms-view[data-members-open="true"]:has(.mau-side-document) {
+    grid-template-columns: minmax(0, 1fr) clamp(340px, 46%, 640px);
+  }
 }
 .mau-side-document .mau-side-body {
   display: flex;
   flex-direction: column;
+}
+.mau-side-document .mau-side-body:has(.af-file-editor) {
+  overflow: hidden;
 }
 .mau-side-document .af-file-editor {
   flex: 1;
@@ -1197,12 +1202,6 @@ button.mau-chat-title:enabled:hover {
 .mau-side-document[data-over] .mau-side-head small {
   color: var(--c-danger-text);
 }
-/* The editor is sized for a whole page by default; here it reads like the conversation beside it. */
-.mau-side-document .markdown-rich-editor .milkdown .ProseMirror {
-  font-size: var(--fs-body);
-  line-height: var(--lh-body);
-}
-
 /* Narrow screens: the list, a conversation and a profile are pages, one at a time. The destinations float over the
    foot of the list, so its last rows scroll clear of them. */
 @media (max-width: 900px) {

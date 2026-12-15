@@ -72,10 +72,11 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
   const toastContext = useOptionalToast();
   const openWorkspace=useContext(OpenWorkspace);
   const handleOpenResource = (resource: ChatResourceRef, action?: ChatResourceAction) => {
-    if(resource.path && action==="preview" && run?.runId && openWorkspace) {
-      openWorkspace({kind:"workspace",agentId,runId:run.runId,path:resource.path}); return;
-    }
+    const runId = run?.runId;
     openChatResource(resource, action, {
+      ...(runId && openWorkspace ? {
+        preview: (path: string) => openWorkspace({ kind: "workspace", agentId, runId, path }),
+      } : {}),
       notify: (title) => toastContext?.toast({ kind: "info", title }),
       zh,
     });
