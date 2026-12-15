@@ -1570,7 +1570,6 @@ button.mau-chat-title:enabled:hover {
 .mau-roster-threads {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 1px;
   margin: 2px 0 8px 29px;
   border-left: 1px solid var(--c-border);
   padding-left: 8px;
@@ -1626,6 +1625,10 @@ button.mau-chat-title:enabled:hover {
 .mau-roster-info:not(.mau-thread-archive) svg {
   transform: rotate(90deg);
 }
+/* Keep the hit area fixed between press and release, including along the row edges. */
+:is(.mau-roster-row, .mau-roster-thread, .mau-thread-entry):active {
+  scale: none !important;
+}
 .mau-roster-thread {
   display: flex;
   align-items: center;
@@ -1637,7 +1640,7 @@ button.mau-chat-title:enabled:hover {
   color: inherit;
   cursor: pointer;
   font: inherit;
-  padding: 6px 10px 6px 24px;
+  padding: 6px 10px 7px 24px;
   text-align: left;
 }
 .mau-roster-thread:hover {

@@ -1,4 +1,4 @@
-import { Fragment, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { Fragment, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { MotionMenu, MotionMenuItem, SearchField } from "@olorinm/agent-ui/pages";
 import { PartnerAvatar, ProductIcon, TextButton } from "@olorinm/agent-ui/app";
 import "../onboarding/onboarding.css";
@@ -49,17 +49,16 @@ export interface ChatSection {
   action?: { label: string; onSelect(): void } | undefined;
 }
 
-// Moving an existing keyed row can release its pointer capture and suppress the browser's click.
-// Follow the mouse (including trackpad taps) on the window until release, independent of the row.
+// Only inline entries can scroll out from under a press as new messages arrive.
+// Sidebar buttons use native clicks without installing global listeners on every press.
 export function ThreadButton({ onClick, ...props }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "onClick"> & { onClick(): void }) {
-  const mouse = useRef(false);
-  return <button {...props} type="button"
+  return <button {...props} type="button" onClick={onClick}
     onPointerDown={event => {
-      if (!event.isPrimary || event.button !== 0) return;
-      mouse.current = event.pointerType === "mouse" && !event.ctrlKey;
-      if (!mouse.current) return;
+      if (!event.isPrimary || event.button !== 0 || event.pointerType !== "mouse" || event.ctrlKey) return;
 
       const { currentTarget: button, pointerId, clientX, clientY } = event;
+      const scroller = button.closest(".room-message-stream");
+      const scrollTop = scroller?.scrollTop;
       const press = new AbortController();
       const options = { capture: true, signal: press.signal };
       const cancel = () => press.abort();
@@ -71,20 +70,47 @@ export function ThreadButton({ onClick, ...props }: Omit<ButtonHTMLAttributes<HT
       window.addEventListener("pointerup", up => {
         if (up.pointerId !== pointerId) return;
         cancel();
-        if (up.button !== 0 || !button.isConnected || button.disabled) return;
-        // A release on the same button is valid even with trackpad drift. Only recover an
-        // off-button release when the row moved under a stationary pointer, without scrolling.
-        if (button.contains(up.target as Node)) return onClick();
-        if (wheel || Math.hypot(up.clientX - clientX, up.clientY - clientY) > 8) return;
+        if (up.button !== 0 || !button.isConnected || button.disabled || button.contains(up.target as Node)) return;
+        if (Math.hypot(up.clientX - clientX, up.clientY - clientY) > 8) return;
+        // Inertial wheel events can continue at a scroll boundary without moving the list.
+        if (wheel && scroller?.scrollTop !== scrollTop) return;
         const rect = button.getBoundingClientRect();
         if (clientX < rect.left || clientX >= rect.right || clientY < rect.top || clientY >= rect.bottom) onClick();
       }, options);
     }}
-    onClick={event => {
-      // Mouse releases were handled above. Keep native keyboard, assistive, touch and pen clicks.
-      if (!mouse.current || event.detail === 0) onClick();
-    }}
   />;
+}
+
+// A working thread can jump to the top while the pointer is already over a title, before
+// pointerdown. Hold only the order until the pointer leaves. Status, titles and actions stay live.
+function RosterThreads({ rows }: { rows: readonly ThreadRow[] }) {
+  const [order, setOrder] = useState<Map<string, number>>();
+  const visible = order ? [...rows].sort((a, b) => (order.get(a.id) ?? order.size) - (order.get(b.id) ?? order.size)) : rows;
+  return (
+    <div className="mau-roster-threads"
+      onPointerEnter={event => {
+        if (event.pointerType === "mouse") setOrder(new Map(rows.map((row, index) => [row.id, index])));
+      }}
+      onPointerLeave={() => setOrder(undefined)}>
+      {visible.map((item) => (
+        <div key={item.id} className="mau-roster-item">
+          <button type="button" className="mau-roster-thread" data-thread-row={item.id} data-unread={item.unread || undefined} aria-current={item.current ? "true" : undefined}
+            title={item.title} onClick={item.open}>
+            <span className="mau-roster-text">
+              <span className="mau-roster-thread-name">{item.title}</span>
+            </span>
+            <span className="mau-roster-meta">
+              <ThreadMark state={item.state} label={item.stateLabel} />
+            </span>
+          </button>
+          {item.archive && <button type="button" className="mau-roster-info mau-thread-archive" title={item.archive.label}
+            aria-label={`${item.archive.label} · ${item.title}`} disabled={item.archive.pending} onClick={item.archive.run}>
+            <ProductIcon name="archiveThread" size={17} />
+          </button>}
+        </div>
+      ))}
+    </div>
+  );
 }
 
 /**
@@ -117,31 +143,6 @@ export function ChatRoster({ sections, current, onPick, label, searchLabel, empt
   const hiddenMatches = empty ? dismissed.names.filter(name => name.toLowerCase().includes(query)).length : 0;
   const adds = sections.flatMap((section) => section.action ? [section.action] : []);
   const [adding, setAdding] = useState(false);
-  const threads = (entry: ChatEntry) => {
-    const rows = entry.threads ?? [];
-    if (!rows.length) return null;
-    return (
-      <div className="mau-roster-threads">
-        {rows.map((item) => (
-          <div key={item.id} className="mau-roster-item">
-            <ThreadButton className="mau-roster-thread" data-thread-row={item.id} data-unread={item.unread || undefined} aria-current={item.current ? "true" : undefined}
-              title={item.title} onClick={item.open}>
-              <span className="mau-roster-text">
-                <span className="mau-roster-thread-name">{item.title}</span>
-              </span>
-              <span className="mau-roster-meta">
-                <ThreadMark state={item.state} label={item.stateLabel} />
-              </span>
-            </ThreadButton>
-            {item.archive && <button type="button" className="mau-roster-info mau-thread-archive" title={item.archive.label}
-              aria-label={`${item.archive.label} · ${item.title}`} disabled={item.archive.pending} onClick={item.archive.run}>
-              <ProductIcon name="archiveThread" size={17} />
-            </button>}
-          </div>
-        ))}
-      </div>
-    );
-  };
   const row = (entry: ChatEntry) => {
     // Only subtract marks on rows that this list actually shows. On the strip there are none.
     const visible = mode === "full" ? entry.threads?.reduce((sum, item) => sum + item.unread, 0) ?? 0 : 0;
@@ -161,7 +162,7 @@ export function ChatRoster({ sections, current, onPick, label, searchLabel, empt
           {mode === "full" && onProfile?.available(entry) ? <button type="button" className="mau-roster-info" aria-label={`${onProfile.label} · ${entry.title}`}
             title={onProfile.label} onClick={() => onProfile.open(entry)}><ProductIcon name="more" size={18} /></button> : null}
         </div>
-        {threads(entry)}
+        {entry.threads?.length ? <RosterThreads rows={entry.threads} /> : null}
       </Fragment>
     );
   };
