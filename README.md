@@ -9,17 +9,14 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-**Your own team of AI partners, running in your own cloud.**
-
-Each partner is a native coding agent with its own sandbox, memory and chat.
-Talk to them from the web, the command line or your chat apps; they can recruit and message each other.
+**Build your own AI partner team: let a Leader delegate work, spin up multi-agent discussions anytime, and run locally or in the cloud.**
 
 [![CI](https://github.com/Olorinm/mau/actions/workflows/ci.yml/badge.svg)](https://github.com/Olorinm/mau/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Olorinm/mau?include_prereleases&label=release)](https://github.com/Olorinm/mau/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Node.js 24+](https://img.shields.io/badge/node-24%2B-339933?logo=node.js&logoColor=white)](https://nodejs.org)
 
-[Try it locally](#-try-it-in-two-minutes) · [Deploy your own](#-deploy-your-own) · [CLI](#-drive-it-from-the-command-line) · [Docs](#-documentation)
+[Try it locally](#try-it-locally) · [Deploy your own](#deploy-your-own) · [CLI](#use-it-from-the-command-line) · [Docs](#documentation)
 
 <img src="docs/images/console.png" width="860" alt="The Mau web console: a conversation with a partner that passes work to another partner">
 
@@ -27,38 +24,29 @@ Talk to them from the web, the command line or your chat apps; they can recruit 
 
 ## What you get
 
-- 🧑‍🤝‍🧑 **Partners, not one chatbot.** Each has a name, a duty, its own memory and conversation. A partner can recruit
-  another, hand work over and wait for the answer.
-- 🧵 **Threads for work that takes a while.** Open a thread with a partner, on any message, or let the partner take
-  a piece of work out of your conversation itself. Each thread has its own context and a title you find it by, and
-  the conversation stays short.
-- 📦 **A real sandbox per partner.** A native agent (Codex by default) works in its own container with
-  files and a shell. Idle sandboxes pause; a message wakes them.
-- 💻 **Your own computer, too.** An agent already installed on your machine pairs with a code and becomes a
-  partner: Mau sends it messages and takes its replies, and everything else stays on that machine.
-- 💬 **Reach them anywhere.** Web console, CLI, Feishu, Weixin, Telegram, email and push, all in one conversation
-  history.
-- 🔐 **You stay in control.** Writes to your accounts wait for your approval on a card. Credentials live outside the
-  sandbox. Everything runs in your own Cloudflare account.
-- 🤖 **Built to be operated by agents.** One command to run locally, one to deploy, one to diagnose. Every action is
-  a CLI command that prints JSON, and every HTTP route is listed by `mau api`.
+- **A team of partners, not one chatbot.** Each partner has a name, a role, its own memory, and its own chat. One partner can recruit another, hand off a task, and wait for the answer.
+- **Multi-partner discussions with independent review.** Ask one partner to run a discussion with 2–4 others: each partner answers your original question independently first, then exchanges unedited replies for cross-review (up to 3 rounds) while you watch live progress and jump in anytime.
+- **Longer tasks go in threads.** Open a thread from the top bar, any message, or the slash menu—or let a partner move a big task out of the main chat on its own. Each thread keeps its own context and title so your main chat stays clean.
+- **Run partners in three places.** Cloud sandboxes on Cloudflare, local environments on your machine (Docker or container-free native processes), or an agent already installed on your computer linked with a pairing code.
+- **Real native agents, not a wrapper loop.** Uses Codex by default; a profile can also offer Claude, Antigravity, and DeepSeek Harness in the same environment. Model pickers and approval modes (manual, automatic, or bypass) come straight from each agent.
+- **Simple memory, exact history, and schedules.** Each partner keeps a 4,000-character notebook whose edits are tracked and undoable, searches original excerpts from past chats with `session_search`, and runs recurring jobs on a schedule.
+- **Reach them anywhere, keep control yourself.** Web console, CLI, Feishu, Weixin, Telegram, email, and Bark push all share one chat history. Everything runs in your own Cloudflare account behind Cloudflare Access, with connector credentials kept outside the sandbox, write actions waiting for your approval card by default, and cloud outbound traffic filtered through a gateway.
+- **Easy for people, built for agents too.** Run locally, deploy, or run diagnostics—each is one command. Every CLI command prints JSON, `mau api` lists every HTTP route, and scoped, revocable tokens let other agents operate Mau within clear limits.
 
-## 🚀 Try it in two minutes
+## Try it locally
 
-For managed partners using kernels already installed on this machine, build the checkout as below and run `node dist/cli.js local --mode native`. See [native mode](docs/local.md#managed-partners-using-local-processes).
-
-You need Node.js 24+, a running Docker engine and a Codex sign-in (`codex login`). No cloud account.
+You need Node.js 24+, a running Docker engine, and a Codex sign-in (`codex login`). No cloud account needed.
 
 ```sh
 git clone https://github.com/Olorinm/mau && cd mau
 node scripts/bootstrap.mjs && npm run build && npm run build:web
-node dist/cli.js local                                    # runs until you stop it; prints the console address
+node dist/cli.js local                                    # keeps running and prints the web console URL
 ```
 
 In another terminal:
 
 ```sh
-node dist/cli.js partner create helper --profile codex    # about two minutes the first time
+node dist/cli.js partner create helper --profile codex    # takes about two minutes the first time
 node dist/cli.js chat send helper "hello"
 ```
 
@@ -71,101 +59,95 @@ node dist/cli.js chat send helper "hello"
 }
 ```
 
-Local mode is for trying Mau out: its only login is a token in a private file and its sandboxes have unrestricted
-network access. More in [docs/local.md](docs/local.md).
+Want to skip Docker and run partners directly with agents already installed on your machine? Use `node dist/cli.js local --mode native` (add `--workspace /absolute/path` to point at a project folder). See [Local mode](docs/local.md#managed-partners-using-local-processes).
 
-## 🌐 Deploy your own
+## Deploy your own
 
-Mau runs in your Cloudflare account as one Worker with one container. From the same checkout:
+Mau runs in your Cloudflare account as one Worker and one container. From the same repo:
 
 ```sh
 node dist/cli.js deploy --hostname mau.example.com --owner-email you@example.com
 ```
 
-Cloud deployments stay online by default. Run `node dist/cli.js deploy --mode on-demand` to sleep
-when idle (10 minutes by default). Allow time for the first wake. Switch back with `--mode always-on`.
-Backups are a separate choice. Read [the deployment guide](docs/deployment.md#optional-on-demand-containers)
-before selecting `--backup-policy rolling`, which keeps one verified generation per server or sandbox.
-Upgrades remember these settings. Local mode is unaffected.
-
-The command creates the buckets, the sandbox gateway, the login (Cloudflare Access) and the configuration, then
-deploys. Every step first checks what already exists, so running it again continues after a failure and upgrades a
-deployment later. When your credentials cannot do a step, it tells you exactly what to do by hand and how to
-continue.
+This sets up storage buckets, the sandbox gateway, Cloudflare Access sign-in, and config, then deploys. Each step checks what is already there, so re-running picks up after an error and handles upgrades too. If your credentials cannot perform a step, it tells you the exact manual step and how to continue.
 
 ```sh
-node dist/cli.js doctor        # what is missing or broken, with the fix for each finding
+node dist/cli.js doctor        # checks what is missing or broken and tells you how to fix it
 ```
 
-Prerequisites, the API token permissions and what a human still does: [docs/deployment.md](docs/deployment.md).
+Cloud deployments stay online by default, and sandbox archives keep daily and weekly copies. Backing up Mau's own state requires a backup ingress you set up separately. See [Deployment](docs/deployment.md) for prerequisites, token permissions, `--mode on-demand`, and `--backup-policy rolling` ([optional on-demand containers](docs/deployment.md#optional-on-demand-containers)).
 
-## 💻 Drive it from the command line
+## Use it from the command line
 
-Install the client on any machine (it has no server dependencies), then sign in to your deployment:
+Install the lightweight CLI on any machine (no server dependencies) and sign in:
 
 ```sh
 npm install --global https://github.com/Olorinm/mau/releases/download/v0.1.0-alpha.89/olorinm-mau-cli-0.1.0-alpha.89.tgz
 mau login https://mau.example.com
 ```
 
-Use a current name or ID in commands that target an existing partner. For automation, use `id:UUID` to keep targeting the same partner after a rename.
+Refer to partners by name or ID (in scripts, `id:UUID` keeps working even if you rename the partner):
 
 | Command | What it does |
 | --- | --- |
-| `mau partner create scout --share helper --duty "Finds sources"` | A second partner in helper's sandbox |
-| `mau chat send helper "Summarise yesterday's notes"` | Send, wait for the turn, print the replies |
-| `mau card list` · `mau card answer helper CARD_ID Approve` | See and answer approvals and questions |
-| `mau memory show helper` | What the partner remembers |
-| `mau channel connect helper feishu` | Reach the partner from a chat app |
-| `mau env pause helper` · `mau env resume helper` | Control its sandbox |
-| `mau token create my-agent --scope chat --scope approve` | A scoped, expiring, revocable token for an agent that drives Mau for you |
-| `mau api` | Every HTTP route; `mau api METHOD PATH` calls one |
+| `mau partner create scout --share helper --duty "Finds sources"` | Add a second partner sharing helper's sandbox |
+| `mau chat send helper "Summarise yesterday's notes"` | Send a message, wait for the reply, and print it |
+| `mau card list` · `mau card answer helper CARD_ID Approve` | See and answer pending approvals or questions |
+| `mau memory show helper` · `mau channel connect helper feishu` | Read a partner's memory or link a chat app |
+| `mau token create my-agent --scope chat --scope approve` | Create a scoped, expiring, revocable token for automation |
+| `mau api` | List every HTTP route; `mau api METHOD PATH` calls one |
 
-Output is one JSON document on stdout. A failure is one JSON object on the last stderr line with exit code 1.
-Nothing is asked interactively, so an agent can drive it as well as a person. Every command:
-[docs/cli.md](docs/cli.md) or `mau --help`.
+Commands never stop to ask interactive prompts: stdout is one JSON document, and errors exit with code 1 and one JSON object on the last stderr line. Full list: [docs/cli.md](docs/cli.md) or `mau --help`.
 
-## 🧩 How it works
+## How it works
 
-Mau is a thin product layer over [Agent Kit](https://github.com/Olorinm/agent-kit). It contains no model loop.
+Mau is a thin product layer on top of [Agent Kit](https://github.com/Olorinm/agent-kit), pinned to one release in `components.json`. It does not build its own model loop.
 
 ```text
-you ── web · CLI · chat apps ──▶ Router ──▶ Host ──▶ native agent (Codex, Claude)
-                                   │           └── runs inside a sandbox from Environment
-                                   └── Connectors: your Google, GitHub, Notion, Feishu, browser
+you ── web · CLI · chat apps ──▶ Router ──▶ Host ──▶ native agent (Codex, Claude, Antigravity, …)
+                                   │           └── runs in Environment (Cloudflare, Docker, or native)
+                                   └── Connectors: Google, GitHub, Notion, Feishu, browser
 ```
 
-| Part | Does |
+| Part | What it handles |
 | --- | --- |
-| [Router](https://github.com/Olorinm/agent-kit/tree/main/packages/router) | Accounts, channels, the conversation history, delivery |
-| [Host](https://github.com/Olorinm/agent-kit/tree/main/packages/host) | Runs the native agent; keeps its sessions, tools and approvals |
-| [Environment](https://github.com/Olorinm/agent-kit/tree/main/packages/environment) | Creates, pauses and resumes sandboxes (Cloudflare, or Docker locally) |
-| [Connectors](https://github.com/Olorinm/agent-kit/tree/main/packages/connectors) | Access to your services, with credentials and approvals outside the sandbox |
-| **Mau** | Partners, memory, schedules, the web console, the CLI, deployment |
+| [Router](https://github.com/Olorinm/agent-kit/tree/main/packages/router) | Accounts, chat channels, shared conversation history, and durable delivery |
+| [Host](https://github.com/Olorinm/agent-kit/tree/main/packages/host) | Runs native agents while keeping their sessions, tools, models, and approvals |
+| [Environment](https://github.com/Olorinm/agent-kit/tree/main/packages/environment) | Creates, pauses, and resumes environments (Cloudflare, Docker, or native) |
+| [Connectors](https://github.com/Olorinm/agent-kit/tree/main/packages/connectors) | Access to external services, keeping connector credentials and default write approvals outside the sandbox |
+| **Mau** | Partners, threads, memory, schedules, web console, CLI, and deployment |
 
-## 📚 Documentation
+## Good to know
 
-| | |
+- **Still in alpha.** Mau is early software: we do not claim production stability or an independent security audit. See Agent Kit's [SECURITY.md](https://github.com/Olorinm/agent-kit/blob/main/SECURITY.md) for vulnerability reporting and core security boundaries.
+- **Cloud deployments.** Each deployment runs one container (`mau ssh` does not work on Worker deployments). Rolling backups keep only one snapshot, and passing a checksum check does not mean a full decrypt-and-restore was verified.
+- **Local mode is for trying Mau out.** It listens on `127.0.0.1` only and signs in with a token in a private file. Docker sandboxes have open internet access, no backups, and a 3-environment cap. `local --mode native` has no isolation at all—it uses your own files, logins, and network, and stays running when idle (cloud and Docker sandboxes pause after 10 idle minutes by default).
+- **Agents on your computer.** Mau only exchanges messages and supported attachments, forwards approvals, and stops runs. They do not get Mau's memory, connectors, skills, schedules, or SSH; they cannot be recruited and do not message other partners. What they can touch depends on that machine's Host setup, and an unused pairing code works like a password.
+- **Approvals, services, and memory.** Connector writes wait for your approval by default, though you can allow specific actions. A kernel's bypass mode is separate: it skips the kernel's own command/edit prompts, and on Codex it also opens up the native sandbox. Available connectors depend on your setup (the initial Gmail catalog is read-only). Memory screening is an extra layer of defense, not a guarantee, and history search indexes questions and final answers rather than intermediate steps.
+
+## Documentation
+
+| Guide | Covers |
 | --- | --- |
-| [Local mode](docs/local.md) | Run everything on one machine |
-| [Deployment](docs/deployment.md) | Deploy, upgrade, diagnose; how state and backups work |
-| [CLI](docs/cli.md) | Every command and the output contract |
-| [Web console](docs/web.md) · [中文](docs/web.zh-CN.md) | Sign-in and what the console covers |
-| [Environments](docs/environments.md) · [中文](docs/environments.zh-CN.md) | Profiles, several kernels, shared sandboxes, SSH |
-| [Partners, memory and schedules](docs/native-work.md) | How partners work together and what they remember |
-| [An agent on your computer](docs/external-agents.md) | Pair an agent you already run as a partner; what Mau can and cannot do with it |
-| [Connector accounts](docs/connector-accounts.md) | Connecting your services and per-operation permissions |
+| [Local mode](docs/local.md) | Docker and native process modes on one machine |
+| [Deployment](docs/deployment.md) | Cloud deployment, upgrades, `doctor`, state, and backups |
+| [CLI](docs/cli.md) | Every command and JSON output contract |
+| [Web console](docs/web.md) · [中文](docs/web.zh-CN.md) | Sign-in, conversations, threads, discussions, approvals, and apps |
+| [Environments](docs/environments.md) · [中文](docs/environments.zh-CN.md) | Profiles, multiple kernels, shared sandboxes, SSH |
+| [Partners, threads, and schedules](docs/native-work.md) | Partner handoffs, discussions, threads, search, and scheduled rules |
+| [An agent on your computer](docs/external-agents.md) | Pairing a local agent and what it can and cannot do |
+| [Memory](docs/hermes-memory.md) | Bounded memory snapshots, approvals, and edit history |
+| [Connector accounts](docs/connector-accounts.md) | Connecting external services and per-action permissions |
+| [Environment replacement](docs/environment-replacement.md) | Replacing a partner's environment and what gets reset |
 
-## 🛠 Development
+## Development
 
 ```sh
 node scripts/bootstrap.mjs   # downloads the pinned Agent Kit release and installs dependencies
 npm run build && npm test
 ```
 
-`components.json` pins one Agent Kit release with the integrity of each archive; `node scripts/pin-kit.mjs VERSION`
-moves to another. The web console and its components are in [`web/`](web) and [`web/ui`](web/ui/README.md). The
-server needs Node.js 24.22.2 or newer.
+The server needs Node.js 24.22.2 or newer. The web console and UI package live in [`web/`](web) and [`web/ui`](web/ui/README.md).
 
 ## License
 
