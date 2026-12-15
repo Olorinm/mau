@@ -24,6 +24,9 @@ it("scopes interrupted thread decisions to an owned session and closes the turn 
   const body = { idempotencyKey: "interrupted-turn-1", choiceId: "1" };
   expect((await f.api(answer(opened.id), body, "bob")).status).toBe(404);
   expect((await f.api(answer(other.id), body)).status).toBe(404);
+  expect(card.canRetry).toBe(true);
+  const original = (await f.thread(f.agent.id, opened.id)).find(event => event.kind === "message" && event.turnId === opened.turnId)!;
+  await f.web().redact(opened.chatId, original.eventId, "withdraw-original-turn");
   expect((await f.api(answer(opened.id), { ...body, choiceId: "0" })).status).toBe(422);
   expect((await f.api(answer(opened.id), { ...body, text: "skip" })).status).toBe(400);
   expect((await f.api(answer(opened.id), { ...body, result: {}, choiceId: undefined })).status).toBe(422);

@@ -28,8 +28,16 @@ function sameNativeAnswer(left: unknown, right: unknown): boolean {
 export interface RunControls {
   answer?(callId: string, request: HostRequest, answer: InteractionAnswer): Promise<unknown>;
   cancel?(): Promise<unknown>;
-  /** The conversation's send button stops the run, so the run surface shows no stop of its own. */
-  stopInComposer?: boolean;
+  cancelRequestedAt?: number;
+}
+function useStopping(at?: number) {
+  const [expired, setExpired] = useState(0);
+  useEffect(() => {
+    if (!at) return;
+    const timer = setTimeout(() => setExpired(at), Math.max(0, at + 10_000 - Date.now()));
+    return () => clearTimeout(timer);
+  }, [at]);
+  return !!at && expired !== at && Date.now() < at + 10_000;
 }
 const sendAnswer = (api: ReturnType<typeof runApi>, controls: RunControls | undefined, claimId: string, callId: string, request: HostRequest, answer: InteractionAnswer) =>
   controls?.answer ? controls.answer(callId, request, answer) : api.answer(claimId, callId, answerInteraction(request, answer));
@@ -88,6 +96,7 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     },
     ...(terminal ? { staleTime: Infinity, gcTime: 30 * 60_000 } : {}),
     refetchInterval: (query) => query.state.error ? false : query.state.data?.more ? 100 : !query.state.data || query.state.data.detail.run.status === "running" ? 1000 : false });
+  const stopping = useStopping(controls?.cancelRequestedAt);
   const cancel = useMutation({ mutationFn: () => controls?.cancel ? controls.cancel() : api.cancel(task.id),
     onSuccess: () => queries.invalidateQueries({ queryKey: ["run-tasks", token, agentId] }) });
   // The ledger can finish before the last Host poll. Keep draining the process, but never
@@ -106,7 +115,7 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     ? (zh ? "需要登录 OpenCode。在伙伴所在机器的终端运行 opencode auth login；云端由环境管理员操作。登录完成后重新发送。" : "In the partner’s runtime terminal, run opencode auth login, then resend.")
     : errorCode === "native_login_required:kimi" ? (zh ? "需要登录 Kimi。在伙伴所在机器的终端启动 kimi，输入 /login；云端由环境管理员操作。登录完成后重新发送。" : "In the partner’s runtime terminal, start kimi and enter /login, then resend.") : undefined;
   const label = login ?? (uncertain ? zh ? "执行中断，等待确认" : "Interrupted, awaiting confirmation"
-    : task.cancelRequested && !terminal ? zh ? "正在停止…" : "Stopping…"
+    : (controls ? stopping : task.cancelRequested) && !terminal ? zh ? "正在停止…" : "Stopping…"
     : !canRead && !terminal ? waiting ?? (zh ? "正在执行" : "Running")
     : !data && !terminal ? query.error ? zh ? "执行详情暂不可用" : "Execution details unavailable" : zh ? "正在读取执行过程…" : "Loading execution…"
     : active ? pending ? zh ? "等待你的回应" : "Waiting for your response" : zh ? "正在执行" : "Running"
@@ -188,7 +197,7 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
       status={uncertain ? "interrupted" : !data && !terminal ? query.error ? "failed" : "running" : active ? "running" : status === "completed" ? "done" : status === "cancelled" ? "interrupted" : "failed"}
       {...((!data && !terminal && query.error) || uncertain || status === "cancelled" || status === "failed" ? {statusText: label} : {})}
       {...(active || (!data && !terminal && !query.error) ? {agentPresentation: {state: pending || (!canRead && waiting) ? "listening" as const : "working" as const, label: active || !canRead ? label : zh ? "正在执行" : "Running"}} : {})}
-      {...(active && !controls?.stopInComposer ? {cancel: {pending: cancel.isPending || !!task.cancelRequested, onCancel: () => cancel.mutate()}} : {})}
+      {...(!terminal && (controls ? !!controls.cancel : active) ? {cancel: {pending: cancel.isPending || (controls ? stopping : !!task.cancelRequested), onCancel: () => cancel.mutate()}} : {})}
       {...(partnerLink ? {partnerLink} : {})} {...(incoming ? {incoming} : {})}
       onOpenResource={handleOpenResource}
       onResolveApproval={reply} onResolveQuestion={reply} onInsertPrompt={onInsertPrompt} />
@@ -208,11 +217,22 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
  * Queued or starting: the same "working" line a running reply shows, in the same place. `waiting` says what a turn
  * that cannot start yet waits for: the computer of a partner that runs on one.
  */
-export function WorkingSurface({ fallback = "", waiting }: { fallback?: string; waiting?: string | undefined }) {
+export function WorkingSurface({ fallback = "", waiting, controls }: { fallback?: string; waiting?: string | undefined; controls?: RunControls | undefined }) {
   const { language } = useI18n(), zh = language === "zh-CN";
   const toastContext = useOptionalToast();
+  const [canceling, setCanceling] = useState(false);
+  const stopping = useStopping(controls?.cancelRequestedAt);
+  const cancelControl = controls?.cancel ? {
+    pending: canceling || stopping,
+    onCancel: () => {
+      if (canceling || stopping) return;
+      setCanceling(true);
+      void controls.cancel!().catch(() => undefined).finally(() => setCanceling(false));
+    },
+  } : undefined;
   return <RunMessage id="working" parts={[]} fallbackText={normalizeFileMarkdownLinks(fallback)} status="running"
     agentPresentation={waiting ? { state: "listening", label: waiting } : { state: "working", label: zh ? "正在执行" : "Running" }}
+    {...(cancelControl ? { cancel: cancelControl } : {})}
     onOpenResource={(resource, action) => openChatResource(resource, action, {
       notify: (title) => toastContext?.toast({ kind: "info", title }),
       zh,
