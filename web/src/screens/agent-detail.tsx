@@ -72,7 +72,6 @@ const effortLabel = (value: string, zh: boolean) => (zh ? effortNames[value] : u
 export function AgentDetail(props: {
   session: Session;
   summary: AgentSummary;
-  standingIn?: boolean;
   /** The owner's partners, to name the ones this partner shares an environment with or was recruited by. */
   partners: readonly AgentSummary[];
   /** The partner as it works with the others: who recruited it. */
@@ -322,9 +321,6 @@ export function AgentDetail(props: {
       <div className="mau-profile">
         <DetailHero icon={<FigureChoice id={agent.id} name={agent.name} dismissed={dismissed} label={zh ? "换头像" : "Change figure"} onChoose={(figure) => chooseFigure.mutate(figure)} />}
           title={agent.name} subtitle={duty} expandable={{ expand: t("duty.expand"), collapse: t("duty.collapse") }} />
-        {props.standingIn && !dismissed ? <div className="mau-profile-state">
-          <StatusLine>{zh ? `暂代 · 当前使用 ${kernel}` : `Standing in · currently using ${kernel}`}</StatusLine>
-        </div> : null}
         {dismissed ? <div className="mau-profile-state"><StatusLine>{t("partners.dismissedState")}</StatusLine></div> : null}
         <SegmentedControl<Tab> display="icon" className="mau-profile-tabs" label={zh ? "伙伴资料分类" : "Profile sections"} value={tab} onChange={setTab}
           options={[

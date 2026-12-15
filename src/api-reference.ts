@@ -1,5 +1,5 @@
 import { preferencePatch } from "./preferences.js";
-import { teamInput } from "./starter-teams.js";
+import { loginInput, teamInput } from "./starter-teams.js";
 import { guideAction } from "./onboarding.js";
 import { z } from "zod";
 import { agentProfileName, routerApiReference, routerRouteScope } from "@agent-router/server";
@@ -94,6 +94,7 @@ export const mauApiReference: ApiRoute[] = [
   route("GET", "/doctor", "The available runtimes and their authentication status when known."),
   route("GET", "/starter-teams/plan", "Preview the initial team on this service."),
   route("POST", "/starter-teams/apply", "Create the initial team or finish a partial setup.", teamInput, "manage"),
+  route("POST", "/starter-teams/login", "Open a local terminal on macOS to run a kernel sign-in command.", loginInput, "owner"),
   route("GET", "/onboarding", "Current team introduction."),
   route("POST", "/onboarding/action", "Start, skip or replay the introduction.", guideAction, "manage"),
   { method: "GET", path: "/oauth/callback", scope: "read", summary: "Where a provider sends the owner's browser back after OAuth consent; not under /_mau/v1, not a JSON route, and accepted only from the browser that started the consent." },

@@ -639,7 +639,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const groupEntries = list.filter((chat) => chat.kind === "group").map(chatEntry);
   const otherEntries = otherChats.map(chatEntry);
   const allEntries = [...agentEntries, ...groupEntries, ...otherEntries];
-  const {guide,plan,apply,action,single} = useTeam(session, agents.isSuccess && agents.data.length===0);
+  const {guide,plan,apply,action,single,openTerminal} = useTeam(session, agents.isSuccess && agents.data.length===0);
   const [kernelLogin,setKernelLogin] = useState<{kernel:KernelInfo;seat:string}>();
   const delegateDraft = useRef<string | undefined>(undefined);
   const guideFailed = (error:unknown) => toast({kind:"error",title:failureMessage(t,error)});
@@ -1577,7 +1577,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   return (
     <>
       {showCanvas ? <StarterTeamCanvas seats={seats} pending={apply.isPending}
-        onStart={()=>startTeam("starter")} onBlank={()=>startTeam("blank")} />
+        onStart={()=>startTeam("starter")} onBlank={()=>startTeam("blank")}
+        onOpenTerminal={plan?.canOpenTerminal ? openTerminal : undefined} />
         : !allEntries.length && !dismissedEntries.length ? (
         <CollectionEmptyState label={zh ? "对话" : "Conversations"} loading={!failure && (chats.isPending || agents.isPending)} illustration="messages"
           title={t("agents.empty")} description={t("agents.emptyDetail")}
@@ -1604,7 +1605,6 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
             onBack={() => setProfile(undefined)}
             profile={profileSummary ? { label: zh ? "伙伴资料" : "Partner profile", backLabel: zh ? "全部对话" : "All conversations",
               content: <AgentDetail key={profileSummary.agent.id} session={session} summary={profileSummary}
-                standingIn={Object.values(guide?.members ?? {}).some(member=>member.id===profileSummary.agent.id && member.fallback)}
                 partners={agents.data ?? []} partner={views.get(profileSummary.agent.id)} onPartner={setProfile}
                 document={sideView?.kind === "document" && sideView.agentId === profileSummary.agent.id ? sideView.name : undefined}
                 onDocument={(name) => setSideView(name ? { kind: "document", agentId: profileSummary.agent.id, name } : undefined)} /> } : undefined} />
@@ -1682,7 +1682,9 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
           )} />
         </div>
       )}
-      <KernelLoginDialog kernel={kernelLogin?.kernel} seat={kernelLogin?.seat} onClose={()=>setKernelLogin(undefined)}/>
+      <KernelLoginDialog kernel={kernelLogin?.kernel} seat={kernelLogin?.seat}
+        onRun={plan?.canOpenTerminal && kernelLogin ? () => openTerminal(kernelLogin.kernel.id) : undefined}
+        onClose={()=>setKernelLogin(undefined)}/>
       {creating ? <CreateAgentDialog session={session} partners={activeAgents} onClose={() => setCreating(false)}
         onCreated={(id) => { setCreating(false); void agents.refetch().then(() => startDm(id)); }} /> : null}
       {withdrawing ? (

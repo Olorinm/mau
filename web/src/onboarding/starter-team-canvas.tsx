@@ -4,7 +4,7 @@ import { useI18n } from "../i18n";
 import { MauMark } from "../mau-mark";
 
 import { KernelLoginDialog } from "./kernel-login-dialog";
-import { modelTag, starterSeats, type KernelInfo, type StarterSeat } from "./starter-team";
+import { modelTag, starterSeats, type KernelId, type KernelInfo, type StarterSeat } from "./starter-team";
 import "./onboarding.css";
 
 // The starter partners keep their figures wherever their seeds are drawn.
@@ -16,7 +16,7 @@ for (const seat of starterSeats) choosePixelAvatar(seat.seed, seat.figure);
  * speaking. Choosing a seat opens its duty, and the model it runs on, under the row. A seat that no signed-in kernel can fill is an empty place, asleep, that says
  * what would wake it.
  */
-export function StarterTeamCanvas({ seats, pending, onStart, onBlank }: {
+export function StarterTeamCanvas({ seats, pending, onStart, onBlank, onOpenTerminal }: {
   /** The kernels that are signed in on this computer (`mau doctor`). */
   seats: StarterSeat[];
   pending?: boolean | undefined;
@@ -24,6 +24,8 @@ export function StarterTeamCanvas({ seats, pending, onStart, onBlank }: {
   onStart(seats: StarterSeat[]): void;
   /** No team: the owner creates partners themselves. */
   onBlank(): void;
+  /** Available on local macOS native installs: opens Terminal.app to run the kernel login command. */
+  onOpenTerminal?: ((kernel: KernelId) => Promise<void>) | undefined;
 }) {
   const { language } = useI18n(), zh = language === "zh-CN", at = zh ? 0 : 1;
 
@@ -85,7 +87,9 @@ export function StarterTeamCanvas({ seats, pending, onStart, onBlank }: {
           <TextButton tone="neutral" disabled={pending} onClick={onBlank}>{zh ? "从空白开始" : "Start from blank"}</TextButton>
         </div>
       </div>
-      <KernelLoginDialog kernel={login?.kernel} seat={login?.seat} onClose={() => setLogin(undefined)} />
+      <KernelLoginDialog kernel={login?.kernel} seat={login?.seat}
+        onRun={onOpenTerminal && login ? () => onOpenTerminal(login.kernel.id) : undefined}
+        onClose={() => setLogin(undefined)} />
     </main>
   );
 }

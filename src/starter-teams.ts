@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 import { z } from "zod";
 import { RouterError } from "@agent-router/server";
 import { dutySchema, type EnvironmentManager } from "./environments.js";
@@ -25,6 +27,13 @@ const template = () =>
     .length(3)
     .parse(JSON.parse(readFileSync(new URL("../config/starter-teams.json", import.meta.url), "utf8")).starter);
 export const teamInput = z.strictObject({ template: z.enum(["starter", "blank"]), key: z.string().min(1).max(128) });
+export const loginInput = z.strictObject({ kernel: z.enum(["agy", "claude", "codex"]) });
+const loginCommands: Record<z.infer<typeof loginInput>["kernel"], string> = {
+  agy: "agy login",
+  claude: "claude auth login",
+  codex: "codex login",
+};
+const runFile = promisify(execFile);
 const collection = "starter_teams";
 interface Member {
   id: string;
@@ -167,6 +176,7 @@ export class StarterTeams {
     return {
       template: "starter",
       enabled: this.enabled,
+      canOpenTerminal: this.canOpenTerminal(),
       profileId: profile?.id,
       kernels,
       seats,
@@ -174,6 +184,25 @@ export class StarterTeams {
       partial: !!team && !team.complete,
       teamId: team?.id,
     };
+  }
+  canOpenTerminal() {
+    return this.native && process.platform === "darwin";
+  }
+  async openLoginTerminal(input: unknown, webOwner: boolean) {
+    const { kernel } = loginInput.parse(input);
+    if (!webOwner) throw new RouterError("human_confirmation_required", 403);
+    if (!this.canOpenTerminal()) throw new RouterError("terminal_open_unsupported", 400);
+    const command = loginCommands[kernel];
+    try {
+      await runFile(
+        "osascript",
+        ["-e", 'tell application "Terminal" to activate', "-e", `tell application "Terminal" to do script "${command}"`],
+        { timeout: 10_000 },
+      );
+    } catch {
+      throw new RouterError("terminal_open_failed", 502);
+    }
+    return { opened: true, kernel, command };
   }
   view(owner: string) {
     const team = this.team(owner),

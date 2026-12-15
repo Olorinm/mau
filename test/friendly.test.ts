@@ -122,4 +122,6 @@ it("keeps a blank room empty and resumes interrupted setup after restarting Mau"
   }
   expect(f.service.agents(alice)).toHaveLength(2);
   expect((await f.api("/doctor")).data.kernels.some((k:{kernel:string})=>k.kernel==="codex")).toBe(true);
+  expect((await f.api("/starter-teams/login", { kernel: "rm -rf /" })).status).toBe(400);
+  expect((await f.api("/starter-teams/login", { kernel: "claude" })).status).toBe(403);
 }, 60000);

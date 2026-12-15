@@ -1,31 +1,52 @@
+import { useState } from "react";
 import { Button, Dialog, DialogContent, DialogTitle, useToast } from "@olorinm/agent-ui/app";
 import { useI18n } from "../i18n";
 import type { KernelInfo } from "./starter-team";
 import "./onboarding.css";
 
 /**
- * How a kernel is signed in: one command, in the owner's own terminal. The console cannot do it for them (it is the
- * provider's sign-in), so it shows the command and what changes afterwards, and nothing else.
+ * How a kernel is signed in: one command, in the owner's own terminal. On local macOS native installs, Mau can also
+ * open Terminal.app and run the allowlisted login command directly when the owner clicks the button.
  */
-export function KernelLoginDialog({ kernel, seat, onClose }: {
+export function KernelLoginDialog({ kernel, seat, onRun, onClose }: {
   kernel: KernelInfo | undefined;
   /** The seat that waits for it, when the dialog was opened from one. */
   seat?: string | undefined;
+  /** Available only on local macOS native installs: opens Terminal.app and runs this kernel's sign-in command. */
+  onRun?: (() => Promise<void>) | undefined;
   onClose(): void;
 }) {
   const { language } = useI18n(), zh = language === "zh-CN";
   const { toast } = useToast();
+  const [opening, setOpening] = useState(false);
   if (!kernel) return null;
   const copy = () => void navigator.clipboard?.writeText(kernel.login)
     .then(() => toast({ kind: "success", title: zh ? "已复制" : "Copied" }), () => undefined);
+  const runInTerminal = async () => {
+    if (!onRun || opening) return;
+    setOpening(true);
+    try {
+      await onRun();
+      toast({ kind: "success", title: zh ? `已在终端打开并运行 ${kernel.login}` : `Opened Terminal to run ${kernel.login}` });
+      onClose();
+    } catch {
+      toast({ kind: "error", title: zh ? "未能自动打开终端，可点上方命令复制后手动运行" : "Could not open Terminal. Copy the command above to run it manually." });
+    } finally {
+      setOpening(false);
+    }
+  };
   return (
-    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+    <Dialog open onOpenChange={(open) => { if (!open && !opening) onClose(); }}>
       <DialogContent aria-describedby={undefined} className="mau-onb-login">
         <DialogTitle>{zh ? `登录 ${kernel.product}` : `Sign in to ${kernel.product}`}</DialogTitle>
         <p className="mau-muted">
           {seat
-            ? (zh ? `「${seat}」在等 ${kernel.product}。在终端里运行下面这行，用你自己的账号登录：` : `${seat} is waiting for ${kernel.product}. Run this in a terminal and sign in with your own account:`)
-            : (zh ? "在终端里运行下面这行，用你自己的账号登录：" : "Run this in a terminal and sign in with your own account:")}
+            ? (onRun
+              ? (zh ? `「${seat}」在等 ${kernel.product}。可以直接打开终端执行登录，或复制下面这行手动运行：` : `${seat} is waiting for ${kernel.product}. Open Terminal to run it now, or copy the command below:`)
+              : (zh ? `「${seat}」在等 ${kernel.product}。在终端里运行下面这行，用你自己的账号登录：` : `${seat} is waiting for ${kernel.product}. Run this in a terminal and sign in with your own account:`))
+            : (onRun
+              ? (zh ? "可以直接打开终端执行登录，或复制下面这行手动运行：" : "Open Terminal to run it now, or copy the command below:")
+              : (zh ? "在终端里运行下面这行，用你自己的账号登录：" : "Run this in a terminal and sign in with your own account:"))}
         </p>
         <button type="button" className="mau-onb-command" onClick={copy} title={zh ? "点击复制" : "Click to copy"}>
           <code>{kernel.login}</code>
@@ -36,7 +57,16 @@ export function KernelLoginDialog({ kernel, seat, onClose }: {
             : "The sign-in happens on your computer; Mau never sees the password. Reload this page after signing in. Restart Mau first if you installed a new tool."}
         </p>
         <div className="modal-actions">
-          <Button variant="primary" onClick={onClose}>{zh ? "知道了" : "Got it"}</Button>
+          {onRun ? (
+            <>
+              <Button disabled={opening} onClick={onClose}>{zh ? "关闭" : "Close"}</Button>
+              <Button variant="primary" disabled={opening} onClick={() => void runInTerminal()}>
+                {opening ? (zh ? "正在打开终端…" : "Opening Terminal…") : (zh ? "打开终端执行" : "Run in Terminal")}
+              </Button>
+            </>
+          ) : (
+            <Button variant="primary" onClick={onClose}>{zh ? "知道了" : "Got it"}</Button>
+          )}
         </div>
       </DialogContent>
     </Dialog>

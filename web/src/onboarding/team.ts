@@ -16,6 +16,7 @@ interface Guide {
 }
 interface Plan {
   enabled: boolean;
+  canOpenTerminal?: boolean;
   kernels: KernelId[];
   seats: Array<{
     role: StarterRole;
@@ -81,5 +82,11 @@ export function useTeam({ token, owner }: Session, empty: boolean) {
     update(next);
     return next;
   };
-  return { guide: guide.data, plan: plan.data, apply, action, single };
+  const openTerminal = async (kernel: KernelId) => {
+    await request<{ opened: boolean; kernel: KernelId; command: string }>(root + "/starter-teams/login", {
+      token,
+      body: { kernel },
+    });
+  };
+  return { guide: guide.data, plan: plan.data, apply, action, single, openTerminal };
 }

@@ -565,6 +565,10 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   product.get("/doctor", async (_req,res) => res.json(await starter.doctor(res.locals.owner)));
   product.get("/starter-teams/plan", async (_req,res) => res.json(await starter.plan(res.locals.owner)));
   product.post("/starter-teams/apply", async (req,res) => res.json(await starter.apply(res.locals.owner,req.body)));
+  product.post("/starter-teams/login", async (req,res) => {
+    const webOwner = !res.locals.principal.operator && req.get("sec-fetch-site")==="same-origin" && !!req.get("origin");
+    res.json(await starter.openLoginTerminal(req.body, webOwner));
+  });
   product.get("/onboarding", (_req,res) => res.json(starter.view(res.locals.owner)));
   product.post("/onboarding/action", (req,res) => res.json(starter.action(res.locals.owner,req.body)));
   product.get("/options", (_req, res) => res.json({
