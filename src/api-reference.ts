@@ -36,6 +36,10 @@ export const apiInput = {
   /** What the owner writes in a session of a partner. The same `key` always submits the same turn. */
   sessionArchive: z.object({ archived: z.boolean() }).strict(),
   sessionMessage: z.object({ ...threadMessage, text: z.string().max(24_000) }).strict(),
+  sessionAnswer: z.object({
+    idempotencyKey: z.string().regex(/^[A-Za-z0-9_-]{16,128}$/),
+    choiceId: z.string().min(1).max(16).optional(), text: z.string().min(1).max(24_000).optional(), result: z.json().optional(),
+  }).strict().refine(body => [body.choiceId !== undefined, body.text !== undefined, "result" in body].filter(Boolean).length === 1),
   sessionOpen: z.object({ ...threadMessage, text: z.string().max(16_000),
     quote: z.object({ by: z.string().max(80), text: z.string().max(64_000), eventId: z.string().min(1).max(160).optional() }).strict()
       .refine(quote => !!quote.text || !!quote.eventId).optional() }).strict(),
@@ -109,6 +113,7 @@ export const mauApiReference: ApiRoute[] = [
   route("POST", agent + "/sessions", "Open a thread with text or web upload IDs. An optional quote can reference a message with files in this partner's main chat via eventId. The same key opens the same thread.", apiInput.sessionOpen, "chat"),
   route("POST", agent + "/sessions/:sessionId/archive", "Archive a thread locally and mark existing messages read, or restore it to the list. Running threads and pending cards block archiving. New work restores it.", apiInput.sessionArchive, "chat"),
   route("POST", agent + "/sessions/:sessionId/messages", "Write text or attach web uploads in one of the partner's sessions. The answer stays in that session.", apiInput.sessionMessage, "chat"),
+  route("POST", agent + "/sessions/:sessionId/cards/:cardId/answer", "Answer a card in a partner thread. An interrupted work turn can be closed without resubmitting it.", apiInput.sessionAnswer, "approve"),
 
   route("GET", "/devices", "The owner's partners that are agents on a computer, each with whether a computer is paired and connected."),
   route("GET", agent + "/device", "The computer paired with a partner that is an agent on it: name, platform, kernel, whether it is connected and when it last was."),

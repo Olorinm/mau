@@ -1,6 +1,6 @@
 import { recovery, sendingBlocked } from "../api/recovery";
 import { ConnectionNotice } from "./connection-notice";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type DragEvent } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type DragEvent } from "react";
 import { keepPreviousData, queryOptions, useMutation, useMutationState, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CollectionEmptyState,
@@ -20,7 +20,7 @@ import { mauApi, type PartnerThread } from "../api/client";
 import { ApiError, type PartnerRef } from "../api/http";
 import { answerInteraction } from "@olorinm/agent-host/interactions";
 import {
-  AttachmentDrafts, LedgerClient, attachmentKind, cardAnswerBody, foldEvents, formatBytes, ledgerApi,
+  AttachmentDrafts, LedgerClient, attachmentKind, cardAnswerBody, foldEvents, formatBytes, ledgerApi, partnerThreadChat,
   type AttachmentRef, type Card, type ChatSummary, type LedgerApi, type LedgerBubble, type LedgerChatView, type LedgerFold, type LedgerSocket, type LedgerTurn,
   type MessageDisplay, type PartnerIntent, type PartnerResult, type PendingAnswer,
 } from "../api/ledger";
@@ -48,8 +48,15 @@ const threadPoll = (working: boolean, updates: number) => working && updates < 1
 const terminalTurn = ["completed", "failed", "canceled", "unknown"];
 type ThreadQuote = { who: string; text: string; eventId?: string; files?: AttachmentRef[] };
 type ThreadBody = { text: string; key: string; attachments?: string[]; quote?: { by: string; text: string; eventId?: string } };
-/** The chat of a session a partner works in beside its conversation with the owner (`PartnerThread`). */
-const threadChat = (chatId: string) => /^obs:[^:]+:ps-[0-9a-f]{32}$/.test(chatId);
+const threadChat = (chatId: string) => !!partnerThreadChat(chatId);
+
+/** Each mounted conversation owns its portal, including when switching directly between two threads. */
+function ChatWithQuestions({ dock, ...props }: ComponentProps<typeof Conversation>) {
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  return <InteractionDockProvider slot={slot}>
+    <Conversation {...props} dock={<><div className="mau-question-dock" ref={setSlot} />{dock}</>} />
+  </InteractionDockProvider>;
+}
 // Observed sessions are titled by their session key when they have no label. Feishu groups read as the channel;
 // an Agent's own work sessions ("work:…") are not conversations and stay out of the list.
 // Router titles an unlabeled session with its session key ("feishu:group:<chat>[:<thread>]", "work:<name>"); the chat id
@@ -136,6 +143,13 @@ function LedgerCardView({ client, api, chatId, card, answer }: {
   client: LedgerClient; api: LedgerApi; chatId: string; card: Card; answer: PendingAnswer | undefined;
 }) {
   const { t, language } = useI18n(), zh = language === "zh-CN";
+  const interruptedWork = card.source === "router" && threadChat(chatId);
+  if (interruptedWork) {
+    // A thread is a work session. Only a real channel message can be put back in Router's inbox.
+    card = { ...card, text: zh ? "这轮执行中断了，结果未确认。结束本轮后，排队的消息会继续处理。如需重试，请重新发送。"
+      : "This turn was interrupted. Its outcome is unknown. End it to let queued messages continue. Send a new message to try again.",
+      choices: [{ choiceId: "1", label: zh ? "结束本轮" : "End turn", style: "primary" }], freeText: false };
+  }
   const pending = card.status === "pending";
   const live = useQuery({ queryKey: ["ledger-card", chatId, card.cardId, card.status], enabled: pending && card.source === "mau-handoff",
     queryFn: ({ signal }) => api.card(chatId, card.cardId, signal), retry: false, refetchOnWindowFocus: false });
@@ -209,7 +223,8 @@ function LedgerCardView({ client, api, chatId, card, answer }: {
       <Button type="submit" disabled={busy || !draft.trim()}>{zh ? "回答" : "Answer"}</Button>
     </form> : null}
     {card.status !== "pending" ? <p className="mau-muted mau-card-status"><StatusLine tone={card.status === "approved" ? "success" : "neutral"}>
-      {closed ? t(closed) : cardStatusNames[card.status]?.[zh ? 0 : 1] ?? card.status}</StatusLine></p> : null}
+      {interruptedWork && card.status === "answered" ? (zh ? "已结束本轮，未重试" : "Turn ended without retry")
+        : closed ? t(closed) : card.summary || (cardStatusNames[card.status]?.[zh ? 0 : 1] ?? card.status)}</StatusLine></p> : null}
     {answer?.state === "stale" ? <p className="mau-muted">{t("card.answeredElsewhere")}</p> : null}
     {answerError}
   </div>;
@@ -707,8 +722,6 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const currentEntry = [...allEntries, ...dismissedEntries].find((entry) => entry.key === currentKey);
   // The list beside the conversation: resized by its seam, a strip of avatars below what its rows read at, and kept
   // behind the header's avatar when dragged on from there. A profile always has the room it needs.
-  // What waits for the owner is kept above the composer: approvals, and the questions of a run or of Router.
-  const [interactionSlot, setInteractionSlot] = useState<HTMLElement | null>(null);
   const seam = useRosterSeam(!compact && !!currentEntry && !!view, zh);
   const rosterMode = compact || profile ? "full" : seam.mode, rosterHidden = rosterMode === "away";
   const awayUnread = rosterHidden ? allEntries.reduce((sum, entry) => sum + (entry.key === currentKey ? 0 : entry.unread) + (entry.threadUnread ?? 0), 0) : 0;
@@ -845,6 +858,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     },
   });
   const turnRenderer = (chatId: string, view: LedgerChatView, fold: LedgerFold, branch = false, stopInComposer = false) => {
+    const blocked = [...fold.cards.values()].some(card => card.status === "pending" && card.source === "router");
     const answersByTurn = new Map(fold.items.flatMap(item => item.kind === "message" && item.turnId && item.role === "assistant" ? [[item.turnId, item] as const] : []));
     const finals = new Map([...answersByTurn].map(([id, item]) => [id, item.text]));
     // Text Router already streamed for a turn stays on screen while its run loads (no blank between the two).
@@ -865,7 +879,10 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     return (turn: LedgerTurn, incoming?: RunIncoming[]): MessageView => {
       const name = agentName(turn.agentId), partner = agents.data?.find(({ agent }) => agent.id === turn.agentId);
       // A partner on the owner's computer starts the turn when that computer is paired and connected.
-      const waiting = partner?.kind === "external" && partner.connection !== "online" ? t(`device.${partner.connection ?? "pairing"}`) : undefined;
+      const waiting = turn.state === "queued" && blocked ? (zh ? "等待上一轮确认" : "Waiting for confirmation of the previous turn")
+        : turn.state === "waiting" ? (zh ? "等待你的回答" : "Waiting for your answer")
+        : partner?.kind === "external" && partner.connection !== "online" ? t(`device.${partner.connection ?? "pairing"}`)
+        : turn.state === "queued" ? (zh ? "排队中" : "Queued") : undefined;
       const answer = finals.get(turn.turnId);
       return {
         ...(branch && answer && terminalTurn.includes(turn.state) ? { menuActions: [branchAction(name, answer, answersByTurn.get(turn.turnId))] } : {}),
@@ -1404,7 +1421,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     };
     return (
       <div className="mau-dropzone" data-thread-page={id} {...dropFiles(chat.chatId)}>
-        <PartnerFigureProvider value={partnerFigure}><Conversation key={id} conversationId={chat.chatId}
+        <PartnerFigureProvider value={partnerFigure}><ChatWithQuestions key={id} conversationId={chat.chatId}
           header={(
             <header className="room-header mau-chat-header">
               <button type="button" className="mau-header-button" aria-label={t("threads.back")} title={t("threads.back")} onClick={leaveThread}><ProductIcon name="back" /></button>
@@ -1562,13 +1579,13 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
             // Files dropped anywhere on the conversation are attached (the composer handles its button and paste).
             <div className="mau-dropzone" data-dragging={dragging || undefined}
               {...(canSend ? dropFiles(current.chatId) : {})}>
-            <InteractionDockProvider slot={interactionSlot}><PartnerFigureProvider value={partnerFigure}><Conversation conversationId={current.chatId}
+            <PartnerFigureProvider value={partnerFigure}><ChatWithQuestions conversationId={current.chatId}
               {...(pageEarlier ? { onReachStart: pageEarlier } : {})}
               header={header}
               notice={uploadNotice(current.chatId)}
               {...(!view.loaded ? { empty: <LoadingSurface label={t("common.loading")} /> } : {})}
               messages={messages}
-              dock={<><div className="mau-question-dock" ref={setInteractionSlot} />{pendingApprovalCards.length ? (
+              dock={<>{pendingApprovalCards.length ? (
                 <ApprovalDock
                   client={client}
                   chatId={current.chatId}
@@ -1598,7 +1615,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
                 ...(commands ? { commands } : {}),
                 ...(runningTurn ? { running: true, onStop: () => void client.cancelTurn(current.chatId, runningTurn.turnId).catch(setUploadError) } : {}),
                 onSend,
-              }} /></PartnerFigureProvider></InteractionDockProvider>
+              }} /></PartnerFigureProvider>
             </div>
           ) : (
             <>

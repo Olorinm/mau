@@ -11,6 +11,32 @@ afterEach(async () => {
   vi.unstubAllGlobals(); vi.restoreAllMocks();
 });
 const duty = "Pulls numbers out of the warehouse";
+it("scopes interrupted thread decisions to an owned session and closes the turn exactly once", async () => {
+  const f = await partnersFixture(cleanup), path = `/agents/${f.agent.id}/sessions`;
+  f.respond(async () => { throw Object.assign(new Error("disconnected"), { outcomeUnknown: true }); });
+  const opened = (await f.api(path, { key: "interrupted", text: "Start once" })).data;
+  const card = await f.until(async () => {
+    const item = (await f.thread(f.agent.id, opened.id)).find(event => event.kind === "card");
+    return item?.kind === "card" && item.card;
+  }, "interrupted card");
+  const next = f.hold(), other = (await f.api(path, { key: "other", text: "Separate" })).data;
+  const answer = (id: string) => `${path}/${id}/cards/${card.cardId}/answer`;
+  const body = { idempotencyKey: "interrupted-turn-1", choiceId: "1" };
+  expect((await f.api(answer(opened.id), body, "bob")).status).toBe(404);
+  expect((await f.api(answer(other.id), body)).status).toBe(404);
+  expect((await f.api(answer(opened.id), { ...body, choiceId: "0" })).status).toBe(422);
+  expect((await f.api(answer(opened.id), { ...body, text: "skip" })).status).toBe(400);
+  expect((await f.api(answer(opened.id), { ...body, result: {}, choiceId: undefined })).status).toBe(422);
+  await f.api(`${path}/${opened.id}/messages`, { key: "after", text: "Continue once" });
+  const reply = await f.web().answerCard(opened.chatId, card.cardId, body);
+  expect(reply).toMatchObject({ status: "accepted", card: { status: "answered" } });
+  expect((await f.web().answerCard(opened.chatId, card.cardId, body)).status).toBe("duplicate");
+  expect((await f.api(answer(opened.id), { ...body, idempotencyKey: "interrupted-turn-2" })).data.status).toBe("stale");
+  await f.until(() => f.turns.length === 3, "queued turn starts");
+  expect(f.turns.filter(turn => turn.text === "Continue once")).toHaveLength(1);
+  for (const turn of f.turns.slice(1)) next(turn);
+}, 45_000);
+
 const messages = (events: Array<{ kind: string }>) => events.filter(event => event.kind === "message") as Array<{ kind: "message"; role: string; text: string; display?: any }>;
 
 it("the owner opens a thread with a partner, which names it, sends work out of it and gets the result back there", async () => {

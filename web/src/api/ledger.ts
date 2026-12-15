@@ -9,6 +9,8 @@ import { ApiError, request, type PartnerRef } from "./http";
  */
 
 export const ledgerBase = "/_agent-router/v1/web";
+/** Mau partner threads have their own write surface. Other observed chats remain read-only. */
+export const partnerThreadChat = (id: string) => /^obs:([^:]+):(ps-[0-9a-f]{32})$/.exec(id);
 
 // ---- Shared types (ADR 0005 §8.2) ----
 export type Actor = { type: "person" | "agent" | "system" | "external"; id: string; name: string };
@@ -67,6 +69,7 @@ export interface Card {
   freeText: boolean;
   native?: { method: string; params: unknown };
   deadlineAt: string | null; status: CardStatus;
+  summary?: string;
   display?: CardDisplay;
 }
 export type TurnState = "queued" | "running" | "waiting" | "completed" | "failed" | "canceled" | "unknown";
@@ -207,7 +210,11 @@ export function ledgerApi(token: string, base = ledgerBase) {
       request<SteerResponse>(chat(chatId) + "/turns/" + encodeURIComponent(turnId) + "/steer", { token, replay: true, body: { idempotencyKey, text } }),
     answerCard: (chatId: string, cardId: string, answer: AnswerRequest) => {
       if (!keyPattern.test(answer.idempotencyKey)) throw new ApiError("invalid_idempotency_key", 0);
-      return request<AnswerResponse>(chat(chatId) + "/cards/" + encodeURIComponent(cardId) + "/answer", { token, body: answer });
+      const thread = partnerThreadChat(chatId);
+      const path = thread
+        ? base.replace(/\/_agent-router\/v1\/web$/, "/_mau/v1") + "/agents/" + encodeURIComponent(thread[1]!) + "/sessions/" + thread[2]
+        : chat(chatId);
+      return request<AnswerResponse>(path + "/cards/" + encodeURIComponent(cardId) + "/answer", { token, body: answer });
     },
     createGroup: (title: string, agentIds: string[], idempotencyKey = newIdempotencyKey()) =>
       request<ChatSummary>(base + "/groups", { token, body: { idempotencyKey, title, agentIds } }),
@@ -1204,7 +1211,10 @@ export function foldEvents(events: readonly ChatEvent[]): LedgerFold {
       }
       case "card.update": {
         const card = cards.get(event.cardId);
-        if (card) card.status = event.status;
+        if (card) {
+          card.status = event.status;
+          if (event.summary) card.summary = event.summary;
+        }
         break;
       }
       case "edit": {

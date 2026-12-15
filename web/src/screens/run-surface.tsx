@@ -105,7 +105,7 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
   const login = errorCode === "native_login_required:opencode"
     ? (zh ? "需要登录 OpenCode。在伙伴所在机器的终端运行 opencode auth login；云端由环境管理员操作。登录完成后重新发送。" : "In the partner’s runtime terminal, run opencode auth login, then resend.")
     : errorCode === "native_login_required:kimi" ? (zh ? "需要登录 Kimi。在伙伴所在机器的终端启动 kimi，输入 /login；云端由环境管理员操作。登录完成后重新发送。" : "In the partner’s runtime terminal, start kimi and enter /login, then resend.") : undefined;
-  const label = login ?? (uncertain && !data ? zh ? "执行结果待确认" : "Execution outcome uncertain"
+  const label = login ?? (uncertain ? zh ? "执行中断，等待确认" : "Interrupted, awaiting confirmation"
     : !canRead && !terminal ? waiting ?? (zh ? "正在执行" : "Running")
     : !data && !terminal ? query.error ? zh ? "执行详情暂不可用" : "Execution details unavailable" : zh ? "正在读取执行过程…" : "Loading execution…"
     : active ? pending ? zh ? "等待你的回应" : "Waiting for your response" : task.cancelRequested ? zh ? "正在停止…" : "Stopping…" : zh ? "正在执行" : "Running"
@@ -184,7 +184,7 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
           : <>{zh ? "伙伴暂时不可用。" : "Partner unavailable. "}<Button onClick={() => wake.mutate()}>{zh ? "重试唤醒" : "Retry wake-up"}</Button></>}</p>
           : opened && query.isFetching ? <p className="mau-muted">{zh ? "正在加载步骤…" : "Loading steps…"}</p> : null,
       }} : {})}
-      status={uncertain && !data ? "interrupted" : !data && !terminal ? query.error ? "failed" : "running" : active ? "running" : status === "completed" ? "done" : status === "cancelled" ? "interrupted" : "failed"}
+      status={uncertain ? "interrupted" : !data && !terminal ? query.error ? "failed" : "running" : active ? "running" : status === "completed" ? "done" : status === "cancelled" ? "interrupted" : "failed"}
       {...((!data && !terminal && query.error) || uncertain || status === "cancelled" || status === "failed" ? {statusText: label} : {})}
       {...(active || (!data && !terminal && !query.error) ? {agentPresentation: {state: pending || (!canRead && waiting) ? "listening" as const : "working" as const, label: active || !canRead ? label : zh ? "正在执行" : "Running"}} : {})}
       {...(active && !controls?.stopInComposer ? {cancel: {pending: cancel.isPending || !!task.cancelRequested, onCancel: () => cancel.mutate()}} : {})}

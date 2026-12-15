@@ -1,4 +1,5 @@
 import express from "express";
+import { createHash } from "node:crypto";
 import { rateLimit } from "express-rate-limit";
 import { readFileSync } from "node:fs";
 import { dirname, resolve, join } from "node:path";
@@ -377,7 +378,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   const product = express.Router();
   product.use(rateLimit({ windowMs: 60_000, limit: 600, standardHeaders: "draft-8", legacyHeaders: false }));
   // What the owner writes in a thread is as long as a message in a partner's conversation may be, and a thread opened on a message carries that message.
-  product.use(/^\/agents\/[^/]+\/sessions(\/[^/]+\/messages)?$/, express.json({ limit: "64kb" }));
+  product.use(/^\/agents\/[^/]+\/sessions(\/[^/]+\/(?:messages|cards\/[^/]+\/answer))?$/, express.json({ limit: "64kb" }));
   product.use(express.json({ limit: "16kb" }));
   product.use((_req, res, next) => { res.set("Cache-Control", "no-store"); next(); });
   product.get("/info", (req, res) => res.json(edgeIdentity ? { login: "edge", logoutUrl: "/cdn-cgi/access/logout" } : {
@@ -391,7 +392,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   // A partner on the owner's computer has its own kernel, model, memory, skills and files, and nothing of Mau's:
   // an opted-in link also exposes its regular thread routes.
   product.use("/agents/:id", (req, res, next) => {
-    if (externals.supportsSessions(String(req.params.id)) && /^\/sessions(?:\/[^/]+\/messages)?$/.test(req.path)) return next();
+    if (externals.supportsSessions(String(req.params.id)) && /^\/sessions(?:\/[^/]+\/(?:messages|cards\/[^/]+\/answer))?$/.test(req.path)) return next();
     if (externals.isOwned(res.locals.owner, String(req.params.id)) && !/^\/(?:dismiss|restore|device(?:\/pair)?)?$/.test(req.path))
       throw new RouterError("not_available_for_external_partner", 409);
     next();
@@ -658,6 +659,31 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
       if (!(error instanceof PartnerError)) throw error;
       throw new RouterError(error.message, error.message === "partner_session_not_found" ? 404 : 400);
     }
+  });
+  // An observed chat stays read-only. Only a thread registered to this partner and owner can answer its own cards.
+  product.post("/agents/:id/sessions/:sessionId/cards/:cardId/answer", async (req, res) => {
+    const { idempotencyKey, ...answer } = apiInput.sessionAnswer.parse(req.body);
+    const owner = res.locals.owner as string, id = router.service.owned(String(req.params.id), owner).id;
+    const session = partners.sessions.get(String(req.params.sessionId)), cardId = String(req.params.cardId);
+    if (!session || session.owner !== owner || session.agentId !== id) throw new RouterError("partner_session_not_found", 404);
+    const control = (await router.service.runtime(id)).extension?.control;
+    if (!control) throw new RouterError("host_sessions_unavailable", 409);
+    const card = control.card(cardId);
+    if (!card || card.sessionKey !== session.id) throw new RouterError("card_not_found", 404);
+    // Router can replay channel ingress only. A work turn may contain a delegation or a result, never replay it as the owner.
+    if (card.source === "router" && answer.choiceId !== "1") throw new RouterError("invalid_answer", 422);
+    const person = (res.locals.principal as OwnerPrincipal).personId ?? router.service.persons.ensurePerson(owner, owner);
+    const hub = router.service.hubs.hub(owner), prior = hub.command(person, idempotencyKey);
+    const hash = createHash("sha256").update(JSON.stringify(["session.answer", id, session.id, cardId, answer])).digest("hex");
+    if (prior && prior.hash !== hash) throw new RouterError("idempotency_key_reused", 409);
+    if (prior?.response.status === "accepted") {
+      res.json({ status: "duplicate", card: await control.view(cardId) }); return;
+    }
+    if (!prior) hub.saveCommand(person, idempotencyKey, hash, { planned: true });
+    const response = await control.answer(cardId, { key: `web:${person}:${idempotencyKey}`, by: person, surface: "web",
+      ...answer, hasResult: "result" in answer });
+    if (response.status === "accepted") hub.saveCommand(person, idempotencyKey, hash, { status: "accepted" });
+    res.json(response);
   });
   product.delete("/agents/:id", async (req, res) => {
     await router.service.delete(res.locals.owner, String(req.params.id));

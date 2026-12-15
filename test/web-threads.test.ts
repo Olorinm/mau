@@ -30,6 +30,33 @@ const openChat = async (page: Page, f: PartnersFixture, agentId: string) => {
   await see(chip(page, agentId)).toHaveAttribute("aria-current", "true");
 };
 
+it.skipIf(!built)("docks an interrupted thread above its composer and releases the next message without replay", async () => {
+  const f = await partnersFixture(cleanup, { webRoot }), path = `/agents/${f.agent.id}/sessions`;
+  f.respond(async () => { throw Object.assign(new Error("disconnected"), { outcomeUnknown: true }); });
+  const { id } = (await f.api(path, { text: "只执行一次", key: "restart" })).data;
+  await f.until(async () => (await f.thread(f.agent.id, id)).some(e => e.kind === "card"), "interrupted");
+  f.respond(async () => "已继续处理");
+  await f.api(`${path}/${id}/messages`, { text: "啥意思？", key: "next" });
+  const { page, errors } = await browser(f);
+  await openChat(page, f, f.agent.id);
+  const row = page.locator(`[data-thread-row="${id}"]`), panel = page.locator(`[data-thread-page="${id}"]`);
+  await row.click();
+  const dock = panel.locator(".mau-question-dock .thread-question-card");
+  await see(dock).toBeVisible();
+  await see(dock.locator(".thread-question-option")).toHaveCount(1);
+  await see(panel.locator(".mau-card-actions")).toHaveCount(0);
+  await see(panel.getByText("等待上一轮确认", { exact: true })).toBeVisible();
+  await see(panel.locator('.mau-run[aria-label="执行中断，等待确认"]')).toBeVisible();
+  await see(panel.locator('.mau-run[aria-label="正在执行"]')).toHaveCount(0);
+  await dock.getByRole("button", { name: /结束本轮/ }).click();
+  await see(dock).toHaveCount(0);
+  await see(panel.getByText("已结束本轮，未重试")).toBeVisible();
+  await see(panel.getByText("已继续处理")).toBeVisible();
+  expect(f.turns).toHaveLength(2);
+  expect(f.turns[1]!.text).toBe("啥意思？");
+  expect(errors).toEqual([]);
+}, 45_000);
+
 it.skipIf(!built)("opens a thread without a cached DM, reports failure, and ignores a superseded open", async () => {
   const f = await partnersFixture(cleanup, { webRoot });
   const scene = await partnerConversations(f);
