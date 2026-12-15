@@ -32,7 +32,7 @@ export interface PartnerSession {
   id: string; owner: string; agentId: string; title: string; startedBy: { agentId: string; name: string };
   createdAt: string;
   /** What the owner wrote in it last, and when: the line the owner finds it by, and what keeps it in sight (`HOT_MS`). */
-  ownerLast?: { text: string; at: string };
+  ownerLast?: { text: string; at: string; source?: string };
   /** Owner's list preference only. Restoring an old thread gives it a fresh stay in the list. */
   roster?: { state: "archived" | "restored"; at: string; through?: number };
   /** The session of the sender the work came out of, when that was a thread and not the sender's conversation with the owner. */
@@ -96,7 +96,16 @@ export class PartnerSessions {
       .map(entry => entry.value).filter(session => visibleThread(session, now, prefs));
   }
   /** The owner wrote in the session. */
-  said(id: string, text: string, at = Date.now()) { return this.change(id, session => ({ ...session, ownerLast: { text: titleOf(text), at: iso(at) } })); }
+  said(id: string, text: string, at = Date.now(), source?: string) {
+    return this.change(id, session => ({ ...session, ownerLast: { text: titleOf(text), at: iso(at), ...(source ? { source } : {}) } }));
+  }
+  withdraw(id: string, source: string | undefined, opening: boolean) {
+    return this.change(id, session => {
+      const { ownerLast, ...rest } = session;
+      const keep = ownerLast?.source && ownerLast.source !== source;
+      return { ...(keep ? session : rest), ...(opening && session.title === ownerLast?.text ? { title: "已撤回" } : {}) };
+    });
+  }
   /** Work was sent from a session to a session of another partner. */
   sentTo(id: string, to: { agentId: string; sessionId: string }) {
     return this.change(id, session => (session.sent ?? []).some(item => item.sessionId === to.sessionId) ? session

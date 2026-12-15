@@ -385,7 +385,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   const product = express.Router();
   product.use(rateLimit({ windowMs: 60_000, limit: 600, standardHeaders: "draft-8", legacyHeaders: false }));
   // What the owner writes in a thread is as long as a message in a partner's conversation may be, and a thread opened on a message carries that message.
-  product.use(/^\/agents\/[^/]+\/sessions(\/[^/]+\/(?:messages|cards\/[^/]+\/answer))?$/, express.json({ limit: "64kb" }));
+  product.use(/^\/agents\/[^/]+\/sessions(\/[^/]+\/(?:messages|turns\/[^/]+\/(?:steer|cancel)|events\/[^/]+\/redact|cards\/[^/]+\/answer))?$/, express.json({ limit: "64kb" }));
   product.use(express.json({ limit: "16kb" }));
   product.use((_req, res, next) => { res.set("Cache-Control", "no-store"); next(); });
   product.get("/info", (req, res) => res.json(edgeIdentity ? { login: "edge", logoutUrl: "/cdn-cgi/access/logout" } : {
@@ -399,7 +399,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   // A partner on the owner's computer has its own kernel, model, memory, skills and files, and nothing of Mau's:
   // an opted-in link also exposes its regular thread routes.
   product.use("/agents/:id", (req, res, next) => {
-    if (externals.supportsSessions(String(req.params.id)) && /^\/sessions(?:\/[^/]+\/(?:messages|cards\/[^/]+\/answer))?$/.test(req.path)) return next();
+    if (externals.supportsSessions(String(req.params.id)) && /^\/sessions(?:\/[^/]+\/(?:messages|turns\/[^/]+\/(?:steer|cancel)|events\/[^/]+\/redact|cards\/[^/]+\/answer))?$/.test(req.path)) return next();
     if (externals.isOwned(res.locals.owner, String(req.params.id)) && !/^\/(?:dismiss|restore|device(?:\/pair)?)?$/.test(req.path))
       throw new RouterError("not_available_for_external_partner", 409);
     next();
@@ -674,6 +674,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   });
   product.post("/agents/:id/sessions", async (req, res) => {
     const { text, key, quote, attachments } = apiInput.sessionOpen.parse(req.body);
+    assertThreadText(text);
     const owner = res.locals.owner as string, id = router.service.owned(String(req.params.id), owner).id;
     try { res.status(202).json(await partners.open(owner, id, text, key, quote, attachments)); }
     catch (error) {
@@ -692,12 +693,74 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   });
   product.post("/agents/:id/sessions/:sessionId/messages", async (req, res) => {
     const { text, key, attachments } = apiInput.sessionMessage.parse(req.body);
+    assertThreadText(text);
     const owner = res.locals.owner as string, id = router.service.owned(String(req.params.id), owner).id;
-    try { res.status(202).json(await partners.reply(owner, id, String(req.params.sessionId), text, key, attachments)); }
+    const sessionId = String(req.params.sessionId);
+    try {
+      const replied = await partners.reply(owner, id, sessionId, text, key, attachments);
+      const ledger = (await router.service.runtime(id)).extension?.communication?.ledger;
+      const stored = ledger?.eventByKey(sessionId, `work:${replied.eventId}`);
+      const hub = router.service.hubs.hub(owner);
+      const event = stored && ledger ? hub.render(`obs:${id}:${sessionId}`, id, ledger, ledger.session(sessionId)?.generation ?? 1, stored, true) : undefined;
+      if (!event) throw new RouterError("thread_event_unavailable", 503);
+      res.status(202).json({ ...replied, status: "accepted", event, addressed: [{ agentId: id, state: "queued" }] });
+    }
     catch (error) {
       if (!(error instanceof PartnerError)) throw error;
       throw new RouterError(error.message, error.message === "partner_session_not_found" ? 404 : 400);
     }
+  });
+  product.post("/agents/:id/sessions/:sessionId/turns/:turnId/cancel", async (req, res) => {
+    apiInput.empty.parse(req.body ?? {});
+    const owner = res.locals.owner as string, id = router.service.owned(String(req.params.id), owner).id;
+    const session = partners.sessions.get(String(req.params.sessionId));
+    if (!session || session.owner !== owner || session.agentId !== id) throw new RouterError("partner_session_not_found", 404);
+    const control = (await router.service.runtime(id)).extension?.control;
+    if (!control) throw new RouterError("host_sessions_unavailable", 409);
+    res.json(await control.cancel(session.id, String(req.params.turnId)));
+  });
+  product.post("/agents/:id/sessions/:sessionId/turns/:turnId/steer", async (req, res) => {
+    const { idempotencyKey, text } = apiInput.sessionSteer.parse(req.body);
+    assertThreadText(text);
+    if (!text.trim()) throw new RouterError("message_empty", 422);
+    const owner = res.locals.owner as string, id = router.service.owned(String(req.params.id), owner).id;
+    const session = partners.sessions.get(String(req.params.sessionId)), turnId = String(req.params.turnId);
+    if (!session || session.owner !== owner || session.agentId !== id) throw new RouterError("partner_session_not_found", 404);
+    const ext = (await router.service.runtime(id)).extension;
+    const control = ext?.control, ledger = ext?.communication?.ledger;
+    if (!control || !ledger) throw new RouterError("host_sessions_unavailable", 409);
+    const person = (res.locals.principal as OwnerPrincipal).personId ?? router.service.persons.ensurePerson(owner, owner);
+    const hub = router.service.hubs.hub(owner), prior = hub.command(person, idempotencyKey);
+    const hash = createHash("sha256").update(JSON.stringify(["session.steer", id, session.id, turnId, text])).digest("hex");
+    if (prior && prior.hash !== hash) throw new RouterError("idempotency_key_reused", 409);
+    if (prior && !prior.response.planned) { res.json(prior.response); return; }
+    if (!prior) hub.saveCommand(person, idempotencyKey, hash, { planned: true });
+    const result = await control.steer(session.id, turnId, { personId: person, idempotencyKey, text });
+    if (result.status === "accepted") {
+      if (!ledger.event(result.event.eventId)?.body.redacted) partners.sessions.said(session.id, text.trim(), Date.now(), result.event.idempotencyKey ?? undefined);
+      const chatId = `obs:${id}:${session.id}`;
+      const rendered = hub.render(chatId, id, ledger, ledger.session(session.id)?.generation ?? 1, result.event, true);
+      const response = { status: "accepted" as const, event: rendered };
+      hub.saveCommand(person, idempotencyKey, hash, response);
+      res.json(response);
+      return;
+    }
+    res.json(result);
+  });
+  product.post("/agents/:id/sessions/:sessionId/events/:eventId/redact", async (req, res) => {
+    const { idempotencyKey } = apiInput.sessionRedact.parse(req.body ?? {});
+    const owner = res.locals.owner as string, id = router.service.owned(String(req.params.id), owner).id;
+    const session = partners.sessions.get(String(req.params.sessionId)), eventId = String(req.params.eventId);
+    if (!session || session.owner !== owner || session.agentId !== id) throw new RouterError("partner_session_not_found", 404);
+    const ext = (await router.service.runtime(id)).extension;
+    const control = ext?.control, ledger = ext?.communication?.ledger;
+    if (!control || !ledger) throw new RouterError("host_sessions_unavailable", 409);
+    const person = (res.locals.principal as OwnerPrincipal).personId ?? router.service.persons.ensurePerson(owner, owner);
+    const target = ledger.event(eventId);
+    const result = await control.redactWork(session.id, eventId, person, idempotencyKey);
+    if (!result.duplicate) partners.sessions.withdraw(session.id, target?.idempotencyKey ?? undefined, !!(target?.body.display as { threadOpening?: unknown } | undefined)?.threadOpening);
+    const hub = router.service.hubs.hub(owner), chatId = `obs:${id}:${session.id}`;
+    res.json({ status: result.duplicate ? "duplicate" : "accepted", event: hub.render(chatId, id, ledger, ledger.session(session.id)?.generation ?? 1, result.event, true), dropped: result.dropped });
   });
   // An observed chat stays read-only. Only a thread registered to this partner and owner can answer its own cards.
   product.post("/agents/:id/sessions/:sessionId/cards/:cardId/answer", async (req, res) => {
@@ -705,13 +768,21 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     const owner = res.locals.owner as string, id = router.service.owned(String(req.params.id), owner).id;
     const session = partners.sessions.get(String(req.params.sessionId)), cardId = String(req.params.cardId);
     if (!session || session.owner !== owner || session.agentId !== id) throw new RouterError("partner_session_not_found", 404);
-    const control = (await router.service.runtime(id)).extension?.control;
+    const ext = (await router.service.runtime(id)).extension;
+    const control = ext?.control, ledger = ext?.communication?.ledger;
     if (!control) throw new RouterError("host_sessions_unavailable", 409);
     const card = control.card(cardId);
     if (!card || card.sessionKey !== session.id) throw new RouterError("card_not_found", 404);
-    // Router can replay channel ingress only. A work turn may contain a delegation or a result, never replay it as the owner.
-    if (card.source === "router" && answer.choiceId !== "1") throw new RouterError("invalid_answer", 422);
-    const person = (res.locals.principal as OwnerPrincipal).personId ?? router.service.persons.ensurePerson(owner, owner);
+    const actor = (res.locals.principal as OwnerPrincipal).personId ?? router.service.persons.ensurePerson(owner, owner);
+    // Delegated/agent-sent work turns must never be replayed as the owner; owner-authored turns may retry ("0") or skip ("1").
+    if (card.source === "router" && answer.choiceId !== "1") {
+      const turn = ledger?.turn(card.turnId);
+      const origin = turn?.originEventId ? ledger?.event(turn.originEventId) : undefined;
+      const isOwnerTurn = turn?.admission === "work" && origin?.senderType === "person" && origin.senderId === actor
+        && !origin.body.redacted && (await control.view(cardId)).canRetry;
+      if (!isOwnerTurn || answer.choiceId !== "0") throw new RouterError("invalid_answer", 422);
+    }
+    const person = actor;
     const hub = router.service.hubs.hub(owner), prior = hub.command(person, idempotencyKey);
     const hash = createHash("sha256").update(JSON.stringify(["session.answer", id, session.id, cardId, answer])).digest("hex");
     if (prior && prior.hash !== hash) throw new RouterError("idempotency_key_reused", 409);
@@ -799,4 +870,8 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
       (owner, agentId, keyId) => environments.connectSsh(owner, agentId, keyId),
       (req, socket, head) => router.upgrade(req, socket, head))); },
     close: async () => { restart?.close(); for (const close of sshServers) close(); await proactive.close(); await partners.close(); await completedTurns.close(); await nativeRelay.close(); await environments.close(); externals.close(); await router.close(); await connectorRuntime?.close(); proactiveStore.close(); businessStore.close(); } };
+}
+
+function assertThreadText(text: string) {
+  if (/^\/(?:new|clear|thread)(?:\s|$)/i.test(text.trim())) throw new RouterError("thread_command_not_allowed", 422);
 }

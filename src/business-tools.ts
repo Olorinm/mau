@@ -320,14 +320,6 @@ export class BusinessHost extends SandboxHost {
       this.store.set("business_observation_errors", key, { status: "failed", error: "memory_bookkeeping_failed", runId: run.id });
     }
   }
-  override async steer(id: string, input: string) {
-    try { await super.steer(id, input); }
-    catch (error) {
-      if (error instanceof ChannelHttpError && ["no_active_turn", "run_not_found", "steer_not_applied", "active_turn_not_ready", "native_steering_unsupported", "steering_unsupported"].includes(error.code))
-        throw new RouterError("host_steer_unsupported", 409);
-      throw error;
-    }
-  }
   override async nativeSessions(input: Parameters<HttpAgentHost["nativeSessions"]>[0]) {
     const result = await super.nativeSessions(input).catch((error: unknown) => {
       // Adapters can reject a missing method before issuing any native request. Preserve this

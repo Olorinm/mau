@@ -1046,8 +1046,8 @@ export class Partners {
       return result;
     };
     remember("unconfirmed");
-    // Agy accepts a second session/prompt, but this can abort the active tool step. Keep its work running.
-    if (!attachmentSource && running?.admission === "work" && this.port.kernel(agentId) !== "agy" && this.port.steerThread) {
+    // Kernel steering safety is enforced by Host capability negotiation (`_meta.steering.supported`), never hardcoded here.
+    if (!attachmentSource && running && turns.length === 1 && this.port.steerThread) {
       try {
         const outcome = await this.port.steerThread(owner, agentId, session, running.turnId, text, key);
         if (outcome === "accepted") {
@@ -1599,8 +1599,9 @@ export class Partners {
     if (!text.trim() && !attachments?.length) throw new PartnerError("partner_message_empty");
     const eventId = `po-${digest([owner, agentId, sessionId, key]).slice(0, 32)}`;
     const work = await this.port.sessions(owner, agentId);
-    const event = await work.submit({ eventId, sessionId, input: text, ...threadFiles(work, attachments), admission: { kind: "owner", owner, agentId, reference: eventId } });
-    this.sessions.said(sessionId, text.trim() || "附件");
+    const known = work.lookup(eventId);
+    const event = await work.submit({ eventId, sessionId, input: text, clientKey: key, ...threadFiles(work, attachments), admission: { kind: "owner", owner, agentId, reference: eventId } });
+    if (!known) this.sessions.said(sessionId, text.trim() || "附件", Date.now(), `work:${eventId}`);
     return { eventId, turnId: event.taskId };
   }
   /**
@@ -1620,11 +1621,12 @@ export class Partners {
     const source = core?.ledger.contextFor(conversation) ?? conversation;
     const input = this.external(owner, agentId) ? [...quotes.map(q => q.by + ": " + q.text), asked].join("\n\n")
       : threadOpening({ title, source, by: "owner", quotes, asked });
+    const known = work.lookup(eventId);
     const event = await work.submit({ eventId, sessionId: id, input, ...threadFiles(work, attachments, quote?.eventId),
       // What the owner is shown as the thread's beginning: the owner's own words, and the message they were written on.
       display: { threadOpening: { source, quotes, asked, ...(quote?.eventId ? { sourceEventId: quote.eventId } : {}) } }, admission: { kind: "owner", owner, agentId, reference: eventId } });
     const session = this.sessions.get(id) ?? this.sessions.open({ id, owner, agentId, title, startedBy: { ...OWNER_STARTED } });
-    if (!session.ownerLast) this.sessions.said(id, asked || title);
+    if (!known && !session.ownerLast) this.sessions.said(id, asked || title, Date.now(), `work:${eventId}`);
     return { id, chatId: `obs:${agentId}:${id}`, title: session.title, eventId, turnId: event.taskId };
   }
 

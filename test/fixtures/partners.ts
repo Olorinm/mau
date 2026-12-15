@@ -87,7 +87,7 @@ export function scriptedHost() {
       return json({ events: run.events.map((event, index) => ({ sequence: index + 1, event })).filter(item => item.sequence > after), cursor: run.events.length, hasMore: false, historyTruncated: false, liveGap: false });
     }
     if (match[2] === "steer") {
-      if (native.steerError) return json({ error: native.steerError }, 500);
+      if (native.steerError) return json({ error: native.steerError }, ["turn_not_running", "native_steering_unsupported"].includes(native.steerError) ? 409 : 500);
       steers.push({ runId: match[1]!, input: JSON.parse(String(init?.body)).input });
       return json({ ok: true });
     }

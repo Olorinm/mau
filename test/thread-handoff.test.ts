@@ -74,7 +74,7 @@ it("keeps the combined calls usable for a conversation that still has its pre-sp
 
 it("queues once in the same session on unsupported steering and when idle", async () => {
   const f = await partnersFixture(cleanup), end = f.hold(), id = f.agent.id;
-  f.native.steerError = "no_active_turn";
+  f.native.steerError = "turn_not_running";
   await f.say(id, task);
   const source = await f.turnOf(id), { session } = await source.call("threads", move);
   end(source);
@@ -206,6 +206,8 @@ it("keeps an active Agy prompt running and schedules its correction exactly once
   const job = await f.turnOf(id, 1);
   await f.say(id, extra);
   const correction = await f.turnOf(id, 2);
+  // The Host, not a kernel-name check in Mau, reports the negotiated capability.
+  f.native.steerError = "native_steering_unsupported";
   expect(await correction.call("threads", { steer: session })).toMatchObject({ status: "queued" });
   expect(f.steers).toHaveLength(0);
   end(job); end(correction);

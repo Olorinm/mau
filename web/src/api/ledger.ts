@@ -57,6 +57,7 @@ export interface CardDisplay {
   partnerApproval?: { partner: PartnerRef; from: PartnerRef; messageId: string; summary: string; command?: string; connection?: string; arguments?: string };
 }
 export interface Card {
+  canRetry?: boolean;
   cardId: string; agentId: string; turnId: string; claimId: string; callId: string;
   kind: "question" | "approval" | "connector_approval" | "sensitive";
   /**
@@ -83,11 +84,11 @@ export type ChatEventBody =
       steer?: boolean;
       /** What started an input that no channel message carried; `delegation` is a partner's message or its results. */
       origin?: "work" | "delegation" | "schedule"; display?: MessageDisplay }
-  | { kind: "notice"; text: string; level: "info" | "warning" }
+  | { kind: "notice"; code?: string; text: string; level: "info" | "warning" }
   | { kind: "action"; targetCardId: string; label: string }
   | { kind: "card"; card: Card }
   | { kind: "card.update"; cardId: string; status: CardStatus; answeredBy?: Actor; summary?: string }
-  | { kind: "turn"; agentId: string; state: TurnState; inputEventIds: string[]; error?: string }
+  | { kind: "turn"; agentId: string; state: TurnState; phase?: "starting"; inputEventIds: string[]; error?: string }
   | { kind: "delivery"; targetEventId: string; delivery: DeliveryState }
   | { kind: "edit"; targetEventId: string; text: string }
   | { kind: "redaction"; targetEventId: string }
@@ -129,9 +130,9 @@ export interface SendResponse {
  */
 export interface RedactResponse { status: "accepted" | "duplicate"; event: ChatEvent; dropped?: boolean }
 export interface TurnDetail {
-  turnId: string; chatId: string; agentId: string; state: string; admission: string;
+  turnId: string; chatId: string; agentId: string; state: string; phase?: "starting"; admission: string;
   inputEventIds: string[]; finalEventId: string | null; cardIds: string[];
-  runs: Array<{ claimId: string; runId: string | null; toolCount?: number; phase: "submitting" | "running" | "finished" | "unknown"; error: string | null }>;
+  runs: Array<{ claimId: string; runId: string | null; toolCount?: number; phase: "checking" | "submitting" | "running" | "finished" | "unknown"; error: string | null }>;
 }
 export type AnswerBody = { choiceId: string } | { text: string } | { result: unknown };
 export type AnswerRequest = { idempotencyKey: string } & AnswerBody;
@@ -189,11 +190,23 @@ export function ledgerApi(token: string, base = ledgerBase) {
     },
     send: (chatId: string, body: SendRequest) => {
       if (!keyPattern.test(body.idempotencyKey)) throw new ApiError("invalid_idempotency_key", 0);
+      const thread = partnerThreadChat(chatId);
+      if (thread) {
+        const path = base.replace(/\/_agent-router\/v1\/web$/, "/_mau/v1") + "/agents/" + encodeURIComponent(thread[1]!) + "/sessions/" + thread[2];
+        return request<SendResponse>(path + "/messages", {
+          token, replay: true,
+          body: { text: body.text, key: body.idempotencyKey, ...(body.attachments?.length ? { attachments: body.attachments } : {}) },
+        });
+      }
       return request<SendResponse>(chat(chatId) + "/messages", { token, body, replay: true });
     },
     redact: (chatId: string, eventId: string, idempotencyKey: string) => {
       if (!keyPattern.test(idempotencyKey)) throw new ApiError("invalid_idempotency_key", 0);
-      return request<RedactResponse>(chat(chatId) + "/events/" + encodeURIComponent(eventId) + "/redact", { token, body: { idempotencyKey } });
+      const thread = partnerThreadChat(chatId);
+      const path = thread
+        ? base.replace(/\/_agent-router\/v1\/web$/, "/_mau/v1") + "/agents/" + encodeURIComponent(thread[1]!) + "/sessions/" + thread[2]
+        : chat(chatId);
+      return request<RedactResponse>(path + "/events/" + encodeURIComponent(eventId) + "/redact", { token, body: { idempotencyKey } });
     },
     /** "新对话": 409 `session_busy` while a turn runs, unless `cancelActive` (ADR 0005 16.3). */
     reset: (chatId: string, idempotencyKey: string, cancelActive = false) =>
@@ -205,9 +218,20 @@ export function ledgerApi(token: string, base = ledgerBase) {
     card: (chatId: string, cardId: string, signal?: AbortSignal) => request<Card>(chat(chatId) + "/cards/" + encodeURIComponent(cardId), { token, ...signalOf(signal) }),
     read: (chatId: string, seq: number) => request<{ readSeq: number; unread: number }>(chat(chatId) + "/read", { token, body: { seq } }),
     turn: (chatId: string, turnId: string, signal?: AbortSignal) => request<TurnDetail>(chat(chatId) + "/turns/" + encodeURIComponent(turnId), { token, ...signalOf(signal) }),
-    cancelTurn: (chatId: string, turnId: string) => request<CancelResponse>(chat(chatId) + "/turns/" + encodeURIComponent(turnId) + "/cancel", { token, body: {} }),
-    steer: (chatId: string, turnId: string, text: string, idempotencyKey = newIdempotencyKey()) =>
-      request<SteerResponse>(chat(chatId) + "/turns/" + encodeURIComponent(turnId) + "/steer", { token, replay: true, body: { idempotencyKey, text } }),
+    cancelTurn: (chatId: string, turnId: string) => {
+      const thread = partnerThreadChat(chatId);
+      const path = thread
+        ? base.replace(/\/_agent-router\/v1\/web$/, "/_mau/v1") + "/agents/" + encodeURIComponent(thread[1]!) + "/sessions/" + thread[2]
+        : chat(chatId);
+      return request<CancelResponse>(path + "/turns/" + encodeURIComponent(turnId) + "/cancel", { token, body: {} });
+    },
+    steer: (chatId: string, turnId: string, text: string, idempotencyKey = newIdempotencyKey()) => {
+      const thread = partnerThreadChat(chatId);
+      const path = thread
+        ? base.replace(/\/_agent-router\/v1\/web$/, "/_mau/v1") + "/agents/" + encodeURIComponent(thread[1]!) + "/sessions/" + thread[2]
+        : chat(chatId);
+      return request<SteerResponse>(path + "/turns/" + encodeURIComponent(turnId) + "/steer", { token, body: { idempotencyKey, text } });
+    },
     answerCard: (chatId: string, cardId: string, answer: AnswerRequest) => {
       if (!keyPattern.test(answer.idempotencyKey)) throw new ApiError("invalid_idempotency_key", 0);
       const thread = partnerThreadChat(chatId);
@@ -546,6 +570,7 @@ export class LedgerClient {
   /** Chats the UI has open; they are (re)subscribed on every socket. */
   private readonly open = new Set<string>();
   private readonly pending = new Map<string, PendingSend>();
+  get hasPendingSends() { return this.pending.size > 0; }
   private readonly resend = new Map<string, unknown>();
   private readonly redactions = new Map<string, PendingRedaction>();
   private readonly answers = new Map<string, PendingAnswer>();
@@ -799,6 +824,28 @@ export class LedgerClient {
     }
   }
 
+  // Access renewal tears down the client, including sends whose uploaded references
+  // have already left the composer. Restore these as explicit, same-key retries.
+  saveForReload(owner: string, storage: Storage = sessionStorage) {
+    storage.setItem("mau.reloadOutbox", JSON.stringify({ owner, sends: [...this.pending.values()] }));
+  }
+  restoreAfterReload(owner: string, storage: Storage = sessionStorage) {
+    const raw = storage.getItem("mau.reloadOutbox");
+    if (!raw) return;
+    storage.removeItem("mau.reloadOutbox");
+    try {
+      const saved = JSON.parse(raw);
+      if (saved?.owner !== owner || !Array.isArray(saved.sends)) return;
+      for (const item of saved.sends) {
+        if (!keyPattern.test(item?.idempotencyKey) || typeof item.chatId !== "string" || typeof item.text !== "string" ||
+            !Array.isArray(item.attachments) || item.attachments.some((ref: AttachmentRef) => typeof ref?.attachmentId !== "string")) continue;
+        if (this.state(item.chatId).events.some(e => e.idempotencyKey === item.idempotencyKey)) continue;
+        this.pending.set(item.idempotencyKey, { ...item, state: "failed", error: "request_failed", retryAt: undefined });
+      }
+      this.notify();
+    } catch { /* The tab may contain an old or incomplete snapshot. */ }
+  }
+
   // -- commands --
   async send(chatId: string, input: { text: string; attachments?: AttachmentRef[]; mentions?: { agentIds: string[]; all?: boolean }; replyTo?: string }) {
     const key = (this.options.idempotencyKey ?? newIdempotencyKey)();
@@ -836,7 +883,7 @@ export class LedgerClient {
       });
       // Shown as sent until the event is in order (socket or catch-up), whichever comes first.
       if (this.pending.has(item.idempotencyKey)) item.state = "accepted";
-      this.ingest(response.event);
+      if (response.event) this.ingest(response.event);
       this.notify();
       return response;
     } catch (error) {
@@ -936,7 +983,12 @@ export class LedgerClient {
     return response;
   }
   async cancelTurn(chatId: string, turnId: string) {
-    return this.command("cancelTurn")(chatId, turnId);
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([this.command("cancelTurn")(chatId, turnId), new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new ApiError("request_timeout", 408)), 10_000);
+      })]);
+    } finally { clearTimeout(timeout); }
   }
   /** Add text to a running turn. `unsupported` when the kernel cannot take it; the steered message arrives as an event. */
   async steer(chatId: string, turnId: string, text: string) {
@@ -1173,7 +1225,7 @@ export interface LedgerBubble {
   origin?: "work" | "delegation" | "schedule";
   display?: MessageDisplay;
 }
-export interface LedgerTurn { turnId: string; agentId: string; state: TurnState; cancelRequested?: boolean; inputEventIds: string[]; error?: string; seq: number }
+export interface LedgerTurn { turnId: string; agentId: string; state: TurnState; phase?: "starting"; cancelRequested?: boolean; cancelRequestedAt?: number; inputEventIds: string[]; error?: string; seq: number }
 export interface LedgerFold { items: LedgerBubble[]; turns: Map<string, LedgerTurn>; cards: Map<string, Card> }
 
 /** edit, redaction, reaction, card.update and delivery modify their target and are not bubbles. */
@@ -1201,9 +1253,11 @@ export function foldEvents(events: readonly ChatEvent[]): LedgerFold {
         // Router sends the stop acknowledgement as an info notice with the affected turnId.
         // It belongs on that turn, even if another message has already been queued below it.
         if (event.turnId && event.sender.type === "system" && event.sender.id === "router"
-            && event.level === "info" && event.text === "正在停止当前任务。") {
+            && (event.code === "cancel_requested" ||
+              // Routers predating the notice code sent only a localized info notice.
+              (event.code === undefined && event.level === "info" && event.text === "正在停止当前任务。"))) {
           const turn = turns.get(event.turnId);
-          if (turn && !terminalTurn.has(turn.state)) turn.cancelRequested = true;
+          if (turn && !terminalTurn.has(turn.state)) { turn.cancelRequested = true; turn.cancelRequestedAt = Date.parse(event.at); }
           break;
         }
         bubble = { ...base, kind: "notice", role: "system", text: event.text, level: event.level };
@@ -1216,9 +1270,13 @@ export function foldEvents(events: readonly ChatEvent[]): LedgerFold {
       case "turn": {
         const previous = turns.get(event.turnId ?? "");
         const turnId = event.turnId;
-        if (turnId) turns.set(turnId, { turnId, agentId: event.agentId, state: event.state, seq: previous?.seq ?? event.seq,
-          ...(previous?.cancelRequested && !terminalTurn.has(event.state) ? { cancelRequested: true } : {}),
-          inputEventIds: event.inputEventIds.length ? event.inputEventIds : previous?.inputEventIds ?? [], ...(event.error ? { error: event.error } : {}) });
+        if (turnId) turns.set(turnId, {
+          turnId, agentId: event.agentId, state: event.state, seq: previous?.seq ?? event.seq,
+          ...(previous?.cancelRequested && !terminalTurn.has(event.state) ? { cancelRequested: true, cancelRequestedAt: previous.cancelRequestedAt ?? 0 } : {}),
+          ...(event.state === "queued" && event.phase === "starting" ? { phase: "starting" as const } : {}),
+          inputEventIds: event.inputEventIds.length ? event.inputEventIds : previous?.inputEventIds ?? [],
+          ...(event.error ? { error: event.error } : {}),
+        });
         break;
       }
       case "card.update": {
@@ -1237,7 +1295,10 @@ export function foldEvents(events: readonly ChatEvent[]): LedgerFold {
       case "redaction": {
         const target = byId.get(event.targetEventId);
         // Kept in place so the chat shows that a message was withdrawn; turns placed after it stay put.
-        if (target) { target.redacted = true; target.text = ""; target.attachments = []; delete target.quotedAttachments; target.reactions = []; delete target.html; delete target.edited; }
+        if (target?.turnId && !target.steer) {
+          for (const card of cards.values()) if (card.turnId === target.turnId && card.source === "router") card.canRetry = false;
+        }
+        if (target) { delete target.display; target.redacted = true; target.text = ""; target.attachments = []; delete target.quotedAttachments; target.reactions = []; delete target.html; delete target.edited; }
         break;
       }
       case "reaction": {

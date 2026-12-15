@@ -44,13 +44,13 @@ it.skipIf(!built)("keeps cancellation on the stopped turn while the next thread 
   await see(panel).toContainText("第一轮");
   await f.mau.partners.reply("@alice:example.test", id, thread.id, "排队的下一轮", "second");
   await see(panel).toContainText("排队的下一轮");
-  const control = (await f.service.runtime(id)).extension!.control!;
-  expect(await control.cancel(thread.id, thread.turnId)).toMatchObject({ status: "accepted" });
+  const stop = await f.api(`/agents/${id}/sessions/${thread.id}/turns/${thread.turnId}/cancel`, {});
+  expect(stop.status).toBe(200);
   const next = await f.turnOf(id, 2);
   expect(next.text).toBe("排队的下一轮");
   const check = async () => {
     await see(panel.locator('.mau-run[aria-label="已取消"]')).toHaveCount(1);
-    await see(panel.locator(".mau-run").last()).toHaveAttribute("aria-label", "正在执行");
+    await see(panel.getByRole("button", { name: "停止运行", exact: true })).toBeVisible();
     await see(panel.getByText("正在停止当前任务。", { exact: true })).toHaveCount(0);
   };
   await check();
@@ -75,7 +75,7 @@ it.skipIf(!built)("docks an interrupted thread above its composer and releases t
   await row.click();
   const dock = panel.locator(".mau-question-dock .thread-question-card");
   await see(dock).toBeVisible();
-  await see(dock.getByRole("button")).toHaveCount(1);
+  await see(dock.getByRole("button", { name: /重新执行/ })).toBeVisible();
   await see(dock.getByRole("textbox")).toHaveCount(0);
   await see.poll(async () => {
     const card = await dock.boundingBox(), composer = await panel.locator(".opengrove-question").boundingBox();
@@ -85,11 +85,11 @@ it.skipIf(!built)("docks an interrupted thread above its composer and releases t
   await see(panel.getByText("等待上一轮确认", { exact: true })).toBeVisible();
   await see(panel.locator('.mau-run[aria-label="执行中断，等待确认"]')).toBeVisible();
   await see(panel.getByText("执行中断，等待确认", { exact: true })).toHaveCount(1);
-  await see(panel.getByText(/结束本轮后会继续/)).toHaveCount(1);
+  await see(panel.getByText(/结束本轮后会继续/)).toHaveCount(0);
   await see(panel.locator('.mau-run[aria-label="正在执行"]')).toHaveCount(0);
-  await dock.getByRole("button", { name: /结束本轮/ }).click();
+  await dock.getByRole("button", { name: /不用了/ }).click();
   await see(dock).toHaveCount(0);
-  await see(panel.getByText("已结束本轮，未重试")).toBeVisible();
+  await see(panel.locator('[data-card-source="router"][data-card-status="answered"]')).toBeVisible();
   await see(panel.getByText("已继续处理")).toBeVisible();
   expect(f.turns).toHaveLength(2);
   expect(f.turns[1]!.text).toBe("啥意思？");
@@ -163,11 +163,17 @@ it.skipIf(!built)("opens the pressed thread once even when a new thread shifts t
     const x = box.x + box.width / 2, y = box.y + box.height / 2;
     await page.mouse.move(x, y);
     await page.mouse.down();
-    await add(key);
-    await expect.poll(() => button.evaluate((node, point) => {
-      const rect = node.getBoundingClientRect();
-      return point < rect.top || point > rect.bottom;
-    }, y)).toBe(true);
+    const incoming = await add(key);
+    await see(page.locator(`[data-thread-row="${incoming.id}"]`)).toBeVisible();
+    if (key === "roster") {
+      // New work should appear without pushing the pressed title away.
+      expect((await button.boundingBox())!.y).toBeCloseTo(box.y);
+    } else {
+      await expect.poll(() => button.evaluate((node, point) => {
+        const rect = node.getBoundingClientRect();
+        return point < rect.top || point > rect.bottom;
+      }, y)).toBe(true);
+    }
     await see(page.locator("[data-thread-page]")).toHaveCount(0);
     await page.mouse.up();
     await see(panel).toBeVisible();
@@ -187,7 +193,49 @@ it.skipIf(!built)("opens the pressed thread once even when a new thread shifts t
 
 for (const engine of [chromium, webkit]) {
   it.skipIf(!built || (engine === webkit && !process.env.CI && !existsSync(webkit.executablePath())))(
-    `opens the original unread title on a stationary press across a live reorder (${engine.name()})`, async () => {
+    `switches on the first click after sending while the receipt is pending (${engine.name()})`, async () => {
+      const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id;
+      f.respond(async () => "已完成");
+      await f.say(id, "主对话");
+      await f.turnOf(id);
+      const thread = await f.mau.partners.open("@alice:example.test", id, "另一条话题", "target");
+      await f.turnOf(id, 1);
+      const { page, errors } = await browser(f, engine);
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await openChat(page, f, id);
+      const row = page.locator(`[data-thread-row="${thread.id}"]`);
+      const panel = page.locator(`[data-thread-page="${thread.id}"]`);
+      const editor = page.locator(".opengrove-question");
+      await see(row).toBeVisible();
+      await see(page.locator(".mau-run").first()).toHaveAttribute("aria-label", "已完成");
+      for (const [fromMain, destination] of [[true, row], [false, chip(page, id)]] as const) {
+        const hold = Promise.withResolvers<void>();
+        const receipt = page.waitForResponse("**/messages");
+        await page.route("**/messages", async route => {
+          const response = await route.fetch();
+          await hold.promise;
+          await route.fulfill({ response });
+        }, { times: 1 });
+        await editor.fill(fromMain ? "从主对话发送" : "从话题发送");
+        const box = (await destination.boundingBox())!;
+        // The pointer starts at the editor. Use a single click without waiting for
+        // the target to settle or retrying it if the send refreshes the sidebar.
+        await editor.hover();
+        await editor.press("Enter");
+        try {
+          await page.mouse.click(box.x + box.width * 0.4, box.y + box.height / 2);
+          await see(destination).toHaveAttribute("aria-current", "true");
+          await see(panel).toHaveCount(fromMain ? 1 : 0);
+        } finally { hold.resolve(); }
+        expect((await receipt).ok()).toBe(true);
+        await see(page.locator(".room-chat-stream")).toContainText(fromMain ? "另一条话题" : "从主对话发送");
+        await see(destination).toHaveAttribute("aria-current", "true");
+      }
+      expect(errors).toEqual([]);
+    }, 45_000);
+
+  it.skipIf(!built || (engine === webkit && !process.env.CI && !existsSync(webkit.executablePath())))(
+    `opens the original unread title when work reorders the list before the press (${engine.name()})`, async () => {
       const f = await partnersFixture(cleanup, { webRoot });
       const { hub, trip, end, messageIds } = await partnerConversations(f);
       const current = f.record(messageIds[0]!).sessionId!;
@@ -196,27 +244,43 @@ for (const engine of [chromium, webkit]) {
       await f.say(hub, "再确认一次");
       const asking = await f.turnOf(hub, 2);
       const { page, errors } = await browser(f, engine);
+      await page.emulateMedia({ reducedMotion: "no-preference" });
       await openChat(page, f, trip.id);
       const row = (id: string) => page.locator(`[data-thread-row="${id}"]`);
       const panel = page.locator("[data-thread-page]");
       await row(current).click();
       await see(panel).toHaveAttribute("data-thread-page", current);
       await see(row(target.id).locator(".mau-thread-dot")).toBeVisible();
-      // A partner starts working in the older thread. This moves the pressed row itself in
-      // the DOM. Simply inserting another row before it leaves pointer capture intact.
       const label = row(target.id).locator(".mau-roster-thread-name");
+      const first = (await row(target.id).boundingBox())!;
+      const next = (await row(current).boundingBox())!;
+      expect(first.y + first.height).toBeCloseTo(next.y);
+      // No press yet. The older thread we are reading becomes active and would take
+      // the hovered title's place. Do not use locator.click(), which follows a moving row.
       await label.hover();
       const box = (await label.boundingBox())!, y = box.y + box.height / 2;
-      await page.mouse.down();
+      const refreshed = page.waitForResponse(async response => response.url().endsWith(`/agents/${trip.id}/sessions`)
+        && response.ok() && (await response.json()).active?.[0]?.id === current);
       await asking.call("partners", { message: { to: "korea-trip", session: current, text: "再确认一次" } });
       await f.turnOf(trip.id, 2);
-      await expect.poll(async () => (await row(target.id).boundingBox())!.y).toBeGreaterThan(y);
+      await refreshed;
+      await see(row(current).locator(".mau-thread-mark")).toBeVisible();
+      expect((await label.boundingBox())!.y).toBeCloseTo(box.y);
+      expect(await page.evaluate(() => document.hasFocus())).toBe(true);
+      await page.mouse.down();
+      // The shared button press animation must not shrink the hit area under a still finger.
+      await row(target.id).evaluate(async button => { await Promise.allSettled(button.getAnimations().map(a => a.finished)); });
+      expect((await row(target.id).boundingBox())!.width).toBeCloseTo(first.width);
       await see(panel).toHaveAttribute("data-thread-page", current);
       await page.mouse.up();
       await see(panel).toHaveAttribute("data-thread-page", target.id);
       await see(panel).toContainText("新的费用明细");
       await see(row(target.id)).toHaveAttribute("aria-current", "true");
       await see(row(target.id).locator(".mau-thread-dot")).toHaveCount(0);
+      // Leave the list and it takes the live order again without changing the transcript.
+      await page.mouse.move(0, 0);
+      await expect.poll(async () => (await row(target.id).boundingBox())!.y).toBeGreaterThan(y);
+      await see(panel).toHaveAttribute("data-thread-page", target.id);
       // A small trackpad slide or residual wheel event over the same title still counts.
       await row(current).click();
       await see(panel).toHaveAttribute("data-thread-page", current);
@@ -227,6 +291,20 @@ for (const engine of [chromium, webkit]) {
       await page.mouse.wheel(0, 1);
       await page.mouse.up();
       await see(panel).toHaveAttribute("data-thread-page", target.id);
+      // A focus transfer inside the app can end pointer tracking without cancelling the
+      // browser's click. A real click on the same title must still select its transcript.
+      await row(current).locator(".mau-roster-thread-name").hover();
+      await page.mouse.down();
+      await page.evaluate(() => {
+        const frame = document.createElement("iframe");
+        frame.id = "focus-transfer";
+        frame.style.cssText = "position:fixed;right:0;top:0";
+        document.body.append(frame);
+        frame.contentWindow!.focus();
+      });
+      await page.mouse.up();
+      await see(panel).toHaveAttribute("data-thread-page", current);
+      await page.evaluate(() => document.getElementById("focus-transfer")!.remove());
       expect(errors).toEqual([]);
     }, 45_000);
 }
@@ -257,7 +335,7 @@ it.skipIf(!built)("refreshes the roster once per restored socket and keeps the s
       window.dispatchEvent(new Event("mau:session-restored"));
       window.dispatchEvent(new Event("mau:session-restored"));
     });
-    await refreshed;
+    await (await refreshed).finished();
     await see(chip(page, f.agent.id)).toHaveAttribute("aria-current", "true");
     await see(draft).toHaveValue("保留这段草稿");
     expect(sockets).toHaveLength(index + 2);
@@ -358,7 +436,9 @@ it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: i
   scene.end(window, "好，已经备注靠窗。");
   await see(panel).toContainText("好，已经备注靠窗。");
   await see(panel.locator(".mau-chat-title small")).toHaveText("korea-trip · helper 发起 · 共 3 轮");
-  await f.settle(600);
+  // The answer can stream before the turn closes. A reply during that interval would steer
+  // the current turn and never exercise the lost /messages response below.
+  await see(panel.getByRole("button", { name: "停止运行", exact: true })).toHaveCount(0, { timeout: 12_000 });
   expect(f.turns.slice(before).filter((item) => item.agentId === scene.hub)).toHaveLength(0);
   // It is open, so what arrives in it is read; the owner wrote in it a moment ago, so it stays under the partner.
   await see(listed.locator(".mau-thread-dot")).toHaveCount(0);
@@ -373,36 +453,24 @@ it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: i
   await entry.click();
   await see(panel).toBeVisible();
 
-  // The answer to a reply is lost on its way back: the server took the reply, and the browser never hears. The words
-  // return to the box, and sending them again is the same message: the partner does one turn, not two.
+  // The answer to a reply is lost on its way back: the server took the reply, and the browser never hears over HTTP.
+  // Because threads now share the unified LedgerClient outbox, the optimistic bubble settles cleanly once the ledger
+  // event arrives over the socket — no duplicate turn and no text pushed back into the composer.
   before = f.turns.length;
   const ofTrip = (item: Turn) => item.agentId === scene.trip.id, replies = `**/agents/${scene.trip.id}/sessions/${sessionId}/messages`;
-  // Drop both the original and its one automatic, same-key recovery attempt.
   let sent = 0;
   const keys = new Set<string>();
-  await page.route(replies, async (route) => { keys.add(route.request().postDataJSON().key); if (++sent > 4) return route.continue(); await route.fetch(); await route.abort(); });
+  await page.route(replies, async (route) => { keys.add(route.request().postDataJSON().key); if (++sent > 1) return route.continue(); await route.fetch(); await route.abort(); });
   await box.fill("再加一份早餐。"); await box.press("Enter");
   const breakfast = await f.until(() => f.turns.slice(before).find(ofTrip), "the turn of the reply whose answer was lost");
-  await see(box).toHaveValue("再加一份早餐。");
-  // Sent again on the same page, and that answer is lost too.
-  await box.press("Enter");
-  await expect.poll(() => sent).toBe(4);
-  await see(box).toHaveValue("再加一份早餐。");
-  // The sign-in has run out: "sign in again" keeps what was written and reloads the page. The words come back with
-  // the key they were sent under, so the third sending is still the same message.
-  await page.evaluate(() => { globalThis.dispatchEvent(new Event("mau:before-access-reload")); location.reload(); });
-  await see(chip(page, scene.trip.id)).toHaveAttribute("aria-current", "true");
-  await entry.click();
-  await see(box).toHaveValue("再加一份早餐。");
-  await box.press("Enter");
   await see(box).toHaveValue("");
+  await see(panel.locator("article.from-user")).toHaveText(["要靠窗的房间。", "再加一份早餐。"]);
   await page.unroute(replies);
   scene.end(breakfast, "已加早餐。");
   await see(panel).toContainText("已加早餐。");
   await see(panel.locator(".mau-chat-title small")).toHaveText("korea-trip · helper 发起 · 共 4 轮");
   await f.settle(600);
-  await see(panel.locator("article.from-user")).toHaveText(["要靠窗的房间。", "再加一份早餐。"]);
-  expect(sent).toBe(5); expect(keys.size).toBe(1); expect(f.turns.slice(before).filter(ofTrip)).toHaveLength(1);
+  expect(keys.size).toBe(1); expect(f.turns.slice(before).filter(ofTrip)).toHaveLength(1);
 
   // The session has grown large and nobody used it for a day: it goes on in a new context. On the page it is the same
   // thread, with a divider where the context changed, and the box writes in it as before.
@@ -688,28 +756,34 @@ it.skipIf(!built)("sends two pasted images via /thread, retries a file reply and
   await see(images).toHaveCount(2);
   await see.poll(() => images.evaluateAll(elements => elements.map(img => (img as HTMLImageElement).naturalWidth))).toEqual([1, 1]);
   const replies: string[] = [];
+  let expired = true;
   await page.route("**/sessions/*/messages", async route => {
     replies.push(route.request().postDataJSON().key);
-    // Lose both the initial response and the automatic replay to exercise retry after reload.
-    if (replies.length <= 2) { await route.fetch(); await route.abort(); } else await route.continue();
+    if (expired) return route.fulfill({ status: 401, json: { error: "unauthorized" } });
+    await route.continue();
   });
   await panel.locator("input[type=file]").setInputFiles(note);
   await see(panel.getByText("附件上传完成后才能发送。")).toHaveCount(0);
   const reply = panel.locator("textarea");
   await reply.fill("也读一下这个文件");
   await reply.press("Enter");
+  await see(reply).toHaveValue("");
+  // Reject both the request and its keyed Access recovery before renewing the login.
+  await see(panel.locator("article.from-user").last().getByRole("button", { name: "放弃" })).toBeVisible();
+  expect(replies).toHaveLength(2);
+  expired = false;
+  await page.evaluate(() => { globalThis.dispatchEvent(new Event("mau:before-access-reload")); location.reload(); });
+  await page.locator(".mau-thread-entry").click();
+  const pendingReply = panel.locator("article.from-user").last();
+  await see(pendingReply).toContainText("也读一下这个文件");
+  await see(pendingReply).toContainText(note.name);
+  await pendingReply.getByRole("button", { name: "重试" }).click();
   const next = await f.turnOf(f.agent.id, 1);
   expect(next.body.sessionId).toBe(first.body.sessionId);
   expect(next.body.attachments).toEqual([media(note)]);
-  await see(reply).toHaveValue("也读一下这个文件");
-  await see(panel.locator(".opengrove-attachment")).toHaveCount(1);
-  await page.evaluate(() => { globalThis.dispatchEvent(new Event("mau:before-access-reload")); location.reload(); });
-  await page.locator(".mau-thread-entry").click();
-  await see(panel.locator(".opengrove-attachment")).toHaveCount(1);
-  await see(reply).toHaveValue("也读一下这个文件");
-  await reply.press("Enter");
   await see(panel.locator(".opengrove-attachment")).toHaveCount(0);
-  expect(replies).toEqual([expect.any(String), replies[0], replies[0]]);
+  expect(replies).toHaveLength(3);
+  expect(new Set(replies).size).toBe(1);
   await see(panel.locator("article.from-user").last()).toContainText(note.name);
   await panel.getByRole("button", { name: "回到对话" }).click();
   await see(page.locator(".opengrove-attachment")).toHaveCount(0);
@@ -1204,3 +1278,116 @@ it.skipIf(!built)("keeps a single link in a sentence inline and wraps a long URL
   })).toBe(true);
   expect(errors).toEqual([]);
 }, 30_000);
+
+it.skipIf(!built)("unifies failed-attachment blocking, thread stop/withdraw, slash command guard, search and file preview", async () => {
+  const f = await partnersFixture(cleanup, { webRoot }), end = f.hold(), id = f.agent.id;
+  const { page, errors } = await browser(f);
+  await openChat(page, f, id);
+
+  // 1. Main chat: a failed attachment blocks sending and keeps both text and failed attachment intact.
+  await page.route("**/_agent-router/v1/web/attachments", async route => {
+    await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "upload_failed" }) });
+  });
+  const mainBox = page.locator(".mau-dropzone:not([data-thread-page]) textarea");
+  await page.locator(".mau-dropzone:not([data-thread-page]) input[type=file]").setInputFiles({
+    name: "broken.txt", mimeType: "text/plain", buffer: Buffer.from("broken"),
+  });
+  await see(page.locator(".mau-attachment-error")).toBeVisible();
+  await mainBox.fill("带失败附件不能发送");
+  await mainBox.press("Enter");
+  await see(mainBox).toHaveValue("带失败附件不能发送");
+  await page.locator('.toast[data-kind="error"] .toast-close').click();
+  await see(page.locator(".mau-attachment-error")).toBeVisible();
+  expect(f.turns.length).toBe(0);
+  await page.unroute("**/_agent-router/v1/web/attachments");
+  await page.locator(".mau-attachment-error").getByRole("button", { name: "移除" }).click();
+  await mainBox.fill("");
+
+  // 2. Open a thread with a text file attachment and verify thread parity.
+  await page.locator(".mau-dropzone:not([data-thread-page]) input[type=file]").setInputFiles({
+    name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from("# Thread Note\nHello unified UI"),
+  });
+  await see(page.getByText("附件上传完成后才能发送。")).toHaveCount(0);
+  await mainBox.fill("/thread 帮我看看这个笔记");
+  await mainBox.press("Enter");
+  const first = await f.turnOf(id, 0);
+  const panel = page.locator('[data-thread-page^="ps-"]');
+  await see(panel).toBeVisible();
+
+  // 3. Thread shows search button and file preview opens beside the thread without closing it.
+  await see(panel.locator(".room-header-search-button")).toBeVisible();
+  await panel.getByText("notes.md").click();
+  await see(page.locator(".mau-side-view")).toContainText("Hello unified UI");
+  await see(panel).toBeVisible();
+  await page.locator(".mau-side-close").click();
+
+  // 4. Thread exposes both the left leading orb stop control and the composer stop button.
+  await see(panel.getByRole("button", { name: "停止", exact: true })).toBeVisible();
+  await see(panel.getByRole("button", { name: "停止运行" })).toBeVisible();
+  await panel.getByRole("button", { name: "停止运行" }).click();
+  end(first, "已停止");
+
+  // 5. Unsupported /new command in thread is intercepted locally instead of being sent to the model.
+  const turnsBefore = f.turns.length;
+  const threadBox = panel.locator("textarea");
+  await threadBox.fill("/new");
+  await threadBox.press("Enter");
+  await see(page.getByText(/话题内不支持 \/new/)).toBeVisible();
+  await f.settle(300);
+  expect(f.turns.length).toBe(turnsBefore);
+
+  // 6. Send a follow-up in the thread and verify owner message withdrawal works in threads.
+  await threadBox.fill("准备撤回的补充");
+  await threadBox.press("Enter");
+  const second = await f.turnOf(id, 1);
+  end(second, "收到补充");
+  const userMsg = panel.locator("article.from-user").last();
+  await see(userMsg).toContainText("准备撤回的补充");
+  await userMsg.click({ button: "right" });
+  await page.getByText("撤回", { exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "撤回" }).click();
+  await see(userMsg).toContainText("消息已撤回");
+  expect(errors).toEqual([]);
+}, 60_000);
+
+it.skipIf(!built)("steers text, restores ambiguous failures, then queues behind B and stops A before C", async () => {
+  const f = await partnersFixture(cleanup, { webRoot }), end = f.hold(), agent = f.agent.id;
+  const thread = await f.mau.partners.open("@alice:example.test", agent, "第一轮", "first");
+  const a = await f.turnOf(agent);
+  const { page, errors } = await browser(f);
+  const panel = page.locator('[data-thread-page="' + thread.id + '"]');
+  await openChat(page, f, agent);
+  await page.locator('[data-thread-row="' + thread.id + '"]').click();
+  await see(panel.getByRole("button", { name: "停止运行", exact: true })).toBeVisible();
+  const input = panel.locator("textarea");
+  const send = async (text: string) => { await input.fill(text); await input.press("Enter"); };
+  await send("这条补充给当前任务");
+  await see.poll(() => f.steers).toEqual([{ runId: a.runId, input: "这条补充给当前任务" }]);
+  await see(panel.locator("article.from-user").last()).toContainText("这条补充给当前任务");
+  const route = "**/sessions/*/turns/*/steer";
+  let calls = 0;
+  await page.route(route, async request => {
+    ++calls;
+    await request.fulfill({ status: 409, json: { error: "steer_busy" } });
+  });
+  const original = "  不要自动重发  ";
+  await send(original);
+  await see.poll(() => calls).toBe(1);
+  await see(input).toHaveValue(original);
+  await page.locator('.toast[data-kind="error"] .toast-close').click();
+  await page.unroute(route);
+  await f.mau.partners.reply("@alice:example.test", agent, thread.id, "第二轮", "b");
+  await see(panel.getByText("排队中", { exact: true })).toBeVisible();
+  await send("第三轮");
+  await see(panel.getByText("排队中", { exact: true })).toHaveCount(2);
+  expect(f.steers).toHaveLength(1);
+  await panel.getByRole("button", { name: "停止运行", exact: true }).click();
+  const b = await f.turnOf(agent, 1);
+  expect(b.text).toBe("第二轮");
+  expect(f.runs.get(a.runId)?.record.status).toBe("cancelled");
+  end(b, "处理完成");
+  const c = await f.turnOf(agent, 2);
+  expect(c.text).toBe("第三轮");
+  end(c, "完成");
+  expect(errors).toEqual([]);
+}, 60_000);

@@ -2,6 +2,21 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ImagePreview } from "@olorinm/agent-ui";
 import type { AttachmentRef, LedgerApi } from "../api/ledger";
 
+// An optimistic bubble is replaced by its ledger event under a new React key.
+// Reuse the local authenticated read during that handoff, scoped to one API session.
+const thumbnails = new WeakMap<LedgerApi, Map<string, Promise<Blob>>>();
+function thumbnailBytes(api: LedgerApi, attachmentId: string) {
+  let reads = thumbnails.get(api);
+  if (!reads) thumbnails.set(api, reads = new Map());
+  const existing = reads.get(attachmentId);
+  if (existing) return existing;
+  const read = api.downloadAttachment(attachmentId);
+  reads.set(attachmentId, read);
+  const release = () => reads.delete(attachmentId);
+  void read.then(() => setTimeout(release, 500), release);
+  return read;
+}
+
 export function AttachmentImage({ api, attachment, thumbnail = false, fallback }: {
   api: LedgerApi; attachment: AttachmentRef; thumbnail?: boolean; fallback: ReactNode;
 }) {
@@ -18,7 +33,7 @@ export function AttachmentImage({ api, attachment, thumbnail = false, fallback }
     let objectUrl: string | undefined;
     async function load() {
       try {
-        const bytes = await api.downloadAttachment(attachmentId, controller.signal);
+        const bytes = await (thumbnail ? thumbnailBytes(api, attachmentId) : api.downloadAttachment(attachmentId, controller.signal));
         if (controller.signal.aborted) return;
         objectUrl = URL.createObjectURL(bytes);
         setLoaded({ api, attachmentId, url: objectUrl });

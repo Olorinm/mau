@@ -1,6 +1,6 @@
 import { recovery, sendingBlocked } from "../api/recovery";
 import { ConnectionNotice } from "./connection-notice";
-import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type DragEvent } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type DragEvent } from "react";
 import { keepPreviousData, queryOptions, useMutation, useMutationState, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CollectionEmptyState,
@@ -149,9 +149,8 @@ function LedgerCardView({ client, api, chatId, card, answer }: {
   client: LedgerClient; api: LedgerApi; chatId: string; card: Card; answer: PendingAnswer | undefined;
 }) {
   const { t, language } = useI18n(), zh = language === "zh-CN";
-  const interruptedWork = card.source === "router" && threadChat(chatId);
+  const interruptedWork = card.source === "router" && threadChat(chatId) && !card.canRetry;
   if (interruptedWork) {
-    // A thread is a work session. Only a real channel message can be put back in Router's inbox.
     card = { ...card, text: zh ? "结束本轮后会继续处理排队消息。如需重试，请重新发送。"
       : "End this turn to continue with queued messages. Send a new message to try again.",
       choices: [{ choiceId: "1", label: zh ? "结束本轮" : "End turn", style: "primary" }], freeText: false };
@@ -222,6 +221,16 @@ function LedgerCardView({ client, api, chatId, card, answer }: {
   </div>;
 }
 
+/** Curved recall arrow for the message withdraw menu item, matching ThreadIcon's 14px stroke weight. */
+function WithdrawIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M5.5 3.5L2.5 6.5L5.5 9.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M3 6.5H9.5C11.7091 6.5 13.5 8.29086 13.5 10.5C13.5 11.6 13.05 12.6 12.3 13.3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 /** One ledger turn rendered with the existing run surface, keyed by turnId. */
 function LedgerTurnSurface({ api, chatId, turn, token, fallback, onInsertPrompt, controls, partnerLink, waiting, incoming }: {
   api: LedgerApi; chatId: string; turn: LedgerTurn; token: string; fallback: string; onInsertPrompt(prompt: string): void;
@@ -244,14 +253,14 @@ function LedgerTurnSurface({ api, chatId, turn, token, fallback, onInsertPrompt,
   // Keep a delivered answer in its bubble while details load. Bare text can briefly
   // fit a whole page in the viewport and trigger a spurious request for older messages.
   if (!detail.data && !incoming) {
-    if (!terminal && !detail.error) return <WorkingSurface fallback={fallback} waiting={waiting} />;
+    if (!terminal && !detail.error) return <WorkingSurface key={turn.turnId} fallback={fallback} waiting={waiting} controls={controls} />;
     if (!fallback) return null;
     if (!terminal) return <ChatMarkdown markdown={fallback} />;
   }
   // keepPreviousData can still describe a running turn after its terminal event arrived.
   const status = terminal ? turn.state : detail.data?.state ?? turn.state;
   const task: TaskLike = { id: turn.turnId, status, runs: detail.data?.runs ?? [], cancelRequested: !!turn.cancelRequested };
-  return <TaskSurface task={task} token={token} agentId={turn.agentId} fallback={fallback} onInsertPrompt={onInsertPrompt} controls={controls} partnerLink={partnerLink} waiting={waiting} incoming={incoming} />;
+  return <TaskSurface key={turn.turnId} task={task} token={token} agentId={turn.agentId} fallback={fallback} onInsertPrompt={onInsertPrompt} controls={controls} partnerLink={partnerLink} waiting={waiting} incoming={incoming} />;
 }
 
 async function saveAttachment(api: LedgerApi, ref: AttachmentRef) {
@@ -318,7 +327,28 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     refetchInterval: (query) => query.state.data?.some((item) => item.waiting.messages || item.waiting.approvals) ? 3000 : 10_000 });
   const api = useMemo(() => ledgerApi(session.token), [session.token]);
   const client = useMemo(() => new LedgerClient(api, { onReconnectAttempt: attempt => recovery.socket(attempt), socket: (url) => new WebSocket(url) as unknown as LedgerSocket }), [api]);
-  useSyncExternalStore(client.subscribe, client.getVersion);
+  // One send can yield a receipt, several socket events and chat summaries before
+  // the next paint. Read the latest snapshot once per frame, keeping clicks synchronous.
+  const subscribeToLedger = useCallback((refresh: () => void) => {
+    let frame: number | undefined, connection = client.connection.state;
+    const unsubscribe = client.subscribe(() => {
+      // A fast reconnect can complete within a single frame. Preserve both
+      // transitions for the roster refresh, coalescing only ordinary updates.
+      if (connection !== client.connection.state) {
+        connection = client.connection.state;
+        if (frame !== undefined) cancelAnimationFrame(frame);
+        frame = undefined;
+        refresh();
+        return;
+      }
+      frame ??= requestAnimationFrame(() => { frame = undefined; refresh(); });
+    });
+    return () => {
+      unsubscribe();
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
+  }, [client]);
+  useSyncExternalStore(subscribeToLedger, client.getVersion);
   // Composer uploads (ADR 0005 16.5): each file is uploaded when it is picked, pasted or dropped.
   const limitsRef = useRef(limits);
   limitsRef.current = limits;
@@ -357,31 +387,44 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   // A narrow screen shows one thing at a time: the list, then a conversation, then a profile on top of either.
   const compact = useCompactLayout();
   const [creating, setCreating] = useState(false);
-  // On the right of the conversation: a message's file, or the browser a partner handed over.
+  // Active thread is independent of the right-hand inspector so file previews and browser handoff work inside threads too.
+  const [target, setTarget] = useState<ThreadTarget>();
   const [sideView, setSideView] = useState<{ kind: "file"; attachment: AttachmentRef } | { kind: "browser"; cardId: string }
-    | { kind: "document"; agentId: string; name: PartnerDocument } | ThreadTarget>();
-  const target = sideView?.kind === "thread" ? sideView : undefined;
+    | { kind: "document"; agentId: string; name: PartnerDocument }>();
+  const clearViews = () => { setTarget(undefined); setSideView(undefined); };
   const dismissedHandoff = useRef<string | undefined>(undefined);
   const [grouping, setGrouping] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
   // Text kept across an Access re-login reload ("重新登录") is restored once.
-  const [drafts, setDrafts] = useState<Record<string, string>>(() => reloadDrafts());
+  const [restoreComposer] = useState(() => {
+    const owner = sessionStorage.getItem("mau.reloadOwner");
+    return !owner || owner === session.owner;
+  });
+  const [drafts, setDrafts] = useState<Record<string, string>>(() => restoreComposer ? reloadDrafts() : {});
+  const inFlightSteers = useRef(new Map<string, string>());
   const latestDrafts = useRef(drafts);
   latestDrafts.current = drafts;
   // What was last sent in each thread and has not been answered for: sending the same words again is the same message,
   // so a reply whose answer was lost on the way back does not become a second turn. Kept across that reload with the text.
-  const replyKeys = useRef(new Map(Object.entries(reloadReplyKeys())));
+  const replyKeys = useRef(new Map(Object.entries(restoreComposer ? reloadReplyKeys() : {})));
   useEffect(() => {
     reloadDrafts(sessionStorage, true); reloadReplyKeys(sessionStorage, true);
+    sessionStorage.removeItem("mau.reloadOwner");
     uploads.restoreAfterReload(session.owner);
+    client.restoreAfterReload(session.owner);
     const save = () => {
-      saveReloadDrafts(latestDrafts.current);
+      const snapshot = { ...latestDrafts.current };
+      for (const [chat, text] of inFlightSteers.current)
+        snapshot[chat] = snapshot[chat] ? text + "\n" + snapshot[chat] : text;
+      sessionStorage.setItem("mau.reloadOwner", session.owner);
+      saveReloadDrafts(snapshot);
       saveReloadReplyKeys(Object.fromEntries(replyKeys.current));
       uploads.saveForReload(session.owner);
+      client.saveForReload(session.owner);
     };
     globalThis.addEventListener(beforeAccessReloadEvent, save);
     return () => globalThis.removeEventListener(beforeAccessReloadEvent, save);
-  }, [session.owner, uploads]);
+  }, [client, session.owner, uploads]);
   const [withdrawing, setWithdrawing] = useState<{ chatId: string; eventId: string }>();
   // Phase 4 control: "新对话" asks to stop a running turn first; purge needs the chat's name typed.
   const [busyReset, setBusyReset] = useState<string>();
@@ -421,27 +464,30 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     const first = compact ? undefined : list.find(chat => chat.kind === "dm" && partners.has(chat.agentIds[0] ?? ""))
       ?? list.find(chat => chat.kind === "group") ?? otherChats[0];
     if (target && agents.data.some(item => item.agent.id === target.agentId)) return;
-    if (target || selected !== first?.chatId) { setSelected(first?.chatId); setSideView(undefined); }
+    if (target || selected !== first?.chatId) { setSelected(first?.chatId); clearViews(); }
   }, [list, otherChats, selected, current, compact, agents.data, agents.isSuccess, chats.isSuccess, target]);
 
   const view = chatIdOnScreen ? client.view(chatIdOnScreen) : undefined;
   const fold = useMemo(() => view ? foldEvents(view.events) : undefined, [view?.events, view?.lastSeq]);
-  // A pending browser handoff: its private live-view link is read from the live card (history never stores it) and the
-  // view opens beside the conversation, where the owner operates the page.
-  const handoffCard = fold ? [...fold.cards.values()].find((card) => card.source === "mau-handoff" && card.status === "pending") : undefined;
-  const handoffLive = useQuery({ queryKey: ["ledger-card", current?.chatId, handoffCard?.cardId, "pending"], enabled: !!current && !!handoffCard,
-    queryFn: ({ signal }) => api.card(current!.chatId, handoffCard!.cardId, signal), retry: false, refetchOnWindowFocus: false });
+  const targetView = target ? client.view(target.chatId) : undefined;
+  const targetFold = targetView && foldOnce(targetView);
+  const activeScreenChatId = target?.chatId ?? current?.chatId;
+  const activeScreenFold = target ? targetFold : fold;
+  // A pending browser handoff: works identically in main chat and threads.
+  const handoffCard = activeScreenFold ? [...activeScreenFold.cards.values()].find((card) => card.source === "mau-handoff" && card.status === "pending") : undefined;
+  const handoffLive = useQuery({ queryKey: ["ledger-card", activeScreenChatId, handoffCard?.cardId, "pending"], enabled: !!activeScreenChatId && !!handoffCard,
+    queryFn: ({ signal }) => api.card(activeScreenChatId!, handoffCard!.cardId, signal), retry: false, refetchOnWindowFocus: false });
   const handoffUrl = handoffCard ? liveViewUrl(handoffLive.data) : undefined;
   useEffect(() => {
-    if (!target && handoffCard && handoffUrl && dismissedHandoff.current !== handoffCard.cardId) { setProfile(undefined); setSideView({ kind: "browser", cardId: handoffCard.cardId }); }
+    if (handoffCard && handoffUrl && dismissedHandoff.current !== handoffCard.cardId) { setProfile(undefined); setSideView({ kind: "browser", cardId: handoffCard.cardId }); }
     else if (!handoffCard) setSideView((view) => view?.kind === "browser" ? undefined : view);
-  }, [handoffCard?.cardId, handoffUrl, target]);
+  }, [handoffCard?.cardId, handoffUrl, activeScreenChatId]);
   // A thread the owner is about to open here: nothing exists until its first words are sent.
   const [draftThread, setDraftThread] = useState<{ quote?: ThreadQuote }>();
   useEffect(() => {
     setDraftThread(undefined);
     setSideView(view => view?.kind === "file" || view?.kind === "document" ? undefined : view);
-  }, [current?.chatId]);
+  }, [current?.chatId, target?.chatId]);
   const room = useLedgerGroup({ token: session.token, chat: current, view, agents: agents.data ?? [] });
   const agentName = (agentId: string) => room.group ? room.nameOf(agentId) : names.get(agentId) ?? current?.title ?? agentId;
 
@@ -455,7 +501,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       pendingDm.current = undefined;
       onStartHandled?.();
       client.updateSummary(summary);
-      if (!request.thread) setSideView(undefined);
+      if (!request.thread) clearViews();
       setSelected(summary.chatId);
     },
     onError: (error, request) => {
@@ -482,8 +528,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     if (!initialAgentId) requested.current = undefined;
   }, [initialAgentId, agents.data]);
 
-  const pendingSends = view?.pending ?? [];
-  useEffect(() => blockBuildReload(pendingSends.length > 0 || uploads.hasDrafts || Object.values(drafts).some((value) => !!value.trim())), [pendingSends.length, drafts, uploads.hasDrafts]);
+  const pendingSends = client.hasPendingSends || inFlightSteers.current.size > 0;
+  useEffect(() => blockBuildReload(pendingSends || uploads.hasDrafts || Object.values(drafts).some((value) => !!value.trim())), [pendingSends, drafts, uploads.hasDrafts]);
 
   const [uploadError, setUploadError] = useState<unknown>();
 
@@ -576,8 +622,9 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     navigation.current++;
     setProfile(undefined);
     setDraftThread(undefined);
-    setSideView({ kind: "thread", agentId, sessionId: thread.id, chatId: thread.chatId,
+    setTarget({ kind: "thread", agentId, sessionId: thread.id, chatId: thread.chatId,
       ...("startedBy" in thread ? { seed: thread } : {}) });
+    setSideView((view) => view?.kind === "file" || view?.kind === "browser" ? undefined : view);
     if (!chat) { startDm(agentId, true); return; }
     pendingDm.current = undefined;
     setSelected(chat.chatId);
@@ -616,7 +663,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       seen.add(thread.id);
       const chat = summaries.get(thread.chatId), state = threadState(thread, chat);
       // The thread on screen stays in the list while it is open: a row does not vanish under the hand that opened it.
-      const open = sideView?.kind === "thread" && sideView.sessionId === thread.id;
+      const open = target?.sessionId === thread.id;
       const busy = state === "running" || state === "approval";
       if (thread.archived && !busy) return [];
       const shown = thread.hot || open || busy || !!chat?.unread;
@@ -727,7 +774,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     if (entry.chat || entry.key === currentKey) pendingDm.current = undefined;
     if (entry.key === currentKey) return;
     setProfile(undefined);
-    if (entry.chat) { setSideView(undefined); setSelected(entry.chat.chatId); }
+    if (entry.chat) { clearViews(); setSelected(entry.chat.chatId); }
     else if (entry.agentId) startDm(entry.agentId);
   };
   // The name in a conversation's header leads to who is in it: the partner's profile, or the members of a group.
@@ -742,8 +789,9 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   // From a thread, a row of the list leads back to a conversation: the partner's own row to its own.
   const pick = (entry: Entry) => {
     // A direct click on the parent row returns to its main conversation.
-    if (entry.key === currentKey && (sideView?.kind === "thread" || draftThread)) {
-      setSideView((view) => view?.kind === "thread" ? undefined : view);
+    if (entry.key === currentKey && (target || draftThread)) {
+      setTarget(undefined);
+      setSideView((view) => view?.kind === "file" || view?.kind === "browser" ? undefined : view);
       setDraftThread(undefined);
     }
     show(entry);
@@ -808,7 +856,10 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     return sent ? [row(eventId, sent.from, sent.intent, sent.text)] : undefined;
   };
 
-  const insertPrompt = (value: string) => { if (selected) setDrafts((values) => ({ ...values, [selected]: value })); };
+  const insertPrompt = (value: string) => {
+    const dest = target?.chatId ?? selected;
+    if (dest) setDrafts((values) => ({ ...values, [dest]: value }));
+  };
   const actorAvatar = (bubble: LedgerBubble) => <PartnerAvatar seed={bubble.sender.id} fallbackName={bubble.sender.name} size={28} animated={false} {...(bubble.sender.type === "person" ? { appearance: "illustrated" as const } : {})} />;
   // The DM merges the owner's messages from every channel; non-web origins carry a small badge.
   const badge = (bubble: LedgerBubble) => bubble.channel && bubble.channel.kind !== "web" && bubble.channel.kind !== "room" ? (
@@ -827,7 +878,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     return parts.join(" · ");
   };
   const attachmentsOf = (refs: readonly AttachmentRef[]) => refs.length ? <LedgerAttachments api={api} attachments={refs} onError={setUploadError}
-    onPreview={sideView?.kind === "thread" || draftThread ? undefined : (attachment) => { setProfile(undefined); setSideView({ kind: "file", attachment }); }} /> : undefined;
+    onPreview={draftThread ? undefined : (attachment) => { setProfile(undefined); setSideView({ kind: "file", attachment }); }} /> : undefined;
 
   // Only the owner's own web messages can be withdrawn (no edit); the key is present only on those (§8.2).
   const canRedact = (item: LedgerBubble) => item.kind === "message" && item.role === "user" && !item.redacted
@@ -839,7 +890,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
    */
   const beginThread = (quote?: ThreadQuote) => {
     setProfile(undefined);
-    setSideView(undefined);
+    clearViews();
     setDraftThread(quote ? { quote } : {});
   };
   const branchAction = (who: string, text: string, source?: LedgerBubble) => ({
@@ -849,7 +900,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const mainFold = fold;
   // Older partner openings have no sourceEventId. Reconstruct the exact link using Partners.threadId,
   // never the text or time of a nearby message. Only the currently opened thread needs this lookup.
-  const firstOpening = sideView?.kind === "thread" ? foldOnce(client.view(sideView.chatId)).items[0]?.display?.threadOpening : undefined;
+  const firstOpening = target ? foldOnce(client.view(target.chatId)).items[0]?.display?.threadOpening : undefined;
   const legacySources = useMemo(() => {
     if (!mainFold || !firstOpening?.by || firstOpening.sourceEventId) return [];
     const turns = new Map([...mainFold.turns.values()].flatMap(turn => turn.inputEventIds.map(id => [id, turn.turnId] as const)));
@@ -869,7 +920,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       return null;
     },
   });
-  const turnRenderer = (chatId: string, view: LedgerChatView, fold: LedgerFold, branch = false, stopInComposer = false) => {
+  const turnRenderer = (chatId: string, view: LedgerChatView, fold: LedgerFold, branch = false, writable = false) => {
     const blocked = [...fold.cards.values()].some(card => card.status === "pending" && card.source === "router");
     const answersByTurn = new Map(fold.items.flatMap(item => item.kind === "message" && item.turnId && item.role === "assistant" ? [[item.turnId, item] as const] : []));
     const finals = new Map([...answersByTurn].map(([id, item]) => [id, item.text]));
@@ -885,16 +936,18 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         const response = await client.answerCard(chatId, card.cardId, cardAnswerBody(card, answerInteraction(request, answer), allows));
         if (response?.status === "stale") throw new ApiError("card_answer_stale", 409);
       },
-      cancel: () => client.cancelTurn(chatId, turn.turnId),
-      ...(stopInComposer ? { stopInComposer: true } : {}),
+      ...(writable ? { cancel: () => client.cancelTurn(chatId, turn.turnId) } : {}),
+      ...(turn.cancelRequestedAt ? { cancelRequestedAt: turn.cancelRequestedAt } : {}),
     });
     return (turn: LedgerTurn, incoming?: RunIncoming[]): MessageView => {
       const name = agentName(turn.agentId), partner = agents.data?.find(({ agent }) => agent.id === turn.agentId);
+      const genuinelyQueued = turn.state === "queued" && turn.phase !== "starting";
       // A partner on the owner's computer starts the turn when that computer is paired and connected.
       const waiting = turn.state === "queued" && blocked ? (zh ? "等待上一轮确认" : "Waiting for confirmation of the previous turn")
         : turn.state === "waiting" ? (zh ? "等待你的回答" : "Waiting for your answer")
         : partner?.kind === "external" && partner.connection !== "online" ? t(`device.${partner.connection ?? "pairing"}`)
-        : turn.state === "queued" ? (zh ? "排队中" : "Queued") : undefined;
+        : genuinelyQueued ? (zh ? "排队中" : "Queued")
+        : turn.state === "queued" ? (zh ? "启动中" : "Starting") : undefined;
       const answer = finals.get(turn.turnId);
       return {
         ...(branch && answer && terminalTurn.includes(turn.state) ? { menuActions: [branchAction(name, answer, answersByTurn.get(turn.turnId))] } : {}),
@@ -947,7 +1000,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     const messages: MessageView[] = [];
     let rounds = 0;
     const shown = new Set(fold.items.map((item) => item.eventId));
-    const turnView = turnRenderer(current.chatId, view, fold, !thread && canOpenThread, current.kind === "dm" && !current.readOnly);
+    const turnView = turnRenderer(current.chatId, view, fold, !thread && canOpenThread, Boolean(thread?.panel) || (current.kind === "dm" && !current.readOnly));
     const turnsByInput = new Map<string, LedgerTurn[]>();
     const placed = new Set<string>();
     for (const turn of fold.turns.values()) {
@@ -956,6 +1009,56 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       turnsByInput.set(input, [...(turnsByInput.get(input) ?? []), turn]);
       placed.add(turn.turnId);
     }
+    // Steered follow-up user messages belong right above the turn reply they were injected into.
+    const steeredByTurn = new Map<string, LedgerBubble[]>();
+    const deferredSteers = new Set<string>();
+    for (const item of fold.items) {
+      if (item.kind === "message" && item.role === "user" && item.steer && item.turnId && placed.has(item.turnId)) {
+        steeredByTurn.set(item.turnId, [...(steeredByTurn.get(item.turnId) ?? []), item]);
+        deferredSteers.add(item.eventId);
+      }
+    }
+    const renderBubble = (item: LedgerBubble): MessageView => {
+      const text = item.kind === "window" ? (zh ? "新对话" : "New chat")
+        : item.kind === "member" ? room.memberText(item.eventId) ?? item.text
+        : item.card?.source === "product" ? requestText(t, item.card).join("\n\n") : item.text;
+      const details = describe(item), channel = badge(item), addressed = item.redacted ? "" : room.addressedLine(item.eventId);
+      const withdrawal = redactions.get(item.eventId);
+      const requester = item.card?.display?.partnerApproval?.partner;
+      return {
+        id: item.eventId, role: item.role === "user" ? "user" : "assistant",
+        ...(item.redacted ? {} : { copyText: text }),
+        ...(requester ? partnerAuthor(requester) : { title: item.sender.name, avatar: actorAvatar(item) }),
+        ...(channel || details ? { subtitle: <>{channel}{channel && details ? " " : null}{details}</> } : {}),
+        content: item.kind === "card" && item.card ? <LedgerCardView client={client} api={api} chatId={current.chatId} card={item.card} answer={answers.get(item.card.cardId)} />
+          : item.redacted ? <p className="mau-muted mau-redacted">{item.sender.type === "person" ? (zh ? "消息已撤回" : "Message withdrawn") : (zh ? "消息已删除" : "Message deleted")}</p>
+          : text ? <ChatMarkdown markdown={text} /> : undefined,
+        ...(() => {
+          const actions = [
+            ...(canRedact(item) && !withdrawal ? [{ id: "redact", label: zh ? "撤回" : "Withdraw", icon: <WithdrawIcon />,
+              onSelect: () => setWithdrawing({ chatId: current.chatId, eventId: item.eventId }) }] : []),
+            // A thread opened on a message begins with that message, word for word.
+            ...(!thread && canOpenThread && (text || item.attachments.length) && !item.redacted && !withdrawal ? [branchAction(item.sender.name ?? "", text, item)] : []),
+          ];
+          return actions.length ? { menuActions: actions } : {};
+        })(),
+        // A state keeps the line visible; a stateless status is a hover-only timestamp.
+        ...(addressed && !withdrawal ? { state: "addressed", status: <span className="mau-addressed">{addressed}</span> } : {}),
+        ...(withdrawal ? {
+          state: withdrawal.state === "sending" ? "pending" : "failed",
+          status: withdrawal.state === "sending" ? (zh ? "撤回中…" : "Withdrawing…") : errorMessage(t, withdrawal.error ?? "request_failed"),
+          ...(withdrawal.state !== "sending" ? { actions: <>
+            {withdrawal.state === "failed" ? <Button onClick={() => void client.redact(current.chatId, item.eventId).catch(() => undefined)}>{t("common.retry")}</Button> : null}
+            <Button onClick={() => client.dismissRedaction(current.chatId, item.eventId)}>{zh ? "放弃" : "Dismiss"}</Button>
+          </> } : {}),
+        } : {}),
+        ...(item.attachments.length || item.quotedAttachments?.length ? { attachments: attachmentsOf([...(item.quotedAttachments ?? []), ...item.attachments]) } : {}),
+      };
+    };
+    const pushTurn = (attached: LedgerTurn, incoming?: RunIncoming[]) => {
+      for (const steered of steeredByTurn.get(attached.turnId) ?? []) messages.push(renderBubble(steered));
+      messages.push(turnView(attached, incoming));
+    };
     let resolvedApprovals: Array<{ eventId: string; card: Card }> = [];
     const flushResolvedApprovals = () => {
       if (!resolvedApprovals.length) return;
@@ -970,13 +1073,14 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       });
     };
     for (const item of fold.items) {
+      if (deferredSteers.has(item.eventId)) continue;
       const turn = item.turnId ? fold.turns.get(item.turnId) : undefined;
       if (thread && item.kind === "message" && item.role === "user" && !item.steer && ++rounds === 2) {
         flushResolvedApprovals();
         if (thread.root) break;
       }
-      // Pending partner/operation approvals sit in the bottom ApprovalDock; resolved ones fold into a compact process row.
-      if (!thread && item.kind === "card" && isDockedApprovalCard(item.card)) {
+      // Pending partner/operation approvals sit in the bottom ApprovalDock in both main chats and threads; resolved ones fold into a compact process row.
+      if (!thread?.root && item.kind === "card" && isDockedApprovalCard(item.card)) {
         if (item.card.status === "pending") continue;
         resolvedApprovals.push({ eventId: item.eventId, card: item.card });
         continue;
@@ -996,7 +1100,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         const original = sourceId && mainFold?.items.find(message => message.eventId === sourceId);
         const files = original ? original.attachments : item.quotedAttachments ?? [];
         const quotes = opening.by ? [...opening.quotes, { by: "owner", text: opening.asked }] : opening.quotes;
-        messages.push({ id: item.eventId, role: opening.by ? "assistant" : "user", copyText: opening.asked,
+        messages.push({ ...(!opening.by ? renderBubble(item) : {}), id: item.eventId, role: opening.by ? "assistant" : "user", copyText: opening.asked,
           content: quotes.length || opening.asked ? <>
             {quotes.map((quote, index) => <blockquote key={index} className="mau-thread-quote">
               <strong>{who(quote.by)}：</strong>
@@ -1007,7 +1111,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
           </> : undefined,
           ...(item.attachments.length ? { attachments: attachmentsOf(item.attachments) } : {}),
           ...(opening.by ? partnerAuthor(opening.by) : { title: item.sender.name, avatar: actorAvatar(item) }) });
-        for (const attached of turnsByInput.get(item.eventId) ?? []) messages.push(turnView(attached));
+        for (const attached of turnsByInput.get(item.eventId) ?? []) pushTurn(attached);
         continue;
       }
       // What partners sent each other is recorded as an input no person wrote, with what to show of it beside the text
@@ -1020,7 +1124,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         const round = item.display?.discussion;
         if (round && results) messages.push(...hostContext(round));
         const answering = turnsByInput.get(item.eventId) ?? [], incoming = answering.length && !thread?.panel && !round ? incomingRows(item.eventId, item.display, thread?.title) : undefined;
-        if (incoming) { answering.forEach((turn, index) => messages.push(turnView(turn, index === 0 ? incoming : undefined))); continue; }
+        if (incoming) { answering.forEach((turn, index) => pushTurn(turn, index === 0 ? incoming : undefined)); continue; }
         if (results) results.forEach((result, index) => {
           const peer = round && thread?.panel && peerTurns.get(result.messageId);
           if (peer) { messages.push({ ...peer, ...resultStatus(result) }); return; }
@@ -1033,53 +1137,20 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
           ...partnerAuthor(sent.from), subtitle: t(`partners.intent.${sent.intent}`) });
         else messages.push({ id: item.eventId, role: "assistant", copyText: item.text, content: item.text,
           ...(item.sender.type === "agent" ? partnerAuthor(item.sender) : { title: t("partners.results"), avatar: actorAvatar(item) }) });
-        for (const attached of turnsByInput.get(item.eventId) ?? []) messages.push(turnView(attached));
+        for (const attached of turnsByInput.get(item.eventId) ?? []) pushTurn(attached);
         continue;
       }
       const system = item.kind === "notice" || item.kind === "window" || item.kind === "member" || item.kind === "action";
       const text = item.kind === "window" ? (zh ? "新对话" : "New chat")
         : item.kind === "member" ? room.memberText(item.eventId) ?? item.text
         : item.card?.source === "product" ? requestText(t, item.card).join("\n\n") : item.text;
-      const details = describe(item), channel = badge(item), addressed = item.redacted ? "" : room.addressedLine(item.eventId);
-      const withdrawal = redactions.get(item.eventId);
       // Window, notice and member lines are centred, like a time separator, with no sender.
       if (system) { messages.push({ id: item.eventId, role: "system",
         content: <span className="mau-chat-divider" data-kind={item.kind}>{text}</span> });
-        for (const attached of turnsByInput.get(item.eventId) ?? []) messages.push(turnView(attached));
+        for (const attached of turnsByInput.get(item.eventId) ?? []) pushTurn(attached);
         continue; }
-      // A partner's request for approval stands under that partner's figure, in the conversation it was asked in.
-      const requester = item.card?.display?.partnerApproval?.partner;
-      messages.push({
-        id: item.eventId, role: item.role === "user" ? "user" : "assistant",
-        ...(item.redacted ? {} : { copyText: text }),
-        ...(requester ? partnerAuthor(requester) : { title: item.sender.name, avatar: actorAvatar(item) }),
-        ...(channel || details ? { subtitle: <>{channel}{channel && details ? " " : null}{details}</> } : {}),
-        content: item.kind === "card" && item.card ? <LedgerCardView client={client} api={api} chatId={current.chatId} card={item.card} answer={answers.get(item.card.cardId)} />
-          : item.redacted ? <p className="mau-muted mau-redacted">{item.sender.type === "person" ? (zh ? "消息已撤回" : "Message withdrawn") : (zh ? "消息已删除" : "Message deleted")}</p>
-          : text ? <ChatMarkdown markdown={text} /> : undefined,
-        ...(() => {
-          const actions = [
-            ...(canRedact(item) && !withdrawal ? [{ id: "redact", label: zh ? "撤回" : "Withdraw",
-              onSelect: () => setWithdrawing({ chatId: current.chatId, eventId: item.eventId }) }] : []),
-            // A thread opened on a message begins with that message, word for word.
-            ...(!thread && canOpenThread && (text || item.attachments.length) && !item.redacted && !withdrawal ? [branchAction(item.sender.name ?? "", text, item)] : []),
-          ];
-          return actions.length ? { menuActions: actions } : {};
-        })(),
-        // A state keeps the line visible; a stateless status is a hover-only timestamp.
-        ...(addressed && !withdrawal ? { state: "addressed", status: <span className="mau-addressed">{addressed}</span> } : {}),
-        ...(withdrawal ? {
-          state: withdrawal.state === "sending" ? "pending" : "failed",
-          status: withdrawal.state === "sending" ? (zh ? "撤回中…" : "Withdrawing…") : errorMessage(t, withdrawal.error ?? "request_failed"),
-          ...(withdrawal.state !== "sending" ? { actions: <>
-            {withdrawal.state === "failed" ? <Button onClick={() => void client.redact(current.chatId, item.eventId).catch(() => undefined)}>{t("common.retry")}</Button> : null}
-            <Button onClick={() => client.dismissRedaction(current.chatId, item.eventId)}>{zh ? "放弃" : "Dismiss"}</Button>
-          </> } : {}),
-        } : {}),
-        ...(item.attachments.length || item.quotedAttachments?.length ? { attachments: attachmentsOf([...(item.quotedAttachments ?? []), ...item.attachments]) } : {}),
-
-      });
-      for (const attached of turnsByInput.get(item.eventId) ?? []) messages.push(turnView(attached));
+      messages.push(renderBubble(item));
+      for (const attached of turnsByInput.get(item.eventId) ?? []) pushTurn(attached);
     }
     flushResolvedApprovals();
     if (thread?.root) return messages;
@@ -1146,12 +1217,14 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     if (index >= 0) views[index] = views[index]!.body ? { ...views[index]!, body: <>{views[index]!.body}{entry}</> } : { ...views[index]!, actions: entry };
     return { at: item.at, views, ...(own ? { entry } : {}) };
   });
-  // Pending partner/operation approvals of the active chat sit in one focused bottom dock above the composer.
+  // Pending partner/operation approvals of the active chat (main chat or thread) sit in one focused bottom dock above the composer.
+  const activeApprovalFold = target ? targetFold : fold;
+  const activeApprovalView = target ? targetView : view;
   const pendingApprovalCards = useMemo(
-    () => (fold?.items ?? []).flatMap((item) => item.kind === "card" && isDockedApprovalCard(item.card) && item.card.status === "pending" ? [item.card] : []),
-    [fold],
+    () => (activeApprovalFold?.items ?? []).flatMap((item) => item.kind === "card" && isDockedApprovalCard(item.card) && item.card.status === "pending" ? [item.card] : []),
+    [activeApprovalFold],
   );
-  const currentAnswers = useMemo(() => new Map((view?.answers ?? []).map((item) => [item.cardId, item])), [view]);
+  const currentAnswers = useMemo(() => new Map((activeApprovalView?.answers ?? []).map((item) => [item.cardId, item])), [activeApprovalView]);
   // The page: the conversation, and each thread where it began.
   const timeline = showingMain ? fold : undefined;
   const conversation = current && view && timeline ? transcript(current, view, timeline) : [];
@@ -1199,7 +1272,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   }
   const openedMessages = grouped(panelMessages);
   // A read receipt belongs to the transcript actually on screen.
-  const readingMain = !draftThread && sideView?.kind !== "thread" && view?.loaded;
+  const readingMain = !draftThread && !target && view?.loaded;
   const reading = compact && profile ? undefined : opened?.view.loaded && currentAgent === target?.agentId ? { chatId: opened.chat.chatId, view: opened.view }
     : readingMain && current ? { chatId: current.chatId, view } : undefined;
   useEffect(() => {
@@ -1244,7 +1317,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       clearDraft(input.draftKey);
       if (navigation.current === input.navigation) {
         setDraftThread(undefined);
-        setSideView({ kind: "thread", agentId: input.agentId, sessionId: opened.id, chatId: opened.chatId, title: opened.title });
+        setTarget({ kind: "thread", agentId: input.agentId, sessionId: opened.id, chatId: opened.chatId, title: opened.title });
       }
       await refreshThreads(input.agentId);
     },
@@ -1252,23 +1325,13 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   });
   const sendThreadOpening = (agentId: string, draftKey: string, text: string, quote?: ThreadQuote) => {
     if (openNewThread.isPending) return;
+    if (uploads.list(draftKey).some(item => item.state === "failed")) {
+      toast({ kind: "error", title: zh ? "有附件上传失败，请重试或移除后再发送" : "Some attachments failed to upload. Retry or remove them before sending." });
+      return;
+    }
     const body = threadBody(draftKey, text, quote);
     if (body) openNewThread.mutate({ agentId, draftKey, body, navigation: navigation.current });
   };
-  const replyInThread = useMutation({
-    mutationFn: (input: { agentId: string; sessionId: string; chatId: string; body: ThreadBody }) =>
-      mauApi(session.token).replyInSession(input.agentId, input.sessionId, input.body),
-    onSuccess: (_sent, input) => {
-      sentThreadBody(input.chatId, input.body);
-      void queries.invalidateQueries({ queryKey: ["partner-threads-hot", session.owner] });
-      return queries.invalidateQueries({ queryKey: ["partner-sessions", session.owner] });
-    },
-    onError: (failed, input) => {
-      setDrafts((values) => values[input.chatId] ? values : { ...values, [input.chatId]: input.body.text });
-      if (!(failed instanceof ApiError && failed.status === 401)) toast({ kind: "error", title: failureMessage(t, failed) });
-      void threads.refetch();
-    },
-  });
   // The search of a conversation reaches into its threads: a match there opens the thread.
   const threadSearch = threadViews.flatMap((item) => item.fold.items.filter((bubble) => bubble.kind === "message" && !bubble.redacted && bubble.text)
     .map((bubble) => ({ id: `thread:${item.thread.id}:${bubble.role !== "user" && bubble.turnId ? "turn:" + bubble.turnId : bubble.eventId}`,
@@ -1344,14 +1407,22 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       </p> : null}
     </>;
   };
-  // While a DM reply runs, the send button stops it and text sent goes into it (steer, ADR 0005 16.2).
-  const activeTurn = current?.kind === "dm" && fold
-    ? [...fold.turns.values()].reverse().find((turn) => !terminalTurn.includes(turn.state)) : undefined;
-  const runningTurn = canSend ? activeTurn : undefined;
+  const isThread = Boolean(target && opened);
+  const activeChat = isThread ? opened!.chat : current;
+  const activeView = isThread ? opened!.view : view;
+  const activeFold = isThread ? opened!.fold : fold;
+  const activeAgentId = isThread ? target!.agentId : currentAgent;
+  const activeCanSend = isThread ? Boolean(opened!.view.loaded) : canSend;
+  // While a DM or thread reply runs, the send button stops it and pure text attempts safe steer (falling back to queue if unsupported).
+  const activeTurns = activeCanSend && (isThread || current?.kind === "dm") && activeFold
+    ? [...activeFold.turns.values()].filter(turn => !terminalTurn.includes(turn.state)).sort((a, b) => a.seq - b.seq) : [];
+  const executing = activeTurns.find(turn => turn.state === "running" || turn.state === "waiting");
+  const runningTurn = executing ?? activeTurns.find(turn => turn.phase === "starting") ?? activeTurns[0];
+  const steerableTurn = executing && !executing.cancelRequested && activeTurns.length === 1 && !activeView?.pending.length ? executing : undefined;
   const nativeCommands = useQuery({
-    queryKey: ["native-commands", session.token, currentAgent, current?.chatId, current?.generation],
-    enabled: Boolean(current?.kind === "dm" && !current.readOnly && currentAgent && drafts[current.chatId]?.startsWith("/")),
-    queryFn: () => mauApi(session.token).nativeCommands(currentAgent!), retry: false, staleTime: 15_000,
+    queryKey: ["native-commands", session.token, activeAgentId, activeChat?.chatId, activeChat?.generation],
+    enabled: Boolean((isThread || (current?.kind === "dm" && !current.readOnly)) && activeAgentId && drafts[activeChat?.chatId ?? ""]?.startsWith("/")),
+    queryFn: () => mauApi(session.token).nativeCommands(activeAgentId!), retry: false, staleTime: 15_000,
   });
   const clearDraft = (chatId: string) => setDrafts((values) => ({ ...values, [chatId]: "" }));
   // Picking an option edits the draft. Only an explicit submission invokes local controls.
@@ -1380,7 +1451,13 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   }] : [];
   const discussionPlaceholder = (chatId: string) => canDiscuss && /^\/discuss /i.test(drafts[chatId] ?? "")
     ? (zh ? "输入讨论问题，可点名伙伴…" : "Ask a question and optionally name participants…") : undefined;
-  const commands = current?.kind === "dm" && !current.readOnly ? [
+  const threadDisallowedCommands = new Set(["new", "clear", "thread"]);
+  const activeCommands = !activeChat ? undefined : isThread ? [
+    ...discussionCommands(activeChat.chatId, () => onSend(true)),
+    ...(nativeCommands.data?.commands ?? []).filter(command => !threadDisallowedCommands.has(command.name.toLowerCase())
+      && !(canDiscuss && command.name.toLowerCase() === "discuss"))
+      .map(command => ({ ...command, id: "native:" + command.name })),
+  ] : current?.kind === "dm" && !current.readOnly ? [
     localCommand("new", zh ? "开始新对话，之前的上下文不再带入" : "Start a new chat without the earlier context", () => {
       clearDraft(current.chatId);
       reset.mutate({ chatId: current.chatId, cancelActive: false });
@@ -1401,97 +1478,84 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       .map(command => ({ ...command, id: "native:" + command.name })),
   ] : undefined;
   const onSend = async (newTurn = false) => {
-    if (!current) return;
-    const text = drafts[current.chatId] ?? "", chatId = current.chatId;
-    // Wait for uploads; a send carries only uploaded files.
-    if (uploads.busy(chatId)) return;
-    const ready = uploads.ready(chatId);
-    if (!text.trim() && !ready.length) return;
-    // Text alone goes into the running reply. When the kernel cannot take it, or the reply has just ended, it is an
-    // ordinary message instead (the next turn), with the usual sending state and retry.
-    if (runningTurn && !newTurn && !ready.length) {
-      clearDraft(chatId);
-      const asMessage = () => void client.send(chatId, { text }).then(room.record, () => undefined);
-      void client.steer(chatId, runningTurn.turnId, text.trim())
-        .then(({ status }) => { if (status === "unsupported") asMessage(); }, asMessage);
+    if (!activeChat) return;
+    const chatId = activeChat.chatId, text = drafts[chatId] ?? "";
+    const files = uploads.list(chatId);
+    // Block sending until uploads finish, and never drop failed attachments while sending text alone.
+    if (files.some(item => item.state === "uploading")) return;
+    if (files.some(item => item.state === "failed")) {
+      toast({ kind: "error", title: zh ? "有附件上传失败，请重试或移除后再发送" : "Some attachments failed to upload. Retry or remove them before sending." });
       return;
     }
-    if (guide?.stage==="welcome" && currentAgent===guide.leaderId) {
-      if (delegateDraft.current===chatId && text.trim() && !text.startsWith("/")) {
-        try {await action("delegate",text);}
-        catch (error) {guideFailed(error);return;}
-      } else finishGuide();
-      delegateDraft.current=undefined;
+    const ready = uploads.ready(chatId);
+    if (!text.trim() && !ready.length) return;
+    // Reject commands unsupported in threads explicitly rather than sending them as plain text.
+    if (isThread) {
+      const blockedCmd = /^\/(new|clear|thread)(?:\s|$)/i.exec(text.trim())?.[1]?.toLowerCase();
+      if (blockedCmd) {
+        toast({ kind: "error", title: zh ? `话题内不支持 /${blockedCmd}，请新建话题或使用归档` : `/${blockedCmd} is not supported in a thread. Open a new thread or archive this one.` });
+        return;
+      }
     }
-    // Router stores the message (one key per intent, reused on retry).
+    const afterSend = () => {
+      if (isThread && target) {
+        void queries.invalidateQueries({ queryKey: ["partner-threads-hot", session.owner] });
+        void queries.invalidateQueries({ queryKey: ["partner-sessions", session.owner, target.agentId] });
+      }
+    };
+    const asMessage = () => void client.send(chatId, { text, ...(activeChat.kind === "group" ? { mentions: room.mentions(text) } : {}) })
+      .then((res) => { if (!isThread) room.record(res); afterSend(); }, () => undefined);
+    // Only steer while a turn is genuinely running/waiting (starting turns queue cleanly in order).
+    if (steerableTurn && !newTurn && !ready.length && !inFlightSteers.current.has(chatId)) {
+      inFlightSteers.current.set(chatId, text);
+      clearDraft(chatId);
+      void client.steer(chatId, steerableTurn.turnId, text.trim()).then(
+        ({ status }) => {
+          inFlightSteers.current.delete(chatId);
+          if (status === "unsupported") asMessage();
+          else afterSend();
+        },
+        (err) => {
+          inFlightSteers.current.delete(chatId);
+          if (err instanceof ApiError && [400, 409].includes(err.status)
+              && ["turn_not_running", "steering_unsupported", "native_steering_unsupported"].includes(err.code)) asMessage();
+          else {
+            setDrafts(values => ({ ...values, [chatId]: values[chatId] ? text + "\n" + values[chatId] : text }));
+            toast({ kind: "error", title: failureMessage(t, err) });
+          }
+        },
+      );
+      return;
+    }
+    if (!isThread && guide?.stage === "welcome" && currentAgent === guide.leaderId) {
+      if (delegateDraft.current === chatId && text.trim() && !text.startsWith("/")) {
+        try { await action("delegate", text); }
+        catch (error) { guideFailed(error); return; }
+      } else finishGuide();
+      delegateDraft.current = undefined;
+    }
+    // Router / Mau stores the message (one key per intent, reused on retry).
     const attachments = uploads.take(chatId);
     setDrafts((values) => ({ ...values, [chatId]: "" }));
-    // Groups: the client resolves mentions (ADR 0005 17.1); the addressed state is shown under the message.
-    void client.send(chatId, { text, attachments, ...(current.kind === "group" ? { mentions: room.mentions(text) } : {}) })
-      .then(room.record, () => undefined);
+    void client.send(chatId, { text, attachments, ...(!isThread && activeChat.kind === "group" ? { mentions: room.mentions(text) } : {}) })
+      .then((res) => { if (!isThread) room.record(res); afterSend(); }, () => undefined);
   };
 
   // A thread takes the place of the conversation it belongs to: the same partner, in the thread's own context.
-  const gotoThread = (target: { agentId: string; sessionId: string; chatId: string }) => openRosterThread(target.agentId, { id: target.sessionId, chatId: target.chatId });
-  const leaveThread = () => { cancelOpen(); setSideView((value) => value?.kind === "thread" ? undefined : value); setDraftThread(undefined); };
-  const threadPage = target && opened ? (() => {
-    const { chat, view } = opened, thread = hostThread, id = target.sessionId;
-    const failed = stalled.has(chat.chatId);
-    const retry = () => {
-      if (view.error) void client.openChat(chat.chatId).catch(() => undefined);
-      if (failed) setStalled(values => { const next = new Set(values); next.delete(chat.chatId); return next; });
-    };
-    const sendReply = () => {
-      const chatId = chat.chatId, body = threadBody(chatId, (drafts[chatId] ?? "").trim());
-      if (!body) return;
-      clearDraft(chatId);
-      replyInThread.mutate({ agentId: target.agentId, sessionId: id, chatId, body });
-    };
-    return (
-      <div className="mau-dropzone" data-thread-page={id} {...dropFiles(chat.chatId)}>
-        <PartnerFigureProvider value={partnerFigure}><ChatWithQuestions key={id} conversationId={chat.chatId}
-          header={(
-            <header className="room-header mau-chat-header">
-              <button type="button" className="mau-header-button" aria-label={t("threads.back")} title={t("threads.back")} onClick={leaveThread}><ProductIcon name="back" /></button>
-              <div className="mau-chat-title">
-                {[...agentEntries, ...dismissedEntries].find(item => item.agentId === target.agentId)?.avatar(32)}
-                <span>
-                  <strong>{thread?.title ?? target.title ?? chat.title}</strong>
-                  <small>
-                    {thread?.archived ? <>{t("threads.archivedState")} · </> : null}
-                    {thread && view.loaded && !view.hasOlder ? t("threads.detail", { partner: names.get(target.agentId) ?? "", starter: thread.startedBy.id ? names.get(thread.startedBy.id) ?? thread.startedBy.name : t("threads.you"), count: String(opened.rounds) }) : names.get(target.agentId)}
-                    {thread?.parent ? <> · <button type="button" className="mau-thread-link" onClick={() => gotoThread(thread.parent!)}>{t("threads.from", { partner: names.get(thread.parent.agentId) ?? "" })}</button></> : null}
-                    {(thread?.delegated ?? []).map((item) => <span key={item.sessionId}> · <button type="button" className="mau-thread-link" onClick={() => gotoThread(item)}>
-                      {t("threads.sentTo", { partner: names.get(item.agentId) ?? "" })}</button></span>)}
-                  </small>
-                </span>
-              </div>
-              {thread?.archived && <TextButton disabled={archiving.has(id)}
-                onClick={() => archive.mutate({ agentId: target.agentId, id, archived: false })}>{t("threads.restore")}</TextButton>}
-            </header>
-          )}
-          notice={<>{uploadNotice(chat.chatId)}{view.error || failed ? <p className="mau-error" role="alert" style={{ paddingInline: "var(--sp-4)" }}>
-            {view.error ? errorSentence(t, view.error) ?? t("threads.loadFailed") : t("threads.historyFailed")} <TextButton onClick={retry}>{t("common.retry")}</TextButton>
-          </p> : null}</>}
-          empty={view.error || failed ? null : !view.loaded || view.hasOlder ? <LoadingSurface label={t("common.loading")} /> : t("threads.empty")}
-          messages={threadMessages}
-          dock={<ConnectionNotice />}
-          composer={{
-            ...fileComposer(chat.chatId),
-            disabled: !view.loaded || replyInThread.isPending && replyInThread.variables.chatId === chat.chatId,
-            sendDisabled,
-            value: drafts[chat.chatId] ?? "",
-            onChange: (value) => setDrafts((values) => ({ ...values, [chat.chatId]: value })),
-            placeholder: discussionPlaceholder(chat.chatId) ?? t("threads.reply"),
-            commands: discussionCommands(chat.chatId, sendReply),
-            onSend: sendReply,
-          }} /></PartnerFigureProvider>
-      </div>
-    );
-  })() : undefined;
+  const gotoThread = (next: { agentId: string; sessionId: string; chatId: string }) => openRosterThread(next.agentId, { id: next.sessionId, chatId: next.chatId });
+  const leaveThread = () => { cancelOpen(); setTarget(undefined); setSideView((value) => value?.kind === "file" || value?.kind === "browser" ? undefined : value); setDraftThread(undefined); };
+  const threadStalled = isThread && target ? stalled.has(target.chatId) : false;
+  const retryThreadLoad = () => {
+    if (!target || !opened) return;
+    if (opened.view.error) void client.openChat(opened.chat.chatId).catch(() => undefined);
+    if (threadStalled) setStalled(values => { const next = new Set(values); next.delete(opened.chat.chatId); return next; });
+  };
+  const activeSearchMessages = isThread
+    ? openedMessages.flatMap((message) => message.copyText ? [{ id: message.id, sender: String(message.title ?? ""), text: message.copyText }] : [])
+    : [...conversation.flatMap((message) => message.copyText ? [{ id: message.id, sender: String(message.title ?? ""), text: message.copyText }] : []), ...threadSearch];
   // A thread about to be opened: a box for its first words, and the message it is opened on, quoted as a reply quotes one.
   const draftKey = current ? "draft:" + current.chatId : "";
-  const draftPage = draftThread && threadAgent && current ? (
+  const draftPage = !isThread && draftThread && threadAgent && current ? (
     <div className="mau-dropzone" data-thread-page="draft" {...dropFiles(draftKey)}>
       <PartnerFigureProvider value={partnerFigure}><Conversation conversationId={draftKey}
         header={(
@@ -1528,25 +1592,51 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       action: { label: zh ? "新建群聊" : "New group", onSelect: () => setGrouping(true) } },
     { id: "others", title: zh ? "其他渠道" : "Other channels", entries: otherEntries },
   ];
-  const leader = current?.kind==="dm" && currentAgent && canSend && currentAgent===guide?.leaderId
-    ? {id:currentAgent,name:agentName(currentAgent)} : undefined;
-  const peers=guide?.peers ?? [];
+  const leader = !isThread && current?.kind === "dm" && currentAgent && canSend && currentAgent === guide?.leaderId
+    ? { id: currentAgent, name: agentName(currentAgent) } : undefined;
+  const peers = guide?.peers ?? [];
   const tourFree = !!leader && !!view?.loaded && !pendingApprovalCards.length && !runningTurn;
-  const welcome = tourFree && guide?.stage==="welcome" && peers.length>0;
-  const discuss = tourFree && guide?.stage==="discuss" && guide.canDiscuss && canDiscuss;
-  const shownMessages:MessageView[] = welcome && leader ? [...messages, {
-    id:"host:onboarding-guide",role:"assistant",...partnerAuthor(leader),copyText:"",content:<LeaderGuide leader={leader}/>,
+  const welcome = tourFree && guide?.stage === "welcome" && peers.length > 0;
+  const discuss = tourFree && guide?.stage === "discuss" && guide.canDiscuss && canDiscuss;
+  const shownMessages: MessageView[] = welcome && leader ? [...messages, {
+    id: "host:onboarding-guide", role: "assistant", ...partnerAuthor(leader), copyText: "", content: <LeaderGuide leader={leader} />,
   }] : messages;
   const seats = plan ? fromPlan(plan) : [];
-  const rosterSeats = single ? seats.filter(s=>!guide?.members?.[s.role]).map(s=>{
-    const kernel=s.wants ?? s.kernel ?? starterKernels[s.prefers[0]!], name=s.name[zh?0:1];
-    return {key:"seat:"+s.role,name,seed:s.seed,note:s.kernel ? (zh?"点击补齐小队":"Finish setup")
-      : zh?"登录 "+kernel.product+" 激活":"Sign in to "+kernel.product,
-      onSelect:()=>s.kernel?startTeam("starter"):setKernelLogin({kernel,seat:name})};
+  const rosterSeats = single ? seats.filter(s => !guide?.members?.[s.role]).map(s => {
+    const kernel = s.wants ?? s.kernel ?? starterKernels[s.prefers[0]!], name = s.name[zh ? 0 : 1];
+    return { key: "seat:" + s.role, name, seed: s.seed, note: s.kernel ? (zh ? "点击补齐小队" : "Finish setup")
+      : zh ? "登录 " + kernel.product + " 激活" : "Sign in to " + kernel.product,
+      onSelect: () => s.kernel ? startTeam("starter") : setKernelLogin({ kernel, seat: name }) };
   }) : [];
-  const showCanvas = plan?.enabled && guide && ((guide.partial && guide.stage!=="done") ||
-    guide.stage==="pending" && !allEntries.length && !dismissedEntries.length && !failure && !agents.isPending && !chats.isPending);
-  const header = (
+  const showCanvas = plan?.enabled && guide && ((guide.partial && guide.stage !== "done") ||
+    guide.stage === "pending" && !allEntries.length && !dismissedEntries.length && !failure && !agents.isPending && !chats.isPending);
+  const header = isThread && target && opened ? (
+    <header className="room-header mau-chat-header">
+      <button type="button" className="mau-header-button" aria-label={t("threads.back")} title={t("threads.back")} onClick={leaveThread}><ProductIcon name="back" /></button>
+      <div className="mau-chat-title">
+        {[...agentEntries, ...dismissedEntries].find(item => item.agentId === target.agentId)?.avatar(32)}
+        <span>
+          <strong>{hostThread?.title ?? target.title ?? opened.chat.title}</strong>
+          <small>
+            {hostThread?.archived ? <>{t("threads.archivedState")} · </> : null}
+            {hostThread && opened.view.loaded && !opened.view.hasOlder ? t("threads.detail", { partner: names.get(target.agentId) ?? "", starter: hostThread.startedBy.id ? names.get(hostThread.startedBy.id) ?? hostThread.startedBy.name : t("threads.you"), count: String(opened.rounds) }) : names.get(target.agentId)}
+            {hostThread?.parent ? <> · <button type="button" className="mau-thread-link" onClick={() => gotoThread(hostThread.parent!)}>{t("threads.from", { partner: names.get(hostThread.parent.agentId) ?? "" })}</button></> : null}
+            {(hostThread?.delegated ?? []).map((item) => <span key={item.sessionId}> · <button type="button" className="mau-thread-link" onClick={() => gotoThread(item)}>
+              {t("threads.sentTo", { partner: names.get(item.agentId) ?? "" })}</button></span>)}
+          </small>
+        </span>
+      </div>
+      <div className="room-header-actions">
+        {hostThread?.archived && <TextButton disabled={archiving.has(target.sessionId)}
+          onClick={() => archive.mutate({ agentId: target.agentId, id: target.sessionId, archived: false })}>{t("threads.restore")}</TextButton>}
+        {handoffCard && handoffUrl && sideView?.kind !== "browser" ? <button type="button" className="mau-header-button" aria-label={zh ? "接管浏览器" : "Browser handoff"}
+          title={zh ? "接管浏览器" : "Browser handoff"} onClick={() => { setProfile(undefined); setSideView({ kind: "browser", cardId: handoffCard.cardId }); }}><ProductIcon name="globe" /></button> : null}
+        <RoomHeaderActions roomId={opened.chat.chatId} roomTitle={hostThread?.title ?? target.title ?? opened.chat.title}
+          messages={activeSearchMessages}
+          onLocateMessage={locate} />
+      </div>
+    </header>
+  ) : (
     <header className="room-header mau-chat-header">
       {compact ? <button type="button" className="mau-header-button" aria-label={zh ? "返回" : "Back"} title={zh ? "返回" : "Back"}
         onClick={() => { cancelOpen(); setProfile(undefined); setSelected(undefined); }}><ProductIcon name="back" /></button> : null}
@@ -1564,7 +1654,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         {handoffCard && handoffUrl && sideView?.kind !== "browser" ? <button type="button" className="mau-header-button" aria-label={zh ? "接管浏览器" : "Browser handoff"}
           title={zh ? "接管浏览器" : "Browser handoff"} onClick={() => { setProfile(undefined); setSideView({ kind: "browser", cardId: handoffCard.cardId }); }}><ProductIcon name="globe" /></button> : null}
         <RoomHeaderActions roomId={current.chatId} roomTitle={current.title}
-          messages={[...conversation.flatMap((message) => message.copyText ? [{ id: message.id, sender: String(message.title ?? ""), text: message.copyText }] : []), ...threadSearch]}
+          messages={activeSearchMessages}
           onLocateMessage={locate}
           {...(room.group ? {
             onRename: (title: string) => void room.rename(title, (summary) => client.updateSummary(summary)).catch(setUploadError),
@@ -1585,12 +1675,12 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
           actions={[{ label: t("agents.create"), variant: "primary", onClick: () => setCreating(true) }]}
           notice={<>{failure}<ConnectionNotice floating /></>} />
       ) : (
-        <div className="mau-stage" data-page={page} data-read-only={current && !canSend ? "" : undefined}
+        <div className="mau-stage" data-page={page} data-read-only={!isThread && current && !canSend ? "" : undefined}
           ref={seam.stage} data-roster-mode={rosterMode}
           style={{ "--mau-roster-width": `${profile && !compact ? Math.max(seam.width, ROSTER_DEFAULT) : seam.drawn}px` } as CSSProperties}
           {...(page === "chat" || page === "profile" ? { "data-app-page": "" } : {})}>
           {page === "list" ? <ConnectionNotice floating /> : null}
-          <ChatRoster seats={rosterSeats} sections={sections} current={threadPage || draftPage ? undefined : currentKey} onPick={pick} mode={rosterMode}
+          <ChatRoster seats={rosterSeats} sections={sections} current={isThread || draftPage ? undefined : currentKey} onPick={pick} mode={rosterMode}
             label={zh ? "全部对话" : "All conversations"} searchLabel={zh ? "搜索" : "Search"} emptyLabel={zh ? "没有找到" : "Nothing found"} addLabel={zh ? "新建" : "New"}
             dismissed={{ names: dismissedEntries.map(entry => entry.title), matches: count => t("partners.dismissedMatches", { count }),
               label: t("partners.viewDismissed"), open: () => openSettings({ section: "dismissed" }) }}
@@ -1624,50 +1714,55 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
             ) } : sideView?.kind === "document" ? { inspector: (
               <DocumentSideView key={sideView.agentId + sideView.name} session={session} agentId={sideView.agentId} name={sideView.name} onClose={() => setSideView(undefined)} />
             ) } : {})}
-            detail={threadPage ? threadPage : draftPage ? draftPage : current && view ? (
-            // Files dropped anywhere on the conversation are attached (the composer handles its button and paste).
+            detail={draftPage ? draftPage : activeChat && activeView ? (
+            // One unified conversation surface for main chats (DM, group, read-only) and threads.
             <div className="mau-dropzone" data-dragging={dragging || undefined}
-              {...(canSend ? dropFiles(current.chatId) : {})}>
-            <PartnerFigureProvider value={partnerFigure}><ChatWithQuestions conversationId={current.chatId}
-              {...(pageEarlier ? { onReachStart: pageEarlier } : {})}
+              {...(isThread && target ? { "data-thread-page": target.sessionId } : {})}
+              {...(activeCanSend ? dropFiles(activeChat.chatId) : {})}>
+            <PartnerFigureProvider value={partnerFigure}><ChatWithQuestions key={isThread && target ? target.sessionId : "main"} conversationId={activeChat.chatId}
+              {...(!isThread && pageEarlier ? { onReachStart: pageEarlier } : {})}
               header={header}
-              notice={uploadNotice(current.chatId)}
-              {...(!view.loaded ? { empty: <LoadingSurface label={t("common.loading")} /> } : {})}
-              messages={shownMessages}
-              dock={<>{welcome ? <LeaderGuideQuestion teammates={peers} thread={canOpenThread} discuss={!!guide?.canDiscuss && canDiscuss}
-                onTry={(text,delegate)=>{delegateDraft.current=delegate?current.chatId:undefined;insertPrompt(text);}}/>
-                : discuss && leader ? <DiscussNextStep leader={leader} reviewers={peers.slice(0,2)}
-                  onPrefill={text=>{insertPrompt(text.replace("上面的方案","以下问题").replace("the plan above","this question")+"\n"+(guide?.question??""));finishGuide();}}
-                  onLogin={kernel=>setKernelLogin({kernel,seat:""})} onDismiss={finishGuide}/> : null}
+              notice={<>{uploadNotice(activeChat.chatId)}{isThread && (activeView.error || threadStalled) ? <p className="mau-error" role="alert" style={{ paddingInline: "var(--sp-4)" }}>
+                {activeView.error ? errorSentence(t, activeView.error) ?? t("threads.loadFailed") : t("threads.historyFailed")} <TextButton onClick={retryThreadLoad}>{t("common.retry")}</TextButton>
+              </p> : null}</>}
+              {...(isThread
+                ? { empty: activeView.error || threadStalled ? null : !activeView.loaded || activeView.hasOlder ? <LoadingSurface label={t("common.loading")} /> : t("threads.empty") }
+                : !activeView.loaded ? { empty: <LoadingSurface label={t("common.loading")} /> } : {})}
+              messages={isThread ? threadMessages : shownMessages}
+              dock={<>{!isThread && welcome ? <LeaderGuideQuestion teammates={peers} thread={canOpenThread} discuss={!!guide?.canDiscuss && canDiscuss}
+                onTry={(text, delegate) => { delegateDraft.current = delegate ? activeChat.chatId : undefined; insertPrompt(text); }} />
+                : !isThread && discuss && leader ? <DiscussNextStep leader={leader} reviewers={peers.slice(0, 2)}
+                  onPrefill={text => { insertPrompt(text.replace("上面的方案", "以下问题").replace("the plan above", "this question") + "\n" + (guide?.question ?? "")); finishGuide(); }}
+                  onLogin={kernel => setKernelLogin({ kernel, seat: "" })} onDismiss={finishGuide} /> : null}
                 {pendingApprovalCards.length ? (
                 <ApprovalDock
                   client={client}
-                  chatId={current.chatId}
+                  chatId={activeChat.chatId}
                   cards={pendingApprovalCards}
                   answers={currentAnswers}
                   onOpenPartner={openPartner}
                 />
               ) : null}<ConnectionNotice /></>}
-              {...(!canSend ? { trailing: <p className="mau-read-only-note">{zh ? "这个对话只能查看，不能在这里回复。" : "This conversation can be read here, not replied to."}</p> }
-                : room.hint(drafts[current.chatId] ?? "") ? { trailing: <p role="status" className="mau-mention-hint">{room.hint(drafts[current.chatId] ?? "")}</p> } : {})}
+              {...(!activeCanSend && !isThread ? { trailing: <p className="mau-read-only-note">{zh ? "这个对话只能查看，不能在这里回复。" : "This conversation can be read here, not replied to."}</p> }
+                : !isThread && room.hint(drafts[activeChat.chatId] ?? "") ? { trailing: <p role="status" className="mau-mention-hint">{room.hint(drafts[activeChat.chatId] ?? "")}</p> } : {})}
               composer={{
                 sendDisabled,
-                value: drafts[current.chatId] ?? "",
-                onChange: (value) => setDrafts((values) => ({ ...values, [current.chatId]: value })),
-                disabled: !canSend || (openNewThread.isPending && openNewThread.variables.draftKey === current.chatId),
-                placeholder: !canSend ? (zh ? "此对话只读" : "This conversation is read-only")
-                  : current.kind === "group" ? (zh ? "@伙伴 让他回答，@所有人 让大家都回答…" : "@a partner to ask them, @all to ask everyone…")
-                  : discussionPlaceholder(current.chatId) ?? (zh ? "发送消息…" : "Send a message…"),
-                ...(canSend ? fileComposer(current.chatId) : {}),
-                ...(current.kind === "group" && canSend ? { mentions: [
+                value: drafts[activeChat.chatId] ?? "",
+                onChange: (value) => setDrafts((values) => ({ ...values, [activeChat.chatId]: value })),
+                disabled: !activeCanSend || (!isThread && openNewThread.isPending && openNewThread.variables.draftKey === activeChat.chatId),
+                placeholder: !activeCanSend && !isThread ? (zh ? "此对话只读" : "This conversation is read-only")
+                  : !isThread && activeChat.kind === "group" ? (zh ? "@伙伴 让他回答，@所有人 让大家都回答…" : "@a partner to ask them, @all to ask everyone…")
+                  : discussionPlaceholder(activeChat.chatId) ?? (isThread ? t("threads.reply") : (zh ? "发送消息…" : "Send a message…")),
+                ...(activeCanSend ? fileComposer(activeChat.chatId) : {}),
+                ...(!isThread && activeChat.kind === "group" && activeCanSend ? { mentions: [
                   ...room.candidates.map(({ id, name }) => ({ id, label: name,
                     avatar: <PartnerAvatar seed={id} fallbackName={name} size={20} animated={false} />,
-                    onSelect: () => insertMention(current.chatId, name) })),
+                    onSelect: () => insertMention(activeChat.chatId, name) })),
                   { id: "all", kind: "all" as const, label: zh ? "所有人" : "all", detail: zh ? "群里的伙伴都回答" : "Every partner in the group answers",
-                    onSelect: () => insertMention(current.chatId, zh ? "所有人" : "all") },
+                    onSelect: () => insertMention(activeChat.chatId, zh ? "所有人" : "all") },
                 ] } : {}),
-                ...(commands ? { commands } : {}),
-                ...(runningTurn ? { running: true, onStop: () => void client.cancelTurn(current.chatId, runningTurn.turnId).catch(setUploadError) } : {}),
+                ...(activeCommands?.length ? { commands: activeCommands } : {}),
+                ...(runningTurn ? { running: true, onStop: () => void client.cancelTurn(activeChat.chatId, runningTurn.turnId).catch(setUploadError) } : {}),
                 onSend,
               }} /></PartnerFigureProvider>
             </div>
@@ -1716,7 +1811,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       <PurgeChatDialog chat={purging} onClose={() => setPurging(undefined)}
         purge={(chatId, cancelActive) => client.purge(chatId, chatId, cancelActive)} />
       <LedgerCreateGroupDialog token={session.token} open={grouping} agents={activeAgents}
-        onOpenChange={setGrouping} onCreated={(summary) => { setGrouping(false); cancelOpen(); client.updateSummary(summary); setSideView(undefined); setSelected(summary.chatId); }} />
+        onOpenChange={setGrouping} onCreated={(summary) => { setGrouping(false); cancelOpen(); client.updateSummary(summary); clearViews(); setSelected(summary.chatId); }} />
       {room.group && membersOpen ? <LedgerGroupMembersDialog token={session.token} open chat={room.group}
         members={room.members} agents={activeAgents} onOpenChange={setMembersOpen}
         onChanged={(change) => room.applyChange(change, (summary) => client.updateSummary(summary))} /> : null}
