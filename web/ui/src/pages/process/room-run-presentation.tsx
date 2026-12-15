@@ -337,7 +337,8 @@ function RoomAgentMessageBody(props: {
       ) : null}
       {props.status !== "running" &&
       (props.statusText || props.retry || props.cancel) &&
-      !visibleProcessGroups.length && (!props.incoming?.length || props.retry || props.cancel) ? (
+      !visibleProcessGroups.length && (!props.incoming?.length || props.retry || props.cancel) &&
+      !(props.status === "interrupted" && props.placeholder && !props.retry && !props.cancel) ? (
         <div className="room-chat-status-row">
           <div className="room-chat-status" data-status={props.status}>
             {props.status === "done" ? <Check size={12} className="room-chat-status-check" aria-hidden="true" /> : null}

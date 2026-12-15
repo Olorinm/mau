@@ -14,7 +14,7 @@ import {
   type PartnerLinkResolver,
 } from "@olorinm/agent-ui/pages";
 import { Button, Dialog, DialogContent, DialogTitle, PartnerAvatar, choosePixelAvatar, EmptyState, PixelAvatarGroup, ProductIcon, StatusLine, TextButton, ThreadIcon, useCompactLayout, useToast } from "@olorinm/agent-ui/app";
-import { ChatMarkdown } from "@olorinm/agent-ui";
+import { ChatMarkdown, QuestionForm } from "@olorinm/agent-ui";
 import { blockBuildReload } from "../build-version";
 import { mauApi, type PartnerThread } from "../api/client";
 import { ApiError, type PartnerRef } from "../api/http";
@@ -27,7 +27,7 @@ import {
 import { beforeAccessReloadEvent, reloadDrafts, reloadReplyKeys, saveReloadDrafts, saveReloadReplyKeys, type Session } from "../api/session";
 import { errorMessage, errorSentence, failureMessage, useI18n, type Translate } from "../i18n";
 import { TaskSurface, WorkingSurface, type RunControls, type TaskLike } from "./run-surface";
-import { InteractionDockProvider, PartnerFigureProvider, useInteractionDock, type PartnerFigureResolver, type RunIncoming } from "@olorinm/agent-ui/pages";
+import { InteractionDockProvider, PartnerFigureProvider, SharedChatProvider, useInteractionDock, type PartnerFigureResolver, type RunIncoming } from "@olorinm/agent-ui/pages";
 import { LedgerCreateGroupDialog, LedgerGroupMembersDialog, useLedgerGroup } from "./ledger-group";
 import { AgentDetail } from "./agent-detail";
 import { CreateAgentDialog } from "./create-agent";
@@ -146,8 +146,8 @@ function LedgerCardView({ client, api, chatId, card, answer }: {
   const interruptedWork = card.source === "router" && threadChat(chatId);
   if (interruptedWork) {
     // A thread is a work session. Only a real channel message can be put back in Router's inbox.
-    card = { ...card, text: zh ? "这轮执行中断了，结果未确认。结束本轮后，排队的消息会继续处理。如需重试，请重新发送。"
-      : "This turn was interrupted. Its outcome is unknown. End it to let queued messages continue. Send a new message to try again.",
+    card = { ...card, text: zh ? "结束本轮后会继续处理排队消息。如需重试，请重新发送。"
+      : "End this turn to continue with queued messages. Send a new message to try again.",
       choices: [{ choiceId: "1", label: zh ? "结束本轮" : "End turn", style: "primary" }], freeText: false };
   }
   const pending = card.status === "pending";
@@ -176,35 +176,21 @@ function LedgerCardView({ client, api, chatId, card, answer }: {
     const prompt = request ? (rest.length ? rest.join("\n\n") : heading ?? "") : card.text;
     return <>
       <div className="mau-ledger-card" data-density="compact" data-card-id={card.cardId} data-card-status={card.status} data-card-source={card.source}>
-        {request ? <div className="mau-card-text">{rest.length ? <strong>{heading}</strong> : null}<p>{prompt}</p></div> : <ChatMarkdown markdown={card.text} />}
+        {interruptedWork ? null : request ? <div className="mau-card-text">{rest.length ? <strong>{heading}</strong> : null}<p>{prompt}</p></div> : <ChatMarkdown markdown={card.text} />}
         <p className="mau-muted mau-card-status">{zh ? "等待你的回答" : "Waiting for your answer"}</p>
       </div>
-      {dock(<div className="thread-question-docked" data-card-id={card.cardId}><section className="thread-question-card" aria-busy={busy || undefined}>
-        <div className="thread-question-card-header"><div className="thread-question-card-title">{prompt}</div></div>
-        <div className="thread-question-options">
-          {choices.map((choice, index) => <button key={choice.choiceId} type="button" className="thread-question-option" data-style={choice.style} disabled={busy}
-            onClick={() => send({ choiceId: choice.choiceId })}>
-            <span className="thread-question-option-index">{index + 1}</span><span className="thread-question-option-label">{choice.label}</span>
-          </button>)}
-        </div>
-        {card.freeText ? <form className="thread-question-write" onSubmit={(event) => {
-          event.preventDefault();
-          if (!busy && draft.trim()) send({ text: draft.trim() });
-        }}>
-          {choices.length ? <>
-            <span className="thread-question-option-index">{choices.length + 1}</span>
-            <input disabled={busy} aria-label={zh ? "回答" : "Answer"} value={draft} onChange={(event) => setDraft(event.target.value)}
-              placeholder={zh ? "其他（直接写下你的回答）" : "Other (write your answer)"} />
-          </> : <textarea rows={3} disabled={busy} aria-label={zh ? "回答" : "Answer"} value={draft} onChange={(event) => setDraft(event.target.value)}
-            placeholder={zh ? "输入回答" : "Write your answer"} />}
-          <span className="thread-question-actions"><Button type="submit" variant="primary" disabled={busy || !draft.trim()}>{zh ? "提交" : "Submit"}</Button></span>
-        </form> : null}
-        {answerError}
-      </section></div>)}
+      {dock(<div className="thread-question-docked" data-card-id={card.cardId}>
+        <SharedChatProvider>
+          <QuestionForm key={card.cardId} pending={busy} error={answerError}
+            questions={[{ id: card.cardId, title: prompt, allowCustom: card.freeText,
+              options: choices.map(({ choiceId, label }) => ({ value: choiceId, label })) }]}
+            onChoose={choiceId => send({ choiceId })} onWrite={text => send({ text })} />
+        </SharedChatProvider>
+      </div>)}
     </>;
   }
   return <div className="mau-ledger-card" data-density="compact" data-card-id={card.cardId} data-card-status={card.status} data-card-source={card.source}>
-    {approval ? (
+    {interruptedWork && !pending ? null : approval ? (
       <div className="mau-card-text">
         <strong>{approval.title}</strong>
         {approval.reason ? <p>{approval.reason}</p> : null}

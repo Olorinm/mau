@@ -99,10 +99,13 @@ it.skipIf(!built)("starts a new chat, answers a card and purges the history from
     return route.fulfill({ status: 503, json: { error: "unavailable" } });
   });
   const draft = docked.getByRole("textbox");
-  await draft.fill("稍后再试");
+  // A write-in matching a choice ID must still be submitted as text, even on retry.
+  await draft.fill("0");
   await submit.click();
   await see(docked.getByRole("alert")).toBeVisible();
-  await see(draft).toHaveValue("稍后再试");
+  await see(draft).toHaveValue("0");
+  expect(attempts[0]).toMatchObject({ text: "0" });
+  expect(attempts[0]).not.toHaveProperty("choiceId");
   await docked.getByRole("button", { name: "重试" }).click();
   await see.poll(() => attempts.length).toBe(2);
   expect(attempts[1]).toEqual(attempts[0]);

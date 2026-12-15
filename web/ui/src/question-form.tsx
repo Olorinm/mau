@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { Check, ChevronLeft, ChevronRight } from "lucide-react";
 import { ChatButton as Button, useChatLabels } from "./provider.js";
@@ -16,15 +16,25 @@ export interface QuestionPage {
 function answerPresent(value: string | string[] | undefined): boolean {
   return Array.isArray(value) ? value.length > 0 : Boolean(value?.trim());
 }
-export function QuestionForm(props: {
-  questions: QuestionPage[];
+type QuestionFormProps = {
   title?: string;
   disabledReason?: string;
   allowSkip?: boolean;
+} & ({
+  questions: QuestionPage[];
   onAnswer(answer: QuestionAnswers): PendingActionResult;
   onDecline(): PendingActionResult;
-}) {
+} | {
+  // A single direct reply has caller-owned delivery and retry. A typed "0" is distinct from selecting option "0".
+  questions: [QuestionPage];
+  pending: boolean;
+  error?: ReactNode;
+  onChoose(value: string): void;
+  onWrite(text: string): void;
+});
+export function QuestionForm(props: QuestionFormProps) {
   const { t } = useChatLabels();
+  const direct = "onChoose" in props ? props : undefined;
   const questions = props.questions;
   const [pageIndex, setPageIndex] = useState(0);
   const [answers, setAnswers] = useState<QuestionAnswers>({});
@@ -71,7 +81,8 @@ export function QuestionForm(props: {
     questions.findIndex(
       (question) => !questionIsDone(question, nextAnswers, nextSkipped),
     );
-  const disabled = Boolean(props.disabledReason) || resolutionPending;
+  const pending = direct?.pending ?? resolutionPending;
+  const disabled = Boolean(props.disabledReason) || pending;
   const resolutionLock = useRef(false);
   const [resolutionError, setResolutionError] = useState("");
   const runResolution = (resolve: () => PendingActionResult) => {
@@ -105,12 +116,13 @@ export function QuestionForm(props: {
       setPageIndex(incompleteIndex);
       return;
     }
-    runResolution(() => props.onAnswer(nextAnswers));
+    if ("onAnswer" in props) runResolution(() => props.onAnswer(nextAnswers));
   };
   const chooseOption = (option: { value: string; label: string }) => {
     if (disabled) return;
     if (!page) return;
     const value = option.value || option.label;
+    if (direct) return direct.onChoose(value);
     if (page.multiSelect) {
       const selected = currentSelections.includes(value);
       const nextSelections = selected
@@ -147,12 +159,13 @@ export function QuestionForm(props: {
       setPageIndex(incompleteIndex);
       return;
     }
-    runResolution(() => props.onAnswer(nextAnswers));
+    if ("onAnswer" in props) runResolution(() => props.onAnswer(nextAnswers));
   };
   const written = options.length ? currentCustomAnswer.trim() : "";
   const canMoveOn = Boolean(written) || currentAnswered;
   const moveOn = () => {
     if (disabled || !page || !canMoveOn) return;
+    if (direct) return direct.onWrite(written || currentAnswer.trim());
     if (!written) {
       advanceOrSubmit(answers);
       return;
@@ -168,16 +181,16 @@ export function QuestionForm(props: {
   const skipsOne = hasMultipleQuestions && props.allowSkip !== false;
   const actions = props.disabledReason ? null : (
     <span className="thread-question-actions">
-      <button
+      {"onDecline" in props ? <button
         type="button"
         className="thread-question-skip"
         disabled={disabled}
         onClick={skipsOne ? skipCurrentQuestion : () => runResolution(props.onDecline)}
       >
         {skipsOne || !hasMultipleQuestions ? t("activity.skip") : t("activity.skipAll")}
-      </button>
+      </button> : null}
       <Button variant="primary" disabled={!canMoveOn || disabled} onClick={moveOn}>
-        {resolutionPending ? t("activity.submitting") : canGoForward ? t("activity.continue") : t("activity.submit")}
+        {pending ? t("activity.submitting") : canGoForward ? t("activity.continue") : t("activity.submit")}
       </Button>
     </span>
   );
@@ -185,9 +198,9 @@ export function QuestionForm(props: {
     <section
       className={clsx(
         "thread-question-card",
-        resolutionPending ? "is-resolving" : null,
+        pending ? "is-resolving" : null,
       )}
-      aria-busy={resolutionPending || undefined}
+      aria-busy={pending || undefined}
     >
       <div className="thread-question-card-header">
         <div className="thread-question-card-title">
@@ -242,7 +255,7 @@ export function QuestionForm(props: {
           );
         })}
       </div>
-      <div className="thread-question-write">
+      {direct && page?.allowCustom === false ? null : <div className="thread-question-write">
         {options.length && page?.allowCustom !== false ? (
           <span className="thread-question-option-index">{options.length + 1}</span>
         ) : null}
@@ -271,7 +284,8 @@ export function QuestionForm(props: {
           />
         )}
         {actions}
-      </div>
+      </div>}
+      {direct?.error}
       {resolutionError ? (
         <div className="thread-approval-error" role="alert">
           {resolutionError}

@@ -191,7 +191,6 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
       {...(partnerLink ? {partnerLink} : {})} {...(incoming ? {incoming} : {})}
       onOpenResource={handleOpenResource}
       onResolveApproval={reply} onResolveQuestion={reply} onInsertPrompt={onInsertPrompt} />
-    {uncertain && !data ? <p className="mau-muted">{zh ? "不会自动重试。" : "It will not be retried automatically."}</p> : null}
     {diagnostics.startupFailures.map(server => <p key={"startup:" + server} role="alert">
       {[zh ? "MCP 服务启动失败" : "MCP server failed to start", server].filter(Boolean).join(" · ")}
     </p>)}

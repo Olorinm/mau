@@ -43,10 +43,17 @@ it.skipIf(!built)("docks an interrupted thread above its composer and releases t
   await row.click();
   const dock = panel.locator(".mau-question-dock .thread-question-card");
   await see(dock).toBeVisible();
-  await see(dock.locator(".thread-question-option")).toHaveCount(1);
+  await see(dock.getByRole("button")).toHaveCount(1);
+  await see(dock.getByRole("textbox")).toHaveCount(0);
+  await see.poll(async () => {
+    const card = await dock.boundingBox(), composer = await panel.locator(".opengrove-question").boundingBox();
+    return !!card && !!composer && card.y + card.height <= composer.y;
+  }).toBe(true);
   await see(panel.locator(".mau-card-actions")).toHaveCount(0);
   await see(panel.getByText("等待上一轮确认", { exact: true })).toBeVisible();
   await see(panel.locator('.mau-run[aria-label="执行中断，等待确认"]')).toBeVisible();
+  await see(panel.getByText("执行中断，等待确认", { exact: true })).toHaveCount(1);
+  await see(panel.getByText(/结束本轮后会继续/)).toHaveCount(1);
   await see(panel.locator('.mau-run[aria-label="正在执行"]')).toHaveCount(0);
   await dock.getByRole("button", { name: /结束本轮/ }).click();
   await see(dock).toHaveCount(0);
@@ -99,7 +106,8 @@ it.skipIf(!built)("opens a thread without a cached DM, reports failure, and igno
   await see(chip(page, scene.hub)).toHaveAttribute("aria-current", "true");
   await row.click();
   await see(panel).toBeVisible();
-  expect(opens).toBe(3);
+  // The transcript opens synchronously, before the parent DM request reaches Playwright.
+  await expect.poll(() => opens).toBe(3);
   expect(errors).toEqual([]);
 }, 60_000);
 
