@@ -35,6 +35,7 @@ import { NativeRelay } from "./native-relay.js";
 import { ModelSettings } from "./model-settings.js";
 import { privateConnections, ownerPrivateAdmission } from "./owner-private.js";
 import { chatChannelApplication } from "./feishu-entry.js";
+import { readGuards } from "./outbound-guards.js";
 import { LocalRestart, type RestartService } from "./local-restart.js";
 
 export type { AppDirectory, AppSummary } from "./apps.js";
@@ -80,6 +81,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   apps?: AppDirectory;
 } = {}, serving: { webRoot?: string; restart?: RestartService; desktopProof?(challenge: unknown): { instance: string; proof: string } | undefined } = {}) {
   const base = dirname(resolve(optionsFile));
+  const guards = readGuards(base);
   const options = optionsSchema.parse(JSON.parse(readFileSync(optionsFile, "utf8")));
   let environments: EnvironmentManager;
   const businessStore = new DurableStore(join(config.stateDir, "business-tools.sqlite"), config.serverName);
@@ -101,6 +103,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   const router = createRouter(routerConfig, {
     dependencies: {
       ...dependencies.router,
+      ...(guards.enabled ? { outboundGuard: guards.factory } : {}),
       // A service token without owner access does more than its default only with an access token of its owner
       // (`Mau-Token`) whose scopes cover the request. Router asks before its CSRF guard, which still applies.
       authorizeOperator: (principal, request) => tokens.authorize(principal, request),
@@ -299,6 +302,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   };
   const kernel = (agentId: string) => externals.kernel(agentId) ?? environments.kernel(agentId);
   const partners = new Partners(businessStore, {
+    ...(guards.enabled ? { guards } : {}),
     agents: owner => router.service.agents(owner),
     everyone: () => router.service.agents().map(agent => ({ id: agent.id, owner: agent.owner })),
     create: (owner, name) => router.service.create(owner, name),

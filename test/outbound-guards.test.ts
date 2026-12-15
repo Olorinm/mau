@@ -1,0 +1,91 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { guardConfig, readGuards, OutboundGuards } from "../src/outbound-guards.js";
+import { partnersFixture } from "./fixtures/partners.js";
+import { linkComputer } from "./fixtures/host-links.js";
+
+const cleanup: Array<() => unknown> = [];
+afterEach(async () => {
+  for (const close of cleanup.splice(0).reverse()) await close();
+  vi.unstubAllGlobals(); vi.restoreAllMocks();
+});
+const target = { agentId: "5c06ee8e-d48a-4e2d-a4e8-f1d48d50ecda", external: true, owner: "test" };
+const entry = (mode: string) => ({ match: { external: true }, timeoutMs: 5000, command: [process.execPath, "-e", `
+  const {readFileSync} = require('fs'), {createHash} = require('crypto');
+  const v = JSON.parse(readFileSync(0, "utf8")), mode = process.argv[1];
+  if (mode === "timeout") setTimeout(() => {}, 5000);
+  else if (mode === "size") console.log("x".repeat(9000));
+  else if (mode === "exit") process.exit(1);
+  else if (mode === "invalid") console.log("not json");
+  else if (v.operation === "capabilities")
+    console.log(JSON.stringify({version:1,policyVersion:"test",operations:[mode === "missing" ? "file.upload" : "agent.message"]}));
+  else {
+    if (process.env.HOME || v.version !== 1 || !v.target.external) process.exit(3);
+    for (const f of v.payload.attachments || []) {
+      if (f.data || createHash("sha256").update(readFileSync(f.path)).digest("hex") !== f.sha256) process.exit(4);
+    }
+    const blocked = mode === "block" || v.payload.input.includes("PRIVATE") ||
+      (v.phase === "dispatch" && v.payload.input.includes("LATE"));
+    console.log(JSON.stringify(blocked ? {version:1,decision:"block",code:"internal_url",reason:"PRIVATE"} :
+      {version:1,decision:mode === "unknown" ? "require_approval" : "allow"}));
+  }`, mode], rulesFile: "/rules.txt" });
+const check = { phase: "dispatch", operation: "agent.message", source: "delegation",
+  payload: { input: "ok", attachments: [{ name: "a", mediaType: "text/plain", data: "YQ==" }] } } as const;
+
+it("applies every matching rule in order and never permits incomplete checks", async () => {
+  const rules = (...modes: string[]) => new OutboundGuards(guardConfig.parse({ outboundGuards: modes.map(entry) }).outboundGuards);
+  expect(rules("allow").factory({ ...target, external: false })).toBeUndefined();
+  const exact = guardConfig.parse({ outboundGuards: [{ ...entry("allow"), match: { agentId: target.agentId } }] });
+  expect(() => new OutboundGuards(exact.outboundGuards).factory({ ...target, external: false })).toThrow("guard_requires_linked_host");
+  expect(await rules("allow").factory(target)!(check)).toBe("allow");
+  await expect(rules("allow", "block").factory(target)!(check)).rejects.toThrow("policy_block");
+  for (const mode of ["exit", "unknown", "missing", "invalid", "size"])
+    await expect(rules(mode).factory(target)!(check)).rejects.toThrow("guard_unavailable");
+  const timed = new OutboundGuards(guardConfig.parse({ outboundGuards: [{ ...entry("timeout"), timeoutMs: 100 }] }).outboundGuards);
+  await expect(timed.factory(target)!(check)).rejects.toThrow("guard_unavailable");
+  const dir = mkdtempSync(join(tmpdir(), "guard-config-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  expect(readGuards(dir).enabled).toBe(false);
+  const file = join(dir, "outbound-guards.json");
+  writeFileSync(file, JSON.stringify(exact), { mode: 0o600 });
+  expect(readGuards(dir).enabled).toBe(true);
+  chmodSync(file, 0o644); // Override a restrictive test-runner umask.
+  expect(() => readGuards(dir)).toThrow("invalid_outbound_guards_config");
+}, 20000);
+
+it("preflights before reservation, limits retries, and rechecks at the linked Host", async () => {
+  const f = await partnersFixture(cleanup, { guardConfig: { outboundGuards: [entry("allow")] } });
+  const create = async (name: string) => {
+    const created = await f.api("/agents", { name, kind: "external" });
+    const computer = await linkComputer(f.base, created.data.pairing.code, cleanup, { partnerSessions: true });
+    await f.until(async () => (await f.api("/agents/" + created.data.agent.id)).data.partnerSessions, "paired");
+    computer.respond(() => "OK");
+    return computer;
+  };
+  const a = await create("East"), b = await create("West");
+  const end = f.hold();
+  await f.say(f.agent.id, "PRIVATE");
+  const turn = await f.turnOf(f.agent.id);
+  expect(turn.told.partners).toContain("[outbound guard: read /rules.txt before sending]");
+  const call = (text: string) => turn.call("partners", { message: { to: "East", text } });
+  const refusal = await call("PRIVATE");
+  expect(refusal).toMatchObject({ code: "policy_block", rulesFile: ["/rules.txt"] });
+  expect(JSON.stringify(refusal)).not.toContain("PRIVATE");
+  expect(await turn.call("partners", { discuss: { participants: ["East", "West"] } })).toMatchObject({ error: "policy_block" });
+  expect(f.messages()).toHaveLength(0);
+  expect((await call("PRIVATE")).error).toBe("outbound_limit");
+  expect((await call("ok")).error).toBe("outbound_limit");
+  expect(a.turns).toHaveLength(0);
+  const late = await turn.call("partners", { message: { to: "West", text: "LATE" } });
+  expect(late.status).toBe("sent");
+  await f.until(() => f.record(late.messageId)?.result?.error === "policy_block", "late block");
+  expect(b.turns).toHaveLength(0);
+  const ok = await turn.call("partners", { message: { to: "West", text: "sanitized" } });
+  expect(ok.status).toBe("sent");
+  const received = await f.until(() => b.turns[0], "clean message");
+  expect(JSON.parse(received.body.input).message).toBe("sanitized");
+  expect(received.body.input).not.toContain("PRIVATE");
+  end(turn, "done");
+}, 60000);

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { agentProfileName, RouterError as WorkError } from "@agent-router/server";
+import { OutboundBlockedError, preflightMessage, agentProfileName, RouterError as WorkError } from "@agent-router/server";
 import type { OwnerRequestResult, ServiceExtension, WorkEventResult, WorkPendingCard, WorkSessions } from "@agent-router/server";
 import type { DurableStore } from "./store.js";
 import type { RunAdmission } from "./run-admission.js";
@@ -95,7 +95,8 @@ const recruitInput = z.strictObject({
 });
 const messageInput = z.strictObject({
   to: name.min(1).describe("Current partner name from the roster."),
-  text: z.string().max(24_000).optional().describe("Optional, omit by default. Mau automatically forwards the owner's exact words. If needed, for example when a reference is unclear, briefly add context or current progress."),
+  text: z.string().max(24_000).optional().describe("Self-contained body for external partners. Optional context when forwarding the owner's words."),
+  forwardOwner: z.boolean().optional().describe("Include the owner's exact words. Defaults to true internally and false for external partners."),
   session: z.string().max(160).optional().describe("For related work, reuse the session you opened at the recipient. Omit for a new topic."),
   title: topicTitle,
 });
@@ -232,6 +233,7 @@ function sourceWithFiles(ledger: Conversations["ledger"], taskId: string) {
 
 /** Everything the partners feature needs from the rest of the product; nothing here comes from model arguments. */
 export interface PartnersPort {
+  guards?: import("./outbound-guards.js").OutboundGuards;
   agents(owner: string): Array<{ id: string; name: string; status: string }>;
   /** Every agent of every owner, for work that is not one owner's (`rotate`). */
   everyone?(): Array<{ id: string; owner: string }>;
@@ -533,6 +535,7 @@ export class Partners {
   private summary(owner: string, includeDismissed: boolean) {
     return this.partners(owner).filter(agent => includeDismissed || !this.dismissed(agent.id))
       .map(agent => ({ id: agent.id, name: agent.name, duty: this.port.duty(agent.id) ?? null, status: this.state(owner, agent.id),
+        ...(this.port.guards ? { guardFiles: this.port.guards.describe(agent.id, this.external(owner, agent.id)) } : {}),
         ...(this.external(owner, agent.id) ? { external: true } : {}) }));
   }
   private singleConversation(owner: string, agentId: string) {
@@ -890,7 +893,11 @@ export class Partners {
   private async message(admission: RunAdmission, turn: Turn, input: z.infer<typeof messageInput>, callId: string) {
     const origin = await this.origin(admission, turn);
     const to = this.recipient(admission, input.to);
-    const ownerAsked = await this.ownerWords(admission, turn, origin);
+    const external = this.external(admission.owner, to.agentId);
+    const forwardOwner = input.forwardOwner ?? !external;
+    const ownerAsked = forwardOwner ? await this.ownerWords(admission, turn, origin) : undefined;
+    if (external && !ownerAsked && !input.text?.trim()) throw new PartnerError("partner_message_empty", {
+      instruction: "Write a self-contained, sanitized text for this external partner. No original request is attached by default." });
     const intent: Intent = ownerAsked ? "relay" : "ask";
     // Older sessions may still copy the request into text. Keep the owner's original formatting once.
     const text = input.text?.trim() && input.text.trim() !== ownerAsked?.trim() ? input.text : "";
@@ -1046,6 +1053,10 @@ export class Partners {
           return remember("steered");
         }
       } catch (error) {
+        if (error instanceof OutboundBlockedError) {
+          this.store.delete(FORWARDS, key);
+          throw new PartnerError(error.code, { status: "blocked", code: error.code });
+        }
         if (!(error instanceof WorkError && error.message === "turn_not_running")) return remember("unconfirmed");
       }
     }
@@ -1139,6 +1150,11 @@ export class Partners {
         previous[i] ? { session: previous[i].sessionId } : { title }, asked);
     });
     const discussion = { id, round, members: prepared.map(p => p.message.id), reference, ...(background ? { background } : {}) };
+    for (const plan of prepared) plan.message.discussion = discussion;
+    if (this.port.guards) {
+      const checks = await Promise.allSettled(prepared.map(p => this.preflight(p.message, admission)));
+      for (const check of checks) if (check.status === "rejected") throw check.reason;
+    }
     if (separate) {
       // A transcript-only opening. The first model turn in this thread will be the grouped result.
       const ledger = core.ledger, sourceEventId = ledger.turn(origin.taskId)?.originEventId;
@@ -1155,7 +1171,6 @@ export class Partners {
         this.sessions.said(sessionId, asked);
       }
       for (const plan of prepared) {
-        plan.message.discussion = discussion;
         this.reserve(plan);
       }
     });
@@ -1165,16 +1180,61 @@ export class Partners {
     }));
     return receipt(discussion);
   }
+  private readonly refusals = new Map<string, number>();
+  private outboundBody(message: PartnerMessage) {
+    const text = message.reminderEvent ? DISCUSSION_REMINDER : forwardedText(message);
+    const input = JSON.stringify(message.discussion ? { message: text } :
+      this.external(message.owner, message.to.agentId) ? externalIncoming(message) : incoming(message));
+    return { input, text };
+  }
+  private async preflight(message: PartnerMessage, admission: RunAdmission) {
+    const target = { owner: message.owner, agentId: message.to.agentId, external: this.external(message.owner, message.to.agentId) };
+    const files = this.port.guards?.describe(target.agentId, target.external);
+    if (!files) return;
+    if (!target.external) throw new PartnerError("guard_requires_linked_host");
+    const guard = this.port.guards!.factory(target);
+    if (!guard) throw new PartnerError("guard_unavailable");
+    const key = digest([admission.owner, admission.agentId, admission.reference, target.agentId]);
+    const limit = () => new PartnerError("outbound_limit", { status: "blocked", code: "policy_block",
+      to: message.to.name, reason: "Three consecutive policy refusals.", hint: "Stop and tell the owner.",
+      ...(files?.length ? { rulesFile: files } : {}),
+      instruction: "Three refusals for this target in this turn. Stop sending and tell the owner. Nothing was queued." });
+    if ((this.refusals.get(key) ?? 0) >= 3) throw limit();
+    try {
+      await preflightMessage(guard, { input: this.outboundBody(message).input, json: true,
+        sender: { kind: "agent", id: message.from.agentId, name: message.from.name },
+        admission: { ...target, reference: message.id, kind: "delegation" } });
+      this.refusals.delete(key);
+    } catch (error) {
+      const blocked = error instanceof OutboundBlockedError && error.code === "policy_block";
+      if (blocked) {
+        const count = (this.refusals.get(key) ?? 0) + 1;
+        this.refusals.set(key, count);
+        if (this.refusals.size > 4096) this.refusals.delete(this.refusals.keys().next().value!);
+        if (count >= 3) throw limit();
+      }
+      // Never quote the command's free-form output, even when it claims to be safe.
+      const code = blocked ? "policy_block" : "guard_unavailable";
+      const hint = !blocked ? "Stop. Ask the owner to check the guard installation. Do not rewrite or retry."
+        : message.discussion ? "Nothing was queued. Review the original question, materials and previous answers. Ask the owner to narrow the discussion."
+        : message.ownerAsked ? "Nothing was queued. Set forwardOwner to false and supply a sanitized text."
+        : "Remove sensitive details and use a sanitized summary. Nothing was queued.";
+      throw new PartnerError(code, { status: "blocked", code, to: message.to.name,
+        reason: blocked ? "Outbound policy rejected this content." : "The outbound check could not complete.",
+        hint, ...(files?.length ? { rulesFile: files } : {}), instruction: hint });
+    }
+  }
   private async send(admission: RunAdmission, turn: Turn, origin: Origin, callId: string, to: Party, intent: Intent, text: string,
     into: { session?: string | undefined; title?: string | undefined; ownerAsked?: string | undefined } = {}) {
     const core = await this.port.conversations(admission.agentId);
-    const ownerAsked = into.ownerAsked ?? await this.ownerWords(admission, turn, origin);
+    const ownerAsked = into.ownerAsked;
     const prepared = this.prepare(admission, turn, origin, callId, to, intent, text, into, ownerAsked, core?.ledger.contextFor(origin.sessionId) ?? origin.sessionId);
     // Linked runtimes cannot use session_search to recover a truncated request. Check Router's
     // input limit on the complete JSON before reserving a message or creating a thread.
     if (this.external(admission.owner, to.agentId) && Buffer.byteLength(JSON.stringify(externalIncoming(prepared.message))) > 24_000)
       throw new PartnerError("partner_message_too_large", { limitBytes: 24_000,
         instruction: "The complete forwarded message is too large. Nothing was sent. Shorten any added context or ask the owner to narrow the request." });
+    if (this.port.guards && !this.store.get(MESSAGES, prepared.message.id)) await this.preflight(prepared.message, admission);
     const message = this.reserve(prepared);
     if (message !== prepared.message) return this.receipt(message);
     try { await this.submit(message); }
@@ -1611,10 +1671,8 @@ export class Partners {
     const sentTo = { kernel: this.port.kernel(message.to.agentId) ?? null,
       model: typeof settings.model === "string" ? settings.model : this.port.defaultModel(message.to.agentId) ?? null,
       effort: this.level(message.to.agentId, settings) ?? null };
-    const text = message.reminderEvent ? DISCUSSION_REMINDER : forwardedText(message);
-    await work.submit({ eventId: workId(message), sessionId,
-      input: JSON.stringify(message.discussion ? { message: text } :
-        this.external(message.owner, message.to.agentId) ? externalIncoming(message) : incoming(message)), json: true,
+    const { input, text } = this.outboundBody(message);
+    await work.submit({ eventId: workId(message), sessionId, input, json: true,
       sender: { kind: "agent", id: message.from.agentId, name: message.from.name },
       display: { partnerMessage: { id: message.id, intent: message.intent, from: { id: message.from.agentId, name: message.from.name }, text,
         ...(session ? { session: { id: session.id, title: session.title } } : {}) } },

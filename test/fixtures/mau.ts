@@ -16,6 +16,7 @@ export const alice = "@alice:example.test",
   bob = "@bob:example.test",
   root = "/_mau/v1";
 export async function mauFixture(cleanup: Array<() => unknown>, serving: { webRoot?: string; host?: (url: URL, init?: RequestInit) => Response | Promise<Response>;
+  guardConfig?: unknown;
   hostCapabilities?: { runIdempotency?: boolean };
   /** Members added to the runtime description Host returns, for example `capabilities`. */
   runtime?: Record<string, unknown>;
@@ -130,6 +131,7 @@ export async function mauFixture(cleanup: Array<() => unknown>, serving: { webRo
   );
   const optionsFile = join(directory, "onboarding.json"),
     hostConfigFile = join(directory, "profile.json");
+  if (serving.guardConfig) privateFile(join(directory, "outbound-guards.json"), serving.guardConfig);
   privateFile(hostConfigFile, {
     stateDirectory: "state",
     runtimes: serving.hostConfigRuntimes ?? [

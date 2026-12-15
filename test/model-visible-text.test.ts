@@ -72,7 +72,7 @@ it("keeps the tool definitions and memory text a session is fingerprinted by unc
   expect(DEFAULT_AGENTS_MD).toContain("partners(discuss=");
   expect(DEFAULT_AGENTS_MD).not.toMatch(/cross-review|discussionId|verbatim/);
   const partners = empty.tools.find((tool: { name: string }) => tool.name === "partners");
-  expect(partners.description).toContain("verbatim by default");
+  expect(partners.description).toContain("external partners write a self-contained text");
   expect(partners.description).toContain("professional judgment");
   expect(partners.description).toContain("stay neutral");
   const fields = partners.inputSchema.properties;
@@ -83,7 +83,7 @@ it("keeps the tool definitions and memory text a session is fingerprinted by unc
   expect(Object.keys(fields.configure.properties)).toEqual(["name", "permissionMode"]);
   expect(Object.keys(fields.dismiss.properties)).toEqual(["name"]);
   expect(fields.message).toMatchObject({ required: ["to"], additionalProperties: false });
-  expect(Object.keys(fields.message.properties)).toEqual(["to", "text", "session", "title"]);
+  expect(Object.keys(fields.message.properties)).toEqual(["to", "text", "forwardOwner", "session", "title"]);
   const [firstRound, nextRound] = fields.discuss.anyOf;
   expect(Object.keys(firstRound.properties)).toEqual(["participants", "title", "materials"]);
   expect(firstRound).toMatchObject({ required: ["participants"], additionalProperties: false });
@@ -96,8 +96,8 @@ it("keeps the tool definitions and memory text a session is fingerprinted by unc
   expect(Object.keys(threads.properties)).toEqual(["open", "status", "steer", "rename"]);
   expect(Object.keys(threads.properties.open.properties)).toEqual(["title", "quote", "progress"]);
   expect(threads.properties.open).toMatchObject({ required: ["title"], additionalProperties: false });
-  expect(fields.message.properties.text.description).toContain("omit by default");
-  expect(fields.message.properties.text.description).toContain("automatically forwards the owner's exact words");
+  expect(fields.message.properties.text.description).toContain("Self-contained body for external partners");
+  expect(fields.message.properties.forwardOwner.description).toContain("true internally and false for external partners");
   expect(fields.message.properties.text.description).not.toMatch(/partnerSessions|Without a current owner message/);
   expect(fields.message.properties.session.description).toContain("reuse the session");
   expect(firstRound.properties.participants.description).toContain("named by the owner");
@@ -114,7 +114,7 @@ it("keeps the tool definitions and memory text a session is fingerprinted by unc
   expect(JSON.stringify(degraded.tools)).toBe(JSON.stringify(empty.tools));
   // No partner is named in what a session is fingerprinted by: the roster reaches a turn beside its input.
   expect(JSON.stringify(seen)).not.toContain("korea-trip");
-  expect(sha256(JSON.stringify(seen))).toBe("4d81cebbbd976833da76849fd79fecb8072fe3e61f25e29f4752559172074b71");
+  expect(sha256(JSON.stringify(seen))).toBe("8cf5b624eb36cb130006e2b409085df4f64e9e3f752639395d06c4f2adf554a8");
 });
 
 it("keeps what a model is told about partners unchanged: the guide, what follows a call, and what is delivered", () => {

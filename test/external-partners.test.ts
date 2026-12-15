@@ -220,7 +220,7 @@ it("lets the main partner message a partner on the owner's computer, and brings 
   const turn = await f.until(() => computer.turns[0], "turn at the computer");
   const message = f.record(said.relay.messageId), input = turn.body.input as string;
   expect(JSON.parse(input)).toEqual({ from: { partner: "helper" }, ...externalIncoming(message) });
-  expect(JSON.parse(input)).toMatchObject({ message: "用户：What is my budget?\n\nLeader：The owner asks: what is the budget?" });
+  expect(JSON.parse(input)).toMatchObject({ message: "The owner asks: what is the budget?" });
   expect(computer.refused).toEqual([]);
   expect(message).toMatchObject({ sentTo: { kernel: "claude", model: null, effort: null }, grants: { connections: [] } });
   // The reply returns to the conversation the message was sent from, as a turn of the sender.
@@ -449,10 +449,11 @@ it("forwards only the user turn that opened a fork to a linked partner, then ask
   end(source, "Moved.");
   const job = await f.turnOf(id, 1);
   expect(job.text).toContain("Private checkpoint");
-  const send = { message: { to: "reviewer" } };
+  const send = { message: { to: "reviewer", forwardOwner: true } };
   // The note fits the text field, but escaping it would put the forwarded JSON over Router's limit.
   expect(await job.call("partners", { message: { ...send.message, text: '"'.repeat(13_000) } })).toMatchObject({ error: "partner_message_too_large" });
   expect(computer.turns).toHaveLength(0);
+  expect(await job.call("partners", { message: { to: "reviewer" } })).toMatchObject({ error: "partner_message_empty" });
   const sent = await job.call("partners", send);
   expect(sent).toMatchObject({ status: "sent" });
   const first = await f.until(() => computer.turns[0], "forwarded request");
@@ -486,13 +487,14 @@ it("uses Mau threads, history and rotation only for an opted-in link, with indep
   let release!: (answer: string) => void;
   const waiting = new Promise<string>(resolve => { release = resolve; });
   computer.respond(turn => JSON.parse(turn.body.input).message === "layout" ? waiting : "done");
-  const a = await send(undefined, { title: "Design" });
+  expect(await send(undefined, { title: "Design" })).toMatchObject({ error: "partner_message_empty" });
+  const a = await send(undefined, { title: "Design", forwardOwner: true });
   const first = await f.until(() => computer.turns[0], "first session running");
   expect(JSON.parse(first.body.input).message).toBe("layout");
   expect(first.body.input).not.toMatch(/raw prompt|sourceSession|ownerAsked/);
   const b = await send("chart", {});
   const second = await f.until(() => computer.turns[1], "second starts before first returns", 280);
-  expect(JSON.parse(second.body.input).message).toBe("用户：layout\n\nLeader：chart");
+  expect(JSON.parse(second.body.input).message).toBe("chart");
   expect(a.session).toMatch(/^ps-/);
   expect(b.session).not.toBe(a.session);
   expect(second.body.sessionId).not.toBe(first.body.sessionId);

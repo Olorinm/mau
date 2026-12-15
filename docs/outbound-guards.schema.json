@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Mau outbound guards v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["outboundGuards"],
+  "properties": {
+    "adapterAgentId": { "$ref": "#/$defs/id" },
+    "outboundGuards": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["match", "command", "timeoutMs"],
+        "properties": {
+          "match": {
+            "oneOf": [
+              { "type": "object", "required": ["external"], "properties": { "external": { "const": true } }, "additionalProperties": false },
+              { "type": "object", "required": ["agentId"], "properties": { "agentId": { "$ref": "#/$defs/id" } }, "additionalProperties": false }
+            ]
+          },
+          "command": {
+            "type": "array", "minItems": 1, "maxItems": 16,
+            "prefixItems": [{ "$ref": "#/$defs/path" }],
+            "items": { "type": "string", "maxLength": 4096 }
+          },
+          "timeoutMs": { "type": "integer", "minimum": 100, "maximum": 10000 },
+          "rulesFile": { "$ref": "#/$defs/path", "maxLength": 256 }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "path": { "type": "string", "maxLength": 1024, "pattern": "^/[^\\x00-\\x1f\\x7f]+$" },
+    "id": { "type": "string", "format": "uuid", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" }
+  }
+}

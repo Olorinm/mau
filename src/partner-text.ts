@@ -17,7 +17,7 @@ export const DEFAULT_AGENTS_MD = readFileSync(new URL("./default-agents.md", imp
 // The catalog is frozen per session. Partners.rotate rolls an old description forward once idle.
 export const PARTNERS_DESCRIPTION = [
   "Choose one partner operation. Check roster for duties and recent sessions.",
-  "For message, forward the owner's request verbatim by default, without rewriting or expanding it. Respect the partner's professional judgment. Reuse the recipient's session for related work.",
+  "For message, internal partners receive the owner's original request by default. For external partners write a self-contained text. Use forwardOwner only when the original words should be shared. Respect the partner's professional judgment. Reuse the recipient's session for related work.",
   "For discuss, stay neutral. The system sends the owner's words for independent answers and exchanges unedited replies in later rounds. Never prescribe options, priorities or a preferred answer.",
   "Share file paths only within a shared workspace. Recruit only for ongoing duties and dismiss only at the owner's request.",
   "Delivered results are final. Failed work is not retried automatically.",
@@ -249,12 +249,16 @@ const SHOWN_PARTNERS = 30;
  */
 export function contextText(input: {
   /** Absent for a turn that handles a partner's message: it cannot message anyone. */
-  roster?: Array<{ name: string; duty: string | null; external?: boolean }> | undefined;
+  roster?: Array<{ name: string; duty: string | null; external?: boolean; guardFiles?: string[] | undefined }> | undefined;
 }): { partners?: string } {
   const hasExternal = input.roster?.some(partner => partner.external) ?? false;
+  const label = (files?: string[]) => {
+    if (!files) return "";
+    return files.length ? " [outbound guard: read " + files.join(", ") + " before sending]" : " [outbound guard]";
+  };
   const partners = input.roster && [
     input.roster.length ? "Other partners:" : "No other partners.",
-    ...input.roster.slice(0, SHOWN_PARTNERS).map(partner => `- ${partner.name}${partner.external ? ", on the owner's own computer" : ""}: ${partner.duty ? JSON.stringify(partner.duty) : "no duty recorded"}`),
+    ...input.roster.slice(0, SHOWN_PARTNERS).map(partner => `- ${partner.name}${partner.external ? ", on the owner's own computer" : ""}: ${partner.duty ? JSON.stringify(partner.duty) : "no duty recorded"}${label(partner.guardFiles)}`),
     ...(input.roster.length > SHOWN_PARTNERS ? [`- and ${input.roster.length - SHOWN_PARTNERS} more: roster lists every partner.`] : []),
     ...(hasExternal ? ["Remote partners cannot see local files or history."] : []),
   ].join("\n");
