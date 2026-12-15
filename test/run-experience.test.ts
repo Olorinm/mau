@@ -441,3 +441,44 @@ it.skipIf(!existsSync(webRoot + "index.html"))("keeps partner questions readable
     await see(run.locator(".thread-activity-row-message")).toHaveText("Question completed");
   } finally { turnReady.resolve(); historyReady.resolve(); }
 }, 30000);
+
+it.skipIf(!existsSync(webRoot + "index.html"))("keeps kernel notes inside the disclosure and surfaces only unresolved MCP failures", async () => {
+  const f = await mauFixture(cleanup, { webRoot });
+  await f.api(f.path, { profileId: "cloud" });
+  await f.settled();
+  const browser = await chromium.launch({headless:true});
+  cleanup.push(() => browser.close());
+  const page = await browser.newPage({locale:"zh-CN", extraHTTPHeaders:f.edgeHeaders()});
+  const errors: string[] = [];
+  page.on("pageerror", e => errors.push(e.message));
+  const runId = "mcp-run";
+  const ledger = await fakeLedger(page, f.agent.id, () => ({state:"running", runs:[{runId,claimId:"mcp-claim",phase:"running"}]}));
+  ledger.ask("mcp-turn", "检查工具状态", "running");
+  const note = (method: string, params: Record<string, unknown>) => ({runId, type:"native.notification", notification:{method,params}});
+  const startup = (status:string) => note("mcpServer/startupStatus/updated", {name:"node_repl",status});
+  const events = [startup("ready"), note("host/diagnostic", {category:"mcp",source:"codex_mcp",code:"timeout",message:"private"})];
+  await page.route("**/communication/runs/**", route => {
+    const url = new URL(route.request().url()), after = Number(url.searchParams.get("after") ?? 0);
+    if (!url.pathname.endsWith("/events")) return route.fulfill({json:{claimId:"mcp-claim",runId,calls:[],
+      run:{id:runId,sessionId:"s",runtimeId:"r",status:"running",answer:""}}});
+    return route.fulfill({json:{events:events.slice(after).map((event,i) => ({sequence:after+i+1,event})),
+      cursor:events.length,hasMore:false,historyTruncated:false,liveGap:false}});
+  });
+  await signIn(page, f.base);
+  const surface = page.locator(".mau-run");
+  const toggle = surface.getByRole("button", {name:"正在执行", exact:true});
+  const detail = surface.getByText("内核诊断 · MCP 工具 · timeout · codex_mcp");
+  await see(toggle).toHaveAttribute("aria-expanded","false");
+  await see(detail).toBeHidden();
+  await see(surface.getByRole("alert")).toHaveCount(0);
+  await toggle.click();
+  await see(detail).toBeVisible();
+  await see(surface).not.toContainText("private");
+  await toggle.click();
+  await see(detail).toBeHidden();
+  events.push(startup("failed"));
+  await see(surface.getByRole("alert")).toHaveText("MCP 服务启动失败 · node_repl");
+  events.push(startup("ready"),note("item/completed",{item:{type:"mcpToolCall",server:"cua_repl",status:"failed"}}));
+  await see(surface.getByRole("alert")).toHaveText("MCP 工具调用失败 · cua_repl");
+  expect(errors).toEqual([]);
+}, 30000);

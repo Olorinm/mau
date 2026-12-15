@@ -10,6 +10,7 @@ import { blockBuildReload } from "../build-version";
 import { ApiError } from "../api/http";
 import { runApi, RunReader, type RunDetail } from "../api/runs";
 import { errorMessage, errorSentence, useI18n } from "../i18n";
+import { runDiagnostics } from "./run-diagnostics";
 import { localizeApprovalChoices } from "./approval-dock";
 
 function sameNativeAnswer(left: unknown, right: unknown): boolean {
@@ -143,11 +144,9 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
   const diagnosticLabels: Record<string, string> = zh
     ? { mcp: "MCP 工具", plugin: "插件", auth: "登录或凭据", runtime: "内核运行" }
     : { mcp: "MCP tools", plugin: "Plugin", auth: "Login or credentials", runtime: "Runtime" };
-  const diagnostics = new Set(data?.view.events.flatMap(event => {
-    const info = (event as { notification?: { method?: string; params?: { category?: string } } }).notification;
-    const code = info?.params?.category;
-    return info?.method === "host/diagnostic" && code && Object.hasOwn(diagnosticLabels, code) ? [code] : [];
-  }));
+  const diagnostics = useMemo(() => runDiagnostics(data?.view.events ?? []), [data?.view.events]);
+  const notes = diagnostics.details.map(({category, trace}) =>
+    <p key={category + trace} className="mau-muted">{[zh ? "内核诊断" : "Kernel diagnostic", diagnosticLabels[category], trace].filter(Boolean).join(" · ")}</p>);
   const answer = active ? data?.view.text : data?.detail.run.answer || data?.view.text || fallback;
   const interactions = calls.map(call => ({call, request: describeInteraction({method: call.name, params: call.input} as NativeRequest)}));
   // A refused call of a product tool says why in words; the partners tool always does, whatever its code.
@@ -179,9 +178,9 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     {failure ? <p role="alert">{errorMessage(t, failure instanceof ApiError ? failure.code : "request_failed")} <Button onClick={() => void query.refetch()}>{zh ? "重试" : "Retry"}</Button></p> : null}
     <RunMessage id={claimId} parts={parts} fallbackText={!data || staleRun ? normalizeFileMarkdownLinks(fallback) : ""}
       onProcessToggle={setOpened}
-      {...(placeholder ? {placeholder: {
+      {...(placeholder || notes.length ? {placeholder: {
         label: wake.isPending ? zh ? "正在唤醒伙伴…" : "Waking the partner…" : processLabel,
-        content: sleeping ? <p className="mau-muted">{wake.isPending ? zh ? "伙伴醒来后会自动加载执行过程。" : "The process loads once the partner is awake."
+        content: notes.length ? notes : sleeping ? <p className="mau-muted">{wake.isPending ? zh ? "伙伴醒来后会自动加载执行过程。" : "The process loads once the partner is awake."
           : <>{zh ? "伙伴暂时不可用。" : "Partner unavailable. "}<Button onClick={() => wake.mutate()}>{zh ? "重试唤醒" : "Retry wake-up"}</Button></>}</p>
           : opened && query.isFetching ? <p className="mau-muted">{zh ? "正在加载步骤…" : "Loading steps…"}</p> : null,
       }} : {})}
@@ -193,8 +192,12 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
       onOpenResource={handleOpenResource}
       onResolveApproval={reply} onResolveQuestion={reply} onInsertPrompt={onInsertPrompt} />
     {uncertain && !data ? <p className="mau-muted">{zh ? "不会自动重试。" : "It will not be retried automatically."}</p> : null}
-    {/* Shortened values are marked where they appear in the process; only lost steps get a notice. */}
-    {[...diagnostics].map(code => <p key={code} className="mau-muted">{zh ? "内核报告警告或错误：" : "Kernel warning or error: "}{diagnosticLabels[code]}</p>)}
+    {diagnostics.startupFailures.map(server => <p key={"startup:" + server} role="alert">
+      {[zh ? "MCP 服务启动失败" : "MCP server failed to start", server].filter(Boolean).join(" · ")}
+    </p>)}
+    {diagnostics.callFailures.map(server => <p key={"call:" + server} role="alert">
+      {[zh ? "MCP 工具调用失败" : "MCP tool call failed", server].filter(Boolean).join(" · ")}
+    </p>)}
     {data?.truncated ? <p className="mau-muted">{zh ? "部分执行过程未能保留。" : "Part of the execution process was not retained."}</p> : null}
     {interactions.filter(({request}) => request.kind !== "approval" && request.kind !== "questions").map(({call}) =>
       <Interaction key={call.id} call={call} claimId={claimId} api={api} active={active} onAnswered={() => query.refetch()} controls={controls} />)}
