@@ -82,7 +82,7 @@ node dist/cli.js doctor        # 查出缺什么、坏了什么，每条都给�
 在任意机器装上轻量客户端（不带服务端依赖）并登录：
 
 ```sh
-npm install --global https://github.com/Olorinm/mau/releases/download/v0.1.0-alpha.89/olorinm-mau-cli-0.1.0-alpha.89.tgz
+npm install --global https://github.com/Olorinm/mau/releases/download/v0.1.0-alpha.90/olorinm-mau-cli-0.1.0-alpha.90.tgz
 mau login https://mau.example.com
 ```
 

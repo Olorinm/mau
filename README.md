@@ -85,7 +85,7 @@ Cloud deployments stay online by default, and sandbox archives keep daily and we
 Install the lightweight CLI on any machine (no server dependencies) and sign in:
 
 ```sh
-npm install --global https://github.com/Olorinm/mau/releases/download/v0.1.0-alpha.89/olorinm-mau-cli-0.1.0-alpha.89.tgz
+npm install --global https://github.com/Olorinm/mau/releases/download/v0.1.0-alpha.90/olorinm-mau-cli-0.1.0-alpha.90.tgz
 mau login https://mau.example.com
 ```
 

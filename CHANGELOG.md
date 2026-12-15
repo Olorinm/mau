@@ -6,6 +6,13 @@ copied from it.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.90] - 2026-12-15
+
+- Follow a run through plans, grouped actions and file changes. Read tool diagnostics in context, view diagrams and equations, and open inline workspace files in the side editor with revision checks on save.
+- Return to a long running thread at the last complete view. Keep thread order steady under the pointer, align activity marks and show a working label until an automatic title arrives.
+- Choose a model-specific generation speed for new or existing conversations. Use the same steering and stop controls in direct messages and threads.
+- Set up a native team and owner preferences from the console. Install a self-contained runtime for Apple silicon or Linux x64.
+- Use Agent Kit 0.11.0-alpha.36. Older external channels can continue sending replies without tool progress.
 - Open a selected thread immediately and keep it on screen while older messages load or the connection recovers.
 - Offer a refresh when a console update is available. Reading a conversation no longer triggers an automatic reload.
 
