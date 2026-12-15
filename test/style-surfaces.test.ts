@@ -66,7 +66,7 @@ for (const mode of ["light", "dark", "system"] as const) for (const width of [39
     const f = await mauFixture(cleanup, { webRoot }, {});
     await f.api(f.path, { profileId: "cloud" }); expect((await f.settled()).state).toBe("ready");
     const instance = await chromium.launch({ headless: true }); cleanup.push(() => instance.close());
-    const context = await instance.newContext({ viewport: { width, height: 900 }, locale: "zh-CN", reducedMotion: "reduce",
+    const context = await instance.newContext({ hasTouch: width === 390, viewport: { width, height: 900 }, locale: "zh-CN", reducedMotion: "reduce",
       colorScheme: mode === "light" ? "light" : "dark", extraHTTPHeaders: f.edgeHeaders() });
     await context.addInitScript(theme => {
       localStorage.setItem("mau.theme", theme);
@@ -168,6 +168,13 @@ for (const mode of ["light", "dark", "system"] as const) for (const width of [39
       await page.locator("button.mau-chat-title").click();
       const profile = page.getByRole("complementary", { name: "伙伴资料" }); await see(profile).toBeVisible(); await see(composer).toBeHidden();
       expect(await profile.evaluate(el => el.getBoundingClientRect().width)).toBe(390);
+      const tabs = profile.locator(".mau-profile-tabs");
+      const strip = (await tabs.boundingBox())!;
+      for (const tab of await tabs.getByRole("button").all()) {
+        const rect = (await tab.boundingBox())!;
+        expect(rect.height).toBeLessThan(strip.height);
+        expect(rect.y + rect.height / 2).toBeCloseTo(strip.y + strip.height / 2, 1);
+      }
       await capture(page, `${prefix}-profile`);
       // Back from the profile is the conversation; back from the conversation is the list, with the destinations at its foot.
       await profile.getByRole("button", { name: "全部对话" }).click(); await see(composer).toBeVisible();
@@ -190,6 +197,12 @@ for (const mode of ["light", "dark", "system"] as const) for (const width of [39
     await page.evaluate(() => { location.hash = "#/settings/general"; });
     const settings = page.getByRole("dialog", { name: "设置" }); await see(settings).toBeVisible();
     await see(settings.getByRole("heading", { name: "通用", exact: true })).toBeVisible();
+    if (width === 390) {
+      const back = (await settings.locator(".agent-settings-page-header .agent-circle-button").boundingBox())!;
+      const close = (await settings.locator(".agent-settings-close").boundingBox())!;
+      expect(close.height).toBe(36);
+      expect(close.y + close.height / 2).toBeCloseTo(back.y + back.height / 2, 1);
+    }
     await capture(page, `${prefix}-settings`); await pageSurface(settings, mode !== "light");
     const language = settings.getByRole("combobox", { name: "语言" }); await language.click();
     await see(page.getByRole("listbox")).toBeVisible(); await capture(page, `${prefix}-language-menu`);

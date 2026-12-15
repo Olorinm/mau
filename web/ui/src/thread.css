@@ -326,6 +326,7 @@
 }
 
 .thread-resource-card-action {
+  padding: 0;
   display: inline-grid;
   width: 31px;
   height: 31px;

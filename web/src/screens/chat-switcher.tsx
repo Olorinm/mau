@@ -160,10 +160,10 @@ export function ChatRoster({ sections, current, onPick, label, searchLabel, empt
           <h3>
             <span>{section.title} · {section.entries.length}</span>
             {/* One button adds whatever the list can hold: a partner, a group. */}
-            {index === 0 && adds.length === 1 ? <button type="button" aria-label={adds[0]!.label} title={adds[0]!.label} onClick={adds[0]!.onSelect}>+</button>
+            {index === 0 && adds.length === 1 ? <button type="button" aria-label={adds[0]!.label} title={adds[0]!.label} onClick={adds[0]!.onSelect}><ProductIcon name="add" size={14} /></button>
               : index === 0 && adds.length ? (
                 <MotionMenu open={adding} onOpenChange={setAdding} side="bottom" align="end" size="compact" ariaLabel={addLabel}
-                  trigger={<button type="button" data-roster-add aria-label={addLabel} title={addLabel}>+</button>}>
+                  trigger={<button type="button" data-roster-add aria-label={addLabel} title={addLabel}><ProductIcon name="add" size={14} /></button>}>
                   {adds.map((action) => <MotionMenuItem key={action.label} onClick={action.onSelect}>{action.label}</MotionMenuItem>)}
                 </MotionMenu>
               ) : null}

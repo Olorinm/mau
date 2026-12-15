@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChatMarkdown } from "@olorinm/agent-ui";
-import { Button, useToast } from "@olorinm/agent-ui/app";
+import { Button, ProductIcon, useToast } from "@olorinm/agent-ui/app";
 import { Conversation, FileEditor, type ConversationComposer, type MessageView } from "@olorinm/agent-ui/pages";
 import { mauApi, memoryDelimiter } from "../api/client";
 import { memoryDocument, memoryEntries, memoryOperations } from "../api/memory-document";
@@ -18,7 +18,9 @@ function SideHead({ title, detail, children, onClose }: { title: string; detail?
     <header className="mau-side-head">
       <div><strong title={title}>{title}</strong>{detail ? <small>{detail}</small> : null}</div>
       {children}
-      <button type="button" className="mau-side-close" aria-label={t("common.close")} title={t("common.close")} onClick={onClose}>×</button>
+      <button type="button" className="mau-side-close" aria-label={t("common.close")} title={t("common.close")} onClick={onClose}>
+        <ProductIcon name="close" size={16} />
+      </button>
     </header>
   );
 }

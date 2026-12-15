@@ -240,8 +240,7 @@
   white-space: nowrap;
 }
 
-.room-composer .room-attachment-bar .opengrove-attachment-remove,
-.room-composer .room-attachment-bar .opengrove-attachment[data-kind="image"] .opengrove-attachment-remove {
+.room-composer .room-attachment-bar .opengrove-attachment .opengrove-attachment-remove {
   position: absolute;
   top: -7px;
   right: -7px;
@@ -262,13 +261,12 @@
   opacity: 1;
 }
 
-.room-composer .room-attachment-bar .opengrove-attachment-remove:hover,
-.room-composer .room-attachment-bar .opengrove-attachment[data-kind="image"] .opengrove-attachment-remove:hover {
+.room-composer .room-attachment-bar .opengrove-attachment .opengrove-attachment-remove:hover {
   background: var(--c-surface-hover);
 }
 
 @media (hover: none) {
-  .room-composer .room-attachment-bar .opengrove-attachment-remove {
+  .room-composer .room-attachment-bar .opengrove-attachment .opengrove-attachment-remove {
     opacity: 1;
   }
 }

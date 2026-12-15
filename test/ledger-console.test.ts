@@ -2,7 +2,7 @@ import { afterEach, expect, it } from "vitest";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
-import { chromium, expect as see } from "@playwright/test";
+import { chromium, expect as see, type Locator } from "@playwright/test";
 import { ManagedService } from "@agent-router/server";
 import { mauFixture } from "./fixtures/mau.js";
 
@@ -206,6 +206,16 @@ it.skipIf(!built)("with a local login uploads attachments and opens saved images
   expect(uploads.every((headers) => /^[0-9a-f]{64}$/.test(headers["x-sha256"] ?? ""))).toBe(true);
 
   await composer.fill("看附件");
+  // A grid can center an icon in its own track while default button padding pushes it off center.
+  const actions = drafts.locator(".opengrove-attachment-remove, .opengrove-send");
+  await see(actions).toHaveCount(3);
+  const checkIcon = async (action: Locator) => {
+    const box = (await action.boundingBox())!, icon = (await action.locator("svg").boundingBox())!;
+    expect(icon.x + icon.width / 2).toBeCloseTo(box.x + box.width / 2, 1);
+    expect(icon.y + icon.height / 2).toBeCloseTo(box.y + box.height / 2, 1);
+  };
+  for (const action of await actions.all()) await checkIcon(action);
+  await checkIcon(page.locator(".mau-roster h3 button").first());
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
   // The stored message renders the authenticated image inline and
   // the file as a card with its kind, above the text.
@@ -241,6 +251,7 @@ it.skipIf(!built)("with a local login uploads attachments and opens saved images
   const fileView = page.getByRole("complementary", { name: "文件" });
   await see(fileView.locator(".mau-side-head strong")).toHaveText("notes.txt");
   await see(fileView.locator(".mau-side-text")).toHaveText("备忘");
+  await checkIcon(fileView.locator(".mau-side-close"));
   const [download] = await Promise.all([page.waitForEvent("download"), fileView.getByRole("button", { name: "下载", exact: true }).click()]);
   expect(download.suggestedFilename()).toBe("notes.txt");
   await fileView.getByRole("button", { name: "关闭", exact: true }).click();

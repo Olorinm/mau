@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { chromium, expect as see, type Page, type WebSocketRoute } from "@playwright/test";
+import { chromium, expect as see, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
 import { SPENT_IDLE_MS, SPENT_TOKENS, type SessionUse } from "../src/partner-sessions.js";
 import { continuedText } from "../src/partner-text.js";
 import { partnersFixture, type PartnersFixture, type Turn } from "./fixtures/partners.js";
@@ -553,6 +553,40 @@ const screen = { name: "screen.png", mimeType: "image/png",
   buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64") };
 const note = { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("file content") };
 const media = (file: typeof screen) => ({ name: file.name, mediaType: file.mimeType, data: file.buffer.toString("base64") });
+
+it.skipIf(!built)("keeps touch controls visible and independently tappable without enlarging the icons", async () => {
+  const f = await partnersFixture(cleanup, { webRoot });
+  const instance = await chromium.launch({ headless: true });
+  cleanup.push(() => instance.close());
+  const page = await instance.newPage({ locale: "zh-CN", reducedMotion: "reduce", isMobile: true, hasTouch: true,
+    viewport: { width: 390, height: 844 }, extraHTTPHeaders: f.edgeHeaders() });
+  await page.goto(f.base + "?agent=" + encodeURIComponent(f.agent.id));
+  await see(page.locator(".opengrove-question")).toBeVisible();
+  await page.locator("input[type=file]").setInputFiles([screen, note]);
+  const remove = page.locator(".opengrove-attachment-remove");
+  await see(remove).toHaveCount(2);
+  // Probe the actual hit areas, including the gap between the mention and upload buttons.
+  const checkTarget = async (button: Locator, size: number) => {
+    expect(await button.boundingBox()).toMatchObject({ width: size, height: size });
+    expect(await button.evaluate(el => {
+      const r = el.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+      return [-21, 0, 21].every(dx => [-21, 0, 21].every(dy =>
+        document.elementFromPoint(x + dx, y + dy)?.closest("button") === el));
+    })).toBe(true);
+  };
+  for (const button of await remove.all()) {
+    await see(button).toHaveCSS("opacity", "1");
+    await checkTarget(button, 22);
+  }
+  await checkTarget(page.locator(".opengrove-composer-at"), 26);
+  await checkTarget(page.locator(".opengrove-composer-plus"), 26);
+  await checkTarget(page.locator(".opengrove-send"), 28);
+  const first = (await remove.first().boundingBox())!;
+  await page.touchscreen.tap(first.x + first.width / 2 + 20, first.y + first.height / 2);
+  await see(remove).toHaveCount(1);
+  await remove.first().tap();
+  await see(remove).toHaveCount(0);
+}, 30_000);
 
 it.skipIf(!built)("sends two pasted images via /thread, retries a file reply and keeps file-only drafts separate", async () => {
   const f = await partnersFixture(cleanup, { webRoot });

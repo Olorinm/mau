@@ -9,6 +9,43 @@ body {
   margin: 0;
 }
 
+/* Keep touch targets at least 44px without enlarging their visible icons or backgrounds.
+   Keep absolute close buttons anchored to their cards and dialogs. */
+@media (pointer: coarse) {
+  :is(
+    .opengrove-action, .room-message-toolbar-button, .room-composer-reply-close,
+    .mau-header-button, .room-header-tool-button, .mau-side-close,
+    .room-message-search-field button, .rooms-search-clear, .mau-roster h3 button,
+    .agent-circle-button, .agent-segmented button, .thread-question-card-nav button,
+    .thread-resource-card-action, .agent-composer-send
+  ) {
+    min-width: 0;
+    min-height: 0;
+
+    &:not(.opengrove-attachment-remove, .agent-modal-close, .agent-settings-close) {
+      position: relative;
+    }
+
+    &::after {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: max(100%, 44px);
+      height: max(100%, 44px);
+      transform: translate(-50%, -50%);
+    }
+  }
+
+  /* Reserve the hit area between neighbours, including the text field above Send. */
+  .room-composer .opengrove-composer-footer { min-height: 44px; }
+  .room-composer .opengrove-composer-footer-left { gap: 18px; }
+  .room-message-toolbar { gap: 16px; }
+  .room-header.mau-chat-header { align-items: center; }
+  .room-header-tools { gap: 4px; }
+  .mau-roster[data-view="list"] h3, .thread-question-card-nav { min-height: 44px; }
+}
+
 .mau-muted {
   color: var(--c-text-2);
   font-size: var(--fs-sm);
@@ -808,7 +845,7 @@ button.mau-chat-title:enabled:hover {
   width: 30px;
   height: 30px;
   border-radius: 50%;
-  font-size: 18px;
+  background: var(--c-surface);
 }
 .mau-side-close:hover,
 .mau-roster[data-view="list"] h3 button:hover {
@@ -828,7 +865,6 @@ button.mau-chat-title:enabled:hover {
   width: 22px;
   height: 22px;
   border-radius: 6px;
-  font-size: 16px;
 }
 .mau-roster-row {
   display: flex;
@@ -925,13 +961,6 @@ button.mau-chat-title:enabled:hover {
   border-radius: var(--r-lg);
   background: var(--c-surface);
 }
-.mau-side-close {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  z-index: 2;
-  background: var(--c-surface);
-}
 
 /* A file or the handed-over browser in the card on the right. */
 .mau-side-view {
@@ -961,9 +990,6 @@ button.mau-chat-title:enabled:hover {
 .mau-side-head small {
   color: var(--c-text-secondary);
   font-size: var(--fs-caption);
-}
-.mau-side-head .mau-side-close {
-  position: static;
 }
 .mau-side-link {
   color: var(--c-action);
@@ -1218,6 +1244,7 @@ button.mau-chat-title:enabled:hover {
 .mau-profile-edit label { display: grid; gap: 4px; }
 .mau-profile-edit input { min-width: 0; padding: 6px 8px; font: inherit; }
 .mau-profile-edit > div { display: flex; gap: 8px; }
+.mau-profile-edit button { padding: 1px 6px; }
 
 /* The composer and the search of the list are capsules of glass. */
 .mau-stage .room-composer .opengrove-composer {
