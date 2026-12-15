@@ -1635,7 +1635,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
               {...(!view.loaded ? { empty: <LoadingSurface label={t("common.loading")} /> } : {})}
               messages={shownMessages}
               dock={<>{welcome ? <LeaderGuideQuestion teammates={peers} thread={canOpenThread} discuss={!!guide?.canDiscuss && canDiscuss}
-                onSkip={finishGuide} onTry={(text,delegate)=>{delegateDraft.current=delegate?current.chatId:undefined;insertPrompt(text);}}/>
+                onTry={(text,delegate)=>{delegateDraft.current=delegate?current.chatId:undefined;insertPrompt(text);}}/>
                 : discuss && leader ? <DiscussNextStep leader={leader} reviewers={peers.slice(0,2)}
                   onPrefill={text=>{insertPrompt(text.replace("上面的方案","以下问题").replace("the plan above","this question")+"\n"+(guide?.question??""));finishGuide();}}
                   onLogin={kernel=>setKernelLogin({kernel,seat:""})} onDismiss={finishGuide}/> : null}

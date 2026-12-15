@@ -17,12 +17,11 @@ export function LeaderGuide({ leader }: { leader: PartnerRef }) {
   );
 }
 
-export function LeaderGuideQuestion({ teammates, thread, discuss, onTry, onSkip }: {
+export function LeaderGuideQuestion({ teammates, thread, discuss, onTry }: {
   teammates: readonly PartnerRef[];
   thread: boolean;
   discuss: boolean;
-  onTry(text: string, delegate:boolean): void;
-  onSkip():void;
+  onTry(text: string, delegate: boolean): void;
 }) {
   const { language } = useI18n(), zh = language === "zh-CN";
   const mate = teammates[teammates.length - 1]?.name ?? (zh ? "伙伴" : "a teammate");
@@ -57,7 +56,6 @@ export function LeaderGuideQuestion({ teammates, thread, discuss, onTry, onSkip 
           onWrite={() => undefined}
         />
       </ChatProvider>
-      <button type="button" className="mau-guide-skip" onClick={onSkip}>{zh ? "跳过引导" : "Skip tour"}</button>
     </div>
   );
 }

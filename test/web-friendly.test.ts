@@ -102,12 +102,13 @@ it.skipIf(!existsSync(webRoot + "index.html")).each(["light", "dark"] as const)(
         await see(page.locator(".opengrove-question")).toHaveValue(/^@顾问 @工程师 .*周末/s);
         expect(f.turns[0]!.told.delegation).toContain("partners.message");
       } else {
-        await page.getByText("跳过引导", { exact: true }).click();
+        await see(page.locator(".mau-guide-skip")).toHaveCount(0);
+        await page.locator(".opengrove-question").fill("你好");
+        await page.locator(".opengrove-question").press("Enter");
         await see(page.locator(".mau-onb-qdock")).toHaveCount(0);
         await page.goto(f.base + "/#/settings/general");
         await page.getByText("重新体验", {exact:true}).click();
         await see(page.getByText("先试哪一招？")).toBeVisible({timeout:15000});
-        expect(f.turns).toHaveLength(0);
       }
       expect(errors).toEqual([]);
     } catch (e) {
