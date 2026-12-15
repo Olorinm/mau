@@ -52,7 +52,7 @@ test("each action of the partners tool is one readable line that names its partn
   ];
   for (const [input, result, chinese, english, name] of cases) {
     const shown = call(zh, input, result).item;
-    assert.equal(zh.activityItemKind(shown), "partner");
+    assert.equal(zh.activityItemKind(shown), "collab");
     assert.equal(zh.activityItemTitle(shown), chinese);
     assert.equal(en.activityItemTitle(call(en, input, result).item), english);
     // The title is given in parts, so that the partner's name can be a link between them.
@@ -82,7 +82,7 @@ test("a run's summary says what was done with partners, and a refused call says 
   assert.equal(en.summarizeActivityItems(done(en), {}), "Recruited korea-trip · Asked visa");
   const many = ["a", "b", "c", "d", "e"].map((name) => call(zh, { action: "message", to: name, text: "x", intent: "inform" }, { status: "recorded" }).item);
   assert.equal(zh.summarizeActivityItems(many, {}), "告知 a · 告知 b · 告知 c · 另有 2 项");
-  assert.equal(zh.primaryActivityKind(done(zh)), "partner");
+  assert.equal(zh.primaryActivityKind(done(zh)), "collab");
   // While the call runs, the summary is the action itself.
   assert.equal(zh.summarizeActivityItems([call(zh, { action: "recruit", name: "korea-trip", duty: "x" }).item], { active: true }), "正在招募 korea-trip");
 
@@ -94,8 +94,6 @@ test("a run's summary says what was done with partners, and a refused call says 
   assert.equal(zh.activityItemError(worded.item), "partners: partner_chain_limit in words");
   assert.equal(zh.activityItemTitle(worded.item), "没能转给 korea-trip");
   assert.equal(zh.activityItemError(call(zh, input, refusal).item), "");
-  // A refused action is counted with the errors, not said as done.
-  assert.equal(zh.summarizeActivityItems([worded.item], {}), "1 个错误");
-  // The full arguments and the tool's whole answer stay in the row's detail.
-  assert.match(worded.parts.find((part) => part.phase === "result").detail.text, /Tell the owner where things stand/);
+  assert.equal(zh.summarizeActivityItems([worded.item], {}), "没能转给 korea-trip");
+  assert.equal(worded.parts.find(part=>part.phase==="result").detail,undefined);
 });

@@ -132,7 +132,7 @@ export interface RedactResponse { status: "accepted" | "duplicate"; event: ChatE
 export interface TurnDetail {
   turnId: string; chatId: string; agentId: string; state: string; phase?: "starting"; admission: string;
   inputEventIds: string[]; finalEventId: string | null; cardIds: string[];
-  runs: Array<{ claimId: string; runId: string | null; toolCount?: number; phase: "checking" | "submitting" | "running" | "finished" | "unknown"; error: string | null }>;
+  runs: Array<{ claimId: string; runId: string | null; toolCount?: number; summary?: {durationMs?:number;plan?:{done:number;total:number};rejected?:boolean;externalFailed?:boolean}; phase: "checking" | "submitting" | "running" | "finished" | "unknown"; error: string | null }>;
 }
 export type AnswerBody = { choiceId: string } | { text: string } | { result: unknown };
 export type AnswerRequest = { idempotencyKey: string } & AnswerBody;

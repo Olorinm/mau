@@ -1,0 +1,166 @@
+
+/* 速度：--mcl-speed 是时长倍率（0.7 偏快 / 1 默认 / 1.3 轻柔），可设在任意祖先上 */
+.mcl{display:inline-block;width:16px;height:16px;flex:none;vertical-align:middle;overflow:visible;fill:currentColor;--t:calc(var(--d,1s)*var(--mcl-speed,1))}
+.mcl-line{fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round}
+
+/* —— 等待态 zzz：整体降一级明度；第一颗 z 常显，后两颗从浅底慢慢亮起，循环里没有全空帧 —— */
+.mcl-sleep{opacity:.62;--d:5s}                 /* 像素 zzz：一轮 5s */
+.mcl-zz-2{animation:mcl-zz-2 var(--t) ease-in-out infinite}
+.mcl-zz-3{animation:mcl-zz-3 var(--t) ease-in-out infinite}
+@keyframes mcl-zz-2{0%,18%{opacity:.25}32%,88%{opacity:1}100%{opacity:.25}}
+@keyframes mcl-zz-3{0%,45%{opacity:.25}60%,88%{opacity:1}100%{opacity:.25}}
+
+/* —— 像素逐帧：N 格胶片横排，整条按 steps(N) 平移；第 0 格是「卷紧成核」静止帧 —— */
+.mcl-px{overflow:hidden}
+.mcl-o2{opacity:.55}.mcl-o3{opacity:.25}          /* 拖尾两档透明度 */
+.mcl-strip-12{animation:mcl-strip-12 var(--t) steps(12) infinite}
+.mcl-strip-16{animation:mcl-strip-16 var(--t) steps(16) infinite}
+@keyframes mcl-strip-12{to{transform:translateX(-192px)}}
+@keyframes mcl-strip-16{to{transform:translateX(-256px)}}
+/* 一轮时长：12 格 1.6s，16 格 2.1s（每格约 130ms） */
+.mcl-v0,.mcl-v4{--d:1.6s}.mcl-v1,.mcl-v2,.mcl-v3,.mcl-v5,.mcl-v6,.mcl-v7{--d:2.1s}
+
+/* 减少动态：全部停在静止帧（.mcl-rm 仅供本页模拟开关使用） */
+@media (prefers-reduced-motion:reduce){.mcl *{animation:none!important}}
+.mcl-rm .mcl *{animation:none!important}
+
+
+/* =========================================================
+   Mau 小猫状态体系（左 02 定稿 + 右侧连贯动作组 + Plan 猫爪）
+   ========================================================= */
+.mc {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  vertical-align: middle;
+  overflow: visible;
+  fill: currentColor;
+  --t: calc(var(--d, 1s) * var(--mc-speed, 1));
+}
+.mc-sleep { opacity: 0.62; --d: 3.2s; }
+
+/* 通用 2/4 拍帧动画 */
+[class*="mc-s2-"], [class*="mc-s4-"] {
+  opacity: 0;
+  animation-duration: var(--t);
+  animation-timing-function: step-end;
+  animation-iteration-count: infinite;
+}
+.mc-rest { opacity: 1; }
+.mc-s2-0 { animation-name: mc-s2-0; }
+.mc-s2-1 { animation-name: mc-s2-1; }
+.mc-s4-0 { animation-name: mc-s4-0; }
+.mc-s4-1 { animation-name: mc-s4-1; }
+.mc-s4-2 { animation-name: mc-s4-2; }
+.mc-s4-3 { animation-name: mc-s4-3; }
+.mc-s4-13 { animation-name: mc-s4-13; }
+@keyframes mc-s2-0 { 0% { opacity: 1; } 50%, 100% { opacity: 0; } }
+@keyframes mc-s2-1 { 0% { opacity: 0; } 50%, 100% { opacity: 1; } }
+@keyframes mc-s4-0 { 0% { opacity: 1; } 25%, 100% { opacity: 0; } }
+@keyframes mc-s4-1 { 0% { opacity: 0; } 25% { opacity: 1; } 50%, 100% { opacity: 0; } }
+@keyframes mc-s4-2 { 0% { opacity: 0; } 50% { opacity: 1; } 75%, 100% { opacity: 0; } }
+@keyframes mc-s4-3 { 0% { opacity: 0; } 75% { opacity: 1; } }
+@keyframes mc-s4-13 { 0% { opacity: 0; } 25% { opacity: 1; } 50% { opacity: 0; } 75%, 100% { opacity: 1; } }
+
+/* 02 睡态像素 zz 逐个冒出（来自 Claude 02 定稿） */
+[class*="mc-z-"] {
+  animation-duration: var(--t);
+  animation-timing-function: step-end;
+  animation-iteration-count: infinite;
+}
+.mc-z-1 { animation-name: mc-z-1; }
+.mc-z-2 { animation-name: mc-z-2; }
+@keyframes mc-z-1 { 0%, 100% { opacity: 0.45; } 25%, 85% { opacity: 1; } }
+@keyframes mc-z-2 { 0%, 35%, 100% { opacity: 0; } 45%, 85% { opacity: 1; } }
+
+/* 右侧动作组各节拍 */
+.mc-type { --d: 0.48s; }
+.mc-type-head {
+  animation: mc-type-nod calc(0.96s * var(--mc-speed, 1)) step-end infinite;
+}
+@keyframes mc-type-nod {
+  0%, 74%, 100% { transform: translateY(0); }
+  75%, 99% { transform: translateY(0.5px); }
+}
+.mc-scan { --d: 2.0s; }
+.mc-think { --d: 1.5s; }
+.mc-think-d1, .mc-think-d2, .mc-think-d3 {
+  opacity: 0.28;
+  animation: var(--t) step-end infinite;
+}
+.mc-think-d1 { animation-name: mc-td1; }
+.mc-think-d2 { animation-name: mc-td2; }
+.mc-think-d3 { animation-name: mc-td3; }
+@keyframes mc-td1 { 0% { opacity: 0.28; } 25%, 100% { opacity: 1; } }
+@keyframes mc-td2 { 0% { opacity: 0.28; } 50%, 100% { opacity: 1; } }
+@keyframes mc-td3 { 0% { opacity: 0.28; } 75%, 100% { opacity: 1; } }
+.mc-ear-base { animation: mc-ear-base calc(var(--t) * 2) step-end infinite; }
+.mc-ear-flick { opacity: 0; animation: mc-ear-flick calc(var(--t) * 2) step-end infinite; }
+@keyframes mc-ear-base { 0% { opacity: 1; } 60% { opacity: 0; } 66% { opacity: 1; } 72% { opacity: 0; } 78%, 100% { opacity: 1; } }
+@keyframes mc-ear-flick { 0% { opacity: 0; } 60% { opacity: 1; } 66% { opacity: 0; } 72% { opacity: 1; } 78%, 100% { opacity: 0; } }
+.mc-chase { --d: 1.5s; }
+
+/* Plan 清单进行中：Mau 原生像素猫爪 */
+.mau-paw {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: currentColor;
+  transform: scale(0.92);
+}
+.mau-paw i {
+  position: absolute;
+  top: 5px;
+  left: 0;
+  width: 3px;
+  height: 4px;
+  border-radius: 1px;
+  background: currentColor;
+  opacity: 0.3;
+  animation: mau-paw-step calc(1.2s * var(--mc-speed, 1)) steps(1) infinite;
+}
+.mau-paw i:nth-child(2) { top: 1px; left: 4px; animation-delay: calc(0.3s * var(--mc-speed, 1)); }
+.mau-paw i:nth-child(3) { top: 1px; left: 9px; animation-delay: calc(0.6s * var(--mc-speed, 1)); }
+.mau-paw i:nth-child(4) { top: 5px; left: 13px; animation-delay: calc(0.9s * var(--mc-speed, 1)); }
+.mau-paw::before {
+  position: absolute;
+  top: 8px;
+  left: 3px;
+  width: 10px;
+  height: 7px;
+  background: currentColor;
+  clip-path: polygon(3px 0,7px 0,7px 1px,8px 1px,8px 2px,9px 2px,9px 3px,10px 3px,10px 6px,9px 6px,9px 7px,6px 7px,6px 6px,4px 6px,4px 7px,1px 7px,1px 6px,0 6px,0 3px,1px 3px,1px 2px,2px 2px,2px 1px,3px 1px);
+  opacity: 0.85;
+  content: "";
+}
+@keyframes mau-paw-step { 0% { opacity: 1; } 25% { opacity: 0.3; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .mc *, .mau-paw i { animation: none !important; }
+}
+.is-rm .mc *, .is-rm .mau-paw i { animation: none !important; }
+.mau-thread-mark::before,.mau-thread-mark::after{display:none!important}
+.mau-thread-mark{width:16px!important;height:16px!important;display:inline-flex;align-items:center;justify-content:center}
+.mau-run .mau-action{display:inline-flex;width:20px;height:20px;align-items:center;justify-content:center;color:inherit}
+.mau-run .mau-action .mc{width:20px;height:20px}
+.mau-run .mau-run-plan{display:grid;gap:8px;list-style:none;border:1px solid color-mix(in srgb,currentColor 12%,transparent);background:color-mix(in srgb,currentColor 2%,transparent);padding:12px 14px;border-radius:12px;margin:0 0 8px;width:min(100%,32rem);box-sizing:border-box;font-size:13px}
+.mau-run .mau-run-plan li{display:flex;align-items:baseline;gap:9px;line-height:1.45;overflow-wrap:anywhere}
+.mau-run .mau-run-plan li:not([data-state=in_progress]){opacity:.68}
+.mau-step-circle{display:inline-grid;place-content:center;border-radius:50%;box-sizing:border-box;flex:none;width:14px;height:14px;margin:0 1px;border:1px solid currentColor;font-size:11px;align-self:center}
+.mau-run .room-chat-agent-stack .room-chat-bubble{background:none!important;box-shadow:none;border:0;padding:0;border-radius:0;max-width:100%}
+.mau-run .thread-md-file-link{display:inline-flex;align-items:center;gap:4px;vertical-align:middle;border:0;border-radius:5px;padding:1px 6px;background:color-mix(in srgb,currentColor 7%,transparent);text-decoration:none;color:inherit;max-width:100%}
+.mau-run .mau-alert{background:transparent;border:0;border-inline-start:2px solid currentColor;margin:10px 0;padding:2px 12px;border-radius:0}
+.mau-alert[data-alert=warning],.mau-alert[data-alert=caution]{border-color:#ce8c37}
+.mau-alert strong{font-size:12px}
+.mau-diagram{display:block;max-width:100%;height:auto;margin:12px auto}
+.mau-run .katex-display{max-width:100%;overflow:auto;padding:4px 0}
+.mau-server{margin-inline-end:6px;background:color-mix(in srgb,currentColor 8%,transparent);padding:1px 4px;border-radius:4px}
+.mau-run :is(.thread-activity-row-title,.thread-activity-summary-text,.thread-activity-edit-file,.og-disclosure-toggle>span,.thread-activity-row-title-line){min-width:0;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex-wrap:nowrap}
+.mau-run .thread-activity-edit{flex-wrap:nowrap;min-width:0}
+.mau-run .thread-activity-edit-file-list{overflow:hidden;white-space:nowrap;flex-wrap:nowrap}
+
+.mau-roster-threads{gap:0}
+.mau-roster-thread:active{--thread-press:1;scale:var(--thread-press)!important;transform:none!important;transition:none!important}

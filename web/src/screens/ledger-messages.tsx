@@ -41,6 +41,7 @@ import { PurgeChatDialog } from "./purge-chat-dialog";
 import { OPEN_THREADS, newestPages, openThreads, withPage, type ThreadBook } from "./thread-paging";
 import { AttachmentImage } from "./attachment-image";
 import { liveViewUrl } from "../api/live-view";
+import {OpenWorkspace,WorkspaceSideView,type WorkspaceTarget} from "./workspace";
 import { BrowserSideView, Clamped, DocumentSideView, type PartnerDocument, FileSideView } from "./side-views";
 import { ApprovalDock, ApprovalProcessGroup, isDockedApprovalCard, localizeApprovalChoices, parseApprovalCard } from "./approval-dock";
 import { rosterPreview } from "./roster-preview";
@@ -389,7 +390,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const [creating, setCreating] = useState(false);
   // Active thread is independent of the right-hand inspector so file previews and browser handoff work inside threads too.
   const [target, setTarget] = useState<ThreadTarget>();
-  const [sideView, setSideView] = useState<{ kind: "file"; attachment: AttachmentRef } | { kind: "browser"; cardId: string }
+  const [sideView, setSideView] = useState<WorkspaceTarget | { kind: "file"; attachment: AttachmentRef } | { kind: "browser"; cardId: string }
     | { kind: "document"; agentId: string; name: PartnerDocument }>();
   const clearViews = () => { setTarget(undefined); setSideView(undefined); };
   const dismissedHandoff = useRef<string | undefined>(undefined);
@@ -486,7 +487,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const [draftThread, setDraftThread] = useState<{ quote?: ThreadQuote }>();
   useEffect(() => {
     setDraftThread(undefined);
-    setSideView(view => view?.kind === "file" || view?.kind === "document" ? undefined : view);
+    setSideView(view => view?.kind === "workspace" || view?.kind === "file" || view?.kind === "document" ? undefined : view);
   }, [current?.chatId, target?.chatId]);
   const room = useLedgerGroup({ token: session.token, chat: current, view, agents: agents.data ?? [] });
   const agentName = (agentId: string) => room.group ? room.nameOf(agentId) : names.get(agentId) ?? current?.title ?? agentId;
@@ -613,9 +614,11 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const summaries = new Map(list.map((chat) => [chat.chatId, chat]));
   // How a thread stands, from what is known of it: a reply runs, an approval or a question waits for the owner, something is unread.
   const threadState = (thread: PartnerThread, chat: Pick<ChatSummary, "activeTurns" | "pendingCards" | "unread"> | undefined): ThreadRow["state"] =>
-    chat?.pendingCards ? "approval" : thread.working || chat?.activeTurns ? "running"
+    chat?.pendingCards ? "approval" : thread.waitingForPartner && !chat?.activeTurns ? "sleep" : thread.working || chat?.activeTurns ? "running"
       : chat?.unread ? "unread" : "idle";
-  const stateLabel = (state: ThreadRow["state"]) => state === "idle" || state === "unread" ? "" : state === "approval" ? t("partners.waitingApproval") : t(`threads.state.${state}`);
+  const threadTitle = (thread: PartnerThread, state: ThreadRow["state"]) =>
+    thread.autoTitle && state === "running" ? (zh ? "正在处理" : "Working") : thread.title;
+  const stateLabel = (state: ThreadRow["state"]) => state === "idle" || state === "unread" ? "" : state==="sleep" ? (zh?"等待伙伴回复":"Waiting for partner") : state === "approval" ? t("partners.waitingApproval") : t(`threads.state.${state}`);
   // Select the transcript synchronously. Opening its parent DM may finish later, or already be in flight.
   const openRosterThread = (agentId: string, thread: PartnerThread | { id: string; chatId: string }) => {
     const chat = dms.get(agentId);
@@ -667,7 +670,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       const busy = state === "running" || state === "approval";
       if (thread.archived && !busy) return [];
       const shown = thread.hot || open || busy || !!chat?.unread;
-      return shown ? [{ id: thread.id, title: thread.title, state, unread: chat?.unread ?? 0, stateLabel: state === "unread" ? t("threads.unread") : stateLabel(state),
+      return shown ? [{ id: thread.id, title: threadTitle(thread, state), state, unread: chat?.unread ?? 0, stateLabel: state === "unread" ? t("threads.unread") : stateLabel(state),
         current: open, open: () => openRosterThread(agent.id, thread),
         ...(!busy && !thread.archived ? { archive: { label: t("threads.archive"), pending: archiving.has(thread.id),
           run: () => archive.mutate({ agentId: agent.id, id: thread.id, archived: true }) } } : {}) }] : [];
@@ -1207,7 +1210,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       <ThreadButton className="mau-thread-entry" data-thread={item.thread.id}
         onClick={() => openThread(item.thread)}>
         <span className="mau-thread-entry-title">
-          <strong>{item.thread.title}</strong>
+          <strong>{threadTitle(item.thread, mark)}</strong>
           <ThreadMark state={mark} label={mark === "unread" ? t("threads.unread") : state} />
           <ProductIcon name="next" size={14} />
         </span>
@@ -1557,7 +1560,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const draftKey = current ? "draft:" + current.chatId : "";
   const draftPage = !isThread && draftThread && threadAgent && current ? (
     <div className="mau-dropzone" data-thread-page="draft" {...dropFiles(draftKey)}>
-      <PartnerFigureProvider value={partnerFigure}><Conversation conversationId={draftKey}
+      <OpenWorkspace.Provider value={entry=>{setProfile(undefined);setSideView(entry)}}><PartnerFigureProvider value={partnerFigure}><Conversation conversationId={draftKey}
         header={(
           <header className="room-header mau-chat-header">
             <button type="button" className="mau-header-button" aria-label={t("threads.back")} title={t("threads.back")} onClick={leaveThread}><ProductIcon name="back" /></button>
@@ -1581,7 +1584,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
             attachments: attachmentsOf(draftThread.quote.files ?? []), onCancel: () => setDraftThread({}) } } : {}),
           disabled: openNewThread.isPending,
           onSend: () => sendThreadOpening(threadAgent, draftKey, (drafts[draftKey] ?? "").trim(), draftThread.quote),
-        }} /></PartnerFigureProvider>
+        }} /></PartnerFigureProvider></OpenWorkspace.Provider>
     </div>
   ) : undefined;
 
@@ -1708,7 +1711,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
           <ListDetailLayout list={null} detailOpen onBack={() => undefined}
             {...(sideView?.kind === "browser" && handoffUrl ? { inspector: (
               <BrowserSideView url={handoffUrl} onClose={() => { dismissedHandoff.current = sideView.cardId; setSideView(undefined); }} />
-            ) } : sideView?.kind === "file" ? { inspector: (
+            ) } : sideView?.kind==="workspace"?{inspector:<WorkspaceSideView key={sideView.runId+sideView.path} target={sideView} token={session.token} close={()=>setSideView(undefined)}/>}
+              : sideView?.kind === "file" ? { inspector: (
               <FileSideView key={sideView.attachment.attachmentId} api={api} attachment={sideView.attachment} onClose={() => setSideView(undefined)}
                 onDownload={() => void saveAttachment(api, sideView.attachment).catch(setUploadError)} />
             ) } : sideView?.kind === "document" ? { inspector: (
@@ -1719,7 +1723,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
             <div className="mau-dropzone" data-dragging={dragging || undefined}
               {...(isThread && target ? { "data-thread-page": target.sessionId } : {})}
               {...(activeCanSend ? dropFiles(activeChat.chatId) : {})}>
-            <PartnerFigureProvider value={partnerFigure}><ChatWithQuestions key={isThread && target ? target.sessionId : "main"} conversationId={activeChat.chatId}
+            <OpenWorkspace.Provider value={entry=>{setProfile(undefined);setSideView(entry)}}><PartnerFigureProvider value={partnerFigure}><ChatWithQuestions key={isThread && target ? target.sessionId : "main"} conversationId={activeChat.chatId}
               {...(!isThread && pageEarlier ? { onReachStart: pageEarlier } : {})}
               header={header}
               notice={<>{uploadNotice(activeChat.chatId)}{isThread && (activeView.error || threadStalled) ? <p className="mau-error" role="alert" style={{ paddingInline: "var(--sp-4)" }}>
@@ -1764,7 +1768,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
                 ...(activeCommands?.length ? { commands: activeCommands } : {}),
                 ...(runningTurn ? { running: true, onStop: () => void client.cancelTurn(activeChat.chatId, runningTurn.turnId).catch(setUploadError) } : {}),
                 onSend,
-              }} /></PartnerFigureProvider>
+              }} /></PartnerFigureProvider></OpenWorkspace.Provider>
             </div>
           ) : (
             <>

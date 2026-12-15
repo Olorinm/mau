@@ -20,6 +20,8 @@ const sum = (...values: unknown[]) => {
  * Codex event states nothing, because it cannot be told whose it is.
  */
 export function contextTokens(event: Record<string, unknown>, thread?: string): number | undefined {
+  if (event.type === "usage" && event.scope === "session" && !event.parentCallId && thread && event.threadId === thread)
+    return sum(event.contextUsed);
   if (event.type !== "native.notification") return undefined;
   const notification = object(event.notification), params = object(notification.params), method = notification.method;
   // Codex: the usage of the last request, beside the thread's running total. Its input counts what was read from cache.
@@ -41,7 +43,7 @@ export function contextTokens(event: Record<string, unknown>, thread?: string): 
   // Pi: an assistant message ends with the usage of the request that produced it; cached input is counted apart.
   if (method === "pi/message_end") {
     const model = object(object(params.event).entry).model, assistant = Array.isArray(model) ? model.map(object).filter(message => message.role === "assistant").at(-1) : undefined;
-    const usage = object(assistant?.usage);
+    const usage = object(object(object(params.event).message).usage ?? assistant?.usage);
     return sum(usage.input, usage.cacheRead, usage.cacheWrite);
   }
   return undefined;
@@ -56,12 +58,13 @@ const EVENT_PAGES = 200;
  * The context size after a run: what the last event of its own thread that states one says. Only a run whose events
  * were read to the last one says so: a size from the middle of a run is an earlier size.
  */
-export async function runContextTokens(host: RunEvents, runId: string): Promise<number | undefined> {
+export async function runContextTokens(host: RunEvents, runId: string, onTitle?:(title:string)=>void): Promise<number | undefined> {
   let tokens: number | undefined, thread: string | undefined, after = 0;
   for (let pages = 0; pages < EVENT_PAGES; pages++) {
     const page = await host.events(runId, after, 500);
     for (const { event } of page.events) {
       if (event.type === "session.bound" && typeof event.threadId === "string") thread = event.threadId;
+      else if(event.type==="session_info" && !event.parentCallId && typeof event.title==="string" && thread && event.threadId===thread) onTitle?.(event.title);
       else tokens = contextTokens(event, thread) ?? tokens;
     }
     if (!page.hasMore) return tokens;

@@ -519,3 +519,25 @@ it("keeps the local list on a ledger error and watches each partner's own ledger
   expect(a).toHaveBeenCalledTimes(1);
   expect(b).toHaveBeenCalledTimes(1);
 }, 30_000);
+
+it("accepts only the root title for an unnamed thread and preserves an owner's rename",async()=>{
+  const store=new DurableStore(":memory:","title");
+  try {
+    const sessions=new PartnerSessions(store);
+    sessions.open({id:"ps-title",agentId:"agent",owner:alice,title:"Initial",autoTitle:true,startedBy:{agentId:"",name:""}});
+    const events=[
+      {type:"session.bound",threadId:"root"},
+      {type:"session_info",threadId:"other",title:"Child"},
+      {type:"session_info",threadId:"root",title:"Suggested"},
+      {type:"usage",scope:"session",threadId:"root",contextUsed:120},
+      {type:"usage",scope:"session",threadId:"other",contextUsed:999},
+    ];
+    const size=await runContextTokens({events:async()=>({events:events.map(event=>({event})),cursor:5,hasMore:false})},
+      "run",title=>sessions.suggestTitle("ps-title.w1",alice,"agent",title));
+    expect(size).toBe(120);
+    expect(sessions.get("ps-title")?.title).toBe("Suggested");
+    sessions.rename("ps-title","Manual");
+    sessions.suggestTitle("ps-title",alice,"agent","Auto");
+    expect(sessions.get("ps-title")?.title).toBe("Manual");
+  } finally {store.close()}
+});

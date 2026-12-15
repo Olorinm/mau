@@ -1,3 +1,4 @@
+import {FileText} from "lucide-react";
 import type { ReactNode } from "react";
 import { ChatMarkdown } from "../../index";
 import { SharedChatProvider } from "./shared-chat-provider";
@@ -66,7 +67,7 @@ function renderChatMarkdownLink(label: string, href: string, options: ChatMarkdo
         title={resource.subtitle || resource.title}
         onOpenResource={options.onOpenResource}
       >
-        <span className="thread-md-file-name">{label}</span>
+        <FileText size={13}/><span className="thread-md-file-name">{label}</span>
         {resource.line ? <span className="thread-md-file-line">(line {resource.line})</span> : null}
       </ResourceLink>
     );

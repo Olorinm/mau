@@ -51,6 +51,8 @@ export const apiInput = {
   sessionRedact: z.object({
     idempotencyKey: z.string().regex(/^[A-Za-z0-9_-]{16,128}$/),
   }).strict(),
+  workspace: z.object({runId:z.string().min(1).max(160),path:z.string().min(1).max(4096),
+      save:z.object({content:z.string().max(1_000_000),revision:z.string().regex(/^[a-f0-9]{64}$/)}).optional()}).strict(),
   sessionOpen: z.object({ ...threadMessage, text: z.string().max(16_000),
     quote: z.object({ by: z.string().max(80), text: z.string().max(64_000), eventId: z.string().min(1).max(160).optional() }).strict()
       .refine(quote => !!quote.text || !!quote.eventId).optional() }).strict(),
@@ -130,6 +132,7 @@ export const mauApiReference: ApiRoute[] = [
   route("PUT", agent + "/connectors", "Replace the partner's own connector connections; an empty list removes its own assignment.", connectorAssignmentInput, "manage"),
   route("GET", "/partners", "The owner's partners as they work together, dismissed ones included: status, model, who recruited them and what waits at them."),
   route("GET", "/partners/messages", "Messages between the owner's partners, newest first; query agentId and limit."),
+  route("POST", agent + "/workspace", "Read a run workspace text file or save it at an expected revision.", apiInput.workspace, "manage"),
   route("GET", agent + "/sessions", "The sessions the partner works in beside its conversation with the owner, one for each piece of work another partner sent it, with its title, who opened it, its turns and its size: the ones that began last, oldest first, and the ones something happened in last (`active`); query `before` and `limit` page back."),
   route("POST", agent + "/sessions", "Open a thread with text or web upload IDs. An optional quote can reference a message with files in this partner's main chat via eventId. The same key opens the same thread.", apiInput.sessionOpen, "chat"),
   route("POST", agent + "/sessions/:sessionId/archive", "Archive a thread locally and mark existing messages read, or restore it to the list. Running threads and pending cards block archiving. New work restores it.", apiInput.sessionArchive, "chat"),

@@ -5,7 +5,7 @@ import { useState, type CSSProperties, type ReactNode } from "react";
 import { Disclosure, useDisclosure } from "../../index";
 import clsx from "clsx";
 import {
-  Box,
+  Box, BookOpen, Clock3, Layers,
   ChevronRight,
   CircleHelp,
   FileText,
@@ -37,7 +37,7 @@ import { createActivityModel } from './activity-model';
 
 type PendingActionResult = void | Promise<unknown>;
 export function createActivityPresentation(translate: TranslationFn, model: ReturnType<typeof createActivityModel>) {
-const { partnerActivityTitle, readClusterTitle, activityItemOpened, activityItemDetailDisplay, activityItemError, activityItemKind, activityItemStatus, activityItemTitle, activityItemTitleTooltip, artifactCardsFromItem, buildActivityRenderNodes, buildActivityItems, buildQuestionResponse, choiceFormFromItem, editActivityInfo, editDiffFromItem, isImageArtifactKind, primaryActivityKind, questionPromptLabel, summarizeActivityItems } = model;
+const { partnerActivityTitle, activityItemOpened, activityItemDetailDisplay, activityItemError, activityItemKind, activityItemStatus, activityItemTitle, activityItemTitleTooltip, artifactCardsFromItem, buildActivityRenderNodes, buildActivityItems, buildQuestionResponse, choiceFormFromItem, editActivityInfo, editDiffFromItem, isImageArtifactKind, primaryActivityKind, questionPromptLabel, summarizeActivityItems } = model;
 
 
 function AssistantProcessBlock(props: {
@@ -248,7 +248,7 @@ function ActivityEntryList(props: {
   return (
     <div className="thread-activity-list">
       {buildActivityRenderNodes(props.entries).map((node, index) =>
-        node.type === "exploration" || node.type === "skill" ? (
+        node.type === "stage" ? (
           <div key={node.key} style={{ "--i": index } as CSSProperties}>
             <ActivityCluster
               kind={node.type}
@@ -291,7 +291,7 @@ function ActivityEntryList(props: {
 
 
 function ActivityCluster(props: {
-  kind: "exploration" | "skill";
+  kind: "stage";
   entries: ActivityEntry[];
   activeChoiceFormKey?: string;
   openRunningByDefault?: boolean;
@@ -316,24 +316,16 @@ function ActivityCluster(props: {
 }) {
   const items = props.entries.map(({ item }) => item);
   const hasRunningItem = items.some((item) => activityItemStatus(item) === "running");
-  const hasProblem = items.some((item) =>
-    ["blocked", "incomplete", "rejected", "failed", "error"].includes(activityItemStatus(item)),
-  );
-  const rawSummary = summarizeActivityItems(items, {
-    active: hasRunningItem,
-    includeReasoning: props.includeReasoningInSummary,
-  });
-  const summary = props.kind === "exploration" ? readClusterTitle(items) : rawSummary;
-
+  const summary = model.stageTitle(items);
   return (
     <Disclosure
       variant="exploration"
       active={hasRunningItem}
-      defaultOpen={hasProblem || (props.kind !== "skill" && Boolean(props.openRunningByDefault && hasRunningItem))}
+      defaultOpen={false}
       summary={
         <>
           <span className="thread-activity-row-icon" aria-hidden="true">
-            <ActivitySummaryIcon kind={props.kind === "skill" ? "skill" : "read"} />
+            <Layers size={14} />
           </span>
           <TextTransition className="thread-activity-summary-text" identity={summary}>
             {hasRunningItem ? <TextShimmer>{summary}</TextShimmer> : summary}
@@ -405,7 +397,7 @@ function ActivityItemRow(props: {
   const opened = choiceForm ? "" : activityItemOpened(props.item);
   const folds = props.item.type === "reasoning" || (props.item.type === "tool" && FOLDED_KINDS.has(kind)) ||
     (props.item.type === "approval" && props.item.part.approvalStatus !== "pending");
-  const detail = folds ? null : shown;
+  const detail = folds || props.item.type==="tool" ? null : shown;
   const title = activityItemTitle(props.item);
   const titleTooltip = choiceForm ? "" : activityItemTitleTooltip(props.item);
   const fullDetail = opened || (callerDetail?.text ?? (
@@ -413,7 +405,7 @@ function ActivityItemRow(props: {
   const artifactCards = props.showArtifactCards === false ? [] : artifactCardsFromItem(props.item);
   const editInfo = kind === "edit" ? editActivityInfo(props.item) : null;
   // A partner action names its partner, and the name leads to that partner.
-  const partner = kind === "partner" ? partnerActivityTitle(props.item) : null;
+  const partner = (kind === "partner" || kind==="collab") ? partnerActivityTitle(props.item) : null;
   const editDiff = kind === "edit" ? editDiffFromItem(props.item) : null;
   const [editDiffOpen, setEditDiffOpen] = useState(false);
   const [partnerDetailOpen, setPartnerDetailOpen] = useState(false);
@@ -473,7 +465,7 @@ function ActivityItemRow(props: {
     <ActivityRow
       status={status}
       className={pendingQuestionPart ? "is-question" : pendingApprovalPart ? "is-approval" : undefined}
-      title={title}
+      title={props.item.type==="tool" && props.item.call?.server ? <><small className="mau-server">{props.item.call.server}</small>{title}</> : title}
       titleTooltip={titleTooltip || undefined}
       detail={detail ?? undefined}
       fullDetail={fullDetail}
@@ -567,7 +559,7 @@ function ActivityItemRow(props: {
       error={errorText ? rawDiagnosticText(errorText) : undefined}
       errorTitle={fullErrorText ? rawDiagnosticText(fullErrorText) : undefined}
     >
-      {editInfo && callerDetail ? <Disclosure summary={callerDetail.label}><pre className="thread-activity-row-full-detail">{callerDetail.text}</pre></Disclosure> : null}
+
       {artifactCards.length ? (
         <ArtifactCardList
           cards={artifactCards}
@@ -611,7 +603,7 @@ function ActivityItemRow(props: {
 
 
 /** The kinds of step whose row is its title alone: what the step ran, said or printed opens from the row. */
-const FOLDED_KINDS = new Set(["command", "monitor", "search", "read", "browser", "partner", "tool", "reasoning"]);
+const FOLDED_KINDS = new Set(["background","knowledge","memory","collab","agent","artifact","planning","skill","edit","command", "monitor", "search", "read", "browser", "partner", "tool", "reasoning"]);
 
 /** "action: tools · limit: 5": a tool's arguments on one line. */
 function inputSummary(input: unknown): string {
@@ -1074,6 +1066,9 @@ function renderActivitySummary(summary: string): ReactNode {
 
 
 function ActivitySummaryIcon(props: { kind: string }) {
+  if(props.kind==="knowledge") return <BookOpen size={14} />;
+  if(props.kind==="background") return <Clock3 size={14} />;
+  if(props.kind==="collab") return <Users size={14} />;
   if (props.kind === "search") {
     return <Search size={14} />;
   }

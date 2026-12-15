@@ -1,6 +1,7 @@
 import { Fragment, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { MotionMenu, MotionMenuItem, SearchField } from "@olorinm/agent-ui/pages";
 import { PartnerAvatar, ProductIcon, TextButton } from "@olorinm/agent-ui/app";
+import { pixels } from "./thread-pixels";
 import "../onboarding/onboarding.css";
 
 /** One conversation the owner can switch to: a partner (with or without a chat yet), a group, or another channel's session. */
@@ -35,7 +36,7 @@ export interface RosterSeat {
 export interface ThreadRow {
   id: string;
   title: string;
-  state: "running" | "approval" | "unread" | "idle";
+  state: "sleep" | "running" | "approval" | "unread" | "idle";
   stateLabel: string;
   unread: number;
   current: boolean;
@@ -222,7 +223,7 @@ export function ChatRoster({ sections, current, onPick, label, searchLabel, empt
  * question, a reply not read), the working mark while a reply is being made.
  */
 export function ThreadMark({ state, label }: { state: ThreadRow["state"]; label: string }) {
-  if (state === "running") return <span className="mau-thread-mark" role="img" aria-label={label} title={label}><i /><i /><i /><i /></span>;
+  if (state === "running" || state==="sleep") return <span className="mau-thread-mark" role="img" aria-label={label} title={label}>{pixels[state]}</span>;
   if (state === "approval" || state === "unread") return <i className="mau-thread-dot" role="img" aria-label={label} title={label || undefined} />;
   return null;
 }

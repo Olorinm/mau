@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { chromium, webkit, expect as see, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
 import { SPENT_IDLE_MS, SPENT_TOKENS, type SessionUse } from "../src/partner-sessions.js";
@@ -1391,3 +1391,74 @@ it.skipIf(!built)("steers text, restores ambiguous failures, then queues behind 
   end(c, "完成");
   expect(errors).toEqual([]);
 }, 60_000);
+
+it.skipIf(!built)("resumes a long running thread without painting a partial backlog or rewinding its cursor", async () => {
+  const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id;
+  await f.say(id, "主对话");
+  await f.turnOf(id);
+  f.hold();
+  const thread = await f.mau.partners.open("@alice:example.test", id, "长任务进度", "long");
+  const {runId} = await f.turnOf(id, 1);
+  const {page, errors} = await browser(f);
+  page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text()); });
+  const panel = page.locator('[data-thread-page="' + thread.id + '"]');
+  const row = page.locator('[data-thread-row="' + thread.id + '"]');
+  const cursors: number[] = [], limits = new Set<number>();
+  const first = Promise.withResolvers<void>(), later = Promise.withResolvers<void>();
+  let latest = 6448;
+  await page.route(/\/communication\/runs\/[^/]+\/events\?/, async route => {
+    const query = new URL(route.request().url()).searchParams;
+    const after = Number(query.get("after")), limit = Number(query.get("limit"));
+    limits.add(limit);
+    cursors.push(after);
+    if (after === 1000) await first.promise;
+    if (after === 7448) await later.promise;
+    const cursor = Math.min(after + limit, latest);
+    const events = Array.from({length: cursor - after}, (_, i) => {
+      const sequence = after + i + 1;
+      const text = sequence === 1000 ? "开始" : sequence === 6448 ? " · 已追平" : sequence === 7448 ? " · 处理中" :
+        sequence === 8648 ? " · 新进度" : "";
+      const event = text ? {runId, type: "assistant.delta", text} :
+        {runId, type: "native.notification", notification: {method: "thread/readState/changed", params: {}}};
+      return {sequence, event};
+    });
+    await route.fulfill({json: {events, cursor, hasMore: cursor < latest, historyTruncated: false, liveGap: false}});
+  });
+  try {
+    await openChat(page, f, id);
+    await row.click();
+    await expect.poll(() => cursors.includes(1000)).toBe(true);
+    await see(panel).not.toContainText("开始");
+    first.resolve();
+    await see(panel).toContainText("开始 · 已追平", {timeout: 15000});
+    expect(cursors.slice(0, 7)).toEqual([0, 1000, 2000, 3000, 4000, 5000, 6000]);
+    await chip(page, id).click();
+    await see(panel).toHaveCount(0);
+    latest = 8648;
+    const resumed = cursors.length;
+    await row.click();
+    await expect.poll(() => cursors.includes(7448)).toBe(true);
+    expect(cursors[resumed]).toBe(6448);
+    await see(panel).toContainText("开始 · 已追平");
+    await see(panel).not.toContainText("处理中");
+    later.resolve();
+    await see(panel).toContainText("开始 · 已追平 · 处理中 · 新进度");
+    await chip(page, id).click();
+    await see(panel).toHaveCount(0);
+    const again = cursors.length;
+    await row.click();
+    await see(panel).toContainText("开始 · 已追平 · 处理中 · 新进度");
+    await expect.poll(() => cursors[again]).toBe(8648);
+    await expect.poll(() => cursors[again+1], {timeout: 4000}).toBe(8648);
+    expect(cursors.filter(cursor=>cursor === 0)).toHaveLength(1);
+    expect([...limits]).toEqual([1000]);
+    expect(errors).toEqual([]);
+    if (process.env.MAU_SHOTS) {
+      await page.screenshot({path: process.env.MAU_SHOTS + "/resume.png"});
+      writeFileSync(process.env.MAU_SHOTS + "/resume.json", JSON.stringify({limits: [...limits], cursors, errors}));
+    }
+  } finally {
+    first.resolve();
+    later.resolve();
+  }
+}, 45000);

@@ -1,3 +1,5 @@
+import { gunzipSync } from "node:zlib";
+import { readFileSync, writeFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
@@ -14,7 +16,7 @@ type FakeTurn = { state: string; runs: Array<{ claimId: string; runId: string | 
  * its turns are scripted by the test, while the runs behind them are read through Router's run routes as usual.
  * The partner list still comes from the real Mau fixture.
  */
-async function fakeLedger(page: Page, agentId: string, turnOf: (turnId: string) => FakeTurn | Promise<FakeTurn>) {
+async function fakeLedger(page: Page, agentId: string, turnOf: (turnId: string) => FakeTurn | Promise<FakeTurn>, unreadChat?: string) {
   const chatId = "dm:" + agentId, events: any[] = [];
   const owner = { type: "person", id: "prs_owner", name: "Alice" }, agent = { type: "agent", id: agentId, name: "helper" };
   let socket: WebSocketRoute | undefined;
@@ -31,7 +33,9 @@ async function fakeLedger(page: Page, agentId: string, turnOf: (turnId: string) 
     const json = (value: unknown, status = 200) => route.fulfill({ status, json: value });
     if (path === "/me") return json({ person: owner, ownerId: "owner", identities: [], limits: { features: { history: true, send: true } } });
     if (path === "/socket-tickets") return json({ ticket: "t1", expiresAt: new Date(Date.now() + 60_000).toISOString() });
-    if (path === "/chats") return json({ data: [summary()], next: null });
+    if (path === "/chats") return json({ data: [summary(), ...(unreadChat ? [{
+      ...summary(), chatId: unreadChat, kind: "observed", unread: 1, lastSeq: 1, readSeq: 0,
+    }] : [])], next: null });
     if (path === "/chats/dm" || path === "/chats/" + chatId) return json(summary());
     if (path === "/chats/" + chatId + "/events")
       return json({ chatId, generation: 1, lastSeq: events.length, mode: "page", events, olderCursor: null, newerCursor: null, inflight: [] });
@@ -312,8 +316,8 @@ it.skipIf(!existsSync(webRoot + "index.html"))("paints finished history once: no
   await see.poll(() => reads).toBe(3);
   await see(surface).toContainText("已运行 2 条命令");
   // The collapsed process row only ever reads as a placeholder or the complete summary.
-  expect(await page.evaluate(() => (window as unknown as { seen: unknown }).seen)).toEqual({ doubled: false, loading: false, summaries: ["执行过程 · 2 次工具调用", "已运行 2 条命令"] });
-  const toggle = surface.getByRole("button", {name: "已运行 2 条命令"});
+  expect(await page.evaluate(() => (window as unknown as { seen: unknown }).seen)).toEqual({ doubled: false, loading: false, summaries: ["执行过程 · 2 次工具调用", "已处理"] });
+  const toggle = surface.getByRole("button", {name: "已处理"});
   await see(toggle).toHaveAttribute("aria-expanded", "true");
   await toggle.click();
   await toggle.click();
@@ -350,12 +354,11 @@ it.skipIf(!existsSync(webRoot + "index.html"))("notices only lost steps, not sho
   await lost.getByRole("button", { name: "执行过程" }).click();
   await see(lost).toContainText("部分执行过程未能保留。");
   await clipped.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle").click();
-  await see(clipped.locator(".thread-activity-row-toggle")).toHaveCount(1);
+  await see(clipped).toContainText("已思考");
   await see(clipped.locator(".mau-muted")).toHaveCount(0);
-  // A thought is a row; what was thought opens from it.
+  // Only a redacted thought marker may be shown.
   await see(clipped).not.toContainText("先查看目录");
-  await clipped.locator(".thread-activity-row-toggle").click();
-  await see(clipped).toContainText("先查看目录");
+  await see(clipped.locator(".thread-activity-row-toggle")).toHaveCount(0);
 }, 30000);
 
 it.skipIf(!existsSync(webRoot + "index.html"))("an open conversation shows the complete answer once a live run finishes and Router serves its archive", async () => {
@@ -440,7 +443,7 @@ it.skipIf(!existsSync(webRoot + "index.html"))("keeps partner questions readable
     await see(run.locator(".og-disclosure--room-run")).toHaveCount(1);
     await see(run.locator(".thread-activity-row-message")).toHaveText("Question completed");
     historyReady.resolve();
-    await see(run.getByRole("button", { name: "收到 chief 的询问 · 已运行 1 条命令" })).toHaveAttribute("aria-expanded", "true");
+    await see(run.getByRole("button", { name: "收到 chief 的询问 · 已处理" })).toHaveAttribute("aria-expanded", "true");
     await see(run.locator(".thread-activity-row-message")).toHaveText("Question completed");
   } finally { turnReady.resolve(); historyReady.resolve(); }
 }, 30000);
@@ -485,3 +488,206 @@ it.skipIf(!existsSync(webRoot + "index.html"))("keeps kernel notes inside the di
   await see(surface.getByRole("alert")).toHaveText("MCP 工具调用失败 · cua_repl");
   expect(errors).toEqual([]);
 }, 30000);
+
+for (const theme of ["light", "dark"] as const) it.skipIf(!existsSync(webRoot + "index.html"))("timeline replay in " + theme, async () => {
+  const f = await mauFixture(cleanup, { webRoot });
+  await f.api(f.path, {profileId:"cloud"});
+  await f.settled();
+  const browser = await chromium.launch({headless:true});
+  cleanup.push(()=>browser.close());
+  const page = await browser.newPage({colorScheme:theme, viewport:{width:1440,height:1000},locale:"zh-CN",extraHTTPHeaders:f.edgeHeaders()});
+  page.setDefaultTimeout(6000);
+  const errors:string[]=[];
+  page.on("pageerror",error=>errors.push(error.message));
+  page.on("console",message=>{if(message.type()==="error") errors.push(message.text().slice(-220))});
+  const shot=async(name:string)=>{if(process.env.MAU_SHOTS) {await page.waitForTimeout(450);await page.screenshot({path:process.env.MAU_SHOTS+"/"+theme+"-"+name+".png"})}};
+  const runId="timeline";
+  let finished=false;
+  const unreadChat = "obs:" + f.agent.id + ":ps-" + "a".repeat(32);
+  const ledger=await fakeLedger(page,f.agent.id,()=>({state:finished?"completed":"running",runs:[{claimId:"trace",runId,phase:finished?"finished":"running"}]}), unreadChat);
+  ledger.ask("trace","请整理执行记录，检查改动并绘制流程图。","running");
+  const time=new Date().toISOString();
+  const threads = ["生成一份核对清单", "核对设计稿", "检查构建结果"].map((title, i) => ({
+    title, id: "topic"+i, chatId: i === 2 ? unreadChat : "chat"+i, startedBy: {id:"prs_owner", name:"Alice"},
+    createdAt:time, lastAt:time, turns:1, hot:true, working:i===0, waitingForPartner:i===1, autoTitle:i===0,
+  }));
+  await page.route("**/_mau/v1/agents/*/sessions*",route=>route.fulfill({json:{data:threads,active:threads,earlier:null}}));
+  await page.route("**/_mau/v1/agents/*/workspace",route=>route.fulfill({json:{content:"# 执行过程\n\n检查、修改、验证。",revision:"a".repeat(64)}}));
+  await page.route("**/web/chats/*/events*", route => {
+    const chatId = decodeURIComponent(route.request().url().split("/chats/")[1]!.split("/")[0]!);
+    const thread = threads.find(item => item.chatId === chatId);
+    if (!thread) return route.fallback();
+    const events = chatId === "chat0" ? [{ chatId, generation:1, seq:1, eventId:"first", at:time,
+      kind:"message", role:"user", text:"生成一份核对清单", sender:{type:"person",id:"prs_owner",name:"Alice"}, channel:{kind:"web"} }] : [];
+    return route.fulfill({json:{chatId,generation:1,lastSeq:events.length,mode:"page",events,olderCursor:null,newerCursor:null,inflight:[]}});
+  });
+  const trace=JSON.parse(gunzipSync(readFileSync(new URL("../web/ui/test/pages/fixtures/process-458.json.gz",import.meta.url))).toString())[402];
+  const answer=["已更新 [overview.md](src/overview.md)，验证通过。","","> [!NOTE]","> 只显示需要你处理的事项。","","```mermaid","flowchart LR","  A[读取] --> B[修改] --> C[验证]","```","","$$","x^2 + y^2 = 1","$$"].join("\n");
+  const steps=["检查记录","整理改动","验证输出"].map((title,i)=>({stepId:String(i),title,status:i===0?"completed":i===1?"in_progress":"pending"}));
+  const events:any[]=[{type:"plan",steps}];
+  const tool=(callId:string,phase:string,native:any)=>events.push({type:"native.tool",callId,phase,native,tool:native.name??native.type});
+  await page.route("**/communication/runs/**",route=>{
+    const url=new URL(route.request().url()),after=Number(url.searchParams.get("after")??0);
+    if(!url.pathname.endsWith("/events"))return route.fulfill({json:{claimId:"trace",runId,calls:[],run:{id:runId,sessionId:"s",runtimeId:"codex",status:finished?"completed":"running",answer:finished?answer:"",createdAt:time}}});
+    return route.fulfill({json:{events:events.slice(after).map((event,i)=>({sequence:after+i+1,event:{...event,runId}})),cursor:events.length,hasMore:false,historyTruncated:false,liveGap:false}});
+  });
+  try {
+    // Observe the image at creation time. Production CSP disallows fetching blob URLs.
+    await page.addInitScript(() => {
+      const create = URL.createObjectURL;
+      URL.createObjectURL = (blob) => {
+        const url = create(blob);
+        if (blob instanceof Blob && blob.type === "image/svg+xml") {
+          (window as any).diagramBlob = blob;
+        }
+        return url;
+      };
+    });
+    await signIn(page,f.base);
+    await see(page.locator(".mau-run-plan .mau-paw")).toBeVisible();
+    await see(page.locator(".mcl-v2").first()).toBeVisible();
+    await see(page.locator(".mcl-zz2").first()).toBeVisible();
+    await see(page.locator(".mc-think")).toBeVisible();
+    expect(await page.locator(".mcl-zz-3").first().evaluate(e=>getComputedStyle(e).animationDuration)).toBe("5s");
+    expect(await page.locator(".mcl-strip-16").first().evaluate(e=>getComputedStyle(e).animationName)).toBe("mcl-strip-16");
+    const entry = page.locator('.mau-thread-entry[data-thread="topic0"] strong');
+    const sidebar = page.locator('[data-thread-row="topic0"] .mau-roster-thread-name');
+    await see(entry).toHaveText("正在处理");
+    await see(sidebar).toHaveText("正在处理");
+    const marks = page.locator(".mau-roster-thread :is(.mau-thread-mark, .mau-thread-dot)");
+    await see(marks).toHaveCount(3);
+    const positions = await marks.evaluateAll(elements => elements.map(element => {
+      const mark = element.getBoundingClientRect();
+      const slot = element.parentElement!.getBoundingClientRect();
+      const row = element.closest("button")!.getBoundingClientRect();
+      return { id:element.closest("button")!.dataset.threadRow, x:mark.x+mark.width/2,
+        dy:mark.y+mark.height/2-(row.y+row.height/2), slot:[slot.width,slot.height] };
+    }));
+    const xs = positions.map(position => position.x);
+    expect(Math.max(...xs)-Math.min(...xs)).toBeLessThanOrEqual(1);
+    for (const position of positions) {
+      expect(position.slot).toEqual([16,16]);
+      expect(Math.abs(position.dy)).toBeLessThanOrEqual(1);
+    }
+    await shot("plan");
+    const unread = page.locator('[data-thread-row="topic2"]');
+    const dot = unread.locator(".mau-thread-dot");
+    const before = (await dot.boundingBox())!.x;
+    await unread.hover();
+    await see(dot).toBeVisible();
+    expect((await dot.boundingBox())!.x).toBe(before - 24);
+    await shot("hover");
+    await page.mouse.move(700, 100);
+    await see.poll(async () => (await dot.boundingBox())!.x).toBe(before);
+    Object.assign(threads[0]!, {title:"整理核对清单", autoTitle:false});
+    await see(entry).toHaveText("整理核对清单", {timeout:9000});
+    await see(sidebar).toHaveText("整理核对清单", {timeout:9000});
+    const toggle=page.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle");
+    await toggle.click();
+    const bash={type:"channel.progress",name:"Bash"};
+    const wire=process.env.MAU_CHANNEL_FIXTURE ? JSON.parse(readFileSync(process.env.MAU_CHANNEL_FIXTURE,"utf8")) : undefined;
+    if (wire) {
+      expect(wire.map((row:{phase:string})=>row.phase)).toEqual(["started","finished"]);
+      expect(JSON.stringify(wire)).not.toContain("PRIVATE");
+      events.push(wire[0]);
+    } else tool("channel","started",bash);
+    await see(page.locator(".mc-type")).toBeVisible();
+    await shot("channel");
+    if(wire) events.push(wire[1]); else tool("channel","finished",bash);
+    const read={type:"imageView",path:"image.png"};
+    tool("image","started",read);
+    await see(page.locator(".mc-scan")).toBeVisible();
+    await shot("read");
+    tool("image","finished",read);
+    for(const [action,selector] of [["roster",".mc-chase"],["wait",".mc-sleep"]] as const) {
+      events.push({type:"tool.started",tool:"partners",callId:action,input:{action}});
+      await see(page.locator(selector)).toBeVisible();
+      await shot(action);
+      events.push({type:"tool.finished",tool:"partners",callId:action,result:{success:true}});
+    }
+    const edit={kind:"edit",title:"edit_file",name:"edit_file",sessionUpdate:"tool_call",rawInput:{Path:"src/overview.md"}};
+    tool("update","started",edit);
+    tool("update","finished",{...edit,status:"completed",sessionUpdate:"tool_call_update",content:[{type:"diff",path:"src/overview.md",oldText:"# 执行过程\n检查记录",newText:"# 执行过程\n检查记录并验证输出"}]});
+    // An edit omitted from the reply must stay in the process, without an extra link below the answer.
+    const notes = {...edit, rawInput:{Path:"src/notes.md"}};
+    tool("notes","started",notes);
+    tool("notes","finished",{...notes,status:"completed",sessionUpdate:"tool_call_update",
+      content:[{type:"diff",path:"src/notes.md",oldText:"待检查",newText:"已检查"}]});
+    for(const event of trace.events) {
+      const item=event.notification?.params?.item;
+      if(item?.phase==="final_answer" && item.text)item.text=answer;
+      if(event.type==="model.response")event.text=answer;
+      events.push(event);
+    }
+    events.push({type:"plan",steps:steps.map(x=>({...x,status:"completed"}))});
+    finished=true;
+    ledger.reply("trace",answer);
+    ledger.turn("trace","completed");
+    await see(page.locator(".mau-run")).toHaveAttribute("aria-label","已完成",{timeout:10000});
+    if(await toggle.getAttribute("aria-expanded")!=="true")await toggle.click();
+    const stage=page.locator(".og-disclosure--exploration .og-disclosure-toggle").first();
+    await see(stage).toBeVisible();
+    await stage.scrollIntoViewIfNeeded();
+    await shot("process");
+    await stage.click();
+    await see(stage).toHaveAttribute("aria-expanded","true");
+    const diff=page.locator(".thread-activity-edit-diff-toggle").first();
+    await diff.click();
+    await see(diff).toHaveAttribute("aria-expanded","true");
+    expect(await page.locator(".thread-activity-row-detail").allTextContents()).toEqual([]);
+    await shot("diff");
+    await see(toggle).not.toContainText(/含异常退出|个错误/);
+    await toggle.click();
+    await see(page.locator(".mau-alert")).toBeVisible();
+    await see(page.locator(".mau-alert")).not.toContainText("[!NOTE]");
+    await see(page.locator(".katex").first()).toBeVisible();
+    await see(page.locator(".mau-diagram")).toBeVisible({timeout:10000});
+    await see.poll(()=>page.locator(".mau-diagram").evaluate((el:HTMLImageElement)=>el.naturalWidth)).toBeGreaterThan(0);
+    await see(stage).not.toBeVisible();
+    await page.locator(".mau-alert").scrollIntoViewIfNeeded();
+    await see(page.locator(".mau-file-links")).toHaveCount(0);
+    await see(page.locator(".thread-md-file-link:visible")).toHaveText(["overview.md"]);
+    await shot("answer");
+    const diagram = await page.locator(".mau-diagram").evaluate(async () => {
+      const doc = new DOMParser().parseFromString(await (window as any).diagramBlob.text(), "image/svg+xml");
+      const host = document.createElement("div");
+      const shadow = host.attachShadow({mode:"open"});
+      shadow.append(document.importNode(doc.documentElement, true));
+      document.body.append(host);
+      try {
+        const css = (selector: string) => getComputedStyle(shadow.querySelector(selector)!);
+        const node = css(".node rect");
+        return {fill:node.fill, stroke:node.stroke, radius:node.getPropertyValue("rx"), text:css(".node text").fill,
+          edge:css(".flowchart-link").stroke, filter:node.filter, groupFilter:css(".node").filter};
+      } finally { host.remove(); }
+    });
+    if (process.env.MAU_SHOTS) writeFileSync(process.env.MAU_SHOTS+"/"+theme+"-metrics.json", JSON.stringify({positions,diagram}));
+    expect(diagram).toEqual({
+      fill:theme==="dark"?"rgb(36, 36, 41)":"rgb(244, 244, 246)",
+      stroke:theme==="dark"?"rgb(63, 63, 70)":"rgb(212, 212, 216)",
+      text:theme==="dark"?"rgb(228, 228, 231)":"rgb(24, 24, 27)",
+      edge:"rgb(113, 113, 122)", radius:"8px", filter:"none", groupFilter:"none",
+    });
+    await page.locator(".thread-md-file-link").filter({hasText:"overview.md"}).first().click();
+    const head = page.locator(".mau-workspace .mau-side-head");
+    await see(head.locator("div > strong")).toHaveAttribute("title","src/overview.md");
+    await see(head.locator(".mau-side-close svg")).toBeVisible();
+    await see(head.locator(".primary-button")).toBeDisabled();
+    const editor = page.locator(".mau-workspace .markdown-rich-editor .ProseMirror");
+    await see(editor.locator("h1")).toHaveText("执行过程");
+    await shot("editor");
+    await editor.click();
+    await page.keyboard.type("updated");
+    const saving=page.waitForRequest(req=>req.url().endsWith("/workspace") && !!req.postDataJSON()?.save);
+    await page.locator(".mau-workspace").getByRole("button",{name:"保存"}).click();
+    expect((await saving).postDataJSON().save).toMatchObject({content:expect.stringContaining("updated"), revision:"a".repeat(64)});
+    await see(head.locator(".primary-button")).toBeDisabled();
+    await head.locator(".mau-side-close").click();
+    await see(head).toHaveCount(0);
+    expect(errors).toEqual([]);
+  } catch(error) {
+    await shot("failure");
+    console.log(errors,(await page.locator("body").innerText()).slice(0,460));
+    throw error;
+  }
+},60000);
