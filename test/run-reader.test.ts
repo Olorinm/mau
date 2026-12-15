@@ -114,3 +114,56 @@ it("rebuilds the live projection once at completion, dropping only superseded fr
   expect(final.truncated).toBe(false);
   expect(live.view.text).toBe("draft");
 });
+
+it("restores the committed live cursor, source and gap across surface remounts", async () => {
+  const reads: Array<[number, string | undefined]> = [];
+  let details = 0;
+  const api = {
+    run: async () => { details++; return {run: {id: "r", status: "running"}, calls: []}; },
+    events: async (_: string, after: number, signal?: AbortSignal, source?: string) => {
+      reads.push([after, source]);
+      return {events:[{sequence: after+1, event:{runId:"r", type:"assistant.delta",text:String(after)}}],
+        cursor:after+1, historySource:"host", hasMore:after<3, historyTruncated:after===0};
+    }
+  } as unknown as ReturnType<typeof runApi>;
+  const cached = await new RunReader(api, "c").catchUp();
+  expect(cached.view.text).toBe("0123");
+  expect(details).toBe(1);
+  const resumed = await new RunReader(api, "c", cached).catchUp();
+  expect(resumed.view.text).toBe("01234");
+  expect(resumed.truncated).toBe(true);
+  expect(reads).toEqual([[0,undefined],[1,"host"],[2,"host"],[3,"host"],[4,"host"]]);
+  expect(cached.view.events).toHaveLength(4);
+  expect(details).toBe(2);
+});
+
+it("does not publish partial progress on abort or issue more requests after cancellation",async()=>{
+  const controller=new AbortController(), reads:number[]=[];
+  const api={
+    run:async()=>({run:{id:"r",status:"running"},calls:[]}),
+    events:async (_:string,after:number,signal?:AbortSignal)=>{
+      reads.push(after);
+      expect(signal).toBe(controller.signal);
+      if(after===2)controller.abort();
+      return {events:[],cursor:after+1,hasMore:after>0};
+    }
+  } as unknown as ReturnType<typeof runApi>;
+  const cached=await new RunReader(api,"c").catchUp(controller.signal);
+  await expect(new RunReader(api,"c",cached).catchUp(controller.signal)).rejects.toMatchObject({name:"AbortError"});
+  expect(cached.view.sequence).toBe(1);
+  await expect(new RunReader(api,"c",cached).catchUp(controller.signal)).rejects.toMatchObject({name:"AbortError"});
+  expect(reads).toEqual([0,1,2]);
+});
+
+it("bounds a continuously growing history and continues from the last batch",async()=>{
+  const api={
+    run:async()=>({run:{id:"r",status:"running"},calls:[]}),
+    events:async (_:string,after:number)=>({events:[],cursor:after+1,hasMore:after<128})
+  } as unknown as ReturnType<typeof runApi>;
+  const first=await new RunReader(api,"c").catchUp();
+  expect(first.more).toBe(true);
+  expect(first.view.sequence).toBe(128);
+  const next=await new RunReader(api,"c",first).catchUp();
+  expect(next.more).toBe(false);
+  expect(next.view.sequence).toBe(129);
+});

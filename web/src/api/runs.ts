@@ -10,23 +10,57 @@ export function runApi(token: string, agentId: string) {
   const base = root(agentId), run = (claimId: string) => base + "/runs/" + encodeURIComponent(claimId);
   return {
     run: (claimId: string, signal?: AbortSignal) => request<RunDetail>(run(claimId), { token, ...(signal ? { signal } : {}) }),
-    events: (claimId: string, after: number, signal?: AbortSignal, source?: HistorySource) => request<EventPage>(run(claimId) + "/events?" + new URLSearchParams({ after: String(after), limit: "200", ...(source ? { source } : {}) }), { token, ...(signal ? { signal } : {}) }),
+    events: (claimId: string, after: number, signal?: AbortSignal, source?: HistorySource) => request<EventPage>(run(claimId) + "/events?" + new URLSearchParams({ after: String(after), limit: "1000", ...(source ? { source } : {}) }), { token, ...(signal ? { signal } : {}) }),
     answer: (claimId: string, callId: string, result: unknown) => request(run(claimId) + "/calls/" + encodeURIComponent(callId) + "/result", { token, body: { result } }),
     cancel: (taskId: string) => request(base + "/tasks/" + encodeURIComponent(taskId) + "/cancel", { token, body: {} }),
   };
 }
 
-/** In-memory cursor cache only; a refresh reconstructs it from the public Host history through Router. */
+/** Stored only in the scoped React Query entry. A cancelled batch never mutates this snapshot. */
+export interface RunSnapshot {
+  detail: RunDetail;
+  view: RunView;
+  source: HistorySource | undefined;
+  truncated: boolean;
+  more: boolean;
+}
+
+// Router and Host both cap requests at 1,000 events. Allow shorter Host Link
+// responses, but yield to the next poll if a producer never stops appending.
+const MAX_BATCH_PAGES = 128;
+
 export class RunReader {
   private view: RunView | undefined;
   private truncated = false;
   private source: HistorySource | undefined;
   private terminalDetail: RunDetail | undefined;
-  constructor(private api: ReturnType<typeof runApi>, private claimId: string) {}
-  async refresh(signal?: AbortSignal) {
+  constructor(private api: ReturnType<typeof runApi>, private claimId: string, snapshot?: RunSnapshot) {
+    if (!snapshot) return;
+    this.view = snapshot.view;
+    this.source = snapshot.source;
+    this.truncated = snapshot.truncated;
+    if (snapshot.detail.run.status !== "running") this.terminalDetail = snapshot.detail;
+  }
+
+  /** Only publish after the backlog is drained. Read run metadata once per poll. */
+  async catchUp(signal?: AbortSignal): Promise<RunSnapshot> {
+    let result = await this.refresh(signal);
+    for (let pages = 1; result.more && pages < MAX_BATCH_PAGES; pages++) {
+      result = await this.readPage(signal, result.detail);
+    }
+    signal?.throwIfAborted();
+    return result;
+  }
+
+  refresh(signal?: AbortSignal): Promise<RunSnapshot> {
+    return this.readPage(signal);
+  }
+
+  private async readPage(signal?: AbortSignal, batchDetail?: RunDetail): Promise<RunSnapshot> {
+    signal?.throwIfAborted();
     const terminalBeforeRead = this.terminalDetail;
     let [detail, page] = await Promise.all([
-      terminalBeforeRead ?? this.api.run(this.claimId, signal),
+      terminalBeforeRead ?? batchDetail ?? this.api.run(this.claimId, signal),
       this.api.events(this.claimId, this.view?.sequence ?? 0, signal, this.source),
     ]);
     signal?.throwIfAborted();
@@ -58,9 +92,9 @@ export class RunReader {
     this.source = page.historySource;
     this.truncated = truncated;
     if (detail.run.status !== "running") this.terminalDetail = detail;
-    // Publish every page immediately. If completion raced the parallel event read,
+    // If completion raced the parallel event read,
     // drain once more after observing the terminal status so final events cannot be lost.
     const more = page.hasMore || (!!this.terminalDetail && !terminalBeforeRead);
-    return { detail, view, truncated: this.truncated, more };
+    return { detail, view, source: this.source, truncated: this.truncated, more };
   }
 }

@@ -8,7 +8,7 @@ import { mauApi } from "../api/client";
 import { answerInteraction, describeInteraction, type Interaction as HostRequest, type InteractionAnswer, type NativeRequest } from "@olorinm/agent-host/interactions";
 import { blockBuildReload } from "../build-version";
 import { ApiError } from "../api/http";
-import { runApi, RunReader, type RunDetail } from "../api/runs";
+import { runApi, RunReader, type RunSnapshot, type RunDetail } from "../api/runs";
 import { errorMessage, errorSentence, useI18n } from "../i18n";
 import {OpenWorkspace} from "./workspace";
 import { runDiagnostics } from "./run-diagnostics";
@@ -84,23 +84,23 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
   const api = useMemo(() => runApi(token, agentId), [token, agentId]);
   const claimId = run?.claimId ?? task.id;
   const canRead = Boolean(run?.runId);
-  const reader = useMemo(() => new RunReader(api, claimId), [api, claimId]);
   const uncertain = run?.phase === "unknown" || task.status === "unknown";
   const terminal = uncertain || ["completed", "failed", "canceled", "rejected"].includes(task.status);
-  const key = ["run", token, agentId, claimId];
+  const key = ["run", token, agentId, claimId, run?.runId];
   const [opened, setOpened] = useState(false);
   // The ledger already has the delivered reply. Fetch a finished process
   // only on expansion, or finish draining a stream we are already following.
-  const query = useQuery<Awaited<ReturnType<RunReader["refresh"]>>>({ queryKey: key,
+  const query = useQuery<RunSnapshot>({ queryKey: key,
     enabled: q => canRead && (!terminal || opened || q.state.data?.detail.run.status === "running" || !!q.state.data?.more),
     retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false,
-    queryFn: async ({ signal }) => {
-      let result = await reader.refresh(signal);
-      while (terminal && result.more) result = await reader.refresh(signal);
-      return result;
-    },
-    ...(terminal ? { staleTime: Infinity, gcTime: 30 * 60_000 } : {}),
-    refetchInterval: (query) => query.state.error ? false : query.state.data?.more ? 100 : !query.state.data || query.state.data.detail.run.status === "running" ? 1000 : false });
+    // A thread switch unmounts the surface. Resume the last committed cursor,
+    // including its source, rather than replacing cached progress with page one.
+    queryFn: ({ signal, queryKey }) =>
+      new RunReader(api, claimId, queries.getQueryData<RunSnapshot>(queryKey)).catchUp(signal),
+    gcTime: 30 * 60_000,
+    staleTime: terminal ? Infinity : 0,
+    refetchInterval: ({state: {data, error}}) =>
+      !error && (!data || data.more || data.detail.run.status === "running") ? 1000 : false });
   const stopping = useStopping(controls?.cancelRequestedAt);
   const cancel = useMutation({ mutationFn: () => controls?.cancel ? controls.cancel() : api.cancel(task.id),
     onSuccess: () => queries.invalidateQueries({ queryKey: ["run-tasks", token, agentId] }) });
