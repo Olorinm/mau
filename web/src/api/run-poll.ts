@@ -16,6 +16,7 @@ export function backoff(count: number, error: unknown) {
     error instanceof ApiError ? error.details.retryAfterMs ?? 0 : 0);
 }
 
+const maxDrainRetries = 3;
 type Failure = { error: unknown; count: number; since: number; next: number };
 
 /** One mounted run, one scheduler (Query's interval). No sleeping queryFn:
@@ -25,12 +26,15 @@ export class RunPoll {
   private rebuilding = false;
   constructor(private api: ReturnType<typeof runApi>, private claimId: string, private runId: string | null | undefined) {}
 
+  canRetry(error: unknown, data: RunSnapshot | undefined, terminal: boolean) {
+    const draining = terminal || (!!data && data.detail.run.status !== "running");
+    return retryable(error, draining) && (!draining || (this.failure?.count ?? 0) <= maxDrainRetries);
+  }
+
   interval(error: unknown, data: RunSnapshot | undefined, terminal: boolean) {
     if (error) {
-      if (!retryable(error, terminal)) return false;
-      if ((terminal || data?.detail.run.status && data.detail.run.status !== "running") &&
-          (this.failure?.count ?? 0) > 3) return false;
-      return Math.max(1, (this.failure?.next ?? Date.now() + 1000) - Date.now());
+      if (!this.canRetry(error, data, terminal)) return false;
+      return this.failure ? Math.max(250, this.failure.next - Date.now()) : 1000;
     }
     return !data || data.more || data.detail.run.status === "running" ? 1000 : false;
   }

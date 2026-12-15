@@ -134,9 +134,9 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
   const data = canRead ? query.data : undefined;
   const staleRun = terminal && data?.detail.run.status === "running";
   const failure = query.error ?? (query.isFetching ? poll.failure?.error : undefined);
-  const interrupted = failure && !(failure instanceof Error && failure.name === "AbortError")
-    && poll.interval(failure, data, terminal) === false;
-  const blocked = !!interrupted && !terminal;
+  const interrupted = !!failure && !(failure instanceof Error && failure.name === "AbortError")
+    && !poll.canRetry(failure, data, terminal);
+  const blocked = interrupted && !terminal;
   const since = failure && !interrupted ? poll.failure?.since : undefined;
   const reconnecting = useElapsed(since, 4000);
   const manual = useElapsed(since, 30000);
@@ -190,8 +190,10 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     }
   }, [opened, sleeping, wakeRun]);
   const stoppingNow = !terminal && (cancel.isPending || (controls ? stopping : task.cancelRequested));
-  const notice = !terminal && !pending && !stoppingNow && (blocked || reconnecting)
-    ? blocked ? progressError(failure, zh) : zh ? "进度更新暂时中断，正在重连…" : "Progress updates paused. Reconnecting…" : undefined;
+  const notice = stoppingNow ? (zh ? "正在停止…" : "Stopping…")
+    : terminal || pending ? undefined
+    : blocked ? progressError(failure, zh)
+    : reconnecting ? (zh ? "进度更新暂时中断，正在重连…" : "Progress updates paused. Reconnecting…") : undefined;
   const refresh = <Button disabled={query.isFetching} onClick={() => void query.refetch()}>{zh ? "立即刷新" : "Refresh now"}</Button>;
   const historyError = terminal && opened && !sleeping && interrupted;
   const historyNotice = historyError ? <p className="mau-muted">{progressError(failure, zh)} {refresh}</p> : null;
@@ -236,7 +238,7 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     {interactions.filter(({request,call}) => active && call.status==="pending" && Date.parse(call.deadlineAt)>Date.now() && request.kind !== "approval" && request.kind !== "questions").map(({call}) =>
       <Interaction key={call.id} call={call} claimId={claimId} api={api} active={active} onAnswered={() => query.refetch()} controls={controls} />)}
     <RunMessage plan={plan} processSummary={saved ?? (run?.toolCount ? {toolCount: run.toolCount} : {})} duration={durationLabel} id={claimId} parts={parts} fallbackText={!data || staleRun ? normalizeFileMarkdownLinks(fallback) : ""}
-      {...(notice ? {progressNotice: {label: notice, stopped: blocked, action: blocked || manual ? refresh : null}} : {})}
+      {...(notice ? {progressNotice: {label: notice, stopped: blocked, action: !stoppingNow && (blocked || manual) ? refresh : null}} : {})}
       onProcessToggle={setOpened}
       {...(placeholder || notes.length || historyError ? {placeholder: {
         ...(wake.isPending ? {label: zh ? "正在唤醒伙伴…" : "Waking the partner…"} : {}),

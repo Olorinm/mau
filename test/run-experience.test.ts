@@ -226,9 +226,13 @@ it.skipIf(!existsSync(webRoot + "index.html"))("retains delivered history while 
   await see(surface).toContainText("已经交付的历史回复");
   let resumes = 0;
   await page.route("**/environment/resume", route => { resumes++; return route.fulfill({json:{}}); });
+  await page.route("**/environment", route => route.fulfill({status:500, json:{error:"operation_failed"}}), {times:1});
+  await surface.getByRole("button", {name: "重试唤醒"}).click();
+  await see(surface).toContainText("唤醒伙伴失败");
+  expect(reads).toBe(4);
   await surface.getByRole("button", {name: "重试唤醒"}).click();
   await see.poll(() => reads).toBe(6);
-  expect(resumes).toBe(1);
+  expect(resumes).toBe(2);
   const afterWake = reads;
   await page.waitForTimeout(3500);
   expect(reads).toBe(afterWake);
@@ -935,3 +939,32 @@ it.skipIf(!existsSync(webRoot + "index.html"))("recovers progress in place, keep
   expect(stops).toBe(2);
   expect(errors).toEqual([]);
 }, 60000);
+
+it.skipIf(!existsSync(webRoot + "index.html"))("stops an invalid first read after one rebuild and recovers manually without a process row", async () => {
+  const f = await mauFixture(cleanup, { webRoot });
+  await f.api(f.path, { profileId: "cloud" });
+  await f.settled();
+  const browser = await chromium.launch();
+  cleanup.push(() => browser.close());
+  const page = await browser.newPage({ locale: "zh-CN", extraHTTPHeaders: f.edgeHeaders() });
+  const runId = "early-run", reads: string[] = [];
+  let invalid = true;
+  const ledger = await fakeLedger(page, f.agent.id, () => ({ state: "running", runs: [{ claimId: "early", runId, phase: "running" }] }));
+  ledger.ask("early-turn", "首次读取测试", "running");
+  await page.route("**/communication/runs/**", route => {
+    const url = new URL(route.request().url());
+    if (!url.pathname.endsWith("/events")) return route.fulfill({ json: { run: { id: runId, status: "running", answer: "" }, calls: [] } });
+    reads.push(url.searchParams.get("after")!);
+    return route.fulfill({ json: { events: [], cursor: invalid ? -1 : 0, hasMore: false } });
+  });
+  await signIn(page, f.base);
+  const surface = page.locator(".mau-run");
+  await see(surface).toContainText("执行进度数据异常");
+  await see(surface.locator(".mau-action")).toHaveCount(0);
+  await page.waitForTimeout(1600);
+  expect(reads).toEqual(["0", "0"]);
+  invalid = false;
+  await surface.getByRole("button", { name: "立即刷新" }).click();
+  await see(surface).toHaveAttribute("aria-label", "正在执行");
+  await see(surface.locator(".mau-action")).toHaveCount(1);
+}, 20000);
