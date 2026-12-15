@@ -51,6 +51,9 @@ export const MarkdownRichEditor = forwardRef<
   const attachHandlerRef = useRef(props.onAttachSelection);
   const selectionHandlerRef = useRef(props.onTextSelectionChange);
   const applyingExternalValueRef = useRef(false);
+  // Undo can restore the loaded document exactly, even when serializing it
+  // would change list markers, spacing or the final newline.
+  const sourceRef = useRef<{ doc: ProseMirrorNode; text: string } | null>(null);
   const syncedDocumentRef = useRef<ProseMirrorNode | null>(null);
   const [fallbackReason, setFallbackReason] = useState<unknown>(null);
 
@@ -177,9 +180,12 @@ export const MarkdownRichEditor = forwardRef<
                   const serialize = crepe.editor.action((ctx) =>
                     ctx.get(serializerCtx),
                   );
+                  const source = sourceRef.current;
                   let markdown: string | undefined;
                   const read = () => {
-                    markdown ??= serialize(document);
+                    markdown ??= source?.doc.eq(document)
+                      ? source.text
+                      : serialize(document);
                     if (latestContentRef.current === read) {
                       syncedDocumentRef.current = document;
                       currentValueRef.current = markdown;
@@ -243,6 +249,10 @@ export const MarkdownRichEditor = forwardRef<
           syncedDocumentRef.current = crepe.editor.action(
             (ctx) => ctx.get(editorViewCtx).state.doc,
           );
+          sourceRef.current = {
+            doc: syncedDocumentRef.current,
+            text: currentValueRef.current,
+          };
           const pendingExternalValue = pendingExternalValueRef.current;
           if (
             pendingExternalValue !== null &&
@@ -264,6 +274,7 @@ export const MarkdownRichEditor = forwardRef<
       crepeRef.current = null;
       readyCrepeRef.current = null;
       syncedDocumentRef.current = null;
+      sourceRef.current = null;
       void crepe.destroy().catch(() => undefined);
     };
   }, [fallBackToCodeEditor, fallbackReason]);
@@ -293,6 +304,7 @@ export const MarkdownRichEditor = forwardRef<
       try {
         replaceAll(value)(ctx);
         syncedDocumentRef.current = ctx.get(editorViewCtx).state.doc;
+        sourceRef.current = { doc: syncedDocumentRef.current, text: value };
       } finally {
         applyingExternalValueRef.current = false;
       }

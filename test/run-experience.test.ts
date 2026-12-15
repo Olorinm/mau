@@ -788,6 +788,13 @@ for (const theme of ["light", "dark"] as const) it.skipIf(!existsSync(webRoot + 
   }
   await link("guide.md").click();
   await see(panel.locator(".ProseMirror h1")).toHaveText("指南");
+  const paragraph = panel.locator(".ProseMirror p").first();
+  await paragraph.click();
+  await page.keyboard.type("x");
+  await see(panel.getByRole("button", { name: "保存" })).toBeEnabled();
+  await page.keyboard.press("ControlOrMeta+z");
+  await see(paragraph).toHaveText("第一段。");
+  await see(panel.getByRole("button", { name: "保存" })).toHaveCount(0);
   expect(writes).toHaveLength(3);
   expect([...new Set(reads)]).toEqual(["/demo/report.HTML", "/demo/main.ts", "/demo/settings.json", "/demo/guide.md"]);
   expect(errors).toEqual([]);
