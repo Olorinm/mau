@@ -227,7 +227,8 @@ export function RoomComposer(props: {
             rows={1}
             value={props.draft}
             disabled={props.disabled}
-            placeholder={props.selectedCommand ? "" :
+            // On macOS WebKit an empty placeholder can hide the native caret until the first keystroke.
+            placeholder={props.selectedCommand ? " " :
               props.placeholder ?? t("rooms.sendTo", { name: props.roomTitle })
             }
             aria-label={

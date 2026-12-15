@@ -111,6 +111,48 @@ it.skipIf(!built)("opens a thread without a cached DM, reports failure, and igno
   expect(errors).toEqual([]);
 }, 60_000);
 
+it.skipIf(!built)("opens the pressed thread once even when a new thread shifts the roster or conversation", async () => {
+  const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id;
+  f.respond(async () => "已完成");
+  const add = (key: string) => f.mau.partners.open("@alice:example.test", id, "导航话题 " + key, key);
+  await f.say(id, "一条普通消息");
+  await f.turnOf(id);
+  // Fill the stream so that a new entry also scrolls the preceding ones up.
+  for (let i = 0; i < 5; i++) await add("earlier" + i);
+  const thread = await add("target");
+  const { page, errors } = await browser(f);
+  await openChat(page, f, id);
+  const row = page.locator(`[data-thread-row="${thread.id}"]`);
+  const link = page.locator(`.mau-thread-entry[data-thread="${thread.id}"]`);
+  const panel = page.locator(`[data-thread-page="${thread.id}"]`);
+  for (const [key, button] of [["roster", row], ["conversation", link]] as const) {
+    await button.hover();
+    const box = (await button.boundingBox())!;
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await add(key);
+    await expect.poll(() => button.evaluate((node, point) => {
+      const rect = node.getBoundingClientRect();
+      return point < rect.top || point > rect.bottom;
+    }, y)).toBe(true);
+    await see(page.locator("[data-thread-page]")).toHaveCount(0);
+    await page.mouse.up();
+    await see(panel).toBeVisible();
+    await panel.getByRole("button", { name: "回到对话", exact: true }).click();
+  }
+  // A deliberate drag off the button must still cancel. Keyboard activation stays native.
+  await row.hover();
+  const box = (await row.boundingBox())!;
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height + 20, { steps: 3 });
+  await page.mouse.up();
+  await see(page.locator("[data-thread-page]")).toHaveCount(0);
+  await row.press("Enter");
+  await see(panel).toBeVisible();
+  expect(errors).toEqual([]);
+}, 45_000);
+
 it.skipIf(!built)("refreshes the roster once per restored socket and keeps the selected DM and draft", async () => {
   const f = await partnersFixture(cleanup, { webRoot });
   const { page, errors } = await browser(f);
@@ -413,6 +455,10 @@ it.skipIf(!built)("opens a focused draft with /thread and creates a thread only 
   await main.fill("/thread");
   await main.press("Enter");
   await see(prefix).toHaveText("thread");
+  await see(main).toBeFocused();
+  await see(main).toHaveValue("");
+  // macOS WebKit needs a placeholder to draw the caret before the first argument.
+  await see(main).toHaveAttribute("placeholder", " ");
   await see(draft).toHaveCount(0);
   await main.press("Enter");
   await see(input).toBeFocused();
@@ -970,16 +1016,23 @@ it.skipIf(!built)("opens a cross-partner thread independently of the index, pres
   expect(errors).toEqual([]);
 }, 60_000);
 
-it.skipIf(!built)("scrolls long code inside a Markdown list without widening the reply or the chat", async () => {
+it.skipIf(!built)("wraps long code in a Markdown list and can scroll it without widening the reply or chat", async () => {
   const f = await partnersFixture(cleanup, { webRoot }), end = f.hold(), id = f.agent.id;
   await f.say(id, "举个例子");
-  end(await f.turnOf(id), ["示例", "", "- 处理流程", "  ```text", "  " + "输入 ──▶ 输出 ".repeat(24), "  ```"].join("\n"));
+  const line = "输入 ──▶ 输出 " + "x".repeat(220);
+  end(await f.turnOf(id), ["示例", "", "- 处理流程", "  ```text", "  " + line, "  ```"].join("\n"));
   const { page, errors } = await browser(f);
-  const code = page.locator(".room-chat-bubble .thread-md-list li pre");
+  const block = page.locator(".room-chat-bubble .thread-md-list li .thread-code-block");
+  const code = block.locator("pre");
+  const toggle = block.getByRole("button", { name: "自动换行" });
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 840 });
     await openChat(page, f, id);
     await see(code).toBeVisible();
+    await see(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(await code.evaluate(pre => pre.scrollWidth - pre.clientWidth)).toBeLessThanOrEqual(1);
+    await toggle.click();
+    await see(toggle).toHaveAttribute("aria-pressed", "false");
     const layout = await code.evaluate(pre => {
       const content = pre.closest(".room-chat-content")!, stream = pre.closest(".room-message-stream")!;
       pre.scrollLeft = pre.scrollWidth;
@@ -988,7 +1041,35 @@ it.skipIf(!built)("scrolls long code inside a Markdown list without widening the
     expect(layout.codeScroll).toBeGreaterThan(0);
     expect(layout.reply).toBeLessThanOrEqual(1);
     expect(layout.chat).toBeLessThanOrEqual(1);
+    await toggle.click();
+    expect(await code.evaluate(pre => pre.scrollWidth - pre.clientWidth)).toBeLessThanOrEqual(1);
+    expect(await code.textContent()).toBe(line);
   }
+  expect(errors).toEqual([]);
+}, 30_000);
+
+it.skipIf(!built)("highlights fenced code and copies only the original text with its indentation", async () => {
+  const f = await partnersFixture(cleanup, { webRoot }), end = f.hold(), id = f.agent.id;
+  await f.say(id, "给个示例");
+  const source = 'def greet():\n    return "<b>hello</b>"  \n';
+  end(await f.turnOf(id), ["`inline`", "```python", source, "```", "```json", '{"ready": true}', "```"].join("\n"));
+  const { page, errors } = await browser(f);
+  await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", {
+    value: { writeText: async (text: string) => { document.body.dataset.copied = text; } },
+  }));
+  await openChat(page, f, id);
+  const blocks = page.locator(".room-chat-bubble .thread-code-block");
+  await see(blocks).toHaveCount(2);
+  await see(page.locator(".thread-md-inline-code")).toHaveText("inline");
+  await see(blocks.first().locator(".thread-code-lang")).toHaveText("python");
+  await see(blocks.first().locator(".tok-keyword").first()).toHaveText("def");
+  await see(blocks.last().locator(".tok-bool")).toHaveText("true");
+  expect(await blocks.first().locator("code").textContent()).toBe(source);
+  await blocks.first().getByRole("button", { name: "自动换行" }).click();
+  await see(blocks.last().getByRole("button", { name: "自动换行" })).toHaveAttribute("aria-pressed", "true");
+  await blocks.first().getByRole("button", { name: "复制代码" }).click();
+  await see(blocks.first().getByRole("status")).toHaveText("已复制");
+  expect(await page.locator("body").getAttribute("data-copied")).toBe(source);
   expect(errors).toEqual([]);
 }, 30_000);
 

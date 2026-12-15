@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { MotionMenu, MotionMenuItem, SearchField } from "@olorinm/agent-ui/pages";
 import { ProductIcon, TextButton } from "@olorinm/agent-ui/app";
 
@@ -38,6 +38,33 @@ export interface ChatSection {
   action?: { label: string; onSelect(): void } | undefined;
 }
 
+// A new thread can move the row or the conversation under a stationary mouse between down and up.
+// Keep the native click on the pressed button, but don't turn a drag or wheel scroll into an open.
+export function ThreadButton({ onClick, ...props }: ButtonHTMLAttributes<HTMLButtonElement>) {
+  const press = useRef<{ x: number; y: number; cancelled: boolean } | null>(null);
+  const cancel = () => { if (press.current) press.current.cancelled = true; };
+  return <button {...props} type="button"
+    onPointerDown={event => {
+      if (!event.isPrimary || event.button !== 0) return;
+      press.current = null;
+      if (event.pointerType !== "mouse") return;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      press.current = { x: event.clientX, y: event.clientY, cancelled: false };
+    }}
+    onPointerMove={event => {
+      const start = press.current;
+      if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8) cancel();
+    }}
+    onPointerCancel={cancel}
+    onWheel={cancel}
+    onClick={event => {
+      const cancelled = press.current?.cancelled;
+      press.current = null;
+      if (!cancelled || event.detail === 0) onClick?.(event);
+    }}
+  />;
+}
+
 /**
  * The conversations, one row each, with the last message and what is unread; or one partner's profile on top of
  * them, with the way back. It is the side of a wide window and the first page of a narrow one.
@@ -73,7 +100,7 @@ export function ChatRoster({ sections, current, onPick, label, searchLabel, empt
       <div className="mau-roster-threads">
         {rows.map((item) => (
           <div key={item.id} className="mau-roster-item">
-            <button type="button" className="mau-roster-thread" data-thread-row={item.id} data-unread={item.unread || undefined} aria-current={item.current ? "true" : undefined}
+            <ThreadButton className="mau-roster-thread" data-thread-row={item.id} data-unread={item.unread || undefined} aria-current={item.current ? "true" : undefined}
               title={item.title} onClick={item.open}>
               <span className="mau-roster-text">
                 <span className="mau-roster-thread-name">{item.title}</span>
@@ -81,7 +108,7 @@ export function ChatRoster({ sections, current, onPick, label, searchLabel, empt
               <span className="mau-roster-meta">
                 <ThreadMark state={item.state} label={item.stateLabel} />
               </span>
-            </button>
+            </ThreadButton>
             {item.archive && <button type="button" className="mau-roster-info mau-thread-archive" title={item.archive.label}
               aria-label={`${item.archive.label} · ${item.title}`} disabled={item.archive.pending} onClick={item.archive.run}>
               <ProductIcon name="archiveThread" size={17} />

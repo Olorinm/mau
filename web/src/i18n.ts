@@ -2,6 +2,10 @@ import { createContext, useContext } from "react";
 import { ApiError } from "./api/http";
 
 const zh = {
+  "chat.copyCode": "复制代码",
+  "chat.copyFailed": "复制失败",
+  "chat.wrapCode": "自动换行",
+  "common.copied": "已复制",
   "composer.send": "发送消息",
   "composer.stop": "停止",
   "app.name": "Mau",
@@ -444,6 +448,10 @@ const zh = {
 
 export type MessageKey = keyof typeof zh;
 const en: Record<MessageKey, string> = {
+  "chat.copyCode": "Copy code",
+  "chat.copyFailed": "Copy failed",
+  "chat.wrapCode": "Wrap lines",
+  "common.copied": "Copied",
   "composer.send": "Send message",
   "composer.stop": "Stop running",
   "app.name": "Mau",

@@ -438,31 +438,110 @@
 }
 
 .thread-code-block {
+  --code-line: light-dark(#dfe1e6, #38383b);
+  min-width: 0;
+  max-width: 100%;
   overflow: hidden;
+  border: 1px solid var(--code-line);
   border-radius: var(--r-lg);
-  background: var(--c-surface-hover);
-  color: var(--c-text);
+  background: light-dark(#f7f8fa, #18181a);
+  color: light-dark(#24262c, #ececf0);
+}
+
+.thread-code-header {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-bottom: 1px solid var(--code-line);
+  padding: 3px 6px 3px 12px;
+  color: light-dark(#626773, #aaaab4);
+  font-size: 13px;
+  line-height: var(--lh-normal);
+  white-space: nowrap;
+  user-select: none;
 }
 
 .thread-code-lang {
-  padding: var(--sp-3) var(--sp-3) 0;
-  color: var(--c-muted);
-  font-size: var(--fs-base);
-  line-height: var(--lh-normal);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Keep the buttons in place while copy feedback is visible, even on a one-line snippet. */
+.thread-code-header [role="status"] {
+  width: 5.5em;
+  text-align: end;
+}
+
+.thread-code-header button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.thread-code-header button[aria-pressed="true"] {
+  color: light-dark(#414baf, #b3b7ff);
+}
+
+.thread-code-header button:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.thread-code-header button:focus-visible {
+  outline: 1px solid currentColor;
 }
 
 .thread-code-block pre {
   margin: 0;
-  overflow: auto;
-  padding: var(--sp-4);
+  overflow-x: auto;
+  padding: 12px 14px;
   font-family: var(--font-mono);
   font-size: var(--fs-md);
   line-height: var(--lh-normal);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  tab-size: 4;
+}
+
+.thread-code-block[data-wrap="false"] pre {
   white-space: pre;
+  overflow-wrap: normal;
 }
 
 .thread-code-block code {
   font: inherit;
+  white-space: inherit;
+  overflow-wrap: inherit;
+}
+
+.thread-code-block :is(.tok-comment, .tok-meta) {
+  color: light-dark(#606c7e, #97a5b7);
+}
+
+.thread-code-block :is(.tok-keyword, .tok-operator, .tok-macroName) {
+  color: light-dark(#006678, #60d9f5);
+}
+
+.thread-code-block :is(.tok-string, .tok-inserted) {
+  color: light-dark(#406813, #b7e665);
+}
+
+.thread-code-block :is(.tok-propertyName, .tok-labelName, .tok-typeName, .tok-className) {
+  color: light-dark(#324faa, #a5bcff);
+}
+
+.thread-code-block :is(.tok-number, .tok-atom, .tok-bool, .tok-string2, .tok-variableName2) {
+  color: light-dark(#934a12, #ffbd83);
 }
 
 .thread-rendered-image {

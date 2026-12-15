@@ -13,6 +13,7 @@ import ReactMarkdown, {
   type Components,
 } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { CodeBlock } from "./code-block.js";
 import { useChatLabels } from "./provider.js";
 export interface ChatImagePayload {
   src: string;
@@ -83,38 +84,15 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   return <ChatImageNode src={src} alt={alt} options={options} />;
 }
 
-type CodeProps = {
-  className?: string;
-  children?: ReactNode;
-};
-
-function MarkdownCode({ className, children }: CodeProps) {
-  const text = String(children ?? "");
-  // react-markdown v10:fenced code 走 <pre><code class="language-xxx">。
-  // 块级外壳由 pre override 负责,code 自身只返回合法 <code>。
-  const isFenced =
-    Boolean(className?.startsWith("language-")) || text.includes("\n");
-  if (isFenced) {
-    return <code className={className}>{text.replace(/\n$/, "")}</code>;
-  }
-  // inline code 永远是纯 <code>,不资源化(Phase 1 决策)。
+function MarkdownCode({ children }: { children?: ReactNode }) {
   return <code className="thread-md-inline-code">{children}</code>;
 }
 
 function MarkdownPre({ children }: { children?: ReactNode }) {
-  const codeChild = Children.toArray(children).find((child) =>
-    isValidElement<{ className?: string }>(child),
-  );
-  const className = isValidElement<{ className?: string }>(codeChild)
-    ? codeChild.props.className || ""
-    : "";
-  const lang = className.replace(/^language-/, "").trim();
-  return (
-    <div className="thread-code-block">
-      {lang ? <div className="thread-code-lang">{lang}</div> : null}
-      <pre>{children}</pre>
-    </div>
-  );
+  const code = Children.toArray(children).find(isValidElement<{ className?: string }>);
+  const language = code?.props.className?.replace(/^language-/, "").trim() || "text";
+  // react-markdown adds one newline to a fenced block. Preserve all authored whitespace.
+  return <CodeBlock language={language} source={nodeToText(children).replace(/\n$/, "")} />;
 }
 
 function MarkdownParagraph({ children }: { children?: ReactNode }) {

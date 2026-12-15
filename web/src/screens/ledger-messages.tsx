@@ -38,7 +38,7 @@ import { liveViewUrl } from "../api/live-view";
 import { BrowserSideView, Clamped, DocumentSideView, type PartnerDocument, FileSideView } from "./side-views";
 import { ApprovalDock, ApprovalProcessGroup, isDockedApprovalCard, localizeApprovalChoices, parseApprovalCard } from "./approval-dock";
 import { rosterPreview } from "./roster-preview";
-import { ChatRoster, type ChatEntry, type ChatSection, type ThreadRow, ThreadMark } from "./chat-switcher";
+import { ChatRoster, type ChatEntry, type ChatSection, type ThreadRow, ThreadButton, ThreadMark } from "./chat-switcher";
 import { ROSTER_DEFAULT, ROSTER_MAX, ROSTER_MIN, useRosterSeam } from "./roster-seam";
 import { MauMark } from "../mau-mark";
 import { openSettings } from "../settings/route";
@@ -1109,14 +1109,14 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       : [{ id: `thread:${item.thread.id}:sent`, role: "assistant", ...partnerAuthor({ id: item.thread.startedBy.id, name: names.get(item.thread.startedBy.id) ?? item.thread.startedBy.name }) }];
     const mark = threadState(item.thread, item.chat), state = stateLabel(mark);
     const entry = (
-      <button type="button" className="mau-thread-entry" data-thread={item.thread.id} data-open={item.open || undefined}
+      <ThreadButton className="mau-thread-entry" data-thread={item.thread.id} data-open={item.open || undefined}
         aria-expanded={item.open} onClick={() => openThread(item.thread)}>
         <span className="mau-thread-entry-title">
           <strong>{item.thread.title}</strong>
           <ThreadMark state={mark} label={mark === "unread" ? t("threads.unread") : state} />
           <ProductIcon name="next" size={14} />
         </span>
-      </button>
+      </ThreadButton>
     );
     const index = views.length - 1;
     if (index >= 0) views[index] = views[index]!.body ? { ...views[index]!, body: <>{views[index]!.body}{entry}</> } : { ...views[index]!, actions: entry };

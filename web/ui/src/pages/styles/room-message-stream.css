@@ -373,16 +373,6 @@
   margin-top: 0;
 }
 
-.room-chat-bubble .thread-code-block {
-  border-radius: var(--r-sm);
-  background: var(--room-stream-code-bg);
-}
-
-/* Wide Markdown stays scrollable inside its own block, without widening the message column. */
-.room-chat-bubble .thread-code-block :is(pre, code) {
-  white-space: pre;
-}
-
 .room-chat-bubble .thread-md-table :is(th, td) {
   min-width: 9ch;
   overflow-wrap: normal;

@@ -7,6 +7,8 @@ import { pathToFileURL } from "node:url";
 
 export async function checkUiBrowser(page) {
   await expect(page.getByRole("table")).toBeVisible();
+  await expect(page.locator(".thread-code-block .tok-keyword")).toHaveText("const");
+  await expect(page.getByRole("button", { name: "Wrap lines" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("link", { name: "Docs" })).toHaveAttribute(
     "href",
     "https://example.com",
@@ -309,7 +311,7 @@ async function buildFixture(entry, output) {
   });
   await writeFile(
     join(output, "index.html"),
-    '<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="./app.css"><div id="root"></div><script src="./app.js"></script>',
+    '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="./app.css"><div id="root"></div><script src="./app.js"></script>',
   );
 }
 
