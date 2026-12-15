@@ -4,7 +4,7 @@ export interface PartnerRef { id: string; name: string }
 /** A stable error code from Mau or Router. Messages are never shown raw. */
 export class ApiError extends Error {
   constructor(readonly code: string, readonly status: number,
-    readonly details: { permissionSession?: string; email?: string; partner?: PartnerRef; partners?: PartnerRef[] } = {}) {
+    readonly details: { retryAfterMs?: number; permissionSession?: string; email?: string; partner?: PartnerRef; partners?: PartnerRef[] } = {}) {
     super(code);
   }
 }
@@ -63,14 +63,17 @@ async function raw<T>(url: string, options: RequestOptions): Promise<T> {
     }
     if (response.status === 204) return null as T;
     // Rate limiters and proxies may answer with text rather than JSON.
-    const data = await response.json().catch(() => undefined) as Record<string, unknown> | undefined;
+    const data = await response.json().catch(() => { signal.throwIfAborted(); return undefined; }) as Record<string, unknown> | undefined;
     if (!response.ok) {
       const reported = data?.error;
+      const header = response.status === 429 ? response.headers.get("Retry-After") : null;
+      const delay = header && /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header ?? "") - Date.now();
       throw new ApiError(
         typeof reported === "string" && code.test(reported) ? reported
           : response.status === 429 ? "rate_limited" : "request_failed",
         response.status,
         {
+          ...(delay > 0 ? { retryAfterMs: Math.min(delay, 2_147_483_647) } : {}),
           ...(typeof data?.permissionSession === "string" ? { permissionSession: data.permissionSession } : {}),
           // owner_not_configured names the signed-in email so the console can show it.
           ...(typeof data?.email === "string" ? { email: data.email } : {}),

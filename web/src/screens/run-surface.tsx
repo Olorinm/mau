@@ -8,7 +8,8 @@ import { mauApi } from "../api/client";
 import { answerInteraction, describeInteraction, type Interaction as HostRequest, type InteractionAnswer, type NativeRequest } from "@olorinm/agent-host/interactions";
 import { blockBuildReload } from "../build-version";
 import { ApiError } from "../api/http";
-import { runApi, RunReader, type RunSnapshot, type RunDetail } from "../api/runs";
+import { RunPoll } from "../api/run-poll";
+import { runApi, type RunSnapshot, type RunDetail } from "../api/runs";
 import { errorMessage, errorSentence, useI18n } from "../i18n";
 import {OpenWorkspace} from "./workspace";
 import { runDiagnostics } from "./run-diagnostics";
@@ -66,6 +67,28 @@ export interface TaskLike {
   runs: ReadonlyArray<{ claimId: string; runId: string | null; phase: string; toolCount?: number; summary?: {durationMs?:number;plan?:{done:number;total:number};rejected?:boolean;externalFailed?:boolean} }>;
 }
 
+function useElapsed(since: number | undefined, delay: number) {
+  const [elapsed, setElapsed] = useState<number>();
+  useEffect(() => {
+    if (since === undefined) return;
+    const timer = setTimeout(() => setElapsed(since), Math.max(0, since + delay - Date.now()));
+    return () => clearTimeout(timer);
+  }, [since, delay]);
+  return since !== undefined && elapsed === since;
+}
+
+function progressError(error: unknown, zh: boolean) {
+  if (error instanceof ApiError) {
+    if (error.code.endsWith("_scope_mismatch")) return zh ? "执行记录与当前会话不匹配" : "Execution does not match this session";
+    if (error.status === 401 || error.code === "access_session_expired") return zh ? "请重新登录后查看执行进度" : "Sign in again to view progress";
+    if (error.status === 403) return zh ? "无权查看此执行进度" : "Access to this execution is denied";
+    if (error.status === 404) return zh ? "找不到此执行记录" : "Execution record not found";
+    if (error.code === "invalid_response") return zh ? "执行进度数据异常" : "Invalid execution data";
+    if (error.status === 413) return zh ? "执行详情过大，无法加载" : "Execution details are too large to load";
+  }
+  return zh ? "暂时无法读取执行详情" : "Execution details unavailable";
+}
+
 function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, controls, partnerLink, incoming, waiting }: { task: TaskLike; run?: TaskLike["runs"][number] | undefined; waiting?: string | undefined; token: string; agentId: string; fallback: string; onInsertPrompt(prompt: string): void; controls?: RunControls | undefined;
   partnerLink?: PartnerLinkResolver | undefined; incoming?: RunIncoming[] | undefined }) {
   const { t, language } = useI18n(), zh = language === "zh-CN";
@@ -83,6 +106,7 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
   const queries = useQueryClient();
   const api = useMemo(() => runApi(token, agentId), [token, agentId]);
   const claimId = run?.claimId ?? task.id;
+  const poll = useMemo(() => new RunPoll(api, claimId, run?.runId), [api, claimId, run?.runId]);
   const canRead = Boolean(run?.runId);
   const uncertain = run?.phase === "unknown" || task.status === "unknown";
   const terminal = uncertain || ["completed", "failed", "canceled", "rejected"].includes(task.status);
@@ -96,11 +120,11 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     // A thread switch unmounts the surface. Resume the last committed cursor,
     // including its source, rather than replacing cached progress with page one.
     queryFn: ({ signal, queryKey }) =>
-      new RunReader(api, claimId, queries.getQueryData<RunSnapshot>(queryKey)).catchUp(signal),
+      poll.read(queries.getQueryData<RunSnapshot>(queryKey), signal),
     gcTime: 30 * 60_000,
     staleTime: terminal ? Infinity : 0,
-    refetchInterval: ({state: {data, error}}) =>
-      !error && (!data || data.more || data.detail.run.status === "running") ? 1000 : false });
+    refetchInterval: ({state: {data, error, fetchStatus}}) =>
+      fetchStatus === "idle" ? poll.interval(error, data, terminal) : false });
   const stopping = useStopping(controls?.cancelRequestedAt);
   const cancel = useMutation({ mutationFn: () => controls?.cancel ? controls.cancel() : api.cancel(task.id),
     onSuccess: () => queries.invalidateQueries({ queryKey: ["run-tasks", token, agentId] }) });
@@ -108,7 +132,14 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
   // let a stale running snapshot hide the delivered reply or keep interactions active.
   const data = canRead ? query.data : undefined;
   const staleRun = terminal && data?.detail.run.status === "running";
-  const active = !terminal && data?.detail.run.status === "running";
+  const failure = query.error ?? (query.isFetching ? poll.failure?.error : undefined);
+  const interrupted = failure && !(failure instanceof Error && failure.name === "AbortError")
+    && poll.interval(failure, data, terminal) === false;
+  const blocked = !!interrupted && !terminal;
+  const since = failure && !interrupted ? poll.failure?.since : undefined;
+  const reconnecting = useElapsed(since, 4000);
+  const manual = useElapsed(since, 30000);
+  const active = !terminal && !blocked && data?.detail.run.status === "running";
   const calls = data?.detail.calls.filter((call) => call.kind === "interaction") ?? [];
   const pending = active && calls.some((call) => call.status === "pending" && Date.parse(call.deadlineAt) > Date.now());
   useEffect(() => blockBuildReload(active), [active]);
@@ -122,7 +153,8 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
   const label = login ?? (uncertain ? zh ? "执行中断，等待确认" : "Interrupted, awaiting confirmation"
     : (controls ? stopping : task.cancelRequested) && !terminal ? zh ? "正在停止…" : "Stopping…"
     : !canRead && !terminal ? waiting ?? (zh ? "正在执行" : "Running")
-    : !data && !terminal ? query.error ? zh ? "执行详情暂不可用" : "Execution details unavailable" : zh ? "正在读取执行过程…" : "Loading execution…"
+    : blocked ? progressError(failure, zh)
+    : !data && !terminal ? zh ? "正在读取执行过程…" : "Loading execution…"
     : active ? pending ? zh ? "等待你的回应" : "Waiting for your response" : zh ? "正在执行" : "Running"
     : data?.detail.run.outcome?.error === "model_refusal" ? zh ? "模型拒绝了这次请求" : "Model refused the request"
     : status === "completed" ? zh ? "已完成" : "Completed" : status === "cancelled" ? zh ? "已取消" : "Cancelled" : zh ? "执行未完成" : "Execution failed");
@@ -162,7 +194,12 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
       wakeRun();
     }
   }, [opened, sleeping, wakeRun]);
-  const failure = cancel.error ?? (opened ? wake.error : null) ?? (sleeping || (terminal && !opened) ? null : query.error);
+  const stoppingNow = !terminal && (cancel.isPending || (controls ? stopping : task.cancelRequested));
+  const notice = !terminal && !pending && !stoppingNow && (blocked || reconnecting)
+    ? blocked ? progressError(failure, zh) : zh ? "进度更新暂时中断，正在重连…" : "Progress updates paused. Reconnecting…" : undefined;
+  const refresh = <Button disabled={query.isFetching} onClick={() => void query.refetch()}>{zh ? "立即刷新" : "Refresh now"}</Button>;
+  const historyError = terminal && opened && !sleeping && interrupted;
+  const historyNotice = historyError ? <p className="mau-muted">{progressError(failure, zh)} {refresh}</p> : null;
   const diagnosticLabels: Record<string, string> = zh
     ? { mcp: "MCP 工具", plugin: "插件", auth: "登录或凭据", runtime: "内核运行" }
     : { mcp: "MCP tools", plugin: "Plugin", auth: "Login or credentials", runtime: "Runtime" };
@@ -199,22 +236,23 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     try { await sendAnswer(api, controls, claimId, id, entry.request, answer); }
     finally { await query.refetch(); }
   };
-  return <section className="mau-run" data-density="compact" data-run-id={run?.claimId} aria-label={label}>
-    {failure ? <p role="alert">{errorMessage(t, failure instanceof ApiError ? failure.code : "request_failed")} <Button onClick={() => void query.refetch()}>{zh ? "重试" : "Retry"}</Button></p> : null}
+  return <section className="mau-run" data-density="compact" data-run-id={run?.claimId} aria-label={notice ?? label}>
+    {cancel.error && !terminal ? <p role="alert">{zh ? "停止请求未完成" : "Stop request failed"} <Button onClick={() => cancel.mutate()}>{zh ? "重试停止" : "Retry stop"}</Button></p> : null}
     {interactions.filter(({request,call}) => active && call.status==="pending" && Date.parse(call.deadlineAt)>Date.now() && request.kind !== "approval" && request.kind !== "questions").map(({call}) =>
       <Interaction key={call.id} call={call} claimId={claimId} api={api} active={active} onAnswered={() => query.refetch()} controls={controls} />)}
     <RunMessage plan={plan} duration={durationLabel} id={claimId} parts={parts} fallbackText={!data || staleRun ? normalizeFileMarkdownLinks(fallback) : ""}
+      {...(notice ? {progressNotice: {label: notice, stopped: blocked, action: blocked || manual ? refresh : null}} : {})}
       onProcessToggle={setOpened}
-      {...(placeholder || notes.length ? {placeholder: {
+      {...(placeholder || notes.length || historyError ? {placeholder: {
         label: wake.isPending ? zh ? "正在唤醒伙伴…" : "Waking the partner…" : processLabel,
-        content: notes.length ? notes : sleeping ? <p className="mau-muted">{wake.isPending ? zh ? "伙伴醒来后会自动加载执行过程。" : "The process loads once the partner is awake."
-          : <>{zh ? "伙伴暂时不可用。" : "Partner unavailable. "}<Button onClick={() => wake.mutate()}>{zh ? "重试唤醒" : "Retry wake-up"}</Button></>}</p>
-          : opened && query.isFetching ? <p className="mau-muted">{zh ? "正在加载步骤…" : "Loading steps…"}</p> : null,
+        content: historyNotice ?? (notes.length ? notes : sleeping ? <p className="mau-muted">{wake.isPending ? zh ? "伙伴醒来后会自动加载执行过程。" : "The process loads once the partner is awake."
+          : <>{wake.error ? zh ? "唤醒伙伴失败。" : "Wake-up failed. " : zh ? "伙伴暂时不可用。" : "Partner unavailable. "}<Button onClick={() => wake.mutate()}>{zh ? "重试唤醒" : "Retry wake-up"}</Button></>}</p>
+          : opened && query.isFetching ? <p className="mau-muted">{zh ? "正在加载步骤…" : "Loading steps…"}</p> : null),
       }} : {})}
-      status={uncertain ? "interrupted" : !data && !terminal ? query.error ? "failed" : "running" : active ? "running" : status === "completed" ? "done" : status === "cancelled" ? "interrupted" : "failed"}
-      {...((!data && !terminal && query.error) || uncertain || status === "cancelled" || status === "failed" ? {statusText: label} : {})}
-      {...(active || (!data && !terminal && !query.error) ? {agentPresentation: {state: pending || (!canRead && waiting) ? "listening" as const : "working" as const, label: active || !canRead ? label : zh ? "正在执行" : "Running"}} : {})}
-      {...(!terminal && (controls ? !!controls.cancel : active) ? {cancel: {pending: cancel.isPending || (controls ? stopping : !!task.cancelRequested), onCancel: () => cancel.mutate()}} : {})}
+      status={uncertain ? "interrupted" : !terminal && (!data || active || blocked) ? "running" : status === "completed" ? "done" : status === "cancelled" ? "interrupted" : "failed"}
+      {...(uncertain || status === "cancelled" || status === "failed" ? {statusText: label} : {})}
+      {...(active || (!data && !terminal && !blocked) ? {agentPresentation: {state: pending || (!canRead && waiting) ? "listening" as const : "working" as const, label: active || !canRead || stoppingNow ? label : zh ? "正在执行" : "Running"}} : {})}
+      {...(!terminal && (controls ? !!controls.cancel : data?.detail.run.status === "running") ? {cancel: {pending: cancel.isPending || (controls ? stopping : !!task.cancelRequested), onCancel: () => cancel.mutate()}} : {})}
       {...(partnerLink ? {partnerLink} : {})} {...(incoming ? {incoming} : {})}
       onOpenResource={handleOpenResource}
       onResolveApproval={reply} onResolveQuestion={reply} onInsertPrompt={onInsertPrompt} />

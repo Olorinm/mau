@@ -9,7 +9,10 @@ export const rotationEvent = "mau:desktop-session";
 export const localTokenKey = "mau.localToken";
 export const authBlocked = (phase: Phase) => phase === "edge-auth" || phase === "local-auth" || phase === "local-help";
 export const sendingBlocked = (phase: Phase) => phase === "offline" || authBlocked(phase);
-const network = (e: Failure) => e.code === "network_error" || e.code === "request_timeout" || [502, 503, 504].includes(e.status);
+// A reachable Router reporting one Host failure is not a page-wide outage.
+const network = (e: Failure) => e.code === "network_error" || e.code === "request_timeout" ||
+  ([502, 503, 504].includes(e.status) && !["host_unavailable", "host_offline", "host_link_timeout",
+    "host_link_interrupted", "invalid_response"].includes(e.code));
 type Failure = { code: string; status: number };
 type Timer = ReturnType<typeof setTimeout>;
 

@@ -64,6 +64,7 @@ export class RunReader {
       this.api.events(this.claimId, this.view?.sequence ?? 0, signal, this.source),
     ]);
     signal?.throwIfAborted();
+    if (!detail?.run || !Array.isArray(detail.calls)) throw new ApiError("invalid_response", 200);
     // At completion superseded live fragments disappear. Rebuild once,
     // keeping the Host cursor space separate from legacy archive cursors.
     const rebuild = !terminalBeforeRead && this.view && detail.run.status !== "running";
@@ -71,6 +72,7 @@ export class RunReader {
       page = await this.api.events(this.claimId, 0, signal);
       signal?.throwIfAborted();
     }
+    if (!Array.isArray(page?.events) || typeof page.hasMore !== "boolean") throw new ApiError("invalid_response", 200);
     const previous = rebuild ? undefined : this.view;
     if (previous && (previous.runId !== detail.run.id || (this.source && page.historySource !== this.source)))
       throw new ApiError("invalid_response", 200);
@@ -81,7 +83,7 @@ export class RunReader {
     // available steps, even when the last read is an empty completion drain.
     const truncated = (!rebuild && this.truncated) || page.historyTruncated === true;
     for (const item of page.events) {
-      if (typeof item.event.type !== "string" || item.event.runId !== detail.run.id || !Number.isSafeInteger(item.sequence) || item.sequence <= 0)
+      if (typeof item?.event?.type !== "string" || item.event.runId !== detail.run.id || !Number.isSafeInteger(item.sequence) || item.sequence <= 0)
         throw new ApiError("invalid_response", 200);
       batch = appendRunEvent(batch, { sequence: item.sequence, event: item.event as unknown as HostEvent });
     }

@@ -224,6 +224,11 @@ it.skipIf(!existsSync(webRoot + "index.html"))("retains delivered history while 
   await see.poll(() => reads).toBe(4);
   await see(surface.getByRole("button", {name: "重试唤醒"})).toBeVisible();
   await see(surface).toContainText("已经交付的历史回复");
+  let resumes = 0;
+  await page.route("**/environment/resume", route => { resumes++; return route.fulfill({json:{}}); });
+  await surface.getByRole("button", {name: "重试唤醒"}).click();
+  await see.poll(() => reads).toBe(6);
+  expect(resumes).toBe(1);
   const afterWake = reads;
   await page.waitForTimeout(3500);
   expect(reads).toBe(afterWake);
@@ -691,3 +696,82 @@ for (const theme of ["light", "dark"] as const) it.skipIf(!existsSync(webRoot + 
     throw error;
   }
 },60000);
+
+it.skipIf(!existsSync(webRoot + "index.html"))("recovers progress in place, keeps the committed cursor and separates stop, refresh and terminal delivery", async () => {
+  const f = await mauFixture(cleanup, { webRoot });
+  await f.api(f.path, { profileId: "cloud" });
+  await f.settled();
+  const instance = await chromium.launch();
+  cleanup.push(() => instance.close());
+  const page = await instance.newPage({locale:"zh-CN", extraHTTPHeaders:f.edgeHeaders(), reducedMotion:"reduce"});
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.clock.install();
+  const runId = "poll-run", cursors: number[] = [];
+  let state = "running", mode = "first", stops = 0;
+  const ledger = await fakeLedger(page, f.agent.id, () => ({ state, runs: [{claimId:"poll", runId, phase:state === "running" ? "running" : "finished"}] }));
+  ledger.ask("poll-turn", "进度恢复测试", "running");
+  await page.route("**/turns/poll-turn/cancel", route => {
+    stops++;
+    return route.fulfill(stops === 1 ? {status:500, json:{error:"operation_failed"}} : {json:{status:"accepted"}});
+  });
+  await page.route("**/communication/runs/**", route => {
+    const url = new URL(route.request().url());
+    if (!url.pathname.endsWith("/events")) return route.fulfill({ json: { run: { id:runId, status:"running", answer:"" }, calls:[] } });
+    const after = Number(url.searchParams.get("after"));
+    cursors.push(after);
+    if (mode === "first" || mode === "once") {
+      mode = "ok";
+      return route.fulfill({status:500, json:{error:"operation_failed"}});
+    }
+    if (mode === "down") return route.fulfill({status:503, json:{error:"host_unavailable"}});
+    if (mode === "denied") return route.fulfill({status:403, json:{error:"forbidden"}});
+    const events = [{sequence:1, event:{runId, type:"native.tool", callId:"cmd", phase:"started",
+      native:{type:"commandExecution", command:"pwd"}}},
+      {sequence:2, event:{runId, type:"assistant.delta", text:"上次收到的内容"}}].filter(item => item.sequence > after);
+    return route.fulfill({json:{events, cursor:2, hasMore:false, historySource:"host"}});
+  });
+  await signIn(page, f.base);
+  const surface = page.locator(".mau-run"), row = surface.locator(".og-disclosure--room-run > .og-disclosure-row");
+  await see(surface).toContainText("上次收到的内容", {timeout:10000});
+  expect(cursors.slice(0,2)).toEqual([0,0]);
+  mode = "once";
+  await see.poll(() => cursors.length, {timeout:10000}).toBeGreaterThanOrEqual(4);
+  expect(cursors.slice(2,4)).toEqual([2,2]);
+  await see(surface.getByRole("alert")).toHaveCount(0);
+  await see(surface).not.toContainText("正在重连");
+  await surface.getByRole("button", {name:"停止",exact:true}).click();
+  await surface.getByRole("button", {name:"重试停止"}).click();
+  await see.poll(() => stops).toBe(2);
+  mode = "down";
+  await see(row).toContainText("进度更新暂时中断，正在重连", {timeout:10000});
+  await see(surface).toContainText("上次收到的内容");
+  await see(surface.getByRole("alert")).toHaveCount(0);
+  await see(row).not.toContainText("立即刷新");
+  mode = "ok";
+  await see(row).not.toContainText("正在重连", {timeout:10000});
+  mode = "down";
+  await see(row).toContainText("正在重连", {timeout:10000});
+  await page.clock.fastForward(31000);
+  const refresh = row.getByRole("button", {name:"立即刷新"});
+  await see(refresh).toBeEnabled();
+  await page.screenshot({path:"/tmp/mau-progress-reconnecting.png"});
+  mode = "denied";
+  await refresh.click();
+  await see(row).toContainText("无权查看此执行进度");
+  await see(surface.locator(".mau-action")).toHaveCount(0);
+  const count = cursors.length;
+  await page.clock.fastForward(20000);
+  expect(cursors.length).toBe(count);
+  mode = "down";
+  await refresh.click();
+  await see.poll(() => cursors.length).toBeGreaterThan(count);
+  state = "completed";
+  ledger.reply("poll-turn", "已收到最终答复");
+  ledger.turn("poll-turn", "completed");
+  await see(surface).toHaveAttribute("aria-label", "已完成");
+  await see(surface).toContainText("已收到最终答复");
+  await see(surface).not.toContainText("正在重连");
+  expect(stops).toBe(2);
+  expect(errors).toEqual([]);
+}, 60000);

@@ -130,3 +130,15 @@ it("does not probe for socket backoff and suppresses a single failure even after
   expect(recovery.snapshot()).toBe("online");
   expect(probe).not.toHaveBeenCalled();
 });
+
+it("keeps one Host's transport and protocol errors local to the progress reader", async () => {
+  const probe = vi.fn();
+  stop = recovery.start(session, probe, vi.fn());
+  for (const [code, status] of [["host_unavailable", 503], ["host_offline", 503], ["invalid_response", 502]] as const) {
+    const error = new ApiError(code, status);
+    await expect(recovery.run(old, true, async () => { throw error; })).rejects.toBe(error);
+    expect(recovery.snapshot()).toBe("online");
+  }
+  await vi.advanceTimersByTimeAsync(35000);
+  expect(probe).not.toHaveBeenCalled();
+});

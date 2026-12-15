@@ -97,12 +97,18 @@ function RoomTextContent(props: {
   );
 }
 
+type ProgressNotice = { label: string; stopped: boolean; action: ReactNode };
+
 type RoomRunCancel = { pending: boolean; onCancel(): void };
 
-function RoomRunLeadingControl(props: { motion?:keyof typeof pixels; presentation?: AgentStatePresentation; cancel?: RoomRunCancel }) {
+function RoomRunLeadingControl(props: { stopped?: boolean; motion?:keyof typeof pixels; presentation?: AgentStatePresentation; cancel?: RoomRunCancel }) {
   const { t } = useI18n();
   const [touchArmed, setTouchArmed] = useState(false);
   const lastPointerTypeRef = useRef("");
+  if (props.stopped) return props.cancel ? (
+    <button type="button" className="room-run-leading-slot" aria-label={t("rooms.stopRun")}
+      disabled={props.cancel.pending} onClick={props.cancel.onCancel}><Square size={13} /></button>
+  ) : null;
   const indicator = <span className="mau-action" data-motion={props.motion??"think"}>{pixels[props.motion??"think"]}</span>;
   if (!props.cancel) {
     return <span className="room-run-leading-slot">{indicator}</span>;
@@ -205,6 +211,7 @@ function RoomAgentMessageBody(props: {
   onPreviewImage?(image: ChatImagePayload): void;
   onOpenResource?(resource: ChatResourceRef, action?: ChatResourceAction): void;
   resourceContext?: ChatResourceContext;
+  progressNotice?: ProgressNotice;
   agentPresentation?: AgentStatePresentation;
 }) {
   const { t } = useI18n();
@@ -264,7 +271,7 @@ function RoomAgentMessageBody(props: {
         <ApprovalInteractionCard key={group.key} part={group.part} onResolveApproval={props.onResolveApproval} /> :
         group.type==="question" ? <QuestionInteractionCard key={group.key} part={group.part} pendingQuestionIds={props.pendingQuestionIds} onResolveQuestion={props.onResolveQuestion}/> : null)}
       {choice && <RoomActivityBlock {...props} entries={[choice]} activeChoiceFormKey={choice.groupKey} />}
-      {props.status==="running" && !!props.plan?.length && <Plan steps={props.plan} />}
+      {props.status==="running" && !props.progressNotice?.stopped && !!props.plan?.length && <Plan steps={props.plan} />}
       {visibleProcessGroups.length || props.incoming?.length || props.placeholder || props.plan?.length ? (
         <RoomRunDetailsBlock
           incoming={props.incoming}
@@ -283,6 +290,7 @@ function RoomAgentMessageBody(props: {
           onPreviewImage={props.onPreviewImage}
           onOpenResource={props.onOpenResource}
           resourceContext={props.resourceContext}
+          progressNotice={props.progressNotice}
           agentPresentation={props.agentPresentation}
           cancel={props.cancel}
           live={props.status === "running"}
@@ -334,13 +342,14 @@ function RoomAgentMessageBody(props: {
           shown no process yet keeps its own line. */}
       {props.status === "running" && !(visibleProcessGroups.length || props.incoming?.length || props.placeholder || props.plan?.length) ? (
         <div className="room-chat-thinking-row">
-          <RoomRunLeadingControl presentation={props.agentPresentation} cancel={props.cancel} />
+          <RoomRunLeadingControl stopped={props.progressNotice?.stopped} presentation={props.agentPresentation} cancel={props.cancel} />
           <div
             className={props.agentPresentation ? "room-chat-thinking room-chat-agent-live" : "room-chat-thinking"}
             ref={takeMeasureRef()}
           >
-            {props.agentPresentation?.label ?? <TextShimmer>{t("rooms.thinking")}</TextShimmer>}
+            {props.progressNotice?.label ?? props.agentPresentation?.label ?? <TextShimmer>{t("rooms.thinking")}</TextShimmer>}
           </div>
+          {props.progressNotice?.action}
         </div>
       ) : null}
       {props.status !== "running" &&
@@ -470,6 +479,7 @@ function RoomRunDetailsBlock(props: {
   onPreviewImage?(image: ChatImagePayload): void;
   onOpenResource?(resource: ChatResourceRef, action?: ChatResourceAction): void;
   resourceContext?: ChatResourceContext;
+  progressNotice?: ProgressNotice;
   agentPresentation?: AgentStatePresentation;
 }) {
   const { t } = useI18n();
@@ -509,6 +519,7 @@ function RoomRunDetailsBlock(props: {
   const total=props.plan?.length??0, done=props.plan?.filter(x=>x.status==="completed").length??0;
   const rejected=items.some(x=>activityItemStatus(x)==="rejected" || (x.type==="tool" && x.call?.approvalStatus==="rejected"));
   const origin = incoming.map(row=>row.summary);
+  const notice = live && !listening ? props.progressNotice : undefined;
   const summaryText = incoming.length && !items.length && !total && (live || settled)
     ? [...origin, ...(live && props.agentPresentation?.label === (zh ? "正在执行" : "Running") ? [liveSummary] : [])].join(" · ")
     : live ? liveSummary : props.placeholder && !items.length && settled ? props.placeholder.label : [
@@ -519,17 +530,18 @@ function RoomRunDetailsBlock(props: {
   return (
     <Disclosure
       variant="room-run"
-      active={live}
+      active={live && !notice?.stopped}
+      trailing={notice?.action}
       defaultOpen={shouldOpenByDefault}
       onToggle={props.onProcessToggle}
       leading={
         live || props.cancel ? (
-          <RoomRunLeadingControl motion={motion} presentation={props.agentPresentation} cancel={props.cancel} />
+          <RoomRunLeadingControl stopped={notice?.stopped} motion={motion} presentation={props.agentPresentation} cancel={props.cancel} />
         ) : null
       }
       summary={
         <span>
-          {live ? <TextShimmer>{summaryText}</TextShimmer> : renderActivitySummary(summaryText)}
+          {notice ? notice.label : live ? <TextShimmer>{summaryText}</TextShimmer> : renderActivitySummary(summaryText)}
         </span>
       }
     >
