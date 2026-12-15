@@ -421,7 +421,7 @@ it.skipIf(!existsSync(webRoot + "index.html"))("keeps partner questions readable
   });
   try {
     await signIn(page, f.base);
-    for (const [label, state] of [["已取消", "canceled"], ["执行结果待确认", "unknown"]]) {
+    for (const [label, state] of [["已取消", "canceled"], ["执行中断，等待确认", "unknown"]]) {
       const toggle = page.getByRole("button", { name: "收到 chief 的询问 · " + label, exact: true });
       await toggle.click();
       const run = page.locator(".mau-run").filter({ has: toggle });

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { resolvePartner, router, type Client, type Partner } from "./client.js";
+import { mau, resolvePartner, router, type Client, type Partner } from "./client.js";
 import { CliError, fail, text, type Command } from "./command.js";
 
 // Router's owner ledger (`/_agent-router/v1/web`): chats, their events, turns and cards.
@@ -7,6 +7,11 @@ const web = router + "/web";
 const chatPath = (chatId: string) => `${web}/chats/${encodeURIComponent(chatId)}`;
 const directChat = (partner: Partner) => `dm:${partner.id}`;
 const active = new Set(["queued", "running", "waiting"]);
+const partnerThread = (chatId: string) => /^obs:([^:]+):(ps-[0-9a-f]{32})$/.exec(chatId);
+function visibleCard(chatId: string, card: any) {
+  if (!partnerThread(chatId) || card.source !== "router") return card;
+  return { ...card, text: "执行中断，结果未确认。结束本轮后，如需重试，请重新发送。", choices: [{ choiceId: "1", label: "结束本轮" }] };
+}
 const waitOption = { "no-wait": { type: "boolean" as const, help: "Return at once instead of waiting for the partner's turn." } };
 
 /** The owner's direct chat with the partner; Router creates it on first use. */
@@ -129,16 +134,16 @@ export const chatCommands: Command[] = [
       return client().post(chatPath(chat.chatId) + "/reset", { idempotencyKey: randomUUID() });
     } },
 
-  { path: ["card", "list"], args: "[NAME]", summary: "The cards that wait for your answer (approvals, questions, schedule confirmations): of one partner's direct chat, or of every chat.",
+  { path: ["card", "list"], args: "[NAME]", summary: "List pending cards in a partner's direct chat and threads, or in every chat.",
     run: async ({ args, client }) => {
       const partners = await client().partners(), name = (id: string) => partners.find(partner => partner.id === id)?.name ?? id;
       const partner = args[0] === undefined ? undefined : resolvePartner(partners, args[0]);
       // A partner nobody has written to yet has no chat, and so no cards.
-      const chats = (await allChats(client())).filter(chat => chat.pendingCards > 0 && (!partner || chat.chatId === directChat(partner)));
+      const chats = (await allChats(client())).filter(chat => chat.pendingCards > 0 && (!partner || chat.chatId === directChat(partner) || partnerThread(chat.chatId)?.[1] === partner.id));
       const data: unknown[] = [];
       for (const chat of chats) {
         const events = await eventsBack(client(), chat.chatId, found => pendingCards(found).length >= chat.pendingCards);
-        data.push(...pendingCards(events).map(card => ({ ...card, chatId: chat.chatId, partner: name(card.agentId) })));
+        data.push(...pendingCards(events).map(card => ({ ...visibleCard(chat.chatId, card), chatId: chat.chatId, partner: name(card.agentId) })));
       }
       return { data };
     } },
@@ -154,6 +159,7 @@ export const chatCommands: Command[] = [
         if (reply.status === 200) { chatId = candidate; card = reply.data; break; }
       }
       if (!chatId) return fail("card_not_found", { cardId });
+      card = visibleCard(chatId, card);
       const choices: Array<{ choiceId: string; label: string }> = card.choices ?? [];
       const choice = choices.find(item => item.choiceId === answer) ?? choices.find(item => item.label === answer);
       if (!choice && !card.freeText) fail("choice_not_found", { cardId, choices });
@@ -161,10 +167,12 @@ export const chatCommands: Command[] = [
       // turn that is over, continues nothing. Read before answering: the turn may end right after.
       const turn = options["no-wait"] || !card.turnId ? undefined : await client().call("GET", `${chatPath(chatId)}/turns/${encodeURIComponent(card.turnId)}`);
       const seq = (await client().get(`${chatPath(chatId)}/events?limit=1`)).lastSeq as number;
-      const answered = await client().post(`${chatPath(chatId)}/cards/${encodeURIComponent(cardId)}/answer`,
+      const thread = partnerThread(chatId);
+      const path = thread ? `${mau}/agents/${encodeURIComponent(thread[1]!)}/sessions/${thread[2]}` : chatPath(chatId);
+      const answered = await client().post(`${path}/cards/${encodeURIComponent(cardId)}/answer`,
         { idempotencyKey: randomUUID(), ...(choice ? { choiceId: choice.choiceId } : { text: answer }) });
       if (answered.status === "stale") fail("card_already_answered", { card: answered.card });
-      const result = { chatId, card: answered.card };
+      const result = { chatId, card: visibleCard(chatId, answered.card) };
       return turn?.status === 200 && active.has(turn.data.state) ? { ...result, ...await followTurn(client(), chatId, seq, () => card.turnId) } : result;
     } },
 ];

@@ -224,7 +224,7 @@ function LedgerCardView({ client, api, chatId, card, answer }: {
     </form> : null}
     {card.status !== "pending" ? <p className="mau-muted mau-card-status"><StatusLine tone={card.status === "approved" ? "success" : "neutral"}>
       {interruptedWork && card.status === "answered" ? (zh ? "已结束本轮，未重试" : "Turn ended without retry")
-        : closed ? t(closed) : card.summary || (cardStatusNames[card.status]?.[zh ? 0 : 1] ?? card.status)}</StatusLine></p> : null}
+        : closed ? t(closed) : [cardStatusNames[card.status]?.[zh ? 0 : 1] ?? card.status, card.summary].filter(Boolean).join(" · ")}</StatusLine></p> : null}
     {answer?.state === "stale" ? <p className="mau-muted">{t("card.answeredElsewhere")}</p> : null}
     {answerError}
   </div>;
