@@ -48,6 +48,7 @@ it("the owner opens a thread with a partner, which names it, sends work out of i
   // The first turn is told where the thread came from, what it was opened on, and the owner's words. It is the owner's own turn.
   expect(first.delivered).toBeUndefined();
   expect(first.text).toContain(`This is the first turn of the thread "Pull last week's signups.", which the owner opened from session `);
+  expect(first.text).toContain("This title was auto-generated; rename it with threads(rename=...) once the topic is clear.");
   expect(first.text).toContain(`helper: "Signups fell 4% last week."`);
   expect(first.text.endsWith("The owner asked:\nPull last week's signups.\nBy channel.")).toBe(true);
   // The same key is the same thread and the same turn.
@@ -210,6 +211,8 @@ it("forwards the owner's words and sourceSession automatically so text is option
   // and dismiss also works inside owner threads.
   const opened = await f.api(`/agents/${f.agent.id}/sessions`, { text: "Audit auth error logs.", key: "t-auth" });
   const threadTurn = await f.turnOf(f.agent.id, 3);
+  expect(threadTurn.told.partners).toContain("dev");
+  expect(threadTurn.text).toMatch(/^\nThis is the first turn of the thread/);
   const fromThread = await threadTurn.call("partners", { message: { to: "dev", text: "Focus on 502 spikes." } });
   expect(fromThread).toMatchObject({ status: "sent" });
   const work3 = await f.turnOf(dev.id, 2);

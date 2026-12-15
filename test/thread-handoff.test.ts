@@ -137,6 +137,7 @@ it("a kernel without fork receives the original, in-turn supplements and receipt
   expect(job.text).toContain("session_search");
   expect(job.body.context).toBeUndefined();
   expect(job.text).toContain("first turn of the thread");
+  expect(job.text).not.toContain("This title was auto-generated");
   expect((await f.thread(id, session)).length).toBeGreaterThan(0);
   end(job);
 }, 45_000);

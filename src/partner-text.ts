@@ -72,7 +72,9 @@ export const QUOTED_ROUNDS = 10, QUOTED_TEXT_BYTES = 4_000, OPENING_BYTES = 22_0
  * opened the thread chose the title and how many rounds, and wrote none of it.
  */
 export function threadOpening(input: { title: string; source: string; by: "owner" | "you"; quotes: Array<{ by: string; text: string }>; asked: string }): string {
-  const opening = [`This is the first turn of the thread ${JSON.stringify(input.title)}, which ${input.by === "owner" ? "the owner opened" : "you opened"} from session ${input.source}. Nothing else of that session is here; session_search reads it when you need more. The owner reads and answers in this thread, and your answers stay here.`,
+  // Some kernels concatenate the roster JSON and the first text block.
+  const opening = ["", `This is the first turn of the thread ${JSON.stringify(input.title)}, which ${input.by === "owner" ? "the owner opened" : "you opened"} from session ${input.source}. Nothing else of that session is here; session_search reads it when you need more. The owner reads and answers in this thread, and your answers stay here.`,
+    ...(input.by === "owner" ? ["This title was auto-generated; rename it with threads(rename=...) once the topic is clear."] : []),
     ...(input.quotes.length ? ["", "Taken along from there, word for word:", ...input.quotes.map(quote => `${quote.by === "owner" ? "The owner" : quote.by === "you" ? "You" : quote.by}: ${JSON.stringify(quote.text)}`)] : []),
     "", "The owner asked:", input.asked].join("\n");
   // A full-sized owner message already fills Router's input. Keep it verbatim.
