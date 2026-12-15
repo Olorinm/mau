@@ -14,7 +14,7 @@ body {
 @media (pointer: coarse) {
   :is(
     .opengrove-action, .room-message-toolbar-button, .room-composer-reply-close,
-    .mau-header-button, .room-header-tool-button, :is(.mau-side-close, .mau-side-action),
+    .mau-header-button, .room-header-tool-button, .mau-side-head > :is(button, a),
     .room-message-search-field button, .rooms-search-clear, .mau-roster h3 button,
     .agent-circle-button, .agent-segmented button, .thread-question-card-nav button,
     .thread-resource-card-action, .agent-composer-send
@@ -545,9 +545,10 @@ button.mau-chat-title:enabled:hover {
 .mau-chat-header .room-header-actions {
   gap: var(--sp-2);
 }
-/* Round glass buttons of a header: back, search, what else the conversation offers. */
+/* Shared glass surface for conversation and side panel controls. */
 .mau-header-button,
 .mau-chat-header .room-header-tool-button,
+.mau-side-head > :is(button, a),
 .mau-roster-back {
   border: 0;
   background: var(--c-glass);
@@ -569,6 +570,7 @@ button.mau-chat-title:enabled:hover {
 .mau-header-button:hover,
 .mau-header-button[aria-pressed="true"],
 .mau-chat-header .room-header-tool-button:hover,
+.mau-side-head > :is(button:enabled, a):hover,
 .mau-roster-back:hover {
   background: color-mix(in srgb, var(--c-glass), var(--c-text) 8%);
 }
@@ -829,7 +831,6 @@ button.mau-chat-title:enabled:hover {
   flex: 1;
   min-width: 0;
 }
-:is(.mau-side-close, .mau-side-action),
 .mau-roster[data-view="list"] h3 button {
   display: grid;
   flex: none;
@@ -841,13 +842,6 @@ button.mau-chat-title:enabled:hover {
   line-height: 1;
   place-items: center;
 }
-:is(.mau-side-close, .mau-side-action) {
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  background: var(--c-surface);
-}
-:is(.mau-side-close, .mau-side-action):hover,
 .mau-roster[data-view="list"] h3 button:hover {
   background: var(--c-fill);
   color: var(--c-text);
@@ -969,13 +963,43 @@ button.mau-chat-title:enabled:hover {
   overflow: hidden;
 }
 .mau-side-head {
+  --side-control-size: 32px;
   display: flex;
   flex: none;
   align-items: center;
-  gap: var(--space-label);
+  gap: 6px;
   min-height: 52px;
-  padding: 8px 10px 8px var(--space-row-x);
+  padding: 8px 12px 8px var(--space-row-x);
 }
+@media (pointer: coarse) {
+  .mau-side-head { gap: calc(44px - var(--side-control-size)); }
+}
+.mau-side-head > :is(button, a) {
+  display: grid;
+  place-items: center;
+  flex: none;
+  box-sizing: border-box;
+  height: var(--side-control-size);
+  width: var(--side-control-size);
+  padding: 0;
+  border-radius: 50%;
+}
+.mau-side-head > .mau-side-pill {
+  width: auto;
+  padding-inline: 12px;
+  border-radius: var(--r-pill);
+  font-size: var(--fs-note);
+  font-weight: var(--fw-medium);
+  line-height: 1;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.mau-side-head > .mau-side-pill:enabled { color: var(--c-action); }
+.mau-side-head > .mau-side-pill:disabled {
+  color: var(--c-text-secondary);
+  cursor: default;
+}
+.mau-side-head > .mau-side-pill[aria-busy="true"] { cursor: progress; }
 .mau-side-head > div {
   display: grid;
   flex: 1;
@@ -990,11 +1014,6 @@ button.mau-chat-title:enabled:hover {
 .mau-side-head small {
   color: var(--c-text-secondary);
   font-size: var(--fs-caption);
-}
-.mau-side-link {
-  color: var(--c-action);
-  font-size: var(--fs-note);
-  white-space: nowrap;
 }
 
 /*

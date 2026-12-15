@@ -673,7 +673,7 @@ for (const theme of ["light", "dark"] as const) it.skipIf(!existsSync(webRoot + 
     await see(head.locator("div > strong")).toHaveAttribute("title","src/overview.md");
     await see(head.locator(".mau-side-close svg")).toBeVisible();
     await see(head.locator(".mau-side-action")).toHaveCount(0);
-    await see(head.locator(".primary-button")).toBeDisabled();
+    await see(head.getByRole("button", { name: "保存" })).toHaveCount(0);
     const editor = page.locator(".mau-workspace .markdown-rich-editor .ProseMirror");
     await see(editor.locator("h1")).toHaveText("执行过程");
     await shot("editor");
@@ -682,7 +682,7 @@ for (const theme of ["light", "dark"] as const) it.skipIf(!existsSync(webRoot + 
     const saving=page.waitForRequest(req=>req.url().endsWith("/workspace") && !!req.postDataJSON()?.save);
     await page.locator(".mau-workspace").getByRole("button",{name:"保存"}).click();
     expect((await saving).postDataJSON().save).toMatchObject({content:expect.stringContaining("updated"), revision:"a".repeat(64)});
-    await see(head.locator(".primary-button")).toBeDisabled();
+    await see(head.getByRole("button", { name: "保存" })).toHaveCount(0);
     await head.locator(".mau-side-close").click();
     await see(head).toHaveCount(0);
     expect(errors).toEqual([]);
@@ -713,15 +713,22 @@ for (const theme of ["light", "dark"] as const) it.skipIf(!existsSync(webRoot + 
   }));
   const external = ["report.HTML", "index.htm", "cover.png", "demo.mp4", "clip.wav", "guide.pdf", "archive.zip", "book.xlsx", "raw.xyz", "out/"];
   const paths = [...external, "main.ts", "settings.json", "guide.md"];
+  const writes: string[] = [];
+  const saved = new Map<string, string>();
+  const firstWrite = Promise.withResolvers<void>();
   ledger.ask("files", "请整理项目文件。", "completed");
   ledger.reply("files", paths.map(name => `[${name}](file:///demo/${name})`).join(" · "));
-  await page.route("**/_mau/v1/agents/*/workspace", route => {
-    const { path } = route.request().postDataJSON();
-    reads.push(path);
+  await page.route("**/_mau/v1/agents/*/workspace", async route => {
+    const { path, save } = route.request().postDataJSON();
+    if (save) {
+      writes.push(save.content);
+      await firstWrite.promise;
+      saved.set(path, save.content);
+    } else reads.push(path);
     const content = path.endsWith(".ts") ? 'const count: number = 12;\nconsole.log("ready");\n'.repeat(80)
       : path.endsWith(".json") ? '{\n  "enabled": true,\n  "count": 12\n}'
       : path.endsWith(".md") ? "# 指南\n\n第一段。" : "<title>Demo</title>";
-    return route.fulfill({ json: { content, revision: "a".repeat(64) } });
+    return route.fulfill({ json: { content: saved.get(path) ?? content, revision: "a".repeat(64) } });
   });
   await signIn(page, f.base);
   const link = (name: string) => page.locator(`[data-resource-path="/demo/${name}"]`);
@@ -757,12 +764,31 @@ for (const theme of ["light", "dark"] as const) it.skipIf(!existsSync(webRoot + 
       await panel.getByRole("button", { name: "在 Finder 中显示" }).click();
       await see.poll(() => messages.slice(-2)).toEqual(["openPath", "revealPath"].map(action => ({ action, path: "/demo/main.ts" })));
     }
+    const save = panel.getByRole("button", { name: "保存" });
+    await see(save).toHaveCount(0);
     await panel.locator(".cm-line").first().click();
     await page.keyboard.type("x");
-    await see(panel.getByRole("button", { name: "保存" })).toBeEnabled();
+    await see(save).toBeEnabled();
+    expect(await panel.locator("header button").evaluateAll(buttons => buttons.map(button => button.offsetHeight)))
+      .toEqual([32, 32, 32, 32]);
+    const shortcut = theme === "light" ? "Control+s" : "Meta+s";
+    if (name === "main.ts") {
+      await page.keyboard.press(shortcut);
+      await see(save).toHaveAttribute("aria-busy", "true");
+      await see(save).toBeDisabled();
+      await page.keyboard.press(shortcut);
+      await page.keyboard.type("later");
+      firstWrite.resolve();
+      await see(save).toBeEnabled();
+      await see(panel.locator(".cm-line").first()).toContainText("xlater");
+      expect(writes).toHaveLength(1);
+    }
+    await page.keyboard.press(shortcut);
+    await see(save).toHaveCount(0);
   }
   await link("guide.md").click();
   await see(panel.locator(".ProseMirror h1")).toHaveText("指南");
-  expect(reads).toEqual(["/demo/report.HTML", "/demo/main.ts", "/demo/settings.json", "/demo/guide.md"]);
+  expect(writes).toHaveLength(3);
+  expect([...new Set(reads)]).toEqual(["/demo/report.HTML", "/demo/main.ts", "/demo/settings.json", "/demo/guide.md"]);
   expect(errors).toEqual([]);
 }, 40000);

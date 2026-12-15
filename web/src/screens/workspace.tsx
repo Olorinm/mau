@@ -1,11 +1,11 @@
 import { createContext, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { FileEditor } from "@olorinm/agent-ui/pages";
-import { Button, ProductIcon } from "@olorinm/agent-ui/app";
+import { ProductIcon } from "@olorinm/agent-ui/app";
 import { mauApi } from "../api/client";
 import { useI18n } from "../i18n";
 import { nativeBridge } from "./resource-open";
-import { SideHead } from "./side-views";
+import { DocumentPanel } from "./side-views";
 
 export type WorkspaceTarget = { kind: "workspace"; agentId: string; runId: string; path: string };
 export const OpenWorkspace = createContext<((target: WorkspaceTarget) => void) | undefined>(undefined);
@@ -35,38 +35,32 @@ export function WorkspaceSideView({ target, token, close }: { target: WorkspaceT
   const revealLabel = zh ? "在 Finder 中显示" : "Reveal in Finder";
   const format = path.split(".").at(-1)?.toLowerCase() ?? "text";
   return (
-    <aside className="mau-side-card mau-side-view mau-side-document mau-workspace" aria-label={zh ? "文件编辑器" : "File editor"}>
-      <SideHead title={path.split("/").at(-1) || path} titleHint={path} onClose={close}>
-        {bridge && localPath ? <>
-          <button type="button" className="mau-side-action" title={openLabel} aria-label={openLabel}
-            onClick={() => bridge.postMessage({ action: "openPath", path: localPath })}>
-            <ProductIcon name="external" size={16} />
-          </button>
-          <button type="button" className="mau-side-action" title={revealLabel} aria-label={revealLabel}
-            onClick={() => bridge.postMessage({ action: "revealPath", path: localPath })}>
-            <ProductIcon name="folderOpen" size={16} />
-          </button>
-        </> : null}
-        <Button
-          variant="primary"
-          disabled={!file.data || draft === undefined || draft === file.data.content || save.isPending}
-          onClick={() => save.mutate(draft!)}
-        >
-          {zh ? "保存" : "Save"}
-        </Button>
-      </SideHead>
-      <div className="mau-side-body">
-        {file.isPending ? (
-          <p className="mau-muted" role="status">{zh ? "正在加载…" : "Loading…"}</p>
-        ) : file.isError ? (
-          <p className="mau-error" role="alert">{zh ? "无法打开此工作区文件" : "Workspace file unavailable"}</p>
-        ) : (
-          <FileEditor value={file.data.content} format={format === "md" ? "markdown" : format} onChange={edit} />
-        )}
-        {save.isError ? (
-          <p className="mau-error" role="alert">{zh ? "保存失败，请检查文件是否已变更" : "Save failed. Check for changes."}</p>
-        ) : null}
-      </div>
-    </aside>
+    <DocumentPanel workspace title={path.split("/").at(-1) || path} titleHint={path} onClose={close}
+      save={{
+        dirty: !!file.data && draft !== undefined && draft !== file.data.content,
+        pending: save.isPending,
+        submit: () => { if (draft !== undefined) save.mutate(draft); },
+      }}
+      actions={bridge && localPath ? <>
+        <button type="button" className="mau-side-action" title={openLabel} aria-label={openLabel}
+          onClick={() => bridge.postMessage({ action: "openPath", path: localPath })}>
+          <ProductIcon name="external" size={16} />
+        </button>
+        <button type="button" className="mau-side-action" title={revealLabel} aria-label={revealLabel}
+          onClick={() => bridge.postMessage({ action: "revealPath", path: localPath })}>
+          <ProductIcon name="folderOpen" size={16} />
+        </button>
+      </> : null}>
+      {file.isPending ? (
+        <p className="mau-muted" role="status">{zh ? "正在加载…" : "Loading…"}</p>
+      ) : file.isError ? (
+        <p className="mau-error" role="alert">{zh ? "无法打开此工作区文件" : "Workspace file unavailable"}</p>
+      ) : (
+        <FileEditor value={draft ?? file.data.content} format={format === "md" ? "markdown" : format} onChange={edit} />
+      )}
+      {save.isError ? (
+        <p className="mau-error" role="alert">{zh ? "保存失败，请检查文件是否已变更" : "Save failed. Check for changes."}</p>
+      ) : null}
+    </DocumentPanel>
   );
 }

@@ -252,6 +252,8 @@ it.skipIf(!built)("with a local login uploads attachments and opens saved images
   await see(fileView.locator(".mau-side-head strong")).toHaveText("notes.txt");
   await see(fileView.locator(".mau-side-text")).toHaveText("备忘");
   await checkIcon(fileView.locator(".mau-side-close"));
+  await see(fileView.locator(".mau-side-close")).toHaveCSS("height", "32px");
+  await see(fileView.getByRole("button", { name: "下载" })).toHaveCSS("height", "32px");
   const [download] = await Promise.all([page.waitForEvent("download"), fileView.getByRole("button", { name: "下载", exact: true }).click()]);
   expect(download.suggestedFilename()).toBe("notes.txt");
   await fileView.getByRole("button", { name: "关闭", exact: true }).click();
