@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { chromium, expect as see, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
+import { chromium, webkit, expect as see, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
 import { SPENT_IDLE_MS, SPENT_TOKENS, type SessionUse } from "../src/partner-sessions.js";
 import { continuedText } from "../src/partner-text.js";
 import { partnersFixture, type PartnersFixture, type Turn } from "./fixtures/partners.js";
@@ -14,8 +14,8 @@ const built = existsSync(webRoot + "index.html");
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); vi.unstubAllGlobals(); });
 
-async function browser(f: PartnersFixture) {
-  const instance = await chromium.launch({ headless: true });
+async function browser(f: PartnersFixture, engine = chromium) {
+  const instance = await engine.launch({ headless: true });
   cleanup.push(() => instance.close());
   const context = await instance.newContext({ locale: "zh-CN", reducedMotion: "reduce", viewport: { width: 1280, height: 900 }, extraHTTPHeaders: f.edgeHeaders() });
   const page = await context.newPage();
@@ -29,6 +29,38 @@ const openChat = async (page: Page, f: PartnersFixture, agentId: string) => {
   await page.goto(f.base + "?agent=" + encodeURIComponent(agentId));
   await see(chip(page, agentId)).toHaveAttribute("aria-current", "true");
 };
+
+it.skipIf(!built)("keeps cancellation on the stopped turn while the next thread message starts, including after reload", async () => {
+  const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id;
+  await f.say(id, "主对话");
+  await f.turnOf(id);
+  const end = f.hold();
+  const thread = await f.mau.partners.open("@alice:example.test", id, "第一轮", "first");
+  await f.turnOf(id, 1);
+  const { page, errors } = await browser(f);
+  const row = page.locator(`[data-thread-row="${thread.id}"]`), panel = page.locator(`[data-thread-page="${thread.id}"]`);
+  await openChat(page, f, id);
+  await row.click();
+  await see(panel).toContainText("第一轮");
+  await f.mau.partners.reply("@alice:example.test", id, thread.id, "排队的下一轮", "second");
+  await see(panel).toContainText("排队的下一轮");
+  const control = (await f.service.runtime(id)).extension!.control!;
+  expect(await control.cancel(thread.id, thread.turnId)).toMatchObject({ status: "accepted" });
+  const next = await f.turnOf(id, 2);
+  expect(next.text).toBe("排队的下一轮");
+  const check = async () => {
+    await see(panel.locator('.mau-run[aria-label="已取消"]')).toHaveCount(1);
+    await see(panel.locator(".mau-run").last()).toHaveAttribute("aria-label", "正在执行");
+    await see(panel.getByText("正在停止当前任务。", { exact: true })).toHaveCount(0);
+  };
+  await check();
+  await page.reload();
+  await row.click();
+  await check();
+  end(next, "第二轮完成");
+  await see(panel).toContainText("第二轮完成");
+  expect(errors).toEqual([]);
+}, 45_000);
 
 it.skipIf(!built)("docks an interrupted thread above its composer and releases the next message without replay", async () => {
   const f = await partnersFixture(cleanup, { webRoot }), path = `/agents/${f.agent.id}/sessions`;
@@ -152,6 +184,52 @@ it.skipIf(!built)("opens the pressed thread once even when a new thread shifts t
   await see(panel).toBeVisible();
   expect(errors).toEqual([]);
 }, 45_000);
+
+for (const engine of [chromium, webkit]) {
+  it.skipIf(!built || (engine === webkit && !process.env.CI && !existsSync(webkit.executablePath())))(
+    `opens the original unread title on a stationary press across a live reorder (${engine.name()})`, async () => {
+      const f = await partnersFixture(cleanup, { webRoot });
+      const { hub, trip, end, messageIds } = await partnerConversations(f);
+      const current = f.record(messageIds[0]!).sessionId!;
+      const target = await f.mau.partners.open("@alice:example.test", trip.id, "整理费用明细", "expenses");
+      end(await f.turnOf(trip.id, 1), "新的费用明细");
+      await f.say(hub, "再确认一次");
+      const asking = await f.turnOf(hub, 2);
+      const { page, errors } = await browser(f, engine);
+      await openChat(page, f, trip.id);
+      const row = (id: string) => page.locator(`[data-thread-row="${id}"]`);
+      const panel = page.locator("[data-thread-page]");
+      await row(current).click();
+      await see(panel).toHaveAttribute("data-thread-page", current);
+      await see(row(target.id).locator(".mau-thread-dot")).toBeVisible();
+      // A partner starts working in the older thread. This moves the pressed row itself in
+      // the DOM. Simply inserting another row before it leaves pointer capture intact.
+      const label = row(target.id).locator(".mau-roster-thread-name");
+      await label.hover();
+      const box = (await label.boundingBox())!, y = box.y + box.height / 2;
+      await page.mouse.down();
+      await asking.call("partners", { message: { to: "korea-trip", session: current, text: "再确认一次" } });
+      await f.turnOf(trip.id, 2);
+      await expect.poll(async () => (await row(target.id).boundingBox())!.y).toBeGreaterThan(y);
+      await see(panel).toHaveAttribute("data-thread-page", current);
+      await page.mouse.up();
+      await see(panel).toHaveAttribute("data-thread-page", target.id);
+      await see(panel).toContainText("新的费用明细");
+      await see(row(target.id)).toHaveAttribute("aria-current", "true");
+      await see(row(target.id).locator(".mau-thread-dot")).toHaveCount(0);
+      // A small trackpad slide or residual wheel event over the same title still counts.
+      await row(current).click();
+      await see(panel).toHaveAttribute("data-thread-page", current);
+      await label.hover();
+      const at = (await label.boundingBox())!;
+      await page.mouse.down();
+      await page.mouse.move(at.x + at.width / 2 + 12, at.y + at.height / 2);
+      await page.mouse.wheel(0, 1);
+      await page.mouse.up();
+      await see(panel).toHaveAttribute("data-thread-page", target.id);
+      expect(errors).toEqual([]);
+    }, 45_000);
+}
 
 it.skipIf(!built)("refreshes the roster once per restored socket and keeps the selected DM and draft", async () => {
   const f = await partnersFixture(cleanup, { webRoot });
@@ -323,6 +401,7 @@ it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: i
   await see(panel).toContainText("已加早餐。");
   await see(panel.locator(".mau-chat-title small")).toHaveText("korea-trip · helper 发起 · 共 4 轮");
   await f.settle(600);
+  await see(panel.locator("article.from-user")).toHaveText(["要靠窗的房间。", "再加一份早餐。"]);
   expect(sent).toBe(5); expect(keys.size).toBe(1); expect(f.turns.slice(before).filter(ofTrip)).toHaveLength(1);
 
   // The session has grown large and nobody used it for a day: it goes on in a new context. On the page it is the same
@@ -915,8 +994,10 @@ it.skipIf(!built)("keeps long thread titles and toolbars inside the chat, archiv
   end(task, "清单已完成");
   await see(row.locator(".mau-thread-dot")).toBeVisible();
   await see(chip(page, id).locator(".mau-thread-dot")).toHaveCount(0);
-  await row.hover();
+  const dot = row.locator(".mau-thread-dot");
+  await dot.hover();
   await see(archive).toHaveCSS("opacity", "1");
+  await see(dot).toBeVisible();
   await archive.click();
   await see(row).toHaveCount(0);
   await see(entry.locator(".mau-thread-dot")).toHaveCount(0);

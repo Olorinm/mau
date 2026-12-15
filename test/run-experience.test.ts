@@ -163,12 +163,13 @@ it.skipIf(!existsSync(webRoot + "index.html"))("shows tool events and streamed t
   await see(page.locator(".mau-run").getByRole("button", { name: "停止", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "停止运行", exact: true }).click();
   await see(page.locator(".mau-run")).toHaveAttribute("aria-label", "已取消", { timeout: 8000 });
+  await see(page.getByRole("button", { name: "停止运行", exact: true })).toHaveCount(0);
+  await see(page.getByText("正在停止当前任务。", { exact: true })).toHaveCount(0);
   await see(detailToggle).toHaveAttribute("aria-expanded", "true");
   await see(page.locator(".mau-run")).toContainText("/workspace");
   await page.reload();
   await see(page.locator(".mau-run")).toHaveAttribute("aria-label", "已取消");
-  // Router's "Cancellation requested…" line is a durable notice of the ledger and stays in the history as a system
-  // line (the Matrix console hid that interim message), so its absence is not asserted here.
+  await see(page.getByText("正在停止当前任务。", { exact: true })).toHaveCount(0);
   expect(starts).toBe(1);
   await composer.fill("自然完成验收"); await page.getByRole("button", {name:"发送消息",exact:true}).click();
   await see(page.locator(".mau-run")).toHaveCount(2);

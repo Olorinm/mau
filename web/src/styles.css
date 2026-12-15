@@ -1031,8 +1031,7 @@ button.mau-chat-title:enabled:hover {
   border-bottom-left-radius: 8px;
   content: "";
 }
-.mau-thread-entry:hover,
-.mau-thread-entry[data-open] {
+.mau-thread-entry:hover {
   background: var(--c-fill);
 }
 .mau-thread-entry-title,
@@ -1613,6 +1612,13 @@ button.mau-chat-title:enabled:hover {
   border-radius: var(--r-md);
 }
 .mau-thread-archive:hover { background: var(--c-fill); }
+/* Keep the unread dot inside the open button when the archive control appears. */
+@media (hover: hover) {
+  .mau-roster-thread[data-unread]:has(+ .mau-thread-archive) .mau-roster-meta {
+    visibility: visible;
+    margin-right: 20px;
+  }
+}
 @media (hover: none) {
   .mau-thread-archive { opacity: 1; pointer-events: auto; width: 36px; height: 36px; }
   .mau-roster-thread:has(+ .mau-thread-archive) { padding-right: 48px; }

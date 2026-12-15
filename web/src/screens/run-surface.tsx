@@ -106,9 +106,10 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     ? (zh ? "需要登录 OpenCode。在伙伴所在机器的终端运行 opencode auth login；云端由环境管理员操作。登录完成后重新发送。" : "In the partner’s runtime terminal, run opencode auth login, then resend.")
     : errorCode === "native_login_required:kimi" ? (zh ? "需要登录 Kimi。在伙伴所在机器的终端启动 kimi，输入 /login；云端由环境管理员操作。登录完成后重新发送。" : "In the partner’s runtime terminal, start kimi and enter /login, then resend.") : undefined;
   const label = login ?? (uncertain ? zh ? "执行中断，等待确认" : "Interrupted, awaiting confirmation"
+    : task.cancelRequested && !terminal ? zh ? "正在停止…" : "Stopping…"
     : !canRead && !terminal ? waiting ?? (zh ? "正在执行" : "Running")
     : !data && !terminal ? query.error ? zh ? "执行详情暂不可用" : "Execution details unavailable" : zh ? "正在读取执行过程…" : "Loading execution…"
-    : active ? pending ? zh ? "等待你的回应" : "Waiting for your response" : task.cancelRequested ? zh ? "正在停止…" : "Stopping…" : zh ? "正在执行" : "Running"
+    : active ? pending ? zh ? "等待你的回应" : "Waiting for your response" : zh ? "正在执行" : "Running"
     : data?.detail.run.outcome?.error === "model_refusal" ? zh ? "模型拒绝了这次请求" : "Model refused the request"
     : status === "completed" ? zh ? "已完成" : "Completed" : status === "cancelled" ? zh ? "已取消" : "Cancelled" : zh ? "执行未完成" : "Execution failed");
   // A sleeping partner is woken only by an explicit expansion.

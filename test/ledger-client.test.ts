@@ -437,6 +437,25 @@ it("keeps read markers monotonic", async () => {
   expect(client.view(chatId).readSeq).toBe(3);
 });
 
+it("treats a stop request as progress on its turn, preserving unrelated notices and messages", () => {
+  const event = (seq: number, turnId: string, body: ChatEventBody): ChatEvent => ({
+    chatId, seq, generation: 1, eventId: "ev_" + seq, at: "", turnId, sender: { type: "system", id: "router", name: "Router" }, ...body,
+  });
+  const turn = (state: "running" | "queued" | "canceled") => ({ kind: "turn" as const, agentId: agent.id, state, inputEventIds: [] });
+  const stop = event(3, "first", { kind: "notice", text: "正在停止当前任务。", level: "info" });
+  const pending = [event(1, "first", turn("running")), event(2, "second", turn("queued")), stop];
+  const live = foldEvents(pending);
+  expect(live.items).toEqual([]);
+  expect(live.turns.get("first")?.cancelRequested).toBe(true);
+  expect(live.turns.get("second")?.cancelRequested).toBeUndefined();
+  const final = foldEvents([...pending, event(4, "first", turn("canceled")), event(5, "second", turn("running")),
+    event(6, "first", { kind: "notice", level: "info", text: "保留的通知" }),
+    { ...event(7, "second", say("正在停止当前任务。", "user")), sender: owner }]);
+  expect(final.turns.get("first")?.cancelRequested).toBeUndefined();
+  expect(final.items.map(item => item.text)).toEqual(["保留的通知", "正在停止当前任务。"]);
+  expect(foldEvents([stop, event(4, "first", turn("canceled"))]).items).toEqual([]);
+});
+
 it("folds edits, redactions, reactions, card updates, deliveries and turns into bubbles", () => {
   const event = (seq: number, body: ChatEventBody, extra: Partial<ChatEvent> = {}) =>
     ({ chatId, seq, generation: 1, eventId: "ev_" + seq, at: "", sender: agent, ...extra, ...body }) as ChatEvent;

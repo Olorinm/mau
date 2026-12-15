@@ -1,6 +1,6 @@
 import { recovery, sendingBlocked } from "../api/recovery";
 import { ConnectionNotice } from "./connection-notice";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type DragEvent } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type DragEvent } from "react";
 import { keepPreviousData, queryOptions, useMutation, useMutationState, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CollectionEmptyState,
@@ -244,7 +244,7 @@ function LedgerTurnSurface({ api, chatId, turn, token, fallback, onInsertPrompt,
   }
   // keepPreviousData can still describe a running turn after its terminal event arrived.
   const status = terminal ? turn.state : detail.data?.state ?? turn.state;
-  const task: TaskLike = { id: turn.turnId, status, runs: detail.data?.runs ?? [] };
+  const task: TaskLike = { id: turn.turnId, status, runs: detail.data?.runs ?? [], cancelRequested: !!turn.cancelRequested };
   return <TaskSurface task={task} token={token} agentId={turn.agentId} fallback={fallback} onInsertPrompt={onInsertPrompt} controls={controls} partnerLink={partnerLink} waiting={waiting} incoming={incoming} />;
 }
 
@@ -1085,18 +1085,16 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     client.chats.get(chatId) ?? { chatId, kind: "observed", title, agentIds: [threadAgent!], readOnly: true,
       lastSeq: 0, generation: 0, readSeq: 0, unread: 0, lastEvent: null, activeTurns: 0, pendingCards: 0, updatedAt };
   // Inline summaries need the opening round. The selected transcript below needs only its chat ID.
-  const threadViews = threadList.flatMap((thread) => {
+  const showingMain = !target && !draftThread;
+  const threadViews = showingMain ? threadList.flatMap((thread) => {
     const chat = threadSummary(thread.chatId, thread.title, thread.lastAt);
     const threadView = client.view(thread.chatId);
     if (!threadView.loaded || threadView.hasOlder && !stalled.has(thread.chatId)) return [];
     const threadFold = foldOnce(threadView);
     const inputs = threadFold.items.filter((item) => item.kind === "message" && item.role === "user" && !item.steer);
     if (!inputs.length) return [];
-    const last = threadFold.items.filter((item) => item.kind === "message" && item.role === "assistant" && item.text).at(-1);
-    return [{ thread, chat, view: threadView, fold: threadFold, rounds: inputs.length, at: inputs[0]!.at, last,
-      running: [...threadFold.turns.values()].some((turn) => !terminalTurn.includes(turn.state)),
-      open: sideView?.kind === "thread" && sideView.sessionId === thread.id, unread: chat.unread }];
-  });
+    return [{ thread, chat, view: threadView, fold: threadFold, rounds: inputs.length, at: inputs[0]!.at }];
+  }) : [];
   // On the page, a thread is the round it began with, never glued onto another session. Under it stands Mau's native
   // thread entry line naming the work, its round count and latest state, opening the full thread on the right.
   const roots = threadViews.map((item) => {
@@ -1109,8 +1107,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       : [{ id: `thread:${item.thread.id}:sent`, role: "assistant", ...partnerAuthor({ id: item.thread.startedBy.id, name: names.get(item.thread.startedBy.id) ?? item.thread.startedBy.name }) }];
     const mark = threadState(item.thread, item.chat), state = stateLabel(mark);
     const entry = (
-      <ThreadButton className="mau-thread-entry" data-thread={item.thread.id} data-open={item.open || undefined}
-        aria-expanded={item.open} onClick={() => openThread(item.thread)}>
+      <ThreadButton className="mau-thread-entry" data-thread={item.thread.id}
+        onClick={() => openThread(item.thread)}>
         <span className="mau-thread-entry-title">
           <strong>{item.thread.title}</strong>
           <ThreadMark state={mark} label={mark === "unread" ? t("threads.unread") : state} />
@@ -1129,10 +1127,11 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   );
   const currentAnswers = useMemo(() => new Map((view?.answers ?? []).map((item) => [item.cardId, item])), [view]);
   // The page: the conversation, and each thread where it began.
-  const conversation = current && view && fold ? transcript(current, view, fold) : [];
+  const timeline = showingMain ? fold : undefined;
+  const conversation = current && view && timeline ? transcript(current, view, timeline) : [];
   const times = new Map<string, string>();
-  for (const item of fold?.items ?? []) { times.set(item.eventId, item.at); times.set("approvals:" + item.eventId, item.at); if (item.turnId && !times.has("turn:" + item.turnId)) times.set("turn:" + item.turnId, item.at); }
-  for (const turn of fold?.turns.values() ?? []) { const at = turn.inputEventIds.map((id) => times.get(id)).find(Boolean); if (at) times.set("turn:" + turn.turnId, at); }
+  for (const item of timeline?.items ?? []) { times.set(item.eventId, item.at); times.set("approvals:" + item.eventId, item.at); if (item.turnId && !times.has("turn:" + item.turnId)) times.set("turn:" + item.turnId, item.at); }
+  for (const turn of timeline?.turns.values() ?? []) { const at = turn.inputEventIds.map((id) => times.get(id)).find(Boolean); if (at) times.set("turn:" + turn.turnId, at); }
   let latest = "";
   const timed = conversation.map((message) => {
     const at = /^(pending|inflight):/.test(message.id) ? "\uffff" : times.get(message.id) ?? times.get(message.id.split(":")[0]!) ?? "";
@@ -1249,12 +1248,21 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     .map((bubble) => ({ id: `thread:${item.thread.id}:${bubble.role !== "user" && bubble.turnId ? "turn:" + bubble.turnId : bubble.eventId}`,
       sender: bubble.sender.name, text: bubble.display?.partnerMessage?.text ?? bubble.text })));
   const [searchTarget, setSearchTarget] = useState<{ thread: string; message: string }>();
+  // Show the new header and latest messages together. Earlier turns can mount at lower priority.
+  // Defer only the id, never the messages: a fast second switch must not show the first transcript.
+  const loadedThread = opened?.view.loaded ? openThreadId : undefined;
+  const fullThread = useDeferredValue(loadedThread);
+  const threadMessages = loadedThread && loadedThread !== fullThread && searchTarget?.thread !== openThreadId
+    ? openedMessages.slice(-6) : openedMessages;
   useEffect(() => {
-    if (!searchTarget || openThreadId !== searchTarget.thread || !opened?.view.loaded) return;
+    if (!searchTarget) return;
+    if (openThreadId !== searchTarget.thread) { setSearchTarget(undefined); return; }
+    // Keep the full list mounted until clearing the search can no longer restore the short preview.
+    if (!opened?.view.loaded || fullThread !== openThreadId) return;
     const target = document.querySelector(`[data-thread-page="${CSS.escape(searchTarget.thread)}"] [data-room-message-id="${CSS.escape(searchTarget.message)}"]`);
     if (target) target.scrollIntoView({ block: "center" });
     if (target || !opened.view.hasOlder) setSearchTarget(undefined);
-  }, [searchTarget, openThreadId, opened?.view.events]);
+  }, [searchTarget, openThreadId, fullThread, opened?.view.events]);
   const locate = (id: string) => {
     const found = /^thread:([^:]+):(.+)$/.exec(id), inPage = document.querySelector(`[data-room-message-id="${CSS.escape(id)}"]`);
     if (inPage || !found) return inPage?.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -1432,7 +1440,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
             {view.error ? errorSentence(t, view.error) ?? t("threads.loadFailed") : t("threads.historyFailed")} <TextButton onClick={retry}>{t("common.retry")}</TextButton>
           </p> : null}</>}
           empty={view.error || failed ? null : !view.loaded || view.hasOlder ? <LoadingSurface label={t("common.loading")} /> : t("threads.empty")}
-          messages={openedMessages}
+          messages={threadMessages}
           dock={<ConnectionNotice />}
           composer={{
             ...fileComposer(chat.chatId),

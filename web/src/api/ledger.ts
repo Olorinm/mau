@@ -1173,7 +1173,7 @@ export interface LedgerBubble {
   origin?: "work" | "delegation" | "schedule";
   display?: MessageDisplay;
 }
-export interface LedgerTurn { turnId: string; agentId: string; state: TurnState; inputEventIds: string[]; error?: string; seq: number }
+export interface LedgerTurn { turnId: string; agentId: string; state: TurnState; cancelRequested?: boolean; inputEventIds: string[]; error?: string; seq: number }
 export interface LedgerFold { items: LedgerBubble[]; turns: Map<string, LedgerTurn>; cards: Map<string, Card> }
 
 /** edit, redaction, reaction, card.update and delivery modify their target and are not bubbles. */
@@ -1197,7 +1197,18 @@ export function foldEvents(events: readonly ChatEvent[]): LedgerFold {
           ...(event.display ? { display: event.display } : {}),
           ...(event.redacted ? { redacted: true, text: "", attachments: [] } : {}) };
         break;
-      case "notice": bubble = { ...base, kind: "notice", role: "system", text: event.text, level: event.level }; break;
+      case "notice": {
+        // Router sends the stop acknowledgement as an info notice with the affected turnId.
+        // It belongs on that turn, even if another message has already been queued below it.
+        if (event.turnId && event.sender.type === "system" && event.sender.id === "router"
+            && event.level === "info" && event.text === "正在停止当前任务。") {
+          const turn = turns.get(event.turnId);
+          if (turn && !terminalTurn.has(turn.state)) turn.cancelRequested = true;
+          break;
+        }
+        bubble = { ...base, kind: "notice", role: "system", text: event.text, level: event.level };
+        break;
+      }
       case "action": bubble = { ...base, kind: "action", role: "user", text: event.label }; break;
       case "card": cards.set(event.card.cardId, { ...event.card }); bubble = { ...base, kind: "card", role: "assistant", text: event.card.text, card: cards.get(event.card.cardId)! }; break;
       case "window": bubble = { ...base, kind: "window", role: "system", text: String(event.window) }; break;
@@ -1206,6 +1217,7 @@ export function foldEvents(events: readonly ChatEvent[]): LedgerFold {
         const previous = turns.get(event.turnId ?? "");
         const turnId = event.turnId;
         if (turnId) turns.set(turnId, { turnId, agentId: event.agentId, state: event.state, seq: previous?.seq ?? event.seq,
+          ...(previous?.cancelRequested && !terminalTurn.has(event.state) ? { cancelRequested: true } : {}),
           inputEventIds: event.inputEventIds.length ? event.inputEventIds : previous?.inputEventIds ?? [], ...(event.error ? { error: event.error } : {}) });
         break;
       }

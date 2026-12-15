@@ -38,29 +38,40 @@ export interface ChatSection {
   action?: { label: string; onSelect(): void } | undefined;
 }
 
-// A new thread can move the row or the conversation under a stationary mouse between down and up.
-// Keep the native click on the pressed button, but don't turn a drag or wheel scroll into an open.
-export function ThreadButton({ onClick, ...props }: ButtonHTMLAttributes<HTMLButtonElement>) {
-  const press = useRef<{ x: number; y: number; cancelled: boolean } | null>(null);
-  const cancel = () => { if (press.current) press.current.cancelled = true; };
+// Moving an existing keyed row can release its pointer capture and suppress the browser's click.
+// Follow the mouse (including trackpad taps) on the window until release, independent of the row.
+export function ThreadButton({ onClick, ...props }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "onClick"> & { onClick(): void }) {
+  const mouse = useRef(false);
   return <button {...props} type="button"
     onPointerDown={event => {
       if (!event.isPrimary || event.button !== 0) return;
-      press.current = null;
-      if (event.pointerType !== "mouse") return;
-      event.currentTarget.setPointerCapture(event.pointerId);
-      press.current = { x: event.clientX, y: event.clientY, cancelled: false };
+      mouse.current = event.pointerType === "mouse" && !event.ctrlKey;
+      if (!mouse.current) return;
+
+      const { currentTarget: button, pointerId, clientX, clientY } = event;
+      const press = new AbortController();
+      const options = { capture: true, signal: press.signal };
+      const cancel = () => press.abort();
+      let wheel = false;
+      window.addEventListener("wheel", () => { wheel = true; }, { ...options, passive: true });
+      window.addEventListener("blur", cancel, { signal: press.signal });
+      window.addEventListener("pointerdown", cancel, options);
+      window.addEventListener("pointercancel", cancel, options);
+      window.addEventListener("pointerup", up => {
+        if (up.pointerId !== pointerId) return;
+        cancel();
+        if (up.button !== 0 || !button.isConnected || button.disabled) return;
+        // A release on the same button is valid even with trackpad drift. Only recover an
+        // off-button release when the row moved under a stationary pointer, without scrolling.
+        if (button.contains(up.target as Node)) return onClick();
+        if (wheel || Math.hypot(up.clientX - clientX, up.clientY - clientY) > 8) return;
+        const rect = button.getBoundingClientRect();
+        if (clientX < rect.left || clientX >= rect.right || clientY < rect.top || clientY >= rect.bottom) onClick();
+      }, options);
     }}
-    onPointerMove={event => {
-      const start = press.current;
-      if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8) cancel();
-    }}
-    onPointerCancel={cancel}
-    onWheel={cancel}
     onClick={event => {
-      const cancelled = press.current?.cancelled;
-      press.current = null;
-      if (!cancelled || event.detail === 0) onClick?.(event);
+      // Mouse releases were handled above. Keep native keyboard, assistive, touch and pen clicks.
+      if (!mouse.current || event.detail === 0) onClick();
     }}
   />;
 }

@@ -3,6 +3,7 @@ import {
   createContext,
   isValidElement,
   useContext,
+  useMemo,
   useState,
   type MouseEvent,
   type ReactNode,
@@ -53,18 +54,22 @@ export function ChatMarkdown(
   props: { markdown: string } & ChatMarkdownRenderOptions,
 ) {
   const { markdown, ...options } = props;
+  // Link and image actions can change on every chat update. Parse only when the text changes.
+  const content = useMemo(() => (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm]}
+      components={CHAT_MARKDOWN_COMPONENTS}
+      skipHtml
+      urlTransform={(url, key) =>
+        key === "src" && safeImageUrl(url) ? url : defaultUrlTransform(url)
+      }
+    >
+      {markdown}
+    </ReactMarkdown>
+  ), [markdown]);
   return (
     <ChatMarkdownRenderOptionsContext.Provider value={options}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={CHAT_MARKDOWN_COMPONENTS}
-        skipHtml
-        urlTransform={(url, key) =>
-          key === "src" && safeImageUrl(url) ? url : defaultUrlTransform(url)
-        }
-      >
-        {markdown}
-      </ReactMarkdown>
+      {content}
     </ChatMarkdownRenderOptionsContext.Provider>
   );
 }
