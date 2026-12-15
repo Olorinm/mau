@@ -390,11 +390,12 @@ it.skipIf(!built)(
     const editor = document.locator(".ProseMirror"), save = document.getByRole("button", { name: "保存" });
     await see(editor.locator("hr")).toHaveCount(3);
     await see(editor.locator("li")).toHaveCount(3);
-    await see(save).toBeDisabled();
+    await see(save).toHaveCount(0);
     await editor.getByText("先说结论").click(); await page.keyboard.press("End"); await page.keyboard.type(" Added.");
-    await save.click();
+    await see(save).toHaveCSS("height", "32px");
+    await page.keyboard.press("Meta+s");
     await see(page.getByRole("region", { name: "通知" })).toContainText("已保存");
-    await see(save).toBeDisabled();
+    await see(save).toHaveCount(0);
     const entries = async () => (await f.api(memory)).data.entries as string[];
     const saved = await entries();
     expect(saved).toHaveLength(4);
@@ -409,13 +410,13 @@ it.skipIf(!built)(
     await page.keyboard.type("---"); await see(editor.locator("hr")).toHaveCount(4);
     await page.keyboard.press("Enter"); await page.keyboard.type("Remember the release checklist.");
     await save.click();
-    await see(save).toBeDisabled();
+    await see(save).toHaveCount(0);
     expect(await entries()).toEqual([...saved, "Remember the release checklist."]);
     // Deleting an entry's text removes the entry; the divider left behind separates nothing.
     await editor.getByText("Remember the release checklist.").click({ clickCount: 3 }); await page.keyboard.press("Backspace");
     await see(editor).not.toContainText("release checklist");
     await save.click();
-    await see(save).toBeDisabled();
+    await see(save).toHaveCount(0);
     expect(await entries()).toEqual(saved);
     await see(editor.locator("hr")).toHaveCount(3);
     await document.getByRole("button", { name: "关闭", exact: true }).click();

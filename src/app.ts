@@ -687,7 +687,8 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     if(save) await http.request(endpoint,{body:{path:file,encoding:"utf8",content:save.content,expectedRevision:save.revision}});
     const data=z.object({content:z.string(),revision:z.string()}).parse(await http.request(endpoint+"?encoding=utf8&path="+encodeURIComponent(file)));
     if(/[\0\ufffd]/.test(data.content)) throw new RouterError("workspace_not_text",415);
-    res.json(data);
+    const localPath = options.environments.execution === "native" && isAbsolute(cwd) ? join(cwd, file) : undefined;
+    res.json({ ...data, localPath });
   });
   product.get("/agents/:id/sessions", (req, res) => {
     const owner = res.locals.owner as string;

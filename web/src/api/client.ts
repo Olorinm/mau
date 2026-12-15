@@ -183,7 +183,7 @@ export function mauApi(token: string) {
       request<SiteAccess>(mau + "/connector-accounts/" + encodeURIComponent(id) + "/access", { token, method: "PUT", body: change }),
     resetConnectorPolicy: (id: string) => request<ConnectorPolicy>(mau + "/connector-accounts/" + encodeURIComponent(id) + "/policy/reset", { token, body: {} }),
     workspace: (id:string,runId:string,path:string,save?:{content:string;revision:string})=>
-      request<{content:string;revision:string}>(mau+agent(id)+"/workspace",{token,body:{runId,path,save}}),
+      request<{content:string;revision:string;localPath?:string}>(mau+agent(id)+"/workspace",{token,body:{runId,path,save}}),
     options: () => request<{ environments: EnvironmentProfile[] }>(mau + "/options", { token }),
     agents: () => request<{ data: AgentSummary[] }>(mau + "/agents", { token }).then((r) => r.data),
     agent: (id: string) => request<AgentSummary>(mau + agent(id), { token }),
