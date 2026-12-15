@@ -99,7 +99,6 @@ export function RoomMessageItem({ message }: { message: MessageView }) {
       if (content.querySelector('.og-disclosure-panel[data-animating="true"]'))
         return;
       const contentRect = content.getBoundingClientRect();
-      const toolbarRect = toolbar.getBoundingClientRect();
       const anchor =
         content.querySelector<HTMLElement>(".room-chat-bubble") ??
         content.querySelector<HTMLElement>(".room-message-attachments") ??
@@ -109,7 +108,7 @@ export function RoomMessageItem({ message }: { message: MessageView }) {
         stream?.getBoundingClientRect().right ?? window.innerWidth;
       const availableRight = boundaryRight - anchorRect.right;
       const nextPlacement: RoomMessageToolbarPlacement =
-        availableRight >= toolbarRect.width + MESSAGE_TOOLBAR_GAP
+        availableRight >= toolbar.offsetWidth + MESSAGE_TOOLBAR_GAP
           ? "right"
           : "top";
       setToolbarPlacement((current) =>
@@ -306,8 +305,8 @@ export function RoomMessageItem({ message }: { message: MessageView }) {
         {hasMessageActions ? (
           <RoomMessageToolbar
             toolbarRef={toolbarRef}
-            placement={toolbarPlacement}
-            style={toolbarStyle}
+            placement={shouldMeasureMessageActions ? toolbarPlacement : "top"}
+            style={shouldMeasureMessageActions ? toolbarStyle : undefined}
             canReply={canReply}
             canCopy={canCopy}
             canDelete={canDelete}
@@ -533,6 +532,8 @@ function RoomMessageToolbar(props: {
 }
 function shouldIgnoreMessageContextMenu(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
+  // In a file-only message the thumbnail or file button is the entire message.
+  if (target.closest("[data-message-attachments]")) return false;
   return Boolean(
     target.closest(
       [

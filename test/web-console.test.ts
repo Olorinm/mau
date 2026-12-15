@@ -893,7 +893,11 @@ it.skipIf(!built)("apps open from the apps destination: a grid with pins in a wi
   await page.mouse.move(box.x + 250, y); await page.mouse.down(); await page.mouse.move(box.x + 122, y, { steps: 6 }); await page.mouse.up();
   await see(middle).toHaveText("行程");
   // A held app is carried: over the destinations they show that it can be let go, and it is pinned there.
-  const held = (await dial.locator('.mau-dial-app[data-middle]').boundingBox())!, target = (await dock.boundingBox())!;
+  // The label changes before the 280 ms dial transition finishes. Take coordinates only after it settles.
+  const selectedApp = dial.locator('.mau-dial-app[data-middle]');
+  await selectedApp.evaluate(async el => { await Promise.all(el.getAnimations().map(animation => animation.finished)); });
+  await selectedApp.hover();
+  const held = (await selectedApp.boundingBox())!, target = (await dock.boundingBox())!;
   await page.mouse.move(held.x + held.width / 2, held.y + held.height / 2); await page.mouse.down(); await page.waitForTimeout(600);
   await page.mouse.move(held.x + held.width / 2, held.y + 60, { steps: 4 }); await page.mouse.move(target.x + target.width / 2, target.y + 20, { steps: 8 });
   await see(dock).toHaveAttribute("data-drop", "true");
@@ -936,7 +940,12 @@ it.skipIf(!built)(
         element.closest(".af-scope")?.getAttribute("data-resolved-theme"),
       ),
     ).toBe("dark");
-    await page.keyboard.press("Escape");
+    // Send Escape to the expanded select, then wait for the popover to relinquish the dialog.
+    const appearance = page.getByRole("combobox", { name: "外观" });
+    await see(appearance).toHaveAttribute("aria-expanded", "true");
+    await appearance.press("Escape");
+    await see(menu).toBeHidden();
+    await see(appearance).toHaveAttribute("aria-expanded", "false");
     await settings.getByRole("button", { name: "关闭设置" }).click();
     await see(settings).toBeHidden();
     await page.getByRole("button", { name: "应用", exact: true }).click();
@@ -1257,6 +1266,8 @@ it.skipIf(!built)(
     const f = await mauFixture(cleanup, { webRoot });
     const { page, context, errors } = await browser(f);
     await see(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
+    // Settings shares the agents query. Let the initial roster load so the next request uses the new headers.
+    await see(agentChip(page, f.agent.id)).toBeVisible();
     // From now on the edge header carries an expired JWT: Router refuses the next API call itself.
     const past = Math.floor(Date.now() / 1000) - 3600;
     await context.setExtraHTTPHeaders(f.edgeHeaders({ iat: past - 600, exp: past }));

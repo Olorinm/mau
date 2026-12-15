@@ -938,3 +938,42 @@ it("sends uploaded attachment ids with the message and keeps the refs on the opt
   expect(foldEvents([message]).items[0]!.attachments).toEqual([ref("at_1")]);
   expect(foldEvents([message, { chatId, seq: 2, generation: 1, eventId: "ev_2", at: "", sender: owner, kind: "redaction", targetEventId: "ev_1" }]).items[0]!.attachments).toEqual([]);
 });
+
+it("shares in-flight history on selection and ignores an old page after a socket snapshot", async () => {
+  const { server, client } = setup();
+  for (const text of ["a", "b", "c", "d", "e"]) server.append(say(text), {}, false);
+  const events = vi.spyOn(server, "events");
+  await Promise.all([client.readChat(chatId), client.openChat(chatId)]);
+  expect(events).toHaveBeenCalledTimes(1);
+  client.connect();
+  await tick();
+  const previous = await server.events(chatId, { before: 3 }), delayed = Promise.withResolvers<EventPage>();
+  events.mockClear().mockImplementationOnce(() => delayed.promise);
+  const a = client.loadOlder(chatId), b = client.loadOlder(chatId);
+  expect(events).toHaveBeenCalledTimes(1);
+  server.rewrite(["1", "2", "3", "4", "5"]);
+  server.live.push({ type: "event", event: "snapshot_required", data: { chatId, reason: "generation_changed" } });
+  await tick();
+  const current = Promise.withResolvers<EventPage>();
+  events.mockImplementationOnce(() => current.promise);
+  const fresh = client.loadOlder(chatId);
+  delayed.resolve(previous);
+  await Promise.all([a, b]);
+  expect(texts(client)).toEqual(["3", "4", "5"]);
+  current.resolve(await server.events(chatId, { before: 3 }));
+  await fresh;
+  expect(texts(client)).toEqual(["1", "2", "3", "4", "5"]);
+});
+
+it("keeps an already read prefix when a reconnect snapshot overlaps in the same generation", async () => {
+  const { server, client } = setup();
+  for (const text of ["a", "b", "c", "d", "e"]) server.append(say(text), {}, false);
+  await client.openChat(chatId);
+  await client.loadOlder(chatId);
+  client.connect(); await tick();
+  server.append(say("f"), {}, false);
+  server.live.push({ type: "event", event: "snapshot_required", data: { chatId, reason: "gap_too_large" } });
+  await tick();
+  expect(texts(client)).toEqual(["a", "b", "c", "d", "e", "f"]);
+  expect(client.view(chatId).hasOlder).toBe(false);
+});

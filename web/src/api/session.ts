@@ -81,8 +81,8 @@ export function saveReloadDrafts(drafts: Record<string, string>, storage: Storag
   if (Object.keys(kept).length) storage.setItem(draftsKey, JSON.stringify(kept));
 }
 const replyKeysKey = "mau.reloadReplyKeys";
-/** What was sent in a thread and not answered for: the words, and the key they were sent under (`replyInSession`). */
-export type ReplyKeys = Record<string, { text: string; key: string }>;
+/** A thread submission awaiting acknowledgment, including its quote and file IDs in the signature. */
+export type ReplyKeys = Record<string, { text: string; key: string; signature?: string }>;
 /**
  * Kept with the drafts across the reload: a reply the server may already have taken is sent again under the same key
  * after the owner has signed in again, and so is the same message.
@@ -95,9 +95,9 @@ export function reloadReplyKeys(storage: Storage = sessionStorage, clear = false
   try {
     const value = JSON.parse(storage.getItem(replyKeysKey) ?? "{}") as unknown;
     if (clear) storage.removeItem(replyKeysKey);
-    return value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).filter((entry): entry is [string, { text: string; key: string }] => {
-      const item = entry[1] as { text?: unknown; key?: unknown } | null;
-      return !!item && typeof item.text === "string" && typeof item.key === "string";
+    return value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).filter((entry): entry is [string, ReplyKeys[string]] => {
+      const item = entry[1] as Partial<ReplyKeys[string]> | null;
+      return !!item && typeof item.text === "string" && typeof item.key === "string" && (item.signature === undefined || typeof item.signature === "string");
     })) : {};
   } catch { return {}; }
 }

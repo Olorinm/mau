@@ -302,6 +302,16 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     create: (owner, name) => router.service.create(owner, name),
     sessions,
     conversations: async agentId => (await routerOf(agentId))?.communication,
+    // Router keeps the conversation ledger here, including for a disconnected external Host.
+    threadLedger: (owner, agentId) => {
+      try { return router.service.hubs.hub(owner).resolve(`dm:${agentId}`).ledger; }
+      catch (error) {
+        if (error instanceof RouterError && error.message === "agent_ledger_unavailable") return undefined;
+        throw error;
+      }
+    },
+    readThread: (owner, agentId, id, seq) => router.service.hubs.hub(owner).read(
+      `obs:${agentId}:${id}`, router.service.persons.ensurePerson(owner, owner), seq).readSeq,
     turnEnded: async (agentId, taskId) => {
       const runtime = await router.service.runtime(agentId), input = runtime.extension?.communication?.input(taskId);
       // A turn that answers in a conversation has ended when its answer is recorded there.
@@ -623,18 +633,27 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     res.json(partners.threads(owner, router.service.owned(String(req.params.id), owner).id, page));
   });
   product.post("/agents/:id/sessions", async (req, res) => {
-    const { text, key, quote } = apiInput.sessionOpen.parse(req.body);
+    const { text, key, quote, attachments } = apiInput.sessionOpen.parse(req.body);
     const owner = res.locals.owner as string, id = router.service.owned(String(req.params.id), owner).id;
-    try { res.status(202).json(await partners.open(owner, id, text, key, quote)); }
+    try { res.status(202).json(await partners.open(owner, id, text, key, quote, attachments)); }
     catch (error) {
       if (!(error instanceof PartnerError)) throw error;
       throw new RouterError(error.message, error.message === "partner_not_found" ? 404 : 400);
     }
   });
-  product.post("/agents/:id/sessions/:sessionId/messages", async (req, res) => {
-    const { text, key } = apiInput.sessionMessage.parse(req.body);
+  product.post("/agents/:id/sessions/:sessionId/archive", async (req, res) => {
+    const { archived } = apiInput.sessionArchive.parse(req.body);
     const owner = res.locals.owner as string, id = router.service.owned(String(req.params.id), owner).id;
-    try { res.status(202).json(await partners.reply(owner, id, String(req.params.sessionId), text, key)); }
+    try { res.json(await partners.archiveThread(owner, id, String(req.params.sessionId), archived)); }
+    catch (error) {
+      if (!(error instanceof PartnerError)) throw error;
+      throw new RouterError(error.message, error.message === "partner_session_not_found" ? 404 : 409);
+    }
+  });
+  product.post("/agents/:id/sessions/:sessionId/messages", async (req, res) => {
+    const { text, key, attachments } = apiInput.sessionMessage.parse(req.body);
+    const owner = res.locals.owner as string, id = router.service.owned(String(req.params.id), owner).id;
+    try { res.status(202).json(await partners.reply(owner, id, String(req.params.sessionId), text, key, attachments)); }
     catch (error) {
       if (!(error instanceof PartnerError)) throw error;
       throw new RouterError(error.message, error.message === "partner_session_not_found" ? 404 : 400);

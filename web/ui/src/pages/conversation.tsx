@@ -76,7 +76,7 @@ export type ConversationComposer = ComponentProps<typeof ChatComposer> & {
   mentions?: readonly ComposerMention[];
   onMentionClick?(): void;
   commands?: readonly ComposerCommand[];
-  reply?: { title: string; text: string; onCancel(): void };
+  reply?: { title: string; text: string; attachments?: ReactNode; onCancel(): void };
 };
 
 /** State adapter for the extracted room components. It contains no alternative page markup. */
@@ -277,7 +277,7 @@ export function Conversation({
             description: item.detail,
           })),
           replyPreview: composer.reply
-            ? { senderName: composer.reply.title, text: composer.reply.text }
+            ? { senderName: composer.reply.title, text: composer.reply.text, attachments: composer.reply.attachments }
             : undefined,
           mentionsEnabled:
             !!composer.mentions?.length || !!composer.onMentionClick,

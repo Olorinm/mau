@@ -26,6 +26,8 @@ export interface PartnerSession {
   createdAt: string;
   /** What the owner wrote in it last, and when: the line the owner finds it by, and what keeps it in sight (`HOT_MS`). */
   ownerLast?: { text: string; at: string };
+  /** Owner's list preference only. Restoring an old thread gives it a fresh stay in the list. */
+  roster?: { state: "archived" | "restored"; at: string; through?: number };
   /** The session of the sender the work came out of, when that was a thread and not the sender's conversation with the owner. */
   from?: { agentId: string; sessionId: string };
   /** The sessions of other partners that work was sent to from here, the first one first. */
@@ -72,6 +74,20 @@ export class PartnerSessions {
   }
   /** The session's name from now on. */
   rename(id: string, title: string) { return this.change(id, session => ({ ...session, title })); }
+  setArchived(id: string, archived: boolean, through?: number, at = Date.now()) {
+    return this.change(id, session => ({ ...session, roster: { state: archived ? "archived" : "restored", at: iso(at),
+      ...(through !== undefined ? { through } : {}) } }));
+  }
+  /** Catch up on activity recorded while Mau was down, including older threads outside the first page. */
+  archived(owner: string, agentId: string) {
+    return this.store.newest<PartnerSession>(SESSIONS, [{ members: ["owner"], value: owner }, { members: ["agentId"], value: agentId },
+      { members: ["roster.state"], value: "archived" }], -1).map(entry => entry.value);
+  }
+  restored(owner: string, agentId: string, limit: number, now: number) {
+    return this.store.newest<PartnerSession>(SESSIONS, [{ members: ["owner"], value: owner }, { members: ["agentId"], value: agentId },
+      { members: ["roster.state"], value: "restored" }], limit, { by: "roster.at" })
+      .map(entry => entry.value).filter(session => now - Date.parse(session.roster!.at) < HOT_MS);
+  }
   /** The owner wrote in the session. */
   said(id: string, text: string, at = Date.now()) { return this.change(id, session => ({ ...session, ownerLast: { text: titleOf(text), at: iso(at) } })); }
   /** Work was sent from a session to a session of another partner. */

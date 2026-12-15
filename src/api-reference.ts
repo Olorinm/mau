@@ -18,6 +18,10 @@ export type RouteScope = "read" | "chat" | "approve" | "manage" | "owner";
 export const tokenScopes = ["chat", "approve", "manage"] as const;
 const profileId = z.string().min(1).max(48);
 const newAgent = { name: agentProfileName, duty: dutySchema.optional() };
+const threadMessage = {
+  key: z.string().min(1).max(160),
+  attachments: z.array(z.string().min(1).max(128)).max(10).optional(),
+};
 /** The request bodies of `/_mau/v1` that `src/app.ts` validates itself; the routes parse with these and the reference shows them. */
 export const apiInput = {
   empty: z.object({}).strict(),
@@ -30,9 +34,11 @@ export const apiInput = {
   sessionMemoryMode: z.object({ mode: z.enum(["enabled", "disabled"]) }).strict(),
   feishuApplication: z.object({ agentId: z.uuid() }).strict(),
   /** What the owner writes in a session of a partner. The same `key` always submits the same turn. */
-  sessionMessage: z.object({ text: z.string().min(1).max(24_000), key: z.string().min(1).max(160) }).strict(),
-  sessionOpen: z.object({ text: z.string().min(1).max(16_000), key: z.string().min(1).max(160),
-    quote: z.object({ by: z.string().max(80), text: z.string().min(1).max(64_000) }).strict().optional() }).strict(),
+  sessionArchive: z.object({ archived: z.boolean() }).strict(),
+  sessionMessage: z.object({ ...threadMessage, text: z.string().max(24_000) }).strict(),
+  sessionOpen: z.object({ ...threadMessage, text: z.string().max(16_000),
+    quote: z.object({ by: z.string().max(80), text: z.string().max(64_000), eventId: z.string().min(1).max(160).optional() }).strict()
+      .refine(quote => !!quote.text || !!quote.eventId).optional() }).strict(),
   /**
    * A partner gets an environment of its own (`profileId`), runs in another partner's (`shareWith`), or is an agent
    * on a computer (`kind: "external"`). `ownership` says whose that agent is; only the owner's own can be created.
@@ -100,8 +106,9 @@ export const mauApiReference: ApiRoute[] = [
   route("GET", "/partners", "The owner's partners as they work together, dismissed ones included: status, model, who recruited them and what waits at them."),
   route("GET", "/partners/messages", "Messages between the owner's partners, newest first; query agentId and limit."),
   route("GET", agent + "/sessions", "The sessions the partner works in beside its conversation with the owner, one for each piece of work another partner sent it, with its title, who opened it, its turns and its size: the ones that began last, oldest first, and the ones something happened in last (`active`); query `before` and `limit` page back."),
-  route("POST", agent + "/sessions", "Open a thread with the partner as the owner: a new session beside its conversation that begins with text, and with quote when it is opened on a message (who said it, and what). The same key opens the same thread.", apiInput.sessionOpen, "chat"),
-  route("POST", agent + "/sessions/:sessionId/messages", "Write in one of the partner's sessions as the owner: a turn of that session, whose answer stays there.", apiInput.sessionMessage, "chat"),
+  route("POST", agent + "/sessions", "Open a thread with text or web upload IDs. An optional quote can reference a message with files in this partner's main chat via eventId. The same key opens the same thread.", apiInput.sessionOpen, "chat"),
+  route("POST", agent + "/sessions/:sessionId/archive", "Archive a thread locally and mark existing messages read, or restore it to the list. Running threads and pending cards block archiving. New work restores it.", apiInput.sessionArchive, "chat"),
+  route("POST", agent + "/sessions/:sessionId/messages", "Write text or attach web uploads in one of the partner's sessions. The answer stays in that session.", apiInput.sessionMessage, "chat"),
 
   route("GET", "/devices", "The owner's partners that are agents on a computer, each with whether a computer is paired and connected."),
   route("GET", agent + "/device", "The computer paired with a partner that is an agent on it: name, platform, kernel, whether it is connected and when it last was."),

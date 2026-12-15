@@ -16,7 +16,8 @@ export interface ChatEntry {
   note?: string | undefined;
   unread: number;
   avatar(size: number): ReactNode;
-  /** The partner's threads that are hot: listed under its row, and folded away by the owner. */
+  /** All thread replies, including sessions outside the current page. */
+  threadUnread?: number;
   threads?: readonly ThreadRow[] | undefined;
 }
 /** One thread under its partner: its title and how it stands. */
@@ -25,9 +26,10 @@ export interface ThreadRow {
   title: string;
   state: "running" | "approval" | "unread" | "idle";
   stateLabel: string;
-  unread: boolean;
+  unread: number;
   current: boolean;
   open(): void;
+  archive?: { label: string; pending: boolean; run(): void };
 }
 export interface ChatSection {
   id: string;
@@ -70,37 +72,48 @@ export function ChatRoster({ sections, current, onPick, label, searchLabel, empt
     return (
       <div className="mau-roster-threads">
         {rows.map((item) => (
-          <button key={item.id} type="button" className="mau-roster-thread" data-thread-row={item.id} data-unread={item.unread || undefined} aria-current={item.current ? "true" : undefined}
-            title={item.title} onClick={item.open}>
-            <span className="mau-roster-text">
-              <span className="mau-roster-thread-name">{item.title}</span>
-            </span>
-            <span className="mau-roster-meta">
-              <ThreadMark state={item.state} label={item.stateLabel} />
-            </span>
-          </button>
+          <div key={item.id} className="mau-roster-item">
+            <button type="button" className="mau-roster-thread" data-thread-row={item.id} data-unread={item.unread || undefined} aria-current={item.current ? "true" : undefined}
+              title={item.title} onClick={item.open}>
+              <span className="mau-roster-text">
+                <span className="mau-roster-thread-name">{item.title}</span>
+              </span>
+              <span className="mau-roster-meta">
+                <ThreadMark state={item.state} label={item.stateLabel} />
+              </span>
+            </button>
+            {item.archive && <button type="button" className="mau-roster-info mau-thread-archive" title={item.archive.label}
+              aria-label={`${item.archive.label} · ${item.title}`} disabled={item.archive.pending} onClick={item.archive.run}>
+              <ProductIcon name="archiveThread" size={17} />
+            </button>}
+          </div>
         ))}
       </div>
     );
   };
-  const row = (entry: ChatEntry) => (
-    <Fragment key={entry.key}>
-      <div className="mau-roster-item">
-        <button type="button" className="mau-roster-row" data-chat-key={entry.key} aria-current={entry.key === current ? "true" : undefined}
-          title={entry.title} onClick={() => onPick(entry)}>
-          {entry.avatar(40)}
-          <span className="mau-roster-text">
-            <span className="mau-roster-name">{entry.title}</span>
-            <span className="mau-roster-preview">{entry.note ? <span className="mau-roster-note">{entry.note}</span> : entry.preview ?? entry.status}</span>
-          </span>
-          <span className="mau-roster-meta">{entry.unread ? <i className="mau-thread-dot" role="img" aria-label={String(entry.unread)} /> : null}</span>
-        </button>
-        {mode === "full" && onProfile?.available(entry) ? <button type="button" className="mau-roster-info" aria-label={`${onProfile.label} · ${entry.title}`}
-          title={onProfile.label} onClick={() => onProfile.open(entry)}><ProductIcon name="more" size={18} /></button> : null}
-      </div>
-      {threads(entry)}
-    </Fragment>
-  );
+  const row = (entry: ChatEntry) => {
+    // Only subtract marks on rows that this list actually shows. On the strip there are none.
+    const visible = mode === "full" ? entry.threads?.reduce((sum, item) => sum + item.unread, 0) ?? 0 : 0;
+    const unread = entry.unread + Math.max(0, (entry.threadUnread ?? 0) - visible);
+    return (
+      <Fragment key={entry.key}>
+        <div className="mau-roster-item">
+          <button type="button" className="mau-roster-row" data-chat-key={entry.key} aria-current={entry.key === current ? "true" : undefined}
+            title={entry.title} onClick={() => onPick(entry)}>
+            {entry.avatar(40)}
+            <span className="mau-roster-text">
+              <span className="mau-roster-name">{entry.title}</span>
+              <span className="mau-roster-preview">{entry.note ? <span className="mau-roster-note">{entry.note}</span> : entry.preview ?? entry.status}</span>
+            </span>
+            <span className="mau-roster-meta">{unread ? <i className="mau-thread-dot" role="img" aria-label={String(unread)} /> : null}</span>
+          </button>
+          {mode === "full" && onProfile?.available(entry) ? <button type="button" className="mau-roster-info" aria-label={`${onProfile.label} · ${entry.title}`}
+            title={onProfile.label} onClick={() => onProfile.open(entry)}><ProductIcon name="more" size={18} /></button> : null}
+        </div>
+        {threads(entry)}
+      </Fragment>
+    );
+  };
   if (profile) return (
     <aside className="mau-roster agent-page-surface" data-view="profile" aria-label={profile.label}>
       <div className="mau-roster-top">

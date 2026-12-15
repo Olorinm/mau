@@ -128,7 +128,8 @@ it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: i
   await see(entry.locator(".mau-thread-entry-title strong")).toHaveText(title);
   await see(entry.locator(".mau-thread-dot")).toHaveCount(1);
   await see(listed).toBeVisible();
-  // In a narrow list, only the parent row's unread dot moves over the avatar.
+  // A thread carries its own unread mark. Only the avatar strip needs it on the parent.
+  await see(chip(page, scene.trip.id).locator(".mau-thread-dot")).toHaveCount(0);
   const markInRow = () => listed.evaluate(row => {
     const box = row.getBoundingClientRect(), mark = row.querySelector('[role="img"]')!.getBoundingClientRect();
     return mark.top >= box.top && mark.bottom <= box.bottom && mark.right <= box.right && mark.left > box.right - 48;
@@ -141,13 +142,18 @@ it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: i
   await see(chip(page, scene.trip.id)).toBeVisible();
   await seam.press("ArrowRight");
   await see(listed).toBeVisible();
+  await see(chip(page, scene.trip.id).locator(".mau-thread-dot")).toHaveCount(0);
   await entry.click();
   await see(panel).toContainText("明洞站前酒店");
   await back.click();
   await see(entry.locator(".mau-thread-dot")).toHaveCount(0);
   await see(listed).toHaveCount(0);
 
-  // The sender goes on in the same session: the work is a thread now. Its second round is not laid out on the page.
+  // A new message from the sending partner reopens the archived thread without a page refresh.
+  expect((await f.api(`/agents/${scene.trip.id}/sessions/${sessionId}/archive`, { archived: true })).status).toBe(200);
+  await page.reload();
+  await see(entry).toBeVisible();
+  await see(listed).toHaveCount(0);
   let before = f.turns.length;
   await f.say(scene.hub, "问问加床的价格");
   const asking = await f.until(() => f.turns.slice(before).find((item) => item.agentId === scene.hub), "owner turn");
@@ -159,6 +165,7 @@ it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: i
   await see(entry.locator(".mau-thread-mark")).toHaveCount(1);
   await see(listed.locator(".mau-roster-thread-name")).toHaveText(title);
   await see(listed.locator(".mau-thread-mark")).toHaveCount(1);
+  expect((await f.api(`/agents/${scene.trip.id}/sessions`)).data.data[0].archived).toBeFalsy();
   await seam.press("ArrowLeft");
   await see(chip(page, scene.trip.id).locator(".agent-pixel-avatar")).toHaveAttribute("data-state", "working");
   await seam.press("ArrowRight");
@@ -461,6 +468,98 @@ it.skipIf(!built)("branches from the assistant's answer and quotes it in the new
   await see(thread.locator("blockquote")).toContainText(answer);
 }, 30_000);
 
+const screen = { name: "screen.png", mimeType: "image/png",
+  buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64") };
+const note = { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("file content") };
+const media = (file: typeof screen) => ({ name: file.name, mediaType: file.mimeType, data: file.buffer.toString("base64") });
+
+it.skipIf(!built)("sends two pasted images via /thread, retries a file reply and keeps file-only drafts separate", async () => {
+  const f = await partnersFixture(cleanup, { webRoot });
+  const { page, errors } = await browser(f);
+  await openChat(page, f, f.agent.id);
+  const main = page.locator(".opengrove-question"), panel = page.locator('[data-thread-page^="ps-"]');
+  await main.fill("/thread 看看这两张图");
+  await main.evaluate((box, png) => {
+    const data = new DataTransfer();
+    for (const name of ["one.png", "two.png"]) data.items.add(new File([Uint8Array.from(atob(png), c => c.charCodeAt(0))], name, { type: "image/png" }));
+    box.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData: data, cancelable: true }));
+  }, screen.buffer.toString("base64"));
+  await see(page.locator(".opengrove-attachment")).toHaveCount(2);
+  await see(page.getByText("附件上传完成后才能发送。")).toHaveCount(0);
+  await main.press("Enter");
+  const first = await f.turnOf(f.agent.id);
+  expect(first.text).not.toContain("/thread");
+  expect(first.body.attachments).toEqual(["one.png", "two.png"].map(name => ({ ...media(screen), name })));
+  const images = panel.locator("article.from-user .mau-attachment-image img");
+  await see(images).toHaveCount(2);
+  await see.poll(() => images.evaluateAll(elements => elements.map(img => (img as HTMLImageElement).naturalWidth))).toEqual([1, 1]);
+  const replies: string[] = [];
+  await page.route("**/sessions/*/messages", async route => {
+    replies.push(route.request().postDataJSON().key);
+    // Lose both the initial response and the automatic replay to exercise retry after reload.
+    if (replies.length <= 2) { await route.fetch(); await route.abort(); } else await route.continue();
+  });
+  await panel.locator("input[type=file]").setInputFiles(note);
+  await see(panel.getByText("附件上传完成后才能发送。")).toHaveCount(0);
+  const reply = panel.locator("textarea");
+  await reply.fill("也读一下这个文件");
+  await reply.press("Enter");
+  const next = await f.turnOf(f.agent.id, 1);
+  expect(next.body.sessionId).toBe(first.body.sessionId);
+  expect(next.body.attachments).toEqual([media(note)]);
+  await see(reply).toHaveValue("也读一下这个文件");
+  await see(panel.locator(".opengrove-attachment")).toHaveCount(1);
+  await page.evaluate(() => { globalThis.dispatchEvent(new Event("mau:before-access-reload")); location.reload(); });
+  await page.locator(".mau-thread-entry").click();
+  await see(panel.locator(".opengrove-attachment")).toHaveCount(1);
+  await see(reply).toHaveValue("也读一下这个文件");
+  await reply.press("Enter");
+  await see(panel.locator(".opengrove-attachment")).toHaveCount(0);
+  expect(replies).toEqual([expect.any(String), replies[0], replies[0]]);
+  await see(panel.locator("article.from-user").last()).toContainText(note.name);
+  await panel.getByRole("button", { name: "回到对话" }).click();
+  await see(page.locator(".opengrove-attachment")).toHaveCount(0);
+  await main.fill("/thread ");
+  await main.press("Enter");
+  const draft = page.locator('[data-thread-page="draft"]');
+  await draft.locator("input[type=file]").setInputFiles(screen);
+  await see(draft.getByText("附件上传完成后才能发送。")).toHaveCount(0);
+  await draft.locator("textarea").press("Enter");
+  const only = await f.turnOf(f.agent.id, 2);
+  expect(only.body.sessionId).not.toBe(first.body.sessionId);
+  expect(only.body.attachments).toEqual([media(screen)]);
+  await see(panel.locator(".mau-attachment-image")).toHaveCount(1);
+  await see(panel.locator("article.from-user .room-chat-bubble")).toHaveCount(0);
+  expect((await f.events(f.agent.id)).filter(event => event.kind === "message")).toHaveLength(0);
+  expect(errors).toEqual([]);
+}, 45_000);
+
+it.skipIf(!built)("shows quoted images in the draft and the thread separately from a new file and sends both to Host", async () => {
+  const f = await partnersFixture(cleanup, { webRoot });
+  const { page, errors } = await browser(f);
+  await openChat(page, f, f.agent.id);
+  const main = page.getByPlaceholder("发送消息…");
+  await page.locator("input[type=file]").setInputFiles(screen);
+  await see(page.getByText("附件上传完成后才能发送。")).toHaveCount(0);
+  await main.press("Enter");
+  await f.turnOf(f.agent.id);
+  await page.locator("article.from-user .mau-attachment-image").click({ button: "right" });
+  await page.getByText("从这条消息开话题", { exact: true }).click();
+  const draft = page.locator('[data-thread-page="draft"]');
+  await see(draft.locator(".room-composer-reply img")).toBeVisible();
+  await draft.locator("input[type=file]").setInputFiles(note);
+  await see(draft.getByText("附件上传完成后才能发送。")).toHaveCount(0);
+  await draft.locator("textarea").fill("对比这张图和文件");
+  await draft.locator("textarea").press("Enter");
+  expect((await f.turnOf(f.agent.id, 1)).body.attachments).toEqual([media(screen), media(note)]);
+  const panel = page.locator('[data-thread-page^="ps-"]'), image = panel.locator("blockquote .mau-attachment-image img");
+  await see(image).toHaveCount(1);
+  await see(panel.locator("article.from-user")).toContainText(note.name);
+  await image.click();
+  await see(page.getByRole("dialog", { name: screen.name }).locator("img")).toBeVisible();
+  expect(errors).toEqual([]);
+}, 30_000);
+
 it.skipIf(!built)("shows thread operations under their own names in the conversation and the thread", async () => {
   const f = await partnersFixture(cleanup, { webRoot }), end = f.hold(), id = f.agent.id;
   await f.say(id, "检查版式");
@@ -489,6 +588,42 @@ it.skipIf(!built)("shows thread operations under their own names in the conversa
   await inspect(0, ["重命名了话题"]);
   expect(errors).toEqual([]);
 }, 45_000);
+
+it.skipIf(!built)("a partner handoff carries the owner's images and older openings recover them by turn even with identical text", async () => {
+  const f = await partnersFixture(cleanup, { webRoot }), end = f.hold(), id = f.agent.id;
+  const web = f.web(), dm = f.chat(id);
+  await web.openDm(id);
+  const files = await Promise.all(["first.png", "second.png", "unrelated.png"].map(name =>
+    web.uploadAttachment(new Blob([new Uint8Array(screen.buffer)], { type: screen.mimeType }), name)));
+  const text = "请开个话题看图";
+  await web.send(dm, { text, idempotencyKey: "01JC9Z7Q4M0000000000000001", attachments: files.slice(0, 2).map(item => item.attachmentId) });
+  const source = await f.turnOf(id);
+  const { session } = await source.call("threads", { open: { title: "图片反馈" } });
+  end(source, "已开话题");
+  const moved = await f.turnOf(id, 1);
+  expect(moved.body.attachments.map((file: { name: string }) => file.name)).toEqual(["first.png", "second.png"]);
+  end(moved, "已收到");
+  const opening = (await f.thread(id, session)).find(event => event.kind === "message")!;
+  expect(opening).toMatchObject({ quotedAttachments: [{ name: "first.png" }, { name: "second.png" }] });
+  const { page, errors } = await browser(f);
+  await openChat(page, f, id);
+  const entry = page.locator(`.mau-thread-entry[data-thread="${session}"]`), panel = page.locator(`[data-thread-page="${session}"]`);
+  await entry.click();
+  const names = () => panel.locator("blockquote img").evaluateAll(images => images.map(image => (image as HTMLImageElement).alt));
+  await expect.poll(names).toEqual(["first.png", "second.png"]);
+
+  // Simulate the text-only records written before thread attachments. The source stays unmodified.
+  const ledger = (await f.service.runtime(id)).extension!.communication!.ledger;
+  const { sourceEventId, ...old } = opening.display!.threadOpening!;
+  expect(sourceEventId).toBeTruthy();
+  ledger.annotate(opening.eventId, { body: { attachmentSource: null, display: { threadOpening: old } } });
+  await web.send(dm, { text, idempotencyKey: "01JC9Z7Q4M0000000000000002", attachments: [files[2]!.attachmentId] });
+  end(await f.turnOf(id, 2), "第二条");
+  await page.reload();
+  await entry.click();
+  await expect.poll(names).toEqual(["first.png", "second.png"]);
+  expect(errors).toEqual([]);
+}, 40_000);
 
 it.skipIf(!built)("queues /discuss as a new turn while the host is busy", async () => {
   const f = await partnersFixture(cleanup, { webRoot }), end = f.hold(), id = f.agent.id;
@@ -626,3 +761,193 @@ it.skipIf(!built)("shows independent answers, pending peers and the review in a 
   await see(panel).not.toContainText("交叉评议");
   expect(errors).toEqual([]);
 }, 45000);
+
+it.skipIf(!built)("keeps long thread titles and toolbars inside the chat, archives, undoes and restores from history", async () => {
+  const f = await partnersFixture(cleanup, { webRoot }), end = f.hold(), id = f.agent.id;
+  const text = "请整理两个项目的界面验收清单，分别列出桌面、平板、手机的布局和消息同步检查项。".repeat(3);
+  await f.say(id, text);
+  const source = await f.turnOf(id);
+  const { session } = await source.call("threads", { open: { title: text } });
+  end(source, "已建话题");
+  const task = await f.turnOf(id, 1);
+  const { page, errors } = await browser(f);
+  await page.setViewportSize({ width: 1120, height: 800 });
+  await openChat(page, f, id);
+  const row = page.locator(`[data-thread-row="${session}"]`), archive = page.getByRole("button", { name: /^归档话题 ·/ });
+  const entry = page.locator(`.mau-thread-entry[data-thread="${session}"]`), stream = page.locator(".room-message-stream");
+  const article = page.locator("article.from-user").filter({ has: entry });
+  await see(row.locator(".mau-thread-mark")).toBeVisible();
+  await see(archive).toHaveCount(0);
+  await see(article).toBeVisible();
+  // The resize handle occupies the same single inset as the gap beside the navigation rail.
+  const layout = await page.evaluate(() => {
+    const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+    const rail = rect(".app-switch"), list = rect(".mau-roster"), chat = rect(".mau-stage > .rooms-view");
+    return [rail.left, list.left - rail.right, list.width, chat.left - list.right, rect(".mau-roster-resizer").width, innerWidth - chat.right];
+  });
+  const [outer, railGap, , chatGap, handle, right] = layout;
+  expect(outer).toBeGreaterThan(0);
+  for (const gap of [railGap, chatGap, handle, right]) expect(Math.abs(gap! - outer!)).toBeLessThan(1);
+  const overflow = () => stream.evaluate(el => el.scrollWidth - el.clientWidth);
+  await expect.poll(overflow).toBe(0);
+  expect(await entry.locator("strong").evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+  await article.hover();
+  const toolbar = article.locator(".room-message-toolbar");
+  await see(toolbar).toHaveAttribute("data-placement", "top");
+  await see(toolbar).toBeVisible();
+  await expect.poll(() => toolbar.evaluate(el => el.getBoundingClientRect().top - el.closest(".room-message-stream")!.getBoundingClientRect().top)).toBeGreaterThan(3);
+  await expect.poll(overflow).toBe(0);
+  end(task, "清单已完成");
+  await see(row.locator(".mau-thread-dot")).toBeVisible();
+  await see(chip(page, id).locator(".mau-thread-dot")).toHaveCount(0);
+  await row.hover();
+  await see(archive).toHaveCSS("opacity", "1");
+  await archive.click();
+  await see(row).toHaveCount(0);
+  await see(entry.locator(".mau-thread-dot")).toHaveCount(0);
+  await see(chip(page, id).locator(".mau-thread-dot")).toHaveCount(0);
+  const undo = page.getByRole("button", { name: "撤销", exact: true });
+  await see(undo).toBeVisible();
+  await expect.poll(() => undo.evaluate(el => {
+    const toast = el.closest(".toast")!.getBoundingClientRect();
+    const header = document.querySelector(".mau-chat-header")!.getBoundingClientRect();
+    const composer = document.querySelector(".opengrove-composer")!.getBoundingClientRect();
+    const first = document.querySelector(".room-chat-bubble")!.getBoundingClientRect();
+    return toast.top > header.bottom && toast.bottom <= first.top && toast.bottom < composer.top
+      && toast.right <= innerWidth && toast.left >= 0;
+  })).toBe(true);
+  await undo.click();
+  await see(row).toBeVisible();
+  await row.hover();
+  await archive.click();
+  await see(row).toHaveCount(0);
+  await page.reload();
+  await see(entry).toBeVisible();
+  await see(row).toHaveCount(0);
+  await entry.click();
+  await see(page.locator("[data-thread-page]")).toContainText("清单已完成");
+  await see(page.locator("[data-thread-page] .mau-chat-title small")).toContainText("已归档");
+  await see(row).toHaveCount(0);
+  await page.getByRole("button", { name: "恢复话题" }).click();
+  await see(row).toBeVisible();
+  await see(page.getByRole("button", { name: "恢复话题" })).toHaveCount(0);
+  expect(errors).toEqual([]);
+}, 45_000);
+
+it.skipIf(!built)("falls back to the partner on a failed thread listing and drops archived unread from the avatar strip", async () => {
+  const f = await partnersFixture(cleanup, { webRoot }), end = f.hold(), id = f.agent.id;
+  const { data } = await f.api(`/agents/${id}/sessions`, { text: "未读归档测试", key: "unread-archive" });
+  end(await f.turnOf(id), "有新回复");
+  await f.until(async () => (await f.web().chat(data.chatId)).unread > 0, "unread reply");
+  const { page, errors } = await browser(f);
+  await page.addInitScript(() => localStorage.setItem("mau.rosterWidth", "260"));
+  const sessions = `**/agents/${id}/sessions`;
+  let failed = 0;
+  await page.route(sessions, route => { failed++; return route.fulfill({ status: 503, json: { error: "request_failed" } }); });
+  await openChat(page, f, id);
+  const mark = chip(page, id).locator(".mau-thread-dot"), row = page.locator(`[data-thread-row="${data.id}"]`);
+  await expect.poll(() => failed).toBeGreaterThan(0);
+  await see(row).toHaveCount(0);
+  await see(mark).toBeVisible();
+  await page.unroute(sessions);
+  await page.reload();
+  await see(row.locator(".mau-thread-dot")).toBeVisible();
+  await see(mark).toHaveCount(0);
+  const seam = page.getByRole("separator", { name: "调整会话列表宽度" });
+  await seam.press("ArrowLeft");
+  await see(row).toBeHidden();
+  await see(mark).toBeVisible();
+  await seam.press("ArrowRight");
+  await row.hover();
+  await page.getByRole("button", { name: /^归档话题 ·/ }).click();
+  await see(row).toHaveCount(0);
+  await seam.press("ArrowLeft");
+  await see(page.locator('.mau-roster[data-mode="strip"]')).toBeVisible();
+  await see(mark).toHaveCount(0);
+  expect((await f.web().chat(data.chatId)).unread).toBe(0);
+  expect(errors).toEqual([]);
+}, 30_000);
+
+it.skipIf(!built)("opens a cross-partner thread independently of the index, preserves it on snapshot and offers updates without reload", async () => {
+  const f = await partnersFixture(cleanup, { webRoot }), scene = await partnerConversations(f);
+  const { page, errors } = await browser(f);
+  const id = f.record(scene.messageIds[0]!).sessionId!, agent = scene.trip.id, chatId = "obs:" + agent + ":" + id;
+  const row = page.locator(`[data-thread-row="${id}"]`), panel = page.locator(`[data-thread-page="${id}"]`);
+  let socket: WebSocketRoute | undefined, lists = 0, snapshots = 0, navigation = 0;
+  await page.routeWebSocket(/\/_agent-router\/v1\/web\/socket/, route => { route.connectToServer(); socket = route; });
+  // Only the hot list succeeds. The DM index and the transcript are independent requests.
+  await page.route(`**/agents/${agent}/sessions`, route => ++lists === 1 ? route.continue()
+    : route.fulfill({ status: 503, json: { error: "request_failed" } }));
+  const first = Promise.withResolvers<void>(), earlier = Promise.withResolvers<void>();
+  let paging = false;
+  await page.route(`**/web/chats/${encodeURIComponent(chatId)}/events*`, async route => {
+    if (route.request().url().includes("before=")) {
+      paging = true;
+      await earlier.promise;
+      return route.continue();
+    }
+    if (++snapshots === 1) {
+      await first.promise;
+      return route.fulfill({ status: 500, json: { error: "request_failed" } });
+    }
+    // A long history whose newest page starts after the user input.
+    const response = await route.fetch(), json = await response.json();
+    json.events = json.events.slice(1);
+    json.olderCursor = json.events[0].seq;
+    await route.fulfill({ response, json });
+  });
+  await openChat(page, f, scene.hub);
+  page.on("framenavigated", frame => { if (frame === page.mainFrame()) navigation++; });
+  await row.click();
+  try {
+    await see(panel.locator(".mau-chat-title")).toContainText("首尔");
+    await see(panel.getByRole("status", { name: "加载中…" })).toBeVisible();
+    await expect.poll(() => lists).toBeGreaterThan(1);
+    first.resolve();
+    await see(panel.getByRole("alert")).toContainText("话题消息加载失败");
+    await panel.getByRole("button", { name: "重试" }).click();
+    await expect.poll(() => paging).toBe(true);
+    await see(panel).toContainText("明洞站前酒店");
+  } finally { first.resolve(); earlier.resolve(); }
+  await page.unroute(`**/agents/${agent}/sessions`);
+  await see(panel.locator(".mau-chat-title")).toContainText("共 1 轮");
+  const original = await panel.elementHandle(), composer = panel.locator(".opengrove-question");
+  await composer.fill("保留草稿");
+  const refreshed = page.waitForResponse(r => decodeURIComponent(new URL(r.url()).pathname).endsWith("/" + chatId + "/events"));
+  socket!.send(JSON.stringify({ type: "event", event: "snapshot_required", data: { chatId, reason: "gap_too_large" } }));
+  await refreshed;
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  expect(await original!.evaluate(el => el.isConnected)).toBe(true);
+  await see(composer).toHaveValue("保留草稿");
+  await see(panel.locator(".mau-chat-title")).toContainText("共 1 轮");
+  await composer.fill("");
+  await panel.locator(".mau-chat-title").click();
+  // The 503 may still be recovering. The watcher deliberately ignores foreground events until online.
+  let checks = 0;
+  await page.route("**/version.json", route => { checks++; return route.fulfill({ json: { buildId: "updated" } }); });
+  await expect.poll(async () => {
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    return checks;
+  }).toBeGreaterThan(0);
+  await see(page.getByRole("button", { name: "刷新页面", exact: true })).toBeVisible();
+  expect(navigation).toBe(0);
+  await see(panel).toContainText("明洞站前酒店");
+  expect(errors).toEqual([]);
+}, 60_000);
+
+it.skipIf(!built)("keeps a single link in a sentence inline and wraps a long URL within its bubble", async () => {
+  const f = await partnersFixture(cleanup, { webRoot }), end = f.hold(), id = f.agent.id;
+  await f.say(id, "发两个链接");
+  end(await f.turnOf(id), "请参阅[项目说明](https://example.test/readme)再确认。\n\nhttps://example.test/" + "a".repeat(180));
+  const { page, errors } = await browser(f);
+  await openChat(page, f, id);
+  const links = page.locator(".room-chat-bubble .thread-md-link");
+  await see(links).toHaveCount(2);
+  await see(links.first()).toHaveCSS("display", "inline");
+  await see(links.last()).toHaveCSS("overflow-wrap", "anywhere");
+  expect(await links.last().evaluate(el => {
+    const paragraph = el.closest(".thread-md-p")!;
+    return el.getClientRects().length > 1 && paragraph.scrollWidth <= paragraph.clientWidth + 1;
+  })).toBe(true);
+  expect(errors).toEqual([]);
+}, 30_000);

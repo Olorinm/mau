@@ -208,6 +208,12 @@ interface PartnerCard { status: "open" | "closed"; owner: string; agentId: strin
 type Turn = { kind: "owner" } | { kind: "message"; message: PartnerMessage } | { kind: "return"; batch: ReturnBatch };
 type Conversations = Pick<NonNullable<ServiceExtension["communication"]>, "input" | "isOwnerInput" | "ledger">;
 
+/** A Router without support for work attachments would silently discard the files. */
+function threadFiles(work: WorkSessions, attachments?: string[], attachmentSource?: string) {
+  if (!attachments?.length && !attachmentSource) return {};
+  if (!("supportsAttachments" in work && work.supportsAttachments)) throw new WorkError("attachments_unsupported", 422);
+  return { ...(attachments?.length ? { attachments } : {}), ...(attachmentSource ? { attachmentSource } : {}) };
+}
 /** A thread opening carries a handoff. Only a new owner reply can invoke a composer command. */
 function threadWords(ledger: Conversations["ledger"], sessionId: string, reference: string) {
   const event = ledger.eventByKey(sessionId, "work:" + reference);
@@ -217,6 +223,11 @@ function threadWords(ledger: Conversations["ledger"], sessionId: string, referen
     opening: typeof opening === "string" ? opening : undefined,
     reply: !body?.display?.threadOpening && typeof body?.text === "string" && body.text.trim() ? body.text : undefined,
   };
+}
+function sourceWithFiles(ledger: Conversations["ledger"], taskId: string) {
+  const id = ledger.turn(taskId)?.originEventId;
+  const files = id && ledger.event(id)?.body.attachments;
+  return id && Array.isArray(files) && files.length ? id : undefined;
 }
 
 /** Everything the partners feature needs from the rest of the product; nothing here comes from model arguments. */
@@ -228,6 +239,8 @@ export interface PartnersPort {
   sessions(owner: string, agentId: string): Promise<WorkSessions>;
   steerThread?(owner: string, agentId: string, sessionId: string, turnId: string, text: string, key: string): Promise<"accepted" | "unsupported">;
   conversations(agentId: string): Promise<Conversations | undefined>;
+  threadLedger(owner: string, agentId: string): Conversations["ledger"] | undefined;
+  readThread(owner: string, agentId: string, id: string, seq: number): number;
   /**
    * Whether the turn of a task has ended and its answer is recorded in its conversation (a turn with an unknown
    * outcome has not ended). A result handed over earlier would stand before that answer in the transcript.
@@ -901,7 +914,7 @@ export class Partners {
     if (!title) throw new PartnerError("threads_invalid_input", { instruction: THREAD_REFUSED.title });
     if (turn.kind !== "owner") throw place;
     const { origin, core, asked } = await this.ownerConversation(admission).catch(() => { throw place; });
-    if (!asked) throw place;
+    if (asked === undefined || (!asked && !sourceWithFiles(core.ledger, admission.reference))) throw place;
     const { owner, agentId } = admission, self = this.self(admission);
     const id = this.threadId(admission), source = core.ledger.contextFor(origin.sessionId);
     const quotes = !input.quote ? [] : this.quoted((this.port.rounds?.(owner, agentId, source, input.quote) ?? [])
@@ -972,14 +985,15 @@ export class Partners {
           const tail = read + (rest ? "\n" + rest : "") + note;
           input = shortened(asked, 24_000 - Buffer.byteLength(tail)).text + tail;
         }
-        const opening = { by, source, quotes, asked: request };
+        const attachmentSource = sourceWithFiles(ledger, admission.reference);
+        const opening = { by, source, quotes, asked: request, sourceEventId: ledger.turn(admission.reference)?.originEventId ?? null };
         // Escaping and multiple in-turn additions can exceed the 64k display
         // limit even though the native session contains the full turn.
         if (Buffer.byteLength(JSON.stringify(opening)) > 63_900) {
           opening.quotes = [];
           opening.asked = shortened(request, 10_000).text + "…";
         }
-        await work.submit({ eventId, sessionId: id, input, display: { threadOpening: opening },
+        await work.submit({ eventId, sessionId: id, input, ...threadFiles(work, undefined, attachmentSource), display: { threadOpening: opening },
           admission: { ...admission, reference: eventId } });
       }
       this.sessions.open({ id, owner, agentId, title, startedBy: { agentId, name: by.name } });
@@ -1011,8 +1025,9 @@ export class Partners {
       return { session, title: target.title, status: running?.state ?? (turns.length ? "queued" : "idle"),
         ...(latest ? { latest: shortened(String(latest.body.text), 1200).text } : {}) };
     }
-    const text = core.input(admission.reference)?.source.text.trim();
-    if (!text) throw new PartnerError("partner_message_empty");
+    const text = core.input(admission.reference)?.source.text.trim() ?? "";
+    const attachmentSource = sourceWithFiles(ledger, admission.reference);
+    if (!text && !attachmentSource) throw new PartnerError("partner_message_empty");
     const key = "forward-" + digest([agentId, admission.reference, session]).slice(0, 32);
     const prior = this.store.get<{ session: string; status: string }>(FORWARDS, key);
     if (prior) return prior;
@@ -1023,7 +1038,7 @@ export class Partners {
     };
     remember("unconfirmed");
     // Agy accepts a second session/prompt, but this can abort the active tool step. Keep its work running.
-    if (running?.admission === "work" && this.port.kernel(agentId) !== "agy" && this.port.steerThread) {
+    if (!attachmentSource && running?.admission === "work" && this.port.kernel(agentId) !== "agy" && this.port.steerThread) {
       try {
         const outcome = await this.port.steerThread(owner, agentId, session, running.turnId, text, key);
         if (outcome === "accepted") {
@@ -1035,7 +1050,8 @@ export class Partners {
       }
     }
     const eventId = "po-" + digest([owner, agentId, session, key]).slice(0, 32);
-    await (await this.port.sessions(owner, agentId)).submit({ eventId, sessionId: session, input: text, admission: { ...admission, reference: eventId } });
+    const work = await this.port.sessions(owner, agentId);
+    await work.submit({ eventId, sessionId: session, input: text, ...threadFiles(work, undefined, attachmentSource), admission: { ...admission, reference: eventId } });
     this.sessions.said(session, text);
     return remember("queued");
   }
@@ -1402,6 +1418,59 @@ export class Partners {
 
   // ---- Owner API ----
 
+  // Router opens a distinct store and AgentLedger per agent. A replaced runtime gets a new ledger.
+  private readonly watched = new WeakSet<Conversations["ledger"]>();
+  /** All admissions, including schedules and linked Hosts, append to this same local ledger. The sequence
+   * fence excludes stale notifications, idempotent retries, read receipts and context rotations. */
+  private watchThreads(owner: string, agentId: string) {
+    const ledger = this.port.threadLedger(owner, agentId);
+    if (!ledger || this.watched.has(ledger)) return ledger;
+    const reconcile = (session: PartnerSession | undefined) => {
+      if (session?.roster?.state !== "archived" || session.owner !== owner || session.agentId !== agentId) return;
+      const { id, roster } = session, last = ledger.session(id)?.lastSeq;
+      if (last === undefined || last === roster.through) return;
+      let through = roster.through;
+      // If the local ledger itself was unavailable on archive, mark only the pre-archive history read.
+      if (through === undefined) {
+        let before = last + 1;
+        while (before > 1) {
+          const page = ledger.events(id, { before, limit: 100 });
+          if (!page.length) break;
+          const prior = page.reverse().find(event => event.createdAt <= Date.parse(roster.at));
+          if (prior) { through = prior.seq; break; }
+          before = page.at(-1)!.seq;
+        }
+        through = this.port.readThread(owner, agentId, id, through ?? 0);
+        this.sessions.setArchived(id, true, through, Date.parse(roster.at));
+      }
+      // Every new message or card, including the owner's own input, reopens the thread.
+      if (ledger.unread(id, through, "") > 0) this.sessions.setArchived(id, false);
+    };
+    for (const session of this.sessions.archived(owner, agentId)) reconcile(session);
+    ledger.listen(id => {
+      if (!this.closed && id.startsWith("ps-")) reconcile(this.sessions.get(id));
+    });
+    this.watched.add(ledger);
+    return ledger;
+  }
+
+  /** Archive in Mau only. Reading through the captured sequence leaves later replies unread. */
+  async archiveThread(owner: string, agentId: string, id: string, archived: boolean) {
+    const session = this.sessions.get(id);
+    if (!session || session.owner !== owner || session.agentId !== agentId) throw new PartnerError("partner_session_not_found");
+    const ledger = this.watchThreads(owner, agentId);
+    let readSeq: number | undefined;
+    if (archived) {
+      const busy = ledger?.busy(id);
+      if (busy?.activeTurns.length || busy?.queuedInputs.length || ledger?.pendingCards(id) || this.working(owner).has(id)
+        || this.outstanding(owner, ["sending", "running", "settled"]).some(m => m.discussion && m.from.agentId === agentId && m.origin.sessionId === id))
+        throw new PartnerError("partner_session_busy");
+      const seq = ledger?.session(id)?.lastSeq;
+      if (seq !== undefined) readSeq = this.port.readThread(owner, agentId, id, seq);
+    }
+    this.sessions.setArchived(id, archived, readSeq);
+    return { archived, readSeq };
+  }
   /**
    * A partner's task sessions for the owner: each is a thread of that partner's page in the console. `data`: the ones
    * that began last, oldest first, or with `before` the ones that began before that session; `earlier` names the
@@ -1410,6 +1479,9 @@ export class Partners {
    * every context it had; `tokens` is the size of the context used last.
    */
   threads(owner: string, agentId: string, page: { before?: string | undefined; limit?: number | undefined } = {}) {
+    // The local session list is still usable when the ledger or its listener cannot be opened.
+    try { this.watchThreads(owner, agentId); }
+    catch (error) { report("partner_thread_watch_failed", error); }
     const working = this.working(owner), names = new Map(this.partners(owner).map(agent => [agent.id, agent.name])), limit = page.limit ?? THREAD_PAGE;
     // Live state is owner-only. The leader sees nothing until submitBatch records the complete round.
     const pending = new Map<string, PartnerMessage[]>();
@@ -1428,7 +1500,10 @@ export class Partners {
       ...(pending.has(session.id) ? { discussion: preview(pending.get(session.id)!) } : {}),
       // In sight under the partner while a partner's work runs in it or the owner wrote in it a moment ago. What the
       // console knows of the chat itself (a turn that runs, a card that waits, something unread) keeps it there too.
-      hot: working.has(session.id) || (session.ownerLast !== undefined && now - Date.parse(session.ownerLast.at) < HOT_MS),
+      ...(session.roster?.state === "archived" ? { archived: true } : {}),
+      hot: working.has(session.id) || (session.roster?.state !== "archived" && (
+        (session.ownerLast !== undefined && now - Date.parse(session.ownerLast.at) < HOT_MS)
+        || (session.roster !== undefined && now - Date.parse(session.roster.at) < HOT_MS))),
       ...(session.ownerLast ? { ownerLast: session.ownerLast.text } : {}),
       ...(session.from && names.has(session.from.agentId) ? { parent: other(session.from) } : {}),
       ...(session.sent?.some(link => names.has(link.agentId)) ? { delegated: session.sent.filter(link => names.has(link.agentId)).map(other) } : {}) });
@@ -1438,7 +1513,8 @@ export class Partners {
     // A thread the owner wrote in a moment ago is among them before its first turn has ended.
     const active = new Map<string, PartnerSession>(), mine = (id: string) => { const session = this.sessions.get(id); return session?.owner === owner && session.agentId === agentId ? session : undefined; };
     for (const id of working) { const session = mine(id); if (session && active.size < ACTIVE_THREADS) active.set(id, session); }
-    for (const session of began) if (session.ownerLast && now - Date.parse(session.ownerLast.at) < HOT_MS && active.size < ACTIVE_THREADS) active.set(session.id, session);
+    for (const session of this.sessions.restored(owner, agentId, ACTIVE_THREADS, now)) if (active.size < ACTIVE_THREADS) active.set(session.id, session);
+    for (const session of began) if (session.roster?.state !== "archived" && session.ownerLast && now - Date.parse(session.ownerLast.at) < HOT_MS && active.size < ACTIVE_THREADS) active.set(session.id, session);
     for (let from = 0, chunk = this.sessions.uses(agentId, 200); active.size < ACTIVE_THREADS && chunk.length; chunk = chunk.length < 200 ? [] : this.sessions.uses(agentId, 200, from += 200))
       for (const use of chunk) { const session = mine(sessionOf(use.sessionId)); if (session && active.size < ACTIVE_THREADS) active.set(session.id, session); }
     return { data: data.map(view), earlier: began.length > limit ? data[0]!.id : null, active: [...active.values()].map(view) };
@@ -1448,14 +1524,15 @@ export class Partners {
    * like a message in the partner's conversation; its answer stays in the session, where the owner reads it. The
    * partner that opened the session is not told. The same key always submits the same turn.
    */
-  async reply(owner: string, agentId: string, sessionId: string, text: string, key: string) {
+  async reply(owner: string, agentId: string, sessionId: string, text: string, key: string, attachments?: string[]) {
     const session = this.sessions.get(sessionId);
     if (!session || session.owner !== owner || session.agentId !== agentId) throw new PartnerError("partner_session_not_found");
     // The owner's own words: as long as Router admits for one input, like a message in the partner's conversation.
-    if (!text.trim()) throw new PartnerError("partner_message_empty");
+    if (!text.trim() && !attachments?.length) throw new PartnerError("partner_message_empty");
     const eventId = `po-${digest([owner, agentId, sessionId, key]).slice(0, 32)}`;
-    const event = await (await this.port.sessions(owner, agentId)).submit({ eventId, sessionId, input: text, admission: { kind: "owner", owner, agentId, reference: eventId } });
-    this.sessions.said(sessionId, text);
+    const work = await this.port.sessions(owner, agentId);
+    const event = await work.submit({ eventId, sessionId, input: text, ...threadFiles(work, attachments), admission: { kind: "owner", owner, agentId, reference: eventId } });
+    this.sessions.said(sessionId, text.trim() || "附件");
     return { eventId, turnId: event.taskId };
   }
   /**
@@ -1463,22 +1540,23 @@ export class Partners {
    * message as it stands. It is a session of the partner beside its conversation, which begins by being told where it
    * was opened from; the owner's first words name it until the partner does. The same key always opens the same thread.
    */
-  async open(owner: string, agentId: string, text: string, key: string, quote?: { by: string; text: string }) {
+  async open(owner: string, agentId: string, text: string, key: string, quote?: { by: string; text: string; eventId?: string | undefined }, attachments?: string[]) {
     if (!this.partners(owner).some(agent => agent.id === agentId) || this.dismissed(agentId)) throw new PartnerError("partner_not_found");
     if (this.singleConversation(owner, agentId)) throw new PartnerError("partner_session_not_available");
     const asked = text.trim();
-    if (!asked) throw new PartnerError("partner_message_empty");
+    if (!asked && !attachments?.length) throw new PartnerError("partner_message_empty");
     const id = `ps-${digest([owner, agentId, "owner", key]).slice(0, 32)}`, eventId = `po-${digest([owner, agentId, id, key]).slice(0, 32)}`;
     const work = await this.port.sessions(owner, agentId), core = await this.port.conversations(agentId), conversation = work.openOwnerConversation().sessionId;
-    const title = titleOf(asked), quotes = quote ? this.quoted([{ by: quote.by.trim().slice(0, 80) || "owner", text: quote.text }], asked) : [];
+    const title = titleOf(asked) || "附件", quotes = quote ? this.quoted([{ by: quote.by.trim().slice(0, 80) || "owner", text: quote.text }], asked) : [];
+    if (quote?.eventId && !quotes.length) quotes.push({ by: quote.by.trim().slice(0, 80) || "owner", text: "" });
     const source = core?.ledger.contextFor(conversation) ?? conversation;
     const input = this.external(owner, agentId) ? [...quotes.map(q => q.by + ": " + q.text), asked].join("\n\n")
       : threadOpening({ title, source, by: "owner", quotes, asked });
-    const event = await work.submit({ eventId, sessionId: id, input,
+    const event = await work.submit({ eventId, sessionId: id, input, ...threadFiles(work, attachments, quote?.eventId),
       // What the owner is shown as the thread's beginning: the owner's own words, and the message they were written on.
-      display: { threadOpening: { source, quotes, asked } }, admission: { kind: "owner", owner, agentId, reference: eventId } });
+      display: { threadOpening: { source, quotes, asked, ...(quote?.eventId ? { sourceEventId: quote.eventId } : {}) } }, admission: { kind: "owner", owner, agentId, reference: eventId } });
     const session = this.sessions.get(id) ?? this.sessions.open({ id, owner, agentId, title, startedBy: { ...OWNER_STARTED } });
-    if (!session.ownerLast) this.sessions.said(id, asked);
+    if (!session.ownerLast) this.sessions.said(id, asked || title);
     return { id, chatId: `obs:${agentId}:${id}`, title: session.title, eventId, turnId: event.taskId };
   }
 

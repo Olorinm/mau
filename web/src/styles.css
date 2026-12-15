@@ -367,6 +367,26 @@ body {
   height: 100%;
   object-fit: cover;
 }
+.mau-thread-quote {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mau-thread-quote > .thread-md-p:first-of-type {
+  display: inline;
+}
+.mau-thread-quote .mau-attachments {
+  margin-top: var(--sp-2);
+  justify-content: flex-start;
+}
+.room-composer-reply .mau-attachments {
+  flex-wrap: nowrap;
+  max-width: 45%;
+  overflow-x: auto;
+}
+.room-composer-reply .mau-attachment-image {
+  width: 44px;
+  height: 44px;
+}
 .mau-attachment-error {
   display: flex;
   flex-wrap: wrap;
@@ -380,7 +400,6 @@ body {
    card on the other side of the conversation. On a narrow screen each of them is a page of its own. */
 .mau-stage {
   display: flex;
-  gap: 12px;
   height: 100%;
   min-width: 0;
   min-height: 0;
@@ -401,6 +420,10 @@ body {
 /* Messages and the composer share one centred measure. */
 .mau-stage .room-chat-stream {
   width: min(820px, calc(100% - 56px));
+}
+/* Leave room for the first bubble's toolbar above the message, clear of the header and its search button. */
+.mau-stage .room-chat-stream:has(> .room-chat-message.from-user:first-child) {
+  padding-top: calc(var(--sp-7) + var(--sp-5));
 }
 /* Even a single translated frame moves the reading anchor when older messages appear. */
 @media (prefers-reduced-motion: reduce) {
@@ -529,8 +552,8 @@ button.mau-chat-title:enabled:hover {
    itself when the pointer is on it, with the width it would land on. */
 .mau-roster-resizer {
   position: relative;
-  flex: 0 0 12px;
-  margin: 0 -6px;
+  /* The entire space between the two panels is the drag target. */
+  flex: 0 0 var(--app-page-inline-inset, 12px);
   cursor: col-resize;
   touch-action: none;
   user-select: none;
@@ -607,7 +630,6 @@ button.mau-chat-title:enabled:hover {
 /* Away: closed underneath while its copy flies to where it is kept. */
 .mau-roster[data-mode="away"] {
   width: 0;
-  margin-right: -12px;
   opacity: 0;
   overflow: hidden;
   padding-inline: 0;
@@ -658,6 +680,7 @@ button.mau-chat-title:enabled:hover {
 
 /* A profile is a page: grey, with its sections as cards. */
 .mau-roster[data-view="profile"] {
+  margin-inline-end: var(--app-page-inline-inset, 12px);
   background: var(--c-page);
   padding: 8px 0 0;
 }
@@ -957,9 +980,9 @@ button.mau-chat-title:enabled:hover {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 2px;
-  /* Its text does not widen the reply it hangs under: it takes the width the reply has. */
-  width: 0;
-  min-width: calc(100% - 12px);
+  width: max-content;
+  min-width: 0;
+  max-width: calc(100% - 12px);
   box-sizing: border-box;
   margin: var(--sp-1) 0 0 12px;
   padding: 5px var(--sp-2) 5px 26px;
@@ -1158,9 +1181,6 @@ button.mau-chat-title:enabled:hover {
 /* Narrow screens: the list, a conversation and a profile are pages, one at a time. The destinations float over the
    foot of the list, so its last rows scroll clear of them. */
 @media (max-width: 900px) {
-  .mau-stage {
-    gap: 0;
-  }
   .mau-roster {
     flex: 1;
     width: auto;
@@ -1562,7 +1582,15 @@ button.mau-chat-title:enabled:hover {
   margin-right: -4px;
   justify-items: center;
 }
-.mau-roster-info svg {
+.mau-thread-archive {
+  border-radius: var(--r-md);
+}
+.mau-thread-archive:hover { background: var(--c-fill); }
+@media (hover: none) {
+  .mau-thread-archive { opacity: 1; pointer-events: auto; width: 36px; height: 36px; }
+  .mau-roster-thread:has(+ .mau-thread-archive) { padding-right: 48px; }
+}
+.mau-roster-info:not(.mau-thread-archive) svg {
   transform: rotate(90deg);
 }
 .mau-roster-thread {
@@ -1616,12 +1644,6 @@ button.mau-chat-title:enabled:hover {
 }
 .mau-thread-link:hover {
   text-decoration: underline;
-}
-/* A thread's line under the message it grew from: its name and how it stands, at its own width. */
-.mau-thread-entry {
-  width: max-content;
-  min-width: 0;
-  max-width: calc(100% - 12px);
 }
 /* The list's one add button stands on the same axis as what ends the rows below it. */
 .mau-roster[data-view="list"] h3 button {

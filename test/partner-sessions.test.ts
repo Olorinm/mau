@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { RouterError } from "@agent-router/server";
 import { contextTokens, runContextTokens } from "../src/context-size.js";
 import { PartnerSessions, SPENT_IDLE_MS, SPENT_TOKENS, titleOf, type SessionUse } from "../src/partner-sessions.js";
 import { DurableStore } from "../src/store.js";
@@ -441,3 +442,80 @@ it("finds a session something just happened in among hundreds, and pages back to
   expect(second.session).toBe(oldest);
   for (const turn of f.turns) end(turn);
 }, 60_000);
+
+it("archives only idle threads of this partner, preserves history across a restart and restores them on new work", async () => {
+  const f = await partnersFixture(cleanup), end = f.hold(), id = f.agent.id;
+  const path = `/agents/${id}/sessions`, opened = await f.api(path, { text: "Compare the rooms", key: "rooms" });
+  const thread = opened.data.id as string, archive = `${path}/${thread}/archive`;
+  const turn = await f.turnOf(id);
+  expect(await f.api(archive, { archived: true })).toMatchObject({ status: 409, data: { error: "partner_session_busy" } });
+  expect((await f.api(archive, { archived: "yes" })).status).toBe(400);
+  expect((await f.api(`${path}/unknown/archive`, { archived: true })).status).toBe(404);
+  await expect(f.mau.partners.archiveThread("somebody else", id, thread, true)).rejects.toThrow("partner_session_not_found");
+  await expect(f.mau.partners.archiveThread(alice, "another partner", thread, true)).rejects.toThrow("partner_session_not_found");
+  end(turn, "The quiet one.");
+  await use(f, id, thread, 1);
+  const history = await f.thread(id, thread);
+  expect((await f.web().chat(opened.data.chatId)).unread).toBeGreaterThan(0);
+  expect(await f.api(archive, { archived: true })).toMatchObject({ status: 200, data: { archived: true } });
+  await f.restart();
+  expect((await f.api(path)).data.data).toMatchObject([{ id: thread, archived: true, hot: false }]);
+  expect(await f.thread(id, thread)).toEqual(history);
+  expect((await f.web().chat(opened.data.chatId)).unread).toBe(0);
+  expect((await f.api(archive, { archived: false })).status).toBe(200);
+  expect((await f.api(path)).data.active).toMatchObject([{ id: thread, hot: true }]);
+  expect((await f.api(archive, { archived: true })).status).toBe(200);
+  expect((await f.api(`${path}/${thread}/messages`, { text: "Book it", key: "book" })).status).toBe(202);
+  const next = await f.turnOf(id, 1);
+  expect((await f.api(path)).data.data[0].archived).toBeFalsy();
+  end(next, "Booked.");
+  await use(f, id, thread, 2);
+  const ledger = (await f.service.runtime(id)).extension!.communication!.ledger;
+  ledger.addCard({ cardId: "approval", kind: "approval", callId: "call", runId: next.runId, claimId: "claim",
+    turnId: opened.data.turnId, sessionKey: thread, eventId: opened.data.eventId });
+  expect(await f.api(archive, { archived: true })).toMatchObject({ status: 409, data: { error: "partner_session_busy" } });
+}, 30_000);
+
+it("accepts an archive without a local ledger and catches up only through the archive boundary", async () => {
+  const f = await partnersFixture(cleanup), end = f.hold(), id = f.agent.id;
+  const path = `/agents/${id}/sessions`, { data } = await f.api(path, { text: "Work", key: "offline" });
+  end(await f.turnOf(id), "Original reply");
+  await use(f, id, data.id, 1);
+  const ledger = (await f.service.runtime(id)).extension!.communication!.ledger;
+  const hub = f.service.hubs.hub(alice);
+  const resolve = vi.spyOn(hub, "resolve").mockImplementationOnce(() => { throw new RouterError("agent_ledger_unavailable", 503); });
+  expect((await f.api(`${path}/${data.id}/archive`, { archived: true })).status).toBe(200);
+  resolve.mockRestore();
+  expect(f.mau.partners.sessions.get(data.id)?.roster?.state).toBe("archived");
+  ledger.append(data.id, { kind: "message", role: "assistant", senderType: "agent", senderId: id, createdAt: Date.now() + 1, body: { text: "Later" } });
+  expect((await f.api(path)).data.data[0].archived).toBeFalsy();
+  expect((await f.web().chat(data.chatId)).unread).toBe(1);
+  // A schedule enters the same session ledger without using any Mau message helper.
+  expect((await f.api(`${path}/${data.id}/archive`, { archived: true })).status).toBe(200);
+  ledger.append(data.id, { kind: "window", role: "system", senderType: "system", senderId: "router", body: {} });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(f.mau.partners.sessions.get(data.id)?.roster?.state).toBe("archived");
+  ledger.append(data.id, { kind: "message", role: "user", senderType: "system", senderId: "schedule", body: { origin: "schedule", text: "Follow up" } });
+  await f.until(() => f.mau.partners.sessions.get(data.id)?.roster?.state === "restored", "scheduled turn reopens thread");
+}, 30_000);
+
+it("keeps the local list on a ledger error and watches each partner's own ledger only once", async () => {
+  const f = await partnersFixture(cleanup), lead = f.agent.id;
+  f.hold();
+  const hub = await ownerTurn(f, lead);
+  await hub.call({ recruit: { name: "trip", duty } });
+  const trip = f.partner("trip"), directory = f.service.hubs.hub(alice);
+  await f.service.runtime(trip.id);
+  const first = directory.resolve("dm:" + lead).ledger, second = directory.resolve("dm:" + trip.id).ledger;
+  expect(first).not.toBe(second);
+  const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const resolve = vi.spyOn(directory, "resolve").mockImplementationOnce(() => { throw new Error("store_unavailable"); });
+  expect((await f.api(`/agents/${lead}/sessions`)).status).toBe(200);
+  expect(log).toHaveBeenCalledWith(expect.stringContaining("partner_thread_watch_failed"));
+  resolve.mockRestore();
+  log.mockRestore();
+  const a = vi.spyOn(first, "listen"), b = vi.spyOn(second, "listen");
+  for (const id of [lead, trip.id, lead, trip.id]) expect((await f.api(`/agents/${id}/sessions`)).status).toBe(200);
+  expect(a).toHaveBeenCalledTimes(1);
+  expect(b).toHaveBeenCalledTimes(1);
+}, 30_000);

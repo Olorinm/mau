@@ -231,6 +231,28 @@
   width: min(360px, calc(100vw - var(--sp-8)));
 }
 
+.toast-viewport[data-placement="top"] {
+  /* Clear the title bar and the controls above the roster. */
+  top: calc(env(safe-area-inset-top, 0px) + 76px);
+  bottom: auto;
+}
+
+.toast-viewport[data-placement="top"] .toast {
+  align-items: center;
+  padding-block: var(--sp-2);
+}
+
+.toast-viewport[data-placement="top"] .toast-content:not(:has(.toast-description)) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+
+.toast-viewport[data-placement="top"] .toast-action {
+  flex-shrink: 0;
+}
+
 .toast {
   display: grid;
   grid-template-columns: auto 1fr auto;

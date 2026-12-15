@@ -51,7 +51,7 @@ export function RoomComposer(props: {
   roomTitle: string;
   draft: string;
   attachments: AttachmentView[];
-  replyPreview?: { senderName?: string; text: string };
+  replyPreview?: { senderName?: string; text: string; attachments?: ReactNode };
   placeholder?: string;
   disabled?: boolean;
   attachmentsEnabled?: boolean;
@@ -175,6 +175,7 @@ export function RoomComposer(props: {
         </MotionPopover>
         {props.replyPreview ? (
           <div className="room-composer-reply">
+            {props.replyPreview.attachments}
             <div className="room-composer-reply-copy">
               <strong>
                 {t("rooms.replyingTo", {

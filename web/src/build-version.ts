@@ -6,30 +6,36 @@ export function blockBuildReload(blocked: boolean) {
   if (blocked) reloadBlockers.add(key);
   return () => { reloadBlockers.delete(key); };
 }
-export function startBuildVersionWatcher(currentBuildId: string, canReload: () => boolean = () => true) {
+// A version change must never navigate away from an open conversation. Offer an explicit refresh once
+// per build and check blockers again when it is clicked, as a draft may have appeared in the meantime.
+export function startBuildVersionWatcher(
+  currentBuildId: string, notify: (refresh: () => boolean) => void, canReload: () => boolean,
+) {
   if (!currentBuildId || currentBuildId === "dev") return () => {};
-  const key = "mau-build-reload-target", controller = new AbortController();
-  let reloading = false, checking = false;
+  const controller = new AbortController();
+  let offered = "", checking = false, reloading = false;
+  const ready = () => !controller.signal.aborted && !document.hidden && !reloading && !reloadBlockers.size && canReload();
   const check = async () => {
-    if (reloading || checking || document.hidden || controller.signal.aborted) return;
+    if (checking || !ready()) return;
     checking = true;
     try {
-      const response = await fetch("/version.json", {cache: "no-store", signal: controller.signal});
+      const response = await fetch("/version.json", { cache: "no-store", signal: controller.signal });
       if (!response.ok) return;
-      const payload = await response.json() as {buildId?: unknown};
-      const latest = typeof payload.buildId === "string" ? payload.buildId : "";
-      if (!latest || controller.signal.aborted) return;
-      if (latest === currentBuildId) { window.sessionStorage.removeItem(key); return; }
-      if (reloadBlockers.size || !canReload()) return;
-      if (window.sessionStorage.getItem(key) === latest) return;
-      window.sessionStorage.setItem(key, latest);
-      reloading = true;
-      window.location.reload();
-    } catch { /* Retry transient failures; unavailable storage must not cause a reload loop. */ }
-    finally {checking = false;}
+      const { buildId } = await response.json() as { buildId?: unknown };
+      if (typeof buildId !== "string" || !buildId || controller.signal.aborted) return;
+      if (buildId === currentBuildId) { offered = ""; return; }
+      if (offered === buildId || !ready()) return;
+      offered = buildId;
+      notify(() => {
+        if (offered !== buildId || !ready()) return false;
+        reloading = true;
+        window.location.reload();
+        return true;
+      });
+    } catch { /* A failed version check can wait for the next poll. */ }
+    finally { checking = false; }
   };
-  const visible = () => { if (!document.hidden) void check(); };
   const timer = window.setInterval(check, 20_000);
-  document.addEventListener("visibilitychange", visible);
-  return () => {controller.abort(); window.clearInterval(timer); document.removeEventListener("visibilitychange", visible);};
+  document.addEventListener("visibilitychange", check);
+  return () => { controller.abort(); window.clearInterval(timer); document.removeEventListener("visibilitychange", check); };
 }

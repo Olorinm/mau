@@ -60,10 +60,11 @@ body {
    The page starts beside them, so the rail's height costs the page nothing. */
 .app-shell[data-compact="false"] {
   --app-rail-width: 52px;
-  --app-rail-margin: 12px;
+  --app-rail-margin: var(--app-page-inline-inset, 12px);
   --app-page-top-inset: var(--app-rail-margin);
   grid-template-rows: minmax(0, 1fr);
-  padding-left: calc(2 * var(--app-rail-margin) + var(--app-rail-width));
+  /* The page already supplies the inset on the other side of the rail. */
+  padding-left: calc(var(--app-rail-margin) + var(--app-rail-width));
 }
 
 .app-shell[data-compact="false"] .app-topbar {

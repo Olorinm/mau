@@ -154,8 +154,9 @@ After a disconnect the reader resumes with the cursor for the same source and fl
 Closed or expired interactions
 are disabled. When an Agent hands its browser to the owner, the live view opens beside the conversation.
 
-The build-version watcher reloads an outdated page only when it is idle: never during a pending change,
-an open dialog or form, or while an input has focus.
+The console checks for updates every 20 seconds and when it becomes visible. An idle page offers a
+Refresh action once per new build. Only the owner can start that refresh. The action checks again for
+drafts, pending changes, uploads, active runs, dialogs, forms and focused inputs before reloading.
 
 ## Partners working together
 
@@ -171,16 +172,22 @@ console shows that work in the conversations it belongs to.
 - **Threads.** A thread is a session of a partner beside its conversation with the owner, with a title: the
   owner opened it, the partner took a piece of work out of the conversation into it, or another partner sent the
   work. Pick `thread` from the `/` menu and write the first message. Sending it creates the thread.
-  Submitting `thread` alone opens a draft. To quote a message, choose "Open a thread from this message" in its menu. A thread takes the main area, with a button back to the conversation. It begins with the
+  Submitting `thread` alone opens a draft. You can paste, drop or choose images and files for the first
+  message or a reply, even without text. To quote a message, choose "Open a thread from this message"
+  in its menu. Its files stay with the quote. You can open a thumbnail to see the full image.
+  A thread takes the main area, with a button back to the conversation. It begins with the
   owner's words; what it took along stands above them as a quote, and a thread the partner opened itself shows
   that opening under the partner's figure. In the conversation a thread is one line, its title and its mark, under
   the message it grew from: the owner's own words for one the owner opened, the owner's message that asked for it
   for one the partner opened, and the figure of the partner that sent it for work another partner sent, whose
   message and answer are read in the thread. A reply stays unread until the owner opens the thread. The list of conversations
   shows each visible thread as a single title and status mark under its partner. A thread appears while a partner's work runs there, a reply runs, a
-  card waits, something is unread, or the owner wrote there within two hours. The server decides the first and the
-  last (`hot`), the console the others; nobody puts a thread away by hand, and a thread that left the list is found
-  again from its line in the conversation and by search. The mark is on one axis for every row: a walking paw while
+  card waits, something is unread, or the owner wrote there within two hours. The partner includes unread replies from
+  any threads without their own visible row, including when the list narrows to an avatar strip. Hover over a thread and select **Archive thread**
+  to remove it from the list. Running work and pending requests block archiving. Archiving marks existing messages read and keeps the history. The archive is local to Mau, even for offline partners.
+  Select **Undo** in the notification or open the thread from its original message or search and select **Restore thread**.
+  New messages restore the thread automatically. Restored threads stay in the list for two hours.
+  The mark is on one axis for every row: a walking paw while
   something runs, a dot for an approval, a question or something unread. The partner renames a thread when its
   topic calls for it, and the title follows. A thread whose work came out of another thread links to it, and to the
   threads it sent work to. The box in the thread writes in that session: a turn of the session with the owner's own

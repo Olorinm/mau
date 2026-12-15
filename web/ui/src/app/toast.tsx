@@ -12,6 +12,7 @@ export interface ToastAction {
 }
 
 export interface ToastInput {
+  placement?: "top";
   kind: ToastKind;
   title: string;
   description?: string;
@@ -82,48 +83,55 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<ToastContextValue>(() => ({ toast, dismissToast }), [toast, dismissToast]);
 
+  const viewport = (placement: "top" | "bottom") => {
+    const items = toasts.filter(item => (item.placement ?? "bottom") === placement);
+    if (!items.length || typeof document === "undefined") return null;
+    return createPortal(
+      <div className="toast-viewport" data-placement={placement} role="region" aria-label={t("toast.regionLabel")}>
+        {items.map(item => (
+          <div
+            key={item.id}
+            className="toast"
+            data-kind={item.kind}
+            role={item.kind === "error" ? "alert" : "status"}
+          >
+            <ToastIcon kind={item.kind} />
+            <div className="toast-content">
+              <p className="toast-title">{item.title}</p>
+              {item.description ? <p className="toast-description">{item.description}</p> : null}
+              {item.action ? (
+                <button
+                  type="button"
+                  className="toast-action"
+                  onClick={() => {
+                    item.action?.onClick();
+                    dismissToast(item.id);
+                  }}
+                >
+                  {item.action.label}
+                </button>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              className="toast-close"
+              aria-label={t("toast.close")}
+              onClick={() => dismissToast(item.id)}
+            >
+              <X size={14} aria-hidden />
+            </button>
+          </div>
+        ))}
+      </div>,
+      container ?? document.body,
+    );
+  };
+
   return (
     <ToastContext.Provider value={value}>
       {children}
-      {typeof document === "undefined" ? null : createPortal(
-        <div className="toast-viewport" role="region" aria-label={t("toast.regionLabel")}>
-          {toasts.map((item) => (
-            <div
-              key={item.id}
-              className="toast"
-              data-kind={item.kind}
-              role={item.kind === "error" ? "alert" : "status"}
-            >
-              <ToastIcon kind={item.kind} />
-              <div className="toast-content">
-                <p className="toast-title">{item.title}</p>
-                {item.description ? <p className="toast-description">{item.description}</p> : null}
-                {item.action ? (
-                  <button
-                    type="button"
-                    className="toast-action"
-                    onClick={() => {
-                      item.action?.onClick();
-                      dismissToast(item.id);
-                    }}
-                  >
-                    {item.action.label}
-                  </button>
-                ) : null}
-              </div>
-              <button
-                type="button"
-                className="toast-close"
-                aria-label={t("toast.close")}
-                onClick={() => dismissToast(item.id)}
-              >
-                <X size={14} aria-hidden />
-              </button>
-            </div>
-          ))}
-        </div>,
-        container ?? document.body,
-      )}
+      {viewport("bottom")}
+      {viewport("top")}
     </ToastContext.Provider>
   );
 }

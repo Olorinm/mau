@@ -12,13 +12,14 @@ import { createRoot } from "react-dom/client";
 import {
   QueryClient,
   QueryClientProvider,
+  useQueryClient,
 } from "@tanstack/react-query";
 import {
   ChatProvider,
   defaultLabels,
   type ChatTranslate,
 } from "@olorinm/agent-ui";
-import { ConfirmProvider, ToastProvider } from "@olorinm/agent-ui/app";
+import { ConfirmProvider, ToastProvider, useToast } from "@olorinm/agent-ui/app";
 import { FrontendProvider } from "@olorinm/agent-ui/pages";
 import "@olorinm/agent-ui/pages.css";
 // The design-system tokens and components; after the frontend bundle so the shared surfaces use this version.
@@ -30,12 +31,28 @@ import { App } from "./app";
 import {
   dictionaries,
   I18n,
+  useI18n,
   initialLanguage,
   saveLanguage,
   translator,
   type Language,
   type MessageKey,
 } from "./i18n";
+
+function BuildNotice() {
+  const { t } = useI18n();
+  const { toast } = useToast();
+  const client = useQueryClient();
+  useEffect(() => startBuildVersionWatcher(import.meta.env.DEV ? "dev" : __MAU_BUILD_ID__, refresh => {
+    toast({ kind: "info", placement: "top", title: t("build.available"), duration: 7_000,
+      action: { label: t("build.refresh"), onClick: () => {
+        if (!refresh()) toast({ kind: "info", placement: "top", title: t("build.deferred") });
+      } } });
+  }, () => recovery.snapshot() === "online" && !client.isMutating()
+    && !document.querySelector('[role="dialog"],form')
+    && !document.activeElement?.matches("input,textarea,[contenteditable=true]")), [client, t, toast]);
+  return null;
+}
 
 function Root() {
   useEffect(watchSystemTheme, []);
@@ -78,7 +95,6 @@ function Root() {
       },
     });
   });
-  useEffect(() => startBuildVersionWatcher(import.meta.env.DEV ? "dev" : __MAU_BUILD_ID__, () => recovery.snapshot() === "online" && !client.isMutating() && !document.querySelector('[role="dialog"],form') && !document.activeElement?.matches("input,textarea,[contenteditable=true]")), [client]);
   return (
     <I18n.Provider value={i18n}>
       <ChatProvider translate={translate}>
@@ -86,6 +102,7 @@ function Root() {
           <FrontendProvider language={language} theme={theme}>
             <ConfirmProvider>
               <ToastProvider>
+                <BuildNotice />
                 <App />
               </ToastProvider>
             </ConfirmProvider>

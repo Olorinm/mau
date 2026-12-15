@@ -4,6 +4,16 @@ Notable changes to Mau, newest first. Each version has a GitHub Release with the
 archives. When releasing, add the new section here in the version-bump commit; the Release notes are
 copied from it.
 
+## [Unreleased]
+
+- Open a selected thread immediately and keep it on screen while older messages load or the connection recovers.
+- Offer a refresh when a console update is available. Reading a conversation no longer triggers an automatic reload.
+
+- Archive idle threads locally, marking their messages read, and restore them from history. New messages bring them back automatically.
+- Keep long thread titles and message actions inside the chat. A thread's unread dot moves to its partner when the list narrows to avatars.
+
+- Attach images and files when opening a thread or replying in one. Quoted messages show their original attachments.
+
 ## [0.1.0-alpha.89] - 2026-12-14
 
 - Open a thread from the slash menu and edit the selected command before sending.

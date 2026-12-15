@@ -75,6 +75,8 @@
 .room-chat-content {
   position: relative;
   display: grid;
+  /* A single-line thread title must shrink inside the bubble's width limit. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   max-width: min(940px, calc(100% - 44px));
   min-width: 0;
@@ -374,6 +376,21 @@
 .room-chat-bubble .thread-code-block {
   border-radius: var(--r-sm);
   background: var(--room-stream-code-bg);
+}
+
+/* Wide Markdown stays scrollable inside its own block, without widening the message column. */
+.room-chat-bubble .thread-code-block :is(pre, code) {
+  white-space: pre;
+}
+
+.room-chat-bubble .thread-md-table :is(th, td) {
+  min-width: 9ch;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.room-chat-bubble .thread-md-link {
+  overflow-wrap: anywhere;
 }
 
 /* The embedded activity wrapper re-themes the shared activity tokens for the rooms

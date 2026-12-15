@@ -69,6 +69,7 @@ export interface PartnerThread {
   ownerLast?: string;
   /** A partner's work runs in it, or the owner wrote in it within two hours: shown under its partner in the list, as is one with a reply running, a card waiting or something unread. */
   hot?: boolean;
+  archived?: boolean;
   /** The threads this one sent work to, and the one it was sent from. */
   delegated?: Array<{ agentId: string; sessionId: string; chatId: string }>;
   parent?: { agentId: string; sessionId: string; chatId: string };
@@ -217,10 +218,12 @@ export function mauApi(token: string) {
       request<{ data: PartnerThread[]; earlier: string | null; active?: PartnerThread[] }>(mau + agent(id) + "/sessions"
         + (page.before ? `?before=${encodeURIComponent(page.before)}${page.limit ? `&limit=${page.limit}` : ""}` : ""), { token }),
     /** Open a thread with a partner as the owner, on a message when `quote` carries one. The same key is the same thread. */
-    openSession: (id: string, body: { text: string; key: string; quote?: { by: string; text: string } }) =>
+    openSession: (id: string, body: { text: string; key: string; attachments?: string[]; quote?: { by: string; text: string; eventId?: string } }) =>
       request<{ id: string; chatId: string; title: string; eventId: string; turnId: string }>(mau + agent(id) + "/sessions", { token, body, replay: true }),
+    archiveThread: (id: string, sessionId: string, archived: boolean) =>
+      request<{ archived: boolean; readSeq?: number }>(mau + agent(id) + "/sessions/" + encodeURIComponent(sessionId) + "/archive", { token, body: { archived } }),
     /** Write in one of a partner's sessions as the owner. The same key is the same turn. */
-    replyInSession: (id: string, sessionId: string, body: { text: string; key: string }) =>
+    replyInSession: (id: string, sessionId: string, body: { text: string; key: string; attachments?: string[] }) =>
       request<{ eventId: string; turnId: string }>(mau + agent(id) + "/sessions/" + encodeURIComponent(sessionId) + "/messages", { token, body, replay: true }),
     /** Archive a partner (it keeps everything and leaves the roster), or bring it back. */
     editAgent: (id: string, change: { name?: string; duty?: string | null; permissionMode?: PermissionMode; restartPermissionSession?: string; figure?: string | null }) =>

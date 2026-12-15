@@ -1,6 +1,7 @@
 import type { ForwardRefExoticComponent, RefAttributes } from "react";
 import {
   Activity,
+  Archive,
   AlertTriangle,
   ArrowLeft,
   ArrowUp,
@@ -58,6 +59,7 @@ import {
 } from "lucide-react";
 import {
   AddressBookIcon,
+  ArchiveIcon,
   ArrowClockwiseIcon,
   ArrowLeftIcon,
   ArrowSquareOutIcon,
@@ -132,6 +134,7 @@ export type ProductIconName =
   | "previous"
   | "appearance"
   | "archive"
+  | "archiveThread"
   | "attach"
   | "back"
   | "camera"
@@ -190,6 +193,7 @@ const PHOSPHOR_PRODUCT_ICONS = {
   previous: CaretLeftIcon,
   appearance: PaletteIcon,
   archive: FileArchiveIcon,
+  archiveThread: ArchiveIcon,
   attach: PaperclipIcon,
   back: ArrowLeftIcon,
   camera: CameraIcon,
@@ -249,6 +253,7 @@ const LUCIDE_PRODUCT_ICONS = {
   previous: ChevronLeft,
   appearance: Palette,
   archive: FileArchive,
+  archiveThread: Archive,
   attach: Paperclip,
   back: ArrowLeft,
   camera: Camera,

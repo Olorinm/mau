@@ -42,7 +42,7 @@ export interface MessageDisplay {
    * The first input of a thread the owner or the partner itself opened: the owner's words, and what the thread took
    * along as it was said (`by`: `owner`, `you` for the partner, or a name). `by` of the opening: the partner, when it opened the thread.
    */
-  threadOpening?: { by?: PartnerRef; source: string; quotes: Array<{ by: string; text: string }>; asked: string };
+  threadOpening?: { by?: PartnerRef; source: string; sourceEventId?: string | null; quotes: Array<{ by: string; text: string }>; asked: string };
 }
 /** A rule the Agent asked to create, change or enable, as it will run once the owner confirms. `notify`: a connection id, `web`, or null for none. */
 export interface ScheduleConfirmation {
@@ -71,7 +71,7 @@ export interface Card {
 }
 export type TurnState = "queued" | "running" | "waiting" | "completed" | "failed" | "canceled" | "unknown";
 export type ChatEventBody =
-  | { kind: "message"; role: "user" | "assistant"; text: string; html?: string; attachments?: AttachmentRef[];
+  | { kind: "message"; role: "user" | "assistant"; text: string; html?: string; attachments?: AttachmentRef[]; quotedAttachments?: AttachmentRef[];
       mentions?: { agentIds: string[]; all: boolean }; replyTo?: string; final?: boolean; possibleDuplicate?: boolean;
       deliveries?: DeliveryState[];
       /** Router phase 3: the stored target of a redaction (empty text), also when the `redaction` event is not loaded. */
@@ -332,7 +332,7 @@ export interface DraftAttachment {
   /** A local object URL for image previews in the composer. */
   previewUrl?: string;
 }
-interface DraftEntry { item: DraftAttachment; file: File; abort?: AbortController }
+interface DraftEntry { item: DraftAttachment; file?: File; abort?: AbortController }
 export interface AttachmentDraftOptions {
   limits?(): { bytes: number; perMessage: number };
   preview?(file: File): string | undefined;
@@ -355,9 +355,34 @@ export class AttachmentDrafts {
   private notify() { this.version++; for (const listener of this.listeners) listener(); }
   private entries(chatId: string) { let list = this.chats.get(chatId); if (!list) this.chats.set(chatId, list = []); return list; }
   list(chatId: string): DraftAttachment[] { return (this.chats.get(chatId) ?? []).map((entry) => entry.item); }
+  get hasDrafts(): boolean { return this.chats.size > 0; }
   busy(chatId: string): boolean { return this.list(chatId).some((item) => item.state === "uploading"); }
   ready(chatId: string): AttachmentRef[] { return this.list(chatId).flatMap((item) => item.state === "ready" && item.ref ? [item.ref] : []); }
+  /** Only after an Access renewal. Keep uploaded references, never raw files or expiring blob URLs. */
+  saveForReload(owner: string, storage: Storage = sessionStorage) {
+    const ready = [...this.chats.keys()].map(chatId => [chatId, this.ready(chatId)] as const).filter(([, files]) => files.length);
+    if (ready.length) storage.setItem("mau.reloadUploads", JSON.stringify({ owner, ready }));
+  }
+  restoreAfterReload(owner: string, storage: Storage = sessionStorage) {
+    const raw = storage.getItem("mau.reloadUploads");
+    if (!raw) return;
+    storage.removeItem("mau.reloadUploads");
+    try {
+      const saved = JSON.parse(raw);
+      if (saved?.owner !== owner || !Array.isArray(saved.ready)) return;
+      for (const [chatId, files] of saved.ready) {
+        if (typeof chatId !== "string" || !Array.isArray(files) || this.chats.has(chatId)) continue;
+        for (const ref of files) {
+          if (typeof ref?.attachmentId !== "string" || typeof ref.name !== "string" || typeof ref.contentType !== "string" || !Number.isFinite(ref.size)) continue;
+          this.entries(chatId).push({ item: { id: `draft-${++this.next}`, chatId, ref, state: "ready", name: ref.name,
+            contentType: ref.contentType, size: ref.size, loaded: ref.size, kind: attachmentKind(ref.contentType) } });
+        }
+      }
+      this.notify();
+    } catch { /* Ignore malformed session data. */ }
+  }
   add(chatId: string, files: readonly File[]): void {
+    if (!files.length) return;
     const limits = this.options.limits?.() ?? { bytes: 25 * 1024 * 1024, perMessage: 10 };
     const list = this.entries(chatId);
     for (const file of files) {
@@ -383,7 +408,7 @@ export class AttachmentDrafts {
     void run.finally(() => { if (this.queues.get(chatId) === run) this.queues.delete(chatId); });
   }
   private async send(entry: DraftEntry) {
-    if (!this.has(entry) || entry.abort?.signal.aborted) return;
+    if (!entry.file || !this.has(entry) || entry.abort?.signal.aborted) return;
     try {
       const limits = this.options.limits?.();
       const ref = await this.upload(entry.file, entry.item.name, { signal: entry.abort!.signal, ...(limits ? { maxBytes: limits.bytes } : {}),
@@ -410,6 +435,7 @@ export class AttachmentDrafts {
     const list = this.chats.get(chatId), index = list?.findIndex((entry) => entry.item.id === id) ?? -1;
     if (!list || index < 0) return;
     const [entry] = list.splice(index, 1);
+    if (!list.length) this.chats.delete(chatId);
     entry!.abort?.abort();
     if (entry!.item.previewUrl) this.options.revoke?.(entry!.item.previewUrl);
     this.notify();
@@ -482,6 +508,7 @@ interface ChatState {
   /** Live frames past a gap, kept until history fills it. */
   buffered: Map<number, ChatEvent>;
   repair?: Promise<void>; retry?: unknown;
+  olderRequest?: Promise<void>;
   error?: string; view?: LedgerChatView;
 }
 interface Request { method: string; chatIds: string[] }
@@ -607,7 +634,7 @@ export class LedgerClient {
   async openChat(chatId: string) {
     this.open.add(chatId);
     const state = this.state(chatId);
-    if (!state.loaded) await this.snapshot(chatId);
+    if (!state.loaded || state.error) await (state.repair ?? this.snapshot(chatId));
     else if (this.connection.state === "open") this.request("subscribe", [chatId]);
   }
   closeChat(chatId: string) {
@@ -620,17 +647,29 @@ export class LedgerClient {
    */
   async readChat(chatId: string) {
     const state = this.state(chatId);
-    if (!state.loaded) await this.snapshot(chatId);
+    if (!state.loaded) await (state.repair ?? this.snapshot(chatId));
   }
   async loadOlder(chatId: string) {
     const state = this.state(chatId);
     if (!state.loaded || state.olderCursor === null) return;
-    const page = await this.api.events(chatId, { before: state.olderCursor });
-    if (page.mode === "reset" || page.generation !== state.generation) return this.snapshot(chatId);
-    const first = state.events[0]?.seq ?? Infinity;
-    state.events = [...page.events.filter((event) => event.seq < first), ...state.events];
-    state.olderCursor = page.olderCursor;
-    this.notify();
+    // Promoting a background thread to the foreground must not fetch the same cursor twice.
+    if (state.olderRequest) return state.olderRequest;
+    const request: Promise<void> = this.api.events(chatId, { before: state.olderCursor }).then(page => {
+      // Disregard replies to requests predating a fresh snapshot, even when the cursors match.
+      if (state.olderRequest !== request) return;
+      delete state.olderRequest;
+      if (page.mode === "reset" || page.generation !== state.generation) return this.snapshot(chatId);
+      const first = state.events[0]?.seq ?? Infinity;
+      state.events = [...page.events.filter(event => event.seq < first), ...state.events];
+      state.olderCursor = page.olderCursor;
+      this.notify();
+    }, error => {
+      if (state.olderRequest !== request) return;
+      delete state.olderRequest;
+      throw error;
+    });
+    state.olderRequest = request;
+    return request;
   }
 
   /** Discard local events and load the latest page (reset, snapshot_required, generation change). */
@@ -663,10 +702,17 @@ export class LedgerClient {
   }
   private async load(state: ChatState): Promise<void> {
     const page = await this.api.events(state.chatId, {});
+    // A reconnect can return only the tail of a transcript already on screen. Reuse its contiguous
+    // prefix only at a matching event in the same generation. Never carry it across a rewrite or purge.
+    const first = page.events[0];
+    const overlap = first && page.olderCursor !== null && state.generation === page.generation
+      ? state.events.findIndex(event => event.seq === first.seq && event.eventId === first.eventId) : -1;
+    const keep = overlap > 0 && state.events[overlap - 1]!.seq + 1 === first!.seq;
+    delete state.olderRequest;
     state.loaded = true;
     state.generation = page.generation;
-    state.events = [...page.events];
-    state.olderCursor = page.olderCursor;
+    state.events = keep ? [...state.events.slice(0, overlap), ...page.events] : [...page.events];
+    if (!keep) state.olderCursor = page.olderCursor;
     state.lastSeq = page.events.at(-1)?.seq ?? page.lastSeq;
     state.inflight = new Map(page.inflight.map((item) => [item.turnId, item]));
     state.buffered = new Map([...state.buffered].filter(([seq, event]) => seq > state.lastSeq && event.generation === page.generation));
@@ -895,6 +941,17 @@ export class LedgerClient {
     if (this.redactions.delete(chatId + "\n" + eventId)) this.notify();
   }
 
+  /** A read acknowledged by Router (including in another tab or by archiving). Never clear a newer reply. */
+  acknowledgeRead(chatId: string, readSeq: number) {
+    const state = this.states.get(chatId);
+    if (state && readSeq > state.readSeq) state.readSeq = readSeq;
+    const summary = this.chats.get(chatId);
+    if (summary && readSeq >= summary.readSeq) this.chats.set(chatId, {
+      ...summary, readSeq, unread: readSeq >= summary.lastSeq ? 0 : summary.unread,
+    });
+    this.notify();
+  }
+
   /** Read markers are monotonic on the server; lower values are not sent. */
   async markRead(chatId: string, seq: number) {
     const state = this.state(chatId);
@@ -1062,11 +1119,7 @@ export class LedgerClient {
         return;
       case "chat.read": {
         const read = data as { chatId: string; readSeq: number };
-        const state = this.states.get(read.chatId);
-        if (state && read.readSeq > state.readSeq) state.readSeq = read.readSeq;
-        const summary = this.chats.get(read.chatId);
-        if (summary && read.readSeq > summary.readSeq) this.chats.set(read.chatId, { ...summary, readSeq: read.readSeq });
-        this.notify();
+        this.acknowledgeRead(read.chatId, read.readSeq);
         return;
       }
       case "snapshot_required": {
@@ -1102,7 +1155,7 @@ export interface LedgerBubble {
   eventId: string; seq: number; at: string; sender: Actor; channel?: ChannelTag; turnId?: string;
   kind: "message" | "notice" | "action" | "card" | "window" | "member";
   role: "user" | "assistant" | "system"; text: string; html?: string;
-  attachments: AttachmentRef[]; replyTo?: string; final?: boolean; possibleDuplicate?: boolean; edited?: boolean;
+  attachments: AttachmentRef[]; quotedAttachments?: AttachmentRef[]; replyTo?: string; final?: boolean; possibleDuplicate?: boolean; edited?: boolean;
   /** Redacted (撤回): the bubble stays as a placeholder; text, html and attachments are cleared. */
   redacted?: boolean;
   reactions: Array<{ key: string; senders: string[] }>; deliveries: DeliveryState[];
@@ -1130,6 +1183,7 @@ export function foldEvents(events: readonly ChatEvent[]): LedgerFold {
     switch (event.kind) {
       case "message":
         bubble = { ...base, kind: "message", role: event.role, text: event.text, attachments: event.attachments ?? [], deliveries: [...(event.deliveries ?? [])],
+          ...(event.quotedAttachments && !event.redacted ? { quotedAttachments: event.quotedAttachments } : {}),
           ...(event.html ? { html: event.html } : {}), ...(event.replyTo ? { replyTo: event.replyTo } : {}),
           ...(event.final ? { final: true } : {}), ...(event.possibleDuplicate ? { possibleDuplicate: true } : {}),
           ...(event.steer ? { steer: true } : {}), ...(event.origin ? { origin: event.origin } : {}),
@@ -1161,7 +1215,7 @@ export function foldEvents(events: readonly ChatEvent[]): LedgerFold {
       case "redaction": {
         const target = byId.get(event.targetEventId);
         // Kept in place so the chat shows that a message was withdrawn; turns placed after it stay put.
-        if (target) { target.redacted = true; target.text = ""; target.attachments = []; target.reactions = []; delete target.html; delete target.edited; }
+        if (target) { target.redacted = true; target.text = ""; target.attachments = []; delete target.quotedAttachments; target.reactions = []; delete target.html; delete target.edited; }
         break;
       }
       case "reaction": {
