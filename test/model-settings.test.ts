@@ -133,3 +133,48 @@ it("clears a selection the kernel is seen to have dropped, and keeps it while th
   expect(state.saved).toEqual({ fastMode: "auto" });
   expect((await settings.view("alice", "agent")).cleared).toBeUndefined();
 });
+
+const speedMenu = {
+  ...codex, speedSetting: "serviceTier",
+  modelOptions: [
+    { ...codex.modelOptions[0], speeds: ["default", "priority", "ultrafast"], defaultSpeed: "priority" },
+    { ...codex.modelOptions[1], speeds: ["default", "priority"] }, codex.modelOptions[2],
+  ],
+};
+
+it("stores speed independently from reasoning and drops it when the model stops offering it", async () => {
+  const { settings, state } = setup(speedMenu);
+  expect((await settings.view("alice", "agent")).models[0]).toMatchObject({ defaultSpeed: "fast",
+    speeds: [{ id: "standard" }, { id: "fast" }, { id: "ultrafast" }] });
+  state.saved = { outputSchema: { type: "object" } };
+  await settings.select("alice", "agent", { speed: "fast" });
+  await settings.select("alice", "agent", { effort: "high" });
+  expect(state.saved).toEqual({ effort: "high", serviceTier: "priority", outputSchema: { type: "object" } });
+  await settings.select("alice", "agent", { speed: "standard" });
+  expect(state.saved).toMatchObject({ effort: "high", serviceTier: "default" });
+  await expect(settings.select("alice", "agent", { model: "small", speed: "ultrafast" })).rejects.toThrow("speed_not_available");
+  await settings.select("alice", "agent", { speed: "ultrafast" });
+  expect((await settings.select("alice", "agent", { model: "small" })).selection).toEqual({ model: "small" });
+  expect(state.saved).toEqual({ model: "small", outputSchema: { type: "object" } });
+  await settings.select("alice", "agent", { speed: "fast" });
+  state.running = false;
+  expect((await settings.view("alice", "agent")).selection.speed).toBe("fast");
+  state.running = true;
+  state.discovered = { ...speedMenu, modelOptions: codex.modelOptions };
+  expect((await settings.view("alice", "agent")).cleared).toEqual({ speed: "fast" });
+  expect(state.saved).not.toHaveProperty("serviceTier");
+  await expect(settings.select("alice", "agent", { speed: "fast" })).rejects.toThrow("speed_not_available");
+});
+
+it.each([
+  ["claude", false, true], ["hermes", "normal", "fast"], ["openclaw", false, true],
+])("%s preserves native Standard and Fast values on the partner", async (kernel, standard, fast) => {
+  const { settings, state } = setup({ kernel, speedSetting: "fastMode", model: "one",
+    modelOptions: [{ id: "one", speeds: [standard, fast], defaultSpeed: standard }] });
+  expect((await settings.view("alice", "agent")).models[0]?.defaultSpeed).toBe("standard");
+  await settings.select("alice", "agent", { speed: "fast" });
+  expect(state.saved).toEqual({ fastMode: fast });
+  await settings.select("alice", "agent", { speed: "standard" });
+  expect(state.saved).toEqual({ fastMode: standard });
+  expect((await settings.view("alice", "agent")).selection.speed).toBe("standard");
+});

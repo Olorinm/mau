@@ -1,9 +1,9 @@
 {
   "repository": "Olorinm/agent-kit",
   "version": "0.11.0-alpha.35",
-  "revision": "d898b269e9e50078fc2c5bd4f8628da0eae170f8",
+  "revision": "035c70b0792886a00880856383731247d4ca3739",
   "integrity": {
-    "host": "sha512-bq9pOyJA3GsmmPnZ/F3OwSDvQH7A1wP9ED6y6DZDJZVg8XlGq8RV35ppFApV04G/Qwcf7zoIkKD+rhpvZR3O6A==",
+    "host": "sha512-QQRm8JwoZTLGqaLITdWLnNAGaC+CxR/msEklPAAPuqkVr8kY2knOoNrric6lWtcHHUF9TEi+Oxnpyyb0rSTyPA==",
     "router": "sha512-oGAN0h46PkQSEXcDv094Y/QcmJp/wA/Nkkm/1UMpdAZeU3Rc8kMWkR4BLkQVtY5aCaBtubX/0N5WPO3ZHMM0cA==",
     "connectors": "sha512-Q1ybPIMPtazPxImDB2XS680MnzH9jLrt7bR4qnBO8W5V1EJ6bR/itwiHuE9lkC1uXAJd7FznWRsmtRe+aSvKZQ==",
     "environment": "sha512-EMrTf9mO/OYtrYctgHj5Vdv3qTfGPBsr2SOgwAK4zrhMx4aEiGBk/Dl9COHvfUg/LtXOX4A/DGpPTwN7OM1VmA=="

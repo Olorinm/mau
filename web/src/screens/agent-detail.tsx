@@ -27,6 +27,7 @@ import {
   type AgentSummary,
   type ConnectionJob,
   type MemoryMutation,
+  type ModelSettings,
   type ConnectorAccount,
   type EnvironmentAction,
   type PartnerView,
@@ -66,6 +67,10 @@ const isChannel = (kind: string): kind is (typeof channels)[number] =>
   (channels as readonly string[]).includes(kind);
 type Tab = "status" | "channels" | "abilities" | "documents" | "config";
 const effortNames: Record<string, string> = { none: "关闭", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高" };
+const speedNames: Record<string, [string, string]> = {
+  standard: ["标准", "Standard"], fast: ["快速", "Fast"], ultrafast: ["超快", "Ultrafast"],
+  auto: ["自动", "Auto"], cold: ["Cold", "Cold"],
+};
 const effortLabel = (value: string, zh: boolean) => (zh ? effortNames[value] : undefined) ?? value;
 
 /** One partner, in the people panel: what state it is in, how it is reached, what it can use, and its settings. */
@@ -193,7 +198,7 @@ export function AgentDetail(props: {
     onError: failed,
   });
   const selectModel = useMutation({
-    mutationFn: (change: { model?: string; effort?: string }) => mau.selectModelSettings(agent.id, change),
+    mutationFn: (change: ModelSettings["selection"]) => mau.selectModelSettings(agent.id, change),
     onSuccess: (view) => queries.setQueryData(["model-settings", agent.id], view),
     onError: failed,
   });
@@ -226,12 +231,13 @@ export function AgentDetail(props: {
     mutationFn: () => router.check(agent.id),
     onError: failed,
   });
-  // Model and effort apply to the partner's following turns. They are the kernel's own menu; without one they are read-only.
+  // Model, effort and speed apply to the partner's following turns. They are the kernel's own menu; without one they are read-only.
   const modelRows = () => {
     const view = models.data, modelTitle = zh ? "模型" : "Model", effortTitle = zh ? "思考强度" : "Reasoning effort";
     if (!view?.models.length) return <ListRow title={modelTitle} trailing={<span className="mau-profile-value">{view?.defaultModel ?? "—"}</span>} />;
     const chosen = view.models.find((option) => option.id === (view.selection.model ?? view.defaultModel));
     const efforts = chosen?.efforts ?? view.efforts, standard = zh ? "默认" : "Default";
+    const speedTitle = zh ? "生成速度" : "Generation speed";
     const pick = (model: string) => selectModel.mutate({ model });
     return <>
       <ListRow title={modelTitle} trailing={<SelectMenu label={modelTitle} disabled={selectModel.isPending} value={view.selection.model ?? null}
@@ -241,6 +247,11 @@ export function AgentDetail(props: {
       {efforts.length ? <ListRow title={effortTitle} trailing={<SelectMenu label={effortTitle} disabled={selectModel.isPending} value={view.selection.effort ?? null} placeholder={standard}
         options={efforts.map(value => ({ value, label: effortLabel(value, zh) }))}
         onChange={value => selectModel.mutate({ effort: value })} />} /> : null}
+      {chosen?.speeds?.length ? <ListRow title={speedTitle} trailing={<SelectMenu label={speedTitle} disabled={selectModel.isPending}
+        value={view.selection.speed ?? chosen.defaultSpeed ?? null} placeholder={standard}
+        options={chosen.speeds.map(({ id }) => ({ value: id, label: speedNames[id]?.[zh ? 0 : 1] ?? id,
+          description: id === "fast" || id === "ultrafast" ? (zh ? "可能消耗更多额度" : "May use more quota") : undefined }))}
+        onChange={speed => selectModel.mutate({ speed })} />} /> : null}
     </>;
   };
   const profiles = options.data?.environments ?? [];

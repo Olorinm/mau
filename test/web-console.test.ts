@@ -62,8 +62,8 @@ it.skipIf(!built)(
   async () => {
     // What the partner's kernel reports: its models, and the levels of each.
     const host = (url: URL) => url.pathname.endsWith("/runtimes/discover") ? Response.json({ id: "personal", kernel: "codex", model: "large",
-      effortSetting: "effort",
-      modelOptions: [{ id: "large", displayName: "Large", efforts: ["low", "high"] }, { id: "small", displayName: "Small", efforts: ["low"] }] })
+      effortSetting: "effort", speedSetting: "serviceTier",
+      modelOptions: [{ id: "large", displayName: "Large", efforts: ["low", "high"], speeds: ["default", "priority"], defaultSpeed: "priority" }, { id: "small", displayName: "Small", efforts: ["low"] }] })
       : Response.json({ error: "fixture_unknown_path" }, { status: 404 });
     const f = await mauFixture(cleanup, { webRoot, host });
     const home = await fetch(f.base + "/");
@@ -208,9 +208,19 @@ it.skipIf(!built)(
     await choose("思考强度", "高");
     await see(profile.getByRole("combobox", { name: "思考强度", exact: true })).toContainText("高");
     expect(await saved()).toEqual({ effort: "high" });
+    const speed = profile.getByRole("combobox", { name: "生成速度", exact: true });
+    await see(speed).toContainText("快速");
+    await choose("生成速度", "标准");
+    await see(speed).toContainText("标准");
+    expect(await saved()).toEqual({ effort: "high", speed: "standard" });
+    await speed.click();
+    await page.getByRole("option", { name: /^快速/ }).click();
+    await see(speed).toContainText("快速");
+    expect(await saved()).toEqual({ effort: "high", speed: "fast" });
     await choose("模型", "Small");
     await see(profile.getByRole("combobox", { name: "模型", exact: true })).toContainText("Small");
     await see(profile.getByRole("combobox", { name: "思考强度", exact: true })).toContainText("默认");
+    await see(speed).toHaveCount(0);
     expect(await saved()).toEqual({ model: "small" });
     await page.getByRole("button", { name: "销毁环境" }).click();
     const destroy = page.getByRole("dialog", {

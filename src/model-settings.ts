@@ -2,8 +2,14 @@ import { z } from "zod";
 import { RouterError, type WorkSessions } from "@agent-router/server";
 import type { DurableStore } from "./store.js";
 
-/** One model the partner's kernel offers, with the reasoning levels the kernel states for it, in the kernel's own words. */
-export interface ModelOption { id: string; label: string; description?: string; efforts: string[]; defaultEffort?: string }
+type SpeedSetting = "serviceTier" | "fastMode";
+interface SpeedOption { id: string; value: string | boolean }
+interface Selection { model?: string; effort?: string; speed?: string }
+/** Per-model choices reported by the Host. Speed IDs stay stable across native string and boolean values. */
+export interface ModelOption {
+  id: string; label: string; description?: string; efforts: string[]; defaultEffort?: string;
+  speeds?: SpeedOption[]; defaultSpeed?: string;
+}
 export interface ModelSettingsView {
   kernel?: string;
   /** The runtime's configured model, used when the owner selects none. */
@@ -13,14 +19,15 @@ export interface ModelSettingsView {
   efforts: string[];
   /** The name the kernel's Host gives the setting that takes a level; `effort` when it names none. */
   effortSetting?: string;
-  selection: { model?: string; effort?: string };
+  speedSetting?: SpeedSetting;
+  selection: Selection;
   /** A selection the kernel no longer offers, which was cleared: the partner uses the kernel's default instead. */
-  cleared?: { model?: string; effort?: string };
+  cleared?: Selection;
   /** `live`: read from the running kernel now. `saved`: the last reading, because the environment is not running. */
   source: "live" | "saved" | "none";
 }
 /** `effortSetting`: the name the kernel's Host gives the setting that takes a level (`effort` when it names none). */
-interface Reading { kernel?: string; defaultModel?: string; models: ModelOption[]; efforts: string[]; effortSetting?: string }
+type Reading = Omit<ModelSettingsView, "selection" | "cleared" | "source">;
 
 interface Menu { key: string; binding: string; ready: boolean }
 interface SavedMenu { reading: Reading; at: number; binding?: string }
@@ -29,10 +36,13 @@ const kernels = "model_settings_kernel_readings";
 /** How long what a kernel reported is used without asking it again, when no partner's own settings are read. */
 const KERNEL_READING_MS = 10 * 60_000;
 const text = z.string().min(1).max(200);
+const speedValue = z.union([text, z.boolean()]);
 const description = z.object({
   kernel: z.string().optional(), model: z.string().optional(),
   // The harness's own menu, with the levels it states for each model, and the setting that takes one.
-  modelOptions: z.array(z.object({ id: text, displayName: z.string().optional(), efforts: z.array(z.string()).optional(), defaultEffort: z.string().optional() }).passthrough()),
+  modelOptions: z.array(z.object({ id: text, displayName: z.string().optional(), efforts: z.array(z.string()).optional(), defaultEffort: z.string().optional(),
+    speeds: z.array(speedValue).optional(), defaultSpeed: speedValue.optional() }).passthrough()),
+  speedSetting: z.enum(["fastMode", "serviceTier"]).optional(),
   effortSetting: z.string().min(1).max(64).optional(),
   native: z.object({ models: z.unknown().optional() }).passthrough().optional(),
 }).passthrough();
@@ -40,9 +50,17 @@ const description = z.object({
 const catalogEntry = z.object({
   id: z.string().optional(), model: z.string().optional(), value: z.string().optional(), description: z.string().optional(),
 }).passthrough();
-export const modelSelectionInput = z.object({ model: text.optional(), effort: text.optional() }).strict();
+export const modelSelectionInput = z.object({ model: text.optional(), effort: text.optional(), speed: text.optional() }).strict();
 const strings = (values: unknown[] | undefined) => (values ?? []).filter((value): value is string => typeof value === "string" && value.length > 0 && value.length <= 200);
 const EFFORT = "effort";
+function speedId(value: string | boolean) {
+  if (value === true || value === "priority") return "fast";
+  if (value === false || value === "normal" || value === "default") return "standard";
+  return value;
+}
+function speedsFor(view: Reading, model?: string) {
+  return view.models.find(option => option.id === (model ?? view.defaultModel))?.speeds ?? [];
+}
 /** The setting of Router's default settings that holds a partner's level. */
 export const effortKey = (reading: { effortSetting?: string } | undefined) => reading?.effortSetting ?? EFFORT;
 /**
@@ -53,7 +71,7 @@ export const effortKey = (reading: { effortSetting?: string } | undefined) => re
 export function readModelOptions(discovered: unknown): Reading {
   const parsed = description.safeParse(discovered);
   if (!parsed.success) throw new RouterError("model_settings_unavailable", 409);
-  const { kernel, model, modelOptions, effortSetting, native } = parsed.data;
+  const { kernel, model, modelOptions, effortSetting, speedSetting, native } = parsed.data;
   const listed = native?.models && typeof native.models === "object" && !Array.isArray(native.models) ? (native.models as { data?: unknown }).data : native?.models;
   const described = new Map<string, string>();
   for (const item of Array.isArray(listed) ? listed : []) {
@@ -63,14 +81,19 @@ export function readModelOptions(discovered: unknown): Reading {
   }
   const models = modelOptions.map((option): ModelOption => {
     const efforts = strings(option.efforts), about = described.get(option.id);
-    return { id: option.id, label: option.displayName || option.id, ...(about ? { description: about } : {}), efforts,
-      ...(option.defaultEffort && efforts.includes(option.defaultEffort) ? { defaultEffort: option.defaultEffort } : {}) };
+    const speeds = speedSetting ? option.speeds?.map(value => ({ id: speedId(value), value })) : undefined;
+    const defaultSpeed = speeds?.find(speed => speed.value === option.defaultSpeed)?.id;
+    return {
+      id: option.id, label: option.displayName || option.id, ...(about ? { description: about } : {}), efforts,
+      ...(option.defaultEffort && efforts.includes(option.defaultEffort) ? { defaultEffort: option.defaultEffort } : {}),
+      ...(speeds?.length ? { speeds } : {}), ...(defaultSpeed ? { defaultSpeed } : {}),
+    };
   });
-  return { ...(kernel ? { kernel } : {}), ...(model ? { defaultModel: model } : {}), models,
+  return { ...(speedSetting ? { speedSetting } : {}), ...(kernel ? { kernel } : {}), ...(model ? { defaultModel: model } : {}), models,
     efforts: [...new Set(models.flatMap(option => option.efforts))], ...(effortSetting ? { effortSetting } : {}) };
 }
 
-/** The owner's model and level choice for one partner. Router stores it and sends it with every turn; Host checks it against the kernel's menu. */
+/** The owner's model, effort and speed for one partner. Router stores it and sends it with every turn; Host checks it against the kernel's menu. */
 export class ModelSettings {
   constructor(private readonly store: DurableStore,
     private readonly sessions: (owner: string, agentId: string) => Promise<WorkSessions>,
@@ -95,6 +118,8 @@ export class ModelSettings {
     const key = effortKey(reading), saved = work.defaultSettings(), selection: ModelSettingsView["selection"] = {};
     if (typeof saved.model === "string") selection.model = saved.model;
     if (typeof saved[key] === "string") selection.effort = saved[key];
+    const savedSpeed = reading?.speedSetting && saved[reading.speedSetting];
+    if (typeof savedSpeed === "string" || typeof savedSpeed === "boolean") selection.speed = speedId(savedSpeed);
     // Router sends the selection with every turn and Host refuses one the kernel does not offer. A selection the
     // kernel has just been seen to drop is cleared, so the partner works on with the kernel's default.
     const cleared: NonNullable<ModelSettingsView["cleared"]> = {};
@@ -102,14 +127,24 @@ export class ModelSettings {
       if (selection.model && !reading.models.some(option => option.id === selection.model)) { cleared.model = selection.model; delete selection.model; }
       const offered = reading.models.find(option => option.id === (selection.model ?? reading!.defaultModel))?.efforts;
       if (selection.effort && (cleared.model || (offered && !offered.includes(selection.effort)))) { cleared.effort = selection.effort; delete selection.effort; }
-      if (cleared.model || cleared.effort) this.write(work, key, selection);
+      if (selection.speed && (cleared.model || !speedsFor(reading, selection.model).some(speed => speed.id === selection.speed))) {
+        cleared.speed = selection.speed;
+        delete selection.speed;
+      }
+      if (Object.keys(cleared).length) this.write(work, reading, selection);
     }
-    return { ...(reading ?? { models: [], efforts: [] }), selection, ...(cleared.model || cleared.effort ? { cleared } : {}), source };
+    return { ...(reading ?? { models: [], efforts: [] }), selection, ...(Object.keys(cleared).length ? { cleared } : {}), source };
   }
 
   /** Keep the other default settings Router holds; the level goes under the name the kernel's Host gives it. */
-  private write(work: WorkSessions, key: string, selection: { model?: string; effort?: string }) {
+  private write(work: WorkSessions, reading: Reading, selection: Selection) {
+    const key = effortKey(reading);
     const { model: _model, [EFFORT]: _effort, [key]: _level, ...rest } = work.defaultSettings();
+    if (reading.speedSetting) {
+      const speed = speedsFor(reading, selection.model).find(option => option.id === selection.speed);
+      if (speed) rest[reading.speedSetting] = speed.value;
+      else delete rest[reading.speedSetting];
+    }
     work.setDefaultSettings({ ...rest, ...(selection.model ? { model: selection.model } : {}), ...(selection.effort ? { [key]: selection.effort } : {}) });
   }
 
@@ -122,8 +157,11 @@ export class ModelSettings {
     const keep = current.selection.effort;
     const effort = change.effort ?? (keep && efforts.includes(keep) ? keep : undefined);
     if (effort !== undefined && !efforts.includes(effort)) throw new RouterError("effort_not_available", 400);
-    const selection = { ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
-    this.write(await this.sessions(owner, agentId), effortKey(current), selection);
+    const speeds = speedsFor(current, model);
+    const speed = speeds.find(option => option.id === (change.speed ?? current.selection.speed));
+    if (change.speed !== undefined && !speed) throw new RouterError("speed_not_available", 400);
+    const selection = { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(speed ? { speed: speed.id } : {}) };
+    this.write(await this.sessions(owner, agentId), current, selection);
     return { ...current, selection };
   }
 

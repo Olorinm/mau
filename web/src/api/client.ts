@@ -148,9 +148,10 @@ export type ConnectionRequest =
 export interface ModelSettings {
   kernel?: string;
   defaultModel?: string;
-  models: Array<{ id: string; label: string; description?: string; efforts: string[]; defaultEffort?: string }>;
+  models: Array<{ id: string; label: string; description?: string; efforts: string[]; defaultEffort?: string;
+    speeds?: Array<{ id: string }>; defaultSpeed?: string }>;
   efforts: string[];
-  selection: { model?: string; effort?: string };
+  selection: { model?: string; effort?: string; speed?: string };
   source: "live" | "saved" | "none";
 }
 export interface CheckResult {
@@ -186,12 +187,11 @@ export function mauApi(token: string) {
     agent: (id: string) => request<AgentSummary>(mau + agent(id), { token }),
     /** The partner's read-only AGENTS.md, including Mau's default rules when partner tools are enabled. */
     agentInstructions: (id: string) => request<{ text: string }>(mau + agent(id) + "/instructions", { token }),
-    /** The models and efforts the partner's kernel offers and its runtime allows, with the owner's choice. */
     nativeCommands: (id: string) => request<{ commands: Array<{ name: string; description: string }> }>(mau + agent(id) + "/native/commands", { token }),
     permissionModes: (id: string) => request<KernelPermissionModes>(mau + agent(id) + "/permission-modes", { token }),
+    /** Model, effort and speed choices for the partner's subsequent turns. */
     modelSettings: (id: string) => request<ModelSettings>(mau + agent(id) + "/model-settings", { token, timeoutMs: 45_000 }),
-    /** `null` returns a choice to the runtime's default. */
-    selectModelSettings: (id: string, change: { model?: string; effort?: string }) =>
+    selectModelSettings: (id: string, change: ModelSettings["selection"]) =>
       request<ModelSettings>(mau + agent(id) + "/model-settings", { token, method: "PUT", body: change, timeoutMs: 45_000 }),
     agentMemory: (id: string) => request<MemoryFile>(mau + agent(id) + "/memory", { token }),
     /** Applies the owner's changes to the memory, in order and all or none. */

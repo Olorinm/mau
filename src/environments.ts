@@ -168,6 +168,7 @@ async function hostOffersMode(http: ServiceHttp, runtimeId: string, headers?: He
 }
 type HostRuntimeEntry = {
   id: string; kernel: string; cwd?: string; args?: string[]; command?: string; env?: Record<string, string>;
+  allowedSettings?: Record<string, { values: unknown[]; description?: string }>;
   permissionRuntimeIds?: Partial<Record<NativePermissionMode, string>>;
   [key: string]: unknown;
 };
@@ -1006,6 +1007,13 @@ export class EnvironmentManager {
     const offeredIds = new Set(runtimes(profile).map(runtime => runtime.runtimeId));
     for (const runtime of list) {
       if (!offeredIds.has(runtime.id)) continue;
+      // The Host intersects these native choices with each model's menu. An explicit owner policy always wins.
+      if (runtime.allowedSettings === undefined) {
+        if (runtime.kernel === "codex") runtime.allowedSettings = { serviceTier: { values: ["default", "priority", "fast", "ultrafast"] } };
+        if (runtime.kernel === "claude") runtime.allowedSettings = { fastMode: { values: [false, true] } };
+        if (runtime.kernel === "hermes") runtime.allowedSettings = { fastMode: { values: ["normal", "fast", "auto", "cold", "ultrafast"] } };
+        if (runtime.kernel === "openclaw") runtime.allowedSettings = { fastMode: { values: [false, true, "auto", "ultrafast"] } };
+      }
       const supported = profileModes(runtime, existingIds);
       const ids: Partial<Record<NativePermissionMode, string>> = {};
       for (const mode of permissionModes) {

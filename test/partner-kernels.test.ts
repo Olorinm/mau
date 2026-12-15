@@ -203,7 +203,7 @@ it("prepares native permission modes for recruiters while keeping the base bindi
   const instance = [...f.cloud.values()][0]!, directory = "/home/user/.agent-host-service";
   // An active recruiter can select either mode without restarting the shared Host. Its own binding stays on the base runtime.
   const source = JSON.parse(readFileSync(f.hostConfigFile, "utf8")), [base] = source.runtimes;
-  const config = Buffer.from(JSON.stringify({ ...source, runtimes: [{ ...base, permissionRuntimeIds: { ask: "personal--ask", auto: "personal--auto", bypass: "personal--bypass" } }], interactionTimeoutMs: 600000 }));
+  const config = Buffer.from(JSON.stringify({ ...source, runtimes: [{ ...base, allowedSettings: { serviceTier: { values: ["default", "priority", "fast", "ultrafast"] } }, permissionRuntimeIds: { ask: "personal--ask", auto: "personal--auto", bypass: "personal--bypass" } }], interactionTimeoutMs: 600000 }));
   expect(Buffer.from(instance.files.get(`${directory}/host.json`) as string).equals(config)).toBe(true);
   const installed = hostConfig.parse(JSON.parse(config.toString())).runtimes;
   expect(installed).toMatchObject([{ id: "personal" }, { id: "personal--ask" }, { id: "personal--auto", thread: { approvalsReviewer: "auto_review" } }, { id: "personal--bypass", permissionVariant: { mode: "bypass", baseId: "personal" },
@@ -263,6 +263,7 @@ it("sets up an environment with one kernel with the shared model services and th
   expect((await f.api(f.path, { profileId: "cloud" })).status).toBe(202);
   const { operationId } = await f.settled();
   const hostConfig = JSON.parse(readFileSync(f.hostConfigFile, "utf8"));
+  hostConfig.runtimes[0].allowedSettings = { serviceTier: { values: ["default", "priority", "fast", "ultrafast"] } };
   hostConfig.runtimes[0].permissionRuntimeIds = { ask: "personal--ask", auto: "personal--auto", bypass: "personal--bypass" };
   hostConfig.interactionTimeoutMs = 600000;
   expect(log).toEqual([

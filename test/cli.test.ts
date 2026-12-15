@@ -91,7 +91,10 @@ it("drives a Mau service behind its edge: partners, chat, memory, connectors and
   expect(await ok("partner", "model", "helper")).toMatchObject({ kernel: "codex", defaultModel: "large", selection: {}, source: "live" });
   expect((await ok("partner", "model", "helper", "--set", "model=small", "--set", "effort=low")).selection).toEqual({ model: "small", effort: "low" });
   expect((await mau("partner", "model", "helper", "--set", "effort=")).error).toMatchObject({ error: "invalid_setting" });
-  expect((await mau("partner", "model", "helper", "--set", "speed=fast")).error).toMatchObject({ error: "unknown_setting", setting: "speed", settings: ["model", "effort"] });
+  expect((await mau("partner", "model", "helper", "--set", "other=fast")).error).toMatchObject({ error: "unknown_setting", setting: "other", settings: ["model", "effort", "speed"] });
+  f.discovery("personal", { kernel: "codex", model: "large", speedSetting: "serviceTier", effortSetting: "effort",
+    modelOptions: [{ id: "large" }, { id: "small", efforts: ["low", "high"], speeds: ["default", "priority"] }] });
+  expect((await ok("partner", "model", "helper", "--set", "speed=fast")).selection).toEqual({ model: "small", effort: "low", speed: "fast" });
 
   // Chat: sending waits for the partner's turn and prints its reply.
   const sent = await ok("chat", "send", "helper", "hello");
@@ -99,8 +102,14 @@ it("drives a Mau service behind its edge: partners, chat, memory, connectors and
   const shown = await ok("chat", "show", "helper", "--limit", "5");
   expect(shown.messages.map((item: any) => [item.role, item.text])).toEqual([["user", "hello"], ["assistant", "answer to hello"]]);
   expect(shown.messages[0]).toMatchObject({ eventId: sent.eventId, seq: sent.seq });
+  const first = (await f.turnOf(f.agent.id)).body;
+  expect(first.settings).toEqual({ model: "small", effort: "low", serviceTier: "priority" });
+  await ok("partner", "model", "helper", "--set", "speed=standard", "--set", "effort=high");
   expect(await ok("chat", "send", "helper", "again", "--no-wait")).toMatchObject({ state: "queued", replies: [] });
   await f.until(async () => (await f.answers(f.agent.id)).length === 2, "second answer");
+  expect((await f.turnOf(f.agent.id, 1)).body).toMatchObject({
+    sessionId: first.sessionId, settings: { model: "small", effort: "high", serviceTier: "default" },
+  });
   expect((await ok("chat", "show", "helper", "--limit", "1")).messages.map((item: any) => item.text)).toEqual(["answer to again"]);
   expect((await ok("chat", "list")).data.map((chat: any) => chat.chatId)).toContain(`dm:${f.agent.id}`);
   expect(await ok("card", "list")).toEqual({ data: [] });
