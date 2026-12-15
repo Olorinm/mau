@@ -159,10 +159,12 @@ it.skipIf(!existsSync(webRoot + "index.html"))("shows tool events and streamed t
   await see(detailToggle).toBeVisible();
   await detailToggle.click();
   await see(page.locator(".mau-run")).toContainText("/workspace");
-  // In a DM the conversation's send button stops the running reply; the run surface has no stop of its own.
-  await see(page.locator(".mau-run").getByRole("button", { name: "停止", exact: true })).toHaveCount(0);
+  // The run and the composer both control this turn. Neither should still offer to stop it after cancellation.
+  const runStop = page.locator(".mau-run").getByRole("button", { name: "停止", exact: true });
+  await see(runStop).toBeEnabled();
   await page.getByRole("button", { name: "停止运行", exact: true }).click();
   await see(page.locator(".mau-run")).toHaveAttribute("aria-label", "已取消", { timeout: 8000 });
+  await see(runStop).toHaveCount(0);
   await see(page.getByRole("button", { name: "停止运行", exact: true })).toHaveCount(0);
   await see(page.getByText("正在停止当前任务。", { exact: true })).toHaveCount(0);
   await see(detailToggle).toHaveAttribute("aria-expanded", "true");
