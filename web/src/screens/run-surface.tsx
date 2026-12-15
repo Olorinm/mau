@@ -63,7 +63,7 @@ function Interaction({ call, claimId, api, active, onAnswered, controls }: {
 /** The fields a run surface reads; a Router task or a ledger turn (TurnDetail) both provide them. */
 export interface TaskLike {
   id: string; status: string; cancelRequested?: boolean;
-  runs: ReadonlyArray<{ claimId: string; runId: string | null; phase: string; toolCount?: number; summary?: {durationMs?:number;plan?:{done:number;total:number};rejected?:boolean;externalFailed?:boolean} }>;
+  runs: ReadonlyArray<{ claimId: string; runId: string | null; phase: string; error?: string | null; toolCount?: number; summary?: {durationMs?:number;plan?:{done:number;total:number};rejected?:boolean;externalFailed?:boolean} }>;
 }
 
 function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, controls, partnerLink, incoming, waiting }: { task: TaskLike; run?: TaskLike["runs"][number] | undefined; waiting?: string | undefined; token: string; agentId: string; fallback: string; onInsertPrompt(prompt: string): void; controls?: RunControls | undefined;
@@ -115,7 +115,7 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
   const terminalStatus = task.status === "canceled" ? "cancelled" : task.status;
   const status = terminal && (!data || staleRun) ? terminalStatus : data?.detail.run.status;
   // A finished task already has its delivered reply, so it never shows a loading state.
-  const errorCode = data?.detail.run.outcome?.error;
+  const errorCode = data?.detail.run.outcome?.error ?? run?.error;
   const login = errorCode === "native_login_required:opencode"
     ? (zh ? "需要登录 OpenCode。在伙伴所在机器的终端运行 opencode auth login；云端由环境管理员操作。登录完成后重新发送。" : "In the partner’s runtime terminal, run opencode auth login, then resend.")
     : errorCode === "native_login_required:kimi" ? (zh ? "需要登录 Kimi。在伙伴所在机器的终端启动 kimi，输入 /login；云端由环境管理员操作。登录完成后重新发送。" : "In the partner’s runtime terminal, start kimi and enter /login, then resend.") : undefined;
@@ -124,7 +124,7 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     : !canRead && !terminal ? waiting ?? (zh ? "正在执行" : "Running")
     : !data && !terminal ? query.error ? zh ? "执行详情暂不可用" : "Execution details unavailable" : zh ? "正在读取执行过程…" : "Loading execution…"
     : active ? pending ? zh ? "等待你的回应" : "Waiting for your response" : zh ? "正在执行" : "Running"
-    : data?.detail.run.outcome?.error === "model_refusal" ? zh ? "模型拒绝了这次请求" : "Model refused the request"
+    : errorCode === "model_refusal" ? zh ? "模型拒绝了这次请求" : "Model refused the request"
     : status === "completed" ? zh ? "已完成" : "Completed" : status === "cancelled" ? zh ? "已取消" : "Cancelled" : zh ? "执行未完成" : "Execution failed");
   // A sleeping partner is woken only by an explicit expansion.
   const sleeping = !data && terminal && query.error instanceof ApiError && query.error.code === "environment_not_ready";
@@ -134,12 +134,6 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
   const saved=run?.summary;
   const duration = saved?.durationMs ?? (data ? Date.parse(String(data.detail.run.finishedAt))-Date.parse(String(data.detail.run.createdAt)):NaN);
   const durationLabel = Number.isFinite(duration) ? (zh?"用时 ":"")+Math.max(1,Math.round(duration/1000))+(zh?" 秒":"s") : "";
-  const tally=saved?.plan;
-  const processLabel = saved ? [zh?"已处理":"Processed",durationLabel,tally?.total ?
-    (tally.done===tally.total && status==="completed"?"✓ ":"")+tally.done+"/"+tally.total+(zh?" 步":" steps"):"",
-    saved.rejected?(zh?"已拒绝":"Declined"):""].filter(Boolean).join(" · ") : run?.toolCount
-    ? (zh ? `执行过程 · ${run.toolCount} 次工具调用` : `Process · ${run.toolCount} tool ${run.toolCount === 1 ? "call" : "calls"}`)
-    : zh ? "执行过程" : "Process";
   const wake = useMutation({
     mutationFn: async () => {
       const api = mauApi(token);
@@ -203,16 +197,16 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     {failure ? <p role="alert">{errorMessage(t, failure instanceof ApiError ? failure.code : "request_failed")} <Button onClick={() => void query.refetch()}>{zh ? "重试" : "Retry"}</Button></p> : null}
     {interactions.filter(({request,call}) => active && call.status==="pending" && Date.parse(call.deadlineAt)>Date.now() && request.kind !== "approval" && request.kind !== "questions").map(({call}) =>
       <Interaction key={call.id} call={call} claimId={claimId} api={api} active={active} onAnswered={() => query.refetch()} controls={controls} />)}
-    <RunMessage plan={plan} duration={durationLabel} id={claimId} parts={parts} fallbackText={!data || staleRun ? normalizeFileMarkdownLinks(fallback) : ""}
+    <RunMessage plan={plan} processSummary={saved ?? (run?.toolCount ? {toolCount: run.toolCount} : {})} duration={durationLabel} id={claimId} parts={parts} fallbackText={!data || staleRun ? normalizeFileMarkdownLinks(fallback) : ""}
       onProcessToggle={setOpened}
       {...(placeholder || notes.length ? {placeholder: {
-        label: wake.isPending ? zh ? "正在唤醒伙伴…" : "Waking the partner…" : processLabel,
+        ...(wake.isPending ? {label: zh ? "正在唤醒伙伴…" : "Waking the partner…"} : {}),
         content: notes.length ? notes : sleeping ? <p className="mau-muted">{wake.isPending ? zh ? "伙伴醒来后会自动加载执行过程。" : "The process loads once the partner is awake."
           : <>{zh ? "伙伴暂时不可用。" : "Partner unavailable. "}<Button onClick={() => wake.mutate()}>{zh ? "重试唤醒" : "Retry wake-up"}</Button></>}</p>
           : opened && query.isFetching ? <p className="mau-muted">{zh ? "正在加载步骤…" : "Loading steps…"}</p> : null,
       }} : {})}
       status={uncertain ? "interrupted" : !data && !terminal ? query.error ? "failed" : "running" : active ? "running" : status === "completed" ? "done" : status === "cancelled" ? "interrupted" : "failed"}
-      {...((!data && !terminal && query.error) || uncertain || status === "cancelled" || status === "failed" ? {statusText: label} : {})}
+      {...((!data && !terminal && query.error) || uncertain || status === "cancelled" || status === "failed" || status === "rejected" ? {statusText: label} : {})}
       {...(active || (!data && !terminal && !query.error) ? {agentPresentation: {state: pending || (!canRead && waiting) ? "listening" as const : "working" as const, label: active || !canRead ? label : zh ? "正在执行" : "Running"}} : {})}
       {...(!terminal && (controls ? !!controls.cancel : active) ? {cancel: {pending: cancel.isPending || (controls ? stopping : !!task.cancelRequested), onCancel: () => cancel.mutate()}} : {})}
       {...(partnerLink ? {partnerLink} : {})} {...(incoming ? {incoming} : {})}

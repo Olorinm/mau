@@ -149,6 +149,7 @@
 .mau-run .mau-run-plan{display:grid;gap:8px;list-style:none;border:1px solid color-mix(in srgb,currentColor 12%,transparent);background:color-mix(in srgb,currentColor 2%,transparent);padding:12px 14px;border-radius:12px;margin:0 0 8px;width:min(100%,32rem);box-sizing:border-box;font-size:13px}
 .mau-run .mau-run-plan li{display:flex;align-items:baseline;gap:9px;line-height:1.45;overflow-wrap:anywhere}
 .mau-run .mau-run-plan li:not([data-state=in_progress]){opacity:.68}
+.mau-step-static{display:inline-grid;place-content:center;align-self:center;flex:none;width:16px;height:14px;font-size:15px;line-height:1;font-variant-emoji:text}
 .mau-step-circle{display:inline-grid;place-content:center;border-radius:50%;box-sizing:border-box;flex:none;width:14px;height:14px;margin:0 1px;border:1px solid currentColor;font-size:11px;align-self:center}
 .mau-run .room-chat-agent-stack .room-chat-bubble{background:none!important;box-shadow:none;border:0;padding:0;border-radius:0;max-width:100%}
 .mau-run .thread-md-file-link{display:inline-flex;align-items:center;gap:4px;vertical-align:middle;border:0;border-radius:5px;padding:1px 6px;background:color-mix(in srgb,currentColor 7%,transparent);text-decoration:none;color:inherit;max-width:100%}

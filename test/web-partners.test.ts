@@ -142,9 +142,11 @@ it.skipIf(!built)("shows what partners send each other as their own words, and t
   const run = page.locator(".mau-run").first();
   const summary = run.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle");
   // Older Router versions omit the count. The detailed actions still load on demand.
-  await see(summary).toHaveText(/^(?:已处理|执行过程(?: · 6 次工具调用)?)$/);
+  await see(summary).toHaveText(/^执行过程(?: · 6 次工具调用)?$/);
+  const initialSummary = await summary.innerText();
   await summary.click();
-  await see(summary).toHaveText("已处理");
+  await see(run.locator(".thread-activity-row").first()).toBeVisible();
+  await see(summary).toHaveText(initialSummary);
   // The steps are the rows of the opened line itself: nothing stands between it and them.
   await see(run.locator(".thread-activity-toggle")).toHaveCount(0);
   const rows = run.locator(".thread-activity-row");
@@ -700,9 +702,11 @@ it.skipIf(!built)("the English console calls them partners, in conversations, ac
   await openChat(page, f, f.agent.id);
   const run = page.locator(".mau-run").first();
   const summary = run.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle");
-  await see(summary).toHaveText(/^(?:Processed|Process(?: · 6 tool calls)?)$/);
+  await see(summary).toHaveText(/^Process(?: · 6 tool calls)?$/);
+  const initialSummary = await summary.innerText();
   await summary.click();
-  await see(summary).toHaveText("Processed");
+  await see(run.locator(".thread-activity-row").first()).toBeVisible();
+  await see(summary).toHaveText(initialSummary);
   await see(run.locator(".thread-activity-row-title")).toHaveText(["Looked at the partners", "Recruited korea-trip", "Passed it to korea-trip", "Recruited visa", "Passed it to visa", "Could not pass it to flights"]);
   await see(run.getByRole("alert")).toHaveText("Partner not found.");
   const answered = page.locator("article.from-agent").last().locator(".og-disclosure--room-run");

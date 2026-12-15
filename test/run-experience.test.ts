@@ -316,14 +316,65 @@ it.skipIf(!existsSync(webRoot + "index.html"))("paints finished history once: no
   await see.poll(() => reads).toBe(3);
   await see(surface).toContainText("已运行 2 条命令");
   // The collapsed process row only ever reads as a placeholder or the complete summary.
-  expect(await page.evaluate(() => (window as unknown as { seen: unknown }).seen)).toEqual({ doubled: false, loading: false, summaries: ["执行过程 · 2 次工具调用", "已处理"] });
-  const toggle = surface.getByRole("button", {name: "已处理"});
+  expect(await page.evaluate(() => (window as unknown as { seen: unknown }).seen)).toEqual({ doubled: false, loading: false, summaries: ["执行过程 · 2 次工具调用"] });
+  const toggle = surface.getByRole("button", {name: "执行过程 · 2 次工具调用"});
   await see(toggle).toHaveAttribute("aria-expanded", "true");
   await toggle.click();
   await toggle.click();
   // The finished run is not read again.
   await page.waitForTimeout(1500);
   expect(reads).toBe(3);
+}, 30000);
+
+it.skipIf(!existsSync(webRoot + "index.html"))("keeps plan summaries stable and only animates steps on a live turn", async () => {
+  const f = await mauFixture(cleanup, { webRoot });
+  await f.api(f.path, { profileId: "cloud" });
+  await f.settled();
+  const instance = await chromium.launch();
+  cleanup.push(() => instance.close());
+  const page = await instance.newPage({ locale: "zh-CN", viewport: { width: 1280, height: 1200 }, extraHTTPHeaders: f.edgeHeaders() });
+  const cases = [
+    ["completed", "", "◐"],
+    ["canceled", "已取消 · ", "⏸"],
+    ["failed", "执行未完成 · ", "⏸"],
+  ] as const;
+  const ledger = await fakeLedger(page, f.agent.id, state => ({
+    state, runs: [{ claimId: state, runId: state, phase: state === "running" ? "running" : "finished",
+      summary: { durationMs: 10000, plan: { done: 1, total: 5 } } }],
+  }));
+  for (const state of [...cases.map(([state]) => state), "running"]) {
+    ledger.ask(state, "检查计划 " + state, "running");
+    if (state !== "running") {
+      ledger.reply(state, "已记录 " + state);
+      ledger.turn(state, state);
+    }
+  }
+  await page.route("**/communication/runs/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    const id = path.split("/runs/")[1]!.split("/")[0]!;
+    const steps = ["in_progress", "in_progress", "completed", "failed", "pending"].map((status, i) => ({ title: "步骤 " + i, status }));
+    return route.fulfill({ json: path.endsWith("/events")
+      ? { events: [{ sequence: 1, event: { runId: id, type: "plan", steps } }], cursor: 1, hasMore: false }
+      : { claimId: id, runId: id, run: { id, status: id === "canceled" ? "cancelled" : id }, calls: [] } });
+  });
+  await signIn(page, f.base);
+  await see(page.locator('[data-run-id="running"] .mau-run-plan [data-state=in_progress] .mau-paw')).toHaveCount(2);
+  for (const [state, prefix, icon] of cases) {
+    const run = page.locator(`[data-run-id="${state}"]`);
+    const toggle = run.locator(".og-disclosure--room-run > .og-disclosure-row > button");
+    const expected = prefix + "用时 10 秒 · 1/5 步";
+    await see(toggle).toHaveText(expected);
+    // Earlier disclosures can still be animating above this row. Target the button by keyboard.
+    await toggle.press("Enter");
+    await see(toggle).toHaveAttribute("aria-expanded", "true");
+    await see(run.locator(".mau-run-plan li > span:first-child")).toHaveText([icon, icon, "✓", "!", ""]);
+    await see(run.locator(".mau-run-plan .mau-paw, .mau-run-plan [data-state=in_progress]")).toHaveCount(0);
+    await see(toggle).toHaveText(expected);
+    await toggle.press("Enter");
+    await see(toggle).toHaveAttribute("aria-expanded", "false");
+    await see(run.locator(".mau-run-plan")).toBeHidden();
+    await see(toggle).toHaveText(expected);
+  }
 }, 30000);
 
 it.skipIf(!existsSync(webRoot + "index.html"))("notices only lost steps, not shortened values, and shows reasoning from completed items", async () => {
@@ -443,7 +494,8 @@ it.skipIf(!existsSync(webRoot + "index.html"))("keeps partner questions readable
     await see(run.locator(".og-disclosure--room-run")).toHaveCount(1);
     await see(run.locator(".thread-activity-row-message")).toHaveText("Question completed");
     historyReady.resolve();
-    await see(run.getByRole("button", { name: "收到 chief 的询问 · 已处理" })).toHaveAttribute("aria-expanded", "true");
+    await see(run.locator(".thread-activity-row-title").last()).toContainText("pwd");
+    await see(run.getByRole("button", { name: "收到 chief 的询问", exact: true })).toHaveAttribute("aria-expanded", "true");
     await see(run.locator(".thread-activity-row-message")).toHaveText("Question completed");
   } finally { turnReady.resolve(); historyReady.resolve(); }
 }, 30000);
