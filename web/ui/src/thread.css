@@ -154,6 +154,8 @@
 
 .thread-md-list {
   display: grid;
+  /* Let wide code scroll inside its list item without widening the message. */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--sp-1-5);
   padding-left: var(--sp-5);
 }

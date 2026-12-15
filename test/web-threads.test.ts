@@ -970,6 +970,28 @@ it.skipIf(!built)("opens a cross-partner thread independently of the index, pres
   expect(errors).toEqual([]);
 }, 60_000);
 
+it.skipIf(!built)("scrolls long code inside a Markdown list without widening the reply or the chat", async () => {
+  const f = await partnersFixture(cleanup, { webRoot }), end = f.hold(), id = f.agent.id;
+  await f.say(id, "举个例子");
+  end(await f.turnOf(id), ["示例", "", "- 处理流程", "  ```text", "  " + "输入 ──▶ 输出 ".repeat(24), "  ```"].join("\n"));
+  const { page, errors } = await browser(f);
+  const code = page.locator(".room-chat-bubble .thread-md-list li pre");
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 840 });
+    await openChat(page, f, id);
+    await see(code).toBeVisible();
+    const layout = await code.evaluate(pre => {
+      const content = pre.closest(".room-chat-content")!, stream = pre.closest(".room-message-stream")!;
+      pre.scrollLeft = pre.scrollWidth;
+      return { codeScroll: pre.scrollLeft, reply: content.scrollWidth - content.clientWidth, chat: stream.scrollWidth - stream.clientWidth };
+    });
+    expect(layout.codeScroll).toBeGreaterThan(0);
+    expect(layout.reply).toBeLessThanOrEqual(1);
+    expect(layout.chat).toBeLessThanOrEqual(1);
+  }
+  expect(errors).toEqual([]);
+}, 30_000);
+
 it.skipIf(!built)("keeps a single link in a sentence inline and wraps a long URL within its bubble", async () => {
   const f = await partnersFixture(cleanup, { webRoot }), end = f.hold(), id = f.agent.id;
   await f.say(id, "发两个链接");
