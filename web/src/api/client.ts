@@ -34,6 +34,7 @@ export interface AgentSummary {
   kernel: string | null;
   /** Permission mode for managed partners: `default` asks per runtime policy; `bypass` skips native command/file approvals. */
   permissionMode?: PermissionMode | null;
+  contextReported?: boolean;
   permissionSemantics?: string | null;
   environment: EnvironmentView | null;
   /** `external`: it runs on the owner's own computer, which pairs with it; it has no environment. */
@@ -84,6 +85,7 @@ export interface SessionUsage extends UsageSummary {
  */
 export type LiveRound = import("./ledger").DiscussionRound & { members: (PartnerRef & { messageId: string })[] };
 export interface PartnerThread {
+  pendingApproval?: boolean;
   sourceEventId?: string;
   discussion?: LiveRound;
   discussions?: LiveRound[];
@@ -177,6 +179,7 @@ export interface ModelSettings {
     speeds?: Array<{ id: string }>; defaultSpeed?: string }>;
   efforts: string[];
   selection: { model?: string; effort?: string; speed?: string };
+  unavailable?: ModelSettings["selection"];
   source: "live" | "saved" | "none";
 }
 export interface CheckResult {
@@ -244,7 +247,7 @@ export function mauApi(token: string) {
      * or with `before` the ones that began before that thread. `earlier`: the thread to ask before for the page before this one.
      */
     sessions: (id: string, page: { before?: string; limit?: number } = {}) =>
-      request<{ mainUsage?: SessionUsage; data: PartnerThread[]; earlier: string | null; active?: PartnerThread[] }>(mau + agent(id) + "/sessions"
+      request<{ mainUsage?: SessionUsage; data: PartnerThread[]; earlier: string | null; activeLimitReached?: boolean; active?: PartnerThread[] }>(mau + agent(id) + "/sessions"
         + (page.before ? `?before=${encodeURIComponent(page.before)}${page.limit ? `&limit=${page.limit}` : ""}` : ""), { token }),
     /** Open a thread with a partner as the owner, on a message when `quote` carries one. The same key is the same thread. */
     openSession: (id: string, body: { text: string; key: string; attachments?: string[]; quote?: { by: string; text: string; eventId?: string } }) =>

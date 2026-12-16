@@ -77,6 +77,7 @@ export function connectPreferences(token: string, failed: () => void) {
       .then(async () => {
         if (version < 0) await refresh();
         if (closed) return;
+        if (version < 0) throw Error("preferences_unavailable");
         const confirmBypass = changes["partners.defaultPermissionMode"] === "bypass";
         receive(
           await request<Snapshot>(endpoint, {
@@ -101,6 +102,7 @@ export function connectPreferences(token: string, failed: () => void) {
     clearInterval(timer);
     window.removeEventListener("focus", focus);
     reload = undefined;
+    state = "pending";
     write = undefined;
     render(defaultPreferences);
   };

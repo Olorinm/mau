@@ -41,6 +41,8 @@ it("waits for the initiating reply, confirms the new build once in that thread a
   expect(first.pending).toBe(false);
   expect(await boot().ready()).toMatchObject({ verified: true, id: plan.id });
   expect(await boot().ready()).toBeUndefined();
+  expect(boot().receipt(owner, plan.id)).toMatchObject({ status: "verified", id: plan.id });
+  expect(boot().receipt("bob", plan.id)).toBeUndefined();
   expect(await notices()).toMatchObject([{ text: expect.stringContaining("new-build") }]);
   expect(await f.events(f.agent.id)).toEqual([]);
   expect(stop).toHaveBeenCalledTimes(1);
@@ -63,5 +65,17 @@ it("does not put an unrelated terminal restart into a busy partner's conversatio
   first.close();
   expect(await boot().ready()).toMatchObject({ verified: false });
   expect(await notices()).toEqual([]);
+  finish();
+});
+
+it("keeps the web receipt after a drain timeout without posting to a conversation", async () => {
+  const {owner, first, stop, finish} = await setup();
+  vi.useFakeTimers({toFake:["Date","setInterval","clearInterval"]});
+  const plan = first.request(owner, 101, false);
+  expect(first.receipt(owner)?.status).toBe("waiting");
+  vi.advanceTimersByTime(300_000);
+  expect(first.receipt(owner)).toMatchObject({ id: plan.id, status: "timeout" });
+  expect(stop).not.toHaveBeenCalled();
+  vi.useRealTimers();
   finish();
 });

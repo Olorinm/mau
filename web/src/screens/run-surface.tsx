@@ -177,7 +177,8 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     return () => window.clearInterval(timer);
   }, [delegatedSince]);
   const elapsed = delegatedSince === undefined ? undefined : Math.max(0, Math.floor((now - delegatedSince) / 1000));
-  const durationLabel = elapsed !== undefined ? Math.floor(elapsed / 60) + "m " + String(elapsed % 60).padStart(2, "0") + "s" : Number.isFinite(duration) ? (zh?"用时 ":"")+Math.max(1,Math.round(duration/1000))+(zh?" 秒":"s") : "";
+  const durationLabel = elapsed === 0 || (elapsed === undefined && Number.isFinite(duration) && duration < 1000) ? (zh ? "<1 秒" : "<1s")
+    : elapsed !== undefined ? Math.floor(elapsed / 60) + "m " + String(elapsed % 60).padStart(2, "0") + "s" : Number.isFinite(duration) ? (zh?"用时 ":"")+Math.max(1,Math.round(duration/1000))+(zh?" 秒":"s") : "";
   const wake = useMutation({
     mutationFn: async () => {
       const api = mauApi(token);

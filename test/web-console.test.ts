@@ -1104,7 +1104,8 @@ it.skipIf(!built)("connects Gmail after consent, returns to its page, edits perm
   legacy = false;
   await settings.getByRole("button", { name: "连接", exact: true }).click();
   const consent = page.getByRole("dialog", { name: "Gmail" });
-  await see(consent).toContainText("授权凭据保存在 Mau，不会进入伙伴的沙箱。");
+  await see(consent).not.toContainText("不会进入伙伴的沙箱");
+  await see(consent).toContainText("尚未收到权限清单");
   await see(consent).toContainText("写入操作按你的设置请求批准");
   await see(consent.getByRole("link", { name: "隐私政策" })).toHaveAttribute("href", "https://www.openmau.com/privacy.html");
   await page.screenshot({ path: "/tmp/mau-consent.png" });

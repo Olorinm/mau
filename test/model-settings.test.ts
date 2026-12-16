@@ -80,6 +80,7 @@ it("shares one runtime's native reading with a sleeping partner and discards it 
   } as unknown as WorkSessions), () => ({ key: "holder:agy", binding, ready: false }));
   await settings.kernelView("holder", "agy", async () => ({ kernel: "agy", modelOptions: [{ id: "native-choice" }] }));
   expect(await settings.view("alice", "partner")).toMatchObject({ source: "saved", models: [{ id: "native-choice" }] });
+  expect((await settings.kernelView("holder", "agy", async () => { throw Error(); })).source).toBe("saved");
   binding = "replacement";
   expect(await settings.view("alice", "partner")).toMatchObject({ source: "none", models: [] });
 });
@@ -112,7 +113,7 @@ it("reads each model's levels as the kernel states them, and saves a level under
   expect(settings.effortSetting("never-read")).toBe("effort");
 });
 
-it("clears a selection the kernel is seen to have dropped, and keeps it while the kernel cannot be asked", async () => {
+it("preserves a selection the kernel is seen to have dropped, and keeps it while the kernel cannot be asked", async () => {
   const { settings, state } = setup(pi);
   await settings.select("alice", "agent", { model: "one/thinker", effort: "max" });
   // Asleep: nothing is known to have changed.
@@ -123,15 +124,15 @@ it("clears a selection the kernel is seen to have dropped, and keeps it while th
   state.running = true;
   state.discovered = { ...pi, modelOptions: [{ id: "one/thinker", efforts: ["off", "low", "high"] }, pi.modelOptions[1]] };
   const narrowed = await settings.view("alice", "agent");
-  expect(narrowed).toMatchObject({ source: "live", selection: { model: "one/thinker" }, cleared: { effort: "max" } });
-  expect(narrowed.selection.effort).toBeUndefined();
-  expect(state.saved).toEqual({ model: "one/thinker" });
-  // The model is gone: its level goes with it, and the partner uses the kernel's default.
+  expect(narrowed).toMatchObject({ source: "live", selection: { model: "one/thinker" }, unavailable: { effort: "max" } });
+  expect(narrowed.selection.effort).toBe("max");
+  expect(state.saved).toEqual({ model: "one/thinker", thinkingLevel: "max" });
+  // A missing model remains selected until the owner changes it.
   state.saved = { model: "one/thinker", thinkingLevel: "low", fastMode: "auto" };
   state.discovered = { ...pi, modelCatalog: ["one/plain"], modelOptions: [pi.modelOptions[1]] };
-  expect(await settings.view("alice", "agent")).toMatchObject({ selection: {}, cleared: { model: "one/thinker", effort: "low" } });
-  expect(state.saved).toEqual({ fastMode: "auto" });
-  expect((await settings.view("alice", "agent")).cleared).toBeUndefined();
+  expect(await settings.view("alice", "agent")).toMatchObject({ selection: {}, unavailable: { model: "one/thinker", effort: "low" } });
+  expect(state.saved).toEqual({ model: "one/thinker", thinkingLevel: "low", fastMode: "auto" });
+  expect((await settings.view("alice", "agent")).unavailable?.model).toBe("one/thinker");
 });
 
 const speedMenu = {
@@ -142,7 +143,7 @@ const speedMenu = {
   ],
 };
 
-it("stores speed independently from reasoning and drops it when the model stops offering it", async () => {
+it("stores speed independently and preserves the selection when the model stops offering it", async () => {
   const { settings, state } = setup(speedMenu);
   expect((await settings.view("alice", "agent")).models[0]).toMatchObject({ defaultSpeed: "fast",
     speeds: [{ id: "standard" }, { id: "fast" }, { id: "ultrafast" }] });
@@ -161,8 +162,8 @@ it("stores speed independently from reasoning and drops it when the model stops 
   expect((await settings.view("alice", "agent")).selection.speed).toBe("fast");
   state.running = true;
   state.discovered = { ...speedMenu, modelOptions: codex.modelOptions };
-  expect((await settings.view("alice", "agent")).cleared).toEqual({ speed: "fast" });
-  expect(state.saved).not.toHaveProperty("serviceTier");
+  expect((await settings.view("alice", "agent")).unavailable).toEqual({ speed: "fast" });
+  expect(state.saved).toHaveProperty("serviceTier", "priority");
   await expect(settings.select("alice", "agent", { speed: "fast" })).rejects.toThrow("speed_not_available");
 });
 

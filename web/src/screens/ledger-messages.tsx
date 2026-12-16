@@ -598,12 +598,15 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       item?.lastEvent && (!newest?.lastEvent || item.lastEvent.at > newest.lastEvent.at) ? item : newest, undefined) ?? chat;
     // The figure's eyes carry the state: aside while a reply runs (the owner's or another partner's message), closed
     // when the environment cannot take messages or the partner is dismissed.
+    const hot = hotLists[withThreads.findIndex(item => item.agent.id === agent.id)];
+    const notice = hot?.isError ? zh ? "活跃话题读取失败，正在重试" : "Threads unavailable. Retrying"
+      : hot?.data?.activeLimitReached ? zh ? "已达 60 条候选上限，查看全部话题" : "60 recent candidates. View all threads" : "";
     const figure = dismissed || away ? "offline" : working ? "working" : !device && unavailable.includes(state) ? "offline" : "idle";
     return { key: "agent:" + agent.id, title: agent.name,
       status: dismissed ? t("partners.dismissedState") : waiting?.approvals ? t("partners.waitingApproval") : working ? (zh ? "正在处理" : "Working") : t(device ? `device.${device}` : `state.${state}`),
       preview: preview(latest), time: clock(latest?.lastEvent?.at), unread: chat?.unread ?? 0, chat, agentId: agent.id,
       threadUnread: sessions.reduce((sum, item) => sum + item.unread, 0),
-      ...(waiting?.approvals ? { note: t("partners.waitingApproval") } : {}),
+      ...(notice || waiting?.approvals ? { note: [waiting?.approvals ? t("partners.waitingApproval") : "", notice].filter(Boolean).join(" · ") } : {}),
       threads: dismissed ? undefined : threadRows.get(agent.id),
       avatar: (size) => <PartnerAvatar seed={agent.id} fallbackName={agent.name} size={size} state={figure} /> };
   };
@@ -618,7 +621,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const summaries = new Map(list.map((chat) => [chat.chatId, chat]));
   // How a thread stands, from what is known of it: a reply runs, an approval or a question waits for the owner, something is unread.
   const threadState = (thread: PartnerThread, chat: Pick<ChatSummary, "activeTurns" | "pendingCards" | "unread"> | undefined): ThreadRow["state"] =>
-    chat?.pendingCards ? "approval" : thread.waitingForPartner && !chat?.activeTurns ? "sleep" : thread.working || chat?.activeTurns ? "running"
+    thread.pendingApproval || chat?.pendingCards ? "approval" : thread.waitingForPartner && !chat?.activeTurns ? "sleep" : thread.working || chat?.activeTurns ? "running"
       : chat?.unread ? "unread" : "idle";
   const threadTitle = (thread: PartnerThread, state: ThreadRow["state"]) =>
     thread.autoTitle && state === "running" ? (zh ? "正在处理" : "Working") : thread.title;
@@ -1251,14 +1254,14 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     panelMessages.push(...hostContext(liveRounds.length > 1
       ? { ...liveRound, background: [group, liveRound.background].filter(Boolean).join("\n\n") } : liveRound));
     for (const member of liveRound.members) panelMessages.push(peerTurns.get(member.messageId) ?? {
-      id: "peer:" + member.messageId, role: "assistant", ...partnerAuthor(member), body: <WorkingSurface />,
+      id: "peer:" + member.messageId, role: "assistant", ...partnerAuthor(member), body: <WorkingSurface waiting={zh ? "已提交，等待确认" : "Submitted, awaiting confirmation"} />,
     });
   }
   for (const [id] of activeDelegations) {
     if (deliveries.has(id)) continue;
     panelMessages.push(peerTurns.get(id) ?? {
       id: "peer:" + id, role: "assistant", ...partnerAuthor(delegationMembers.get(id)!),
-      body: <WorkingSurface waiting={zh ? "排队中" : "Queued"} />,
+      body: <WorkingSurface waiting={zh ? "已提交，等待确认" : "Submitted, awaiting confirmation"} />,
     });
   }
   const openedMessages = grouped(panelMessages);
@@ -1602,7 +1605,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const rosterSeats = single ? seats.filter(s => !guide?.members?.[s.role]).map(s => {
     const kernel = s.wants ?? s.kernel ?? starterKernels[s.prefers[0]!], name = s.name[zh ? 0 : 1];
     return { key: "seat:" + s.role, name, seed: s.seed, note: s.kernel ? (zh ? "点击补齐小队" : "Finish setup")
-      : zh ? "登录 " + kernel.product + " 激活" : "Sign in to " + kernel.product,
+      : kernel.product + " · " + (kernel.status === "missing" ? zh ? "未安装" : "Not installed"
+        : kernel.status === "signedOut" ? zh ? "未登录" : "Signed out" : zh ? "状态未知" : "Unknown"),
       onSelect: () => s.kernel ? startTeam("starter") : setKernelLogin({ kernel, seat: name }) };
   }) : [];
   const showCanvas = plan?.enabled && guide && ((guide.partial && guide.stage !== "done") ||

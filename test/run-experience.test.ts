@@ -789,7 +789,7 @@ for (const theme of ["light", "dark"] as const) it.skipIf(!existsSync(webRoot + 
     const content = path.endsWith(".ts") ? 'const count: number = 12;\nconsole.log("ready");\n'.repeat(80)
       : path.endsWith(".json") ? '{\n  "enabled": true,\n  "count": 12\n}'
       : path.endsWith(".md") ? "# 指南\n\n第一段。" : "<title>Demo</title>";
-    return route.fulfill({ json: { content: saved.get(path) ?? content, revision: "a".repeat(64) } });
+    return route.fulfill({ json: { content: saved.get(path) ?? content, revision: "a".repeat(64), ...(path.endsWith(".ts") ? {localPath: path} : {}) } });
   });
   await signIn(page, f.base);
   const link = (name: string) => page.locator(`[data-resource-path="/demo/${name}"]`);
@@ -825,13 +825,14 @@ for (const theme of ["light", "dark"] as const) it.skipIf(!existsSync(webRoot + 
       await panel.getByRole("button", { name: "在 Finder 中显示" }).click();
       await see.poll(() => messages.slice(-2)).toEqual(["openPath", "revealPath"].map(action => ({ action, path: "/demo/main.ts" })));
     }
+    if (name === "settings.json") await see(panel.getByRole("button", { name: "用系统默认程序打开" })).toHaveCount(0);
     const save = panel.getByRole("button", { name: "保存" });
     await see(save).toHaveCount(0);
     await panel.locator(".cm-line").first().click();
     await page.keyboard.type("x");
     await see(save).toBeEnabled();
     expect(await panel.locator("header button").evaluateAll(buttons => buttons.map(button => button.offsetHeight)))
-      .toEqual([32, 32, 32, 32]);
+      .toEqual(name === "main.ts" ? [32, 32, 32, 32] : [32, 32]);
     const shortcut = theme === "light" ? "Control+s" : "Meta+s";
     if (name === "main.ts") {
       await page.keyboard.press(shortcut);
@@ -857,7 +858,7 @@ for (const theme of ["light", "dark"] as const) it.skipIf(!existsSync(webRoot + 
   await see(paragraph).toHaveText("第一段。");
   await see(panel.getByRole("button", { name: "保存" })).toHaveCount(0);
   expect(writes).toHaveLength(3);
-  expect([...new Set(reads)]).toEqual(["/demo/report.HTML", "/demo/main.ts", "/demo/settings.json", "/demo/guide.md"]);
+  expect(reads).toEqual(["/demo/report.HTML", "/demo/main.ts", "/demo/settings.json", "/demo/guide.md"]);
   expect(errors).toEqual([]);
 }, 40000);
 

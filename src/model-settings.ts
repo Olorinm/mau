@@ -21,16 +21,16 @@ export interface ModelSettingsView {
   effortSetting?: string;
   speedSetting?: SpeedSetting;
   selection: Selection;
-  /** A selection the kernel no longer offers, which was cleared: the partner uses the kernel's default instead. */
-  cleared?: Selection;
-  /** `live`: read from the running kernel now. `saved`: the last reading, because the environment is not running. */
+  /** Saved choices that the current menu no longer offers. */
+  unavailable?: Selection;
+  /** `live`: read from the running kernel now. `saved`: a previously cached reading. */
   source: "live" | "saved" | "none";
 }
 /** `effortSetting`: the name the kernel's Host gives the setting that takes a level (`effort` when it names none). */
-type Reading = Omit<ModelSettingsView, "selection" | "cleared" | "source">;
+type Reading = Omit<ModelSettingsView, "selection" | "unavailable" | "source">;
 
 interface Menu { key: string; binding: string; ready: boolean }
-interface SavedMenu { reading: Reading; at: number; binding?: string }
+interface SavedMenu { reading: Reading; at: number; binding?: string | undefined }
 
 const kernels = "model_settings_kernel_readings";
 /** How long what a kernel reported is used without asking it again, when no partner's own settings are read. */
@@ -99,8 +99,9 @@ export class ModelSettings {
     private readonly sessions: (owner: string, agentId: string) => Promise<WorkSessions>,
     private readonly menu: (agentId: string, kernel?: string) => Menu | undefined = () => undefined) {}
 
+  private readonly menus = new Map<string, SavedMenu>();
   private savedMenu(key: string, binding?: string) {
-    const saved = this.store.get<SavedMenu>(kernels, key);
+    const saved = this.menus.get(key) ?? this.store.get<SavedMenu>(kernels, key);
     if (saved && saved.binding === binding) return saved;
   }
 
@@ -110,7 +111,7 @@ export class ModelSettings {
     const menu = this.menu(agentId);
     try {
       reading = readModelOptions(await work.discover());
-      this.store.set(kernels, menu?.key ?? agentId, { reading, binding: menu?.binding, at: Date.now() });
+      this.menus.set(menu?.key ?? agentId, { reading, binding: menu?.binding, at: Date.now() });
     } catch {
       reading = this.savedMenu(menu?.key ?? agentId, menu?.binding)?.reading;
       source = reading ? "saved" : "none";
@@ -120,20 +121,17 @@ export class ModelSettings {
     if (typeof saved[key] === "string") selection.effort = saved[key];
     const savedSpeed = reading?.speedSetting && saved[reading.speedSetting];
     if (typeof savedSpeed === "string" || typeof savedSpeed === "boolean") selection.speed = speedId(savedSpeed);
-    // Router sends the selection with every turn and Host refuses one the kernel does not offer. A selection the
-    // kernel has just been seen to drop is cleared, so the partner works on with the kernel's default.
-    const cleared: NonNullable<ModelSettingsView["cleared"]> = {};
+    // Reading a menu never changes Router defaults. Only an explicit selection writes them.
+    const unavailable: NonNullable<ModelSettingsView["unavailable"]> = {};
     if (reading && source === "live") {
-      if (selection.model && !reading.models.some(option => option.id === selection.model)) { cleared.model = selection.model; delete selection.model; }
+      if (selection.model && !reading.models.some(option => option.id === selection.model)) { unavailable.model = selection.model; }
       const offered = reading.models.find(option => option.id === (selection.model ?? reading!.defaultModel))?.efforts;
-      if (selection.effort && (cleared.model || (offered && !offered.includes(selection.effort)))) { cleared.effort = selection.effort; delete selection.effort; }
-      if (selection.speed && (cleared.model || !speedsFor(reading, selection.model).some(speed => speed.id === selection.speed))) {
-        cleared.speed = selection.speed;
-        delete selection.speed;
+      if (selection.effort && (unavailable.model || (offered && !offered.includes(selection.effort)))) { unavailable.effort = selection.effort; }
+      if (selection.speed && (unavailable.model || !speedsFor(reading, selection.model).some(speed => speed.id === selection.speed))) {
+        unavailable.speed = selection.speed;
       }
-      if (Object.keys(cleared).length) this.write(work, reading, selection);
     }
-    return { ...(reading ?? { models: [], efforts: [] }), selection, ...(Object.keys(cleared).length ? { cleared } : {}), source };
+    return { ...(reading ?? { models: [], efforts: [] }), selection, ...(Object.keys(unavailable).length ? { unavailable } : {}), source };
   }
 
   /** Keep the other default settings Router holds; the level goes under the name the kernel's Host gives it. */
@@ -149,7 +147,7 @@ export class ModelSettings {
   }
 
   async select(owner: string, agentId: string, input: unknown): Promise<ModelSettingsView> {
-    const change = modelSelectionInput.parse(input), { cleared: _cleared, ...current } = await this.view(owner, agentId);
+    const change = modelSelectionInput.parse(input), { unavailable: _unavailable, ...current } = await this.view(owner, agentId);
     if (current.source === "none") throw new RouterError("model_settings_unavailable", 409);
     const model = change.model ?? current.selection.model;
     if (model !== undefined && !current.models.some(option => option.id === model)) throw new RouterError("model_not_available", 400);
@@ -175,10 +173,10 @@ export class ModelSettings {
     const menu = this.menu(holder, kernel), key = menu?.key ?? `${holder}:${kernel}`;
     const prior = this.savedMenu(key, menu?.binding);
     if (prior && Date.now() - prior.at < KERNEL_READING_MS)
-      return { ...prior.reading, selection: {}, source: menu?.ready === false ? "saved" : "live" };
+      return { ...prior.reading, selection: {}, source: "saved" };
     try {
       const reading = readModelOptions(await discover());
-      this.store.set(kernels, key, { reading, binding: menu?.binding, at: Date.now() });
+      this.menus.set(key, { reading, binding: menu?.binding, at: Date.now() });
       return { ...reading, selection: {}, source: "live" };
     } catch { return prior ? { ...prior.reading, selection: {}, source: "saved" } : { models: [], efforts: [], selection: {}, source: "none" }; }
   }
@@ -206,6 +204,7 @@ export class ModelSettings {
   }
 
   forget(agentId: string) {
+    for (const id of this.menus.keys()) if (id === agentId || id.startsWith(agentId + ":")) this.menus.delete(id);
     for (const { id } of this.store.entries(kernels))
       if (id === agentId || id.startsWith(agentId + ":")) this.store.delete(kernels, id);
   }

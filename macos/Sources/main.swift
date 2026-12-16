@@ -114,6 +114,14 @@ private func makeMenuBarCatImage() -> NSImage {
     return image
 }
 
+private final class NoServiceRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
     private var config = MauRuntimeConfig.resolve()
     private var window: NSWindow!
@@ -135,7 +143,7 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         cfg.connectionProxyDictionary = [:]
         cfg.timeoutIntervalForRequest = 2.0
         cfg.timeoutIntervalForResource = 3.0
-        return URLSession(configuration: cfg)
+        return URLSession(configuration: cfg, delegate: NoServiceRedirects(), delegateQueue: nil)
     }()
 
     // MARK: - App Lifecycle
@@ -276,6 +284,7 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         appMenu.addItem(withTitle: "关于 Mau", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "重启 Mau 后台服务", action: #selector(restartServiceAction), keyEquivalent: "R")
+        appMenu.addItem(withTitle: "强制重启后台服务…", action: #selector(forceRestartAction), keyEquivalent: "")
         appMenu.addItem(withTitle: "打开工作区目录", action: #selector(openWorkspacesFolder), keyEquivalent: "")
         appMenu.addItem(withTitle: "查看服务日志", action: #selector(openServiceLog), keyEquivalent: "")
         appMenu.addItem(.separator())
@@ -358,6 +367,7 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
 
         menu.addItem(.separator())
         menu.addItem(withTitle: "重启 Mau 后台服务", action: #selector(restartServiceAction), keyEquivalent: "")
+        menu.addItem(withTitle: "强制重启后台服务…", action: #selector(forceRestartAction), keyEquivalent: "")
         menu.addItem(withTitle: "重新连接", action: #selector(reconnect), keyEquivalent: "")
         menu.addItem(withTitle: "在浏览器中打开", action: #selector(openInBrowser), keyEquivalent: "")
         menu.addItem(.separator())
@@ -452,14 +462,14 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
             kickstart.arguments = forceRestart
                 ? ["kickstart", "-k", "gui/\(uid)/\(label)"]
                 : ["kickstart", "gui/\(uid)/\(label)"]
-            try? kickstart.run()
+            do { try kickstart.run() } catch { return }
             kickstart.waitUntilExit()
 
             if kickstart.terminationStatus != 0, FileManager.default.fileExists(atPath: plistPath) {
                 let bootstrap = Process()
                 bootstrap.executableURL = URL(fileURLWithPath: "/bin/launchctl")
                 bootstrap.arguments = ["bootstrap", "gui/\(uid)", plistPath]
-                try? bootstrap.run()
+                do { try bootstrap.run() } catch { return }
                 bootstrap.waitUntilExit()
             }
         }
@@ -543,9 +553,65 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
     }
 
     @objc private func restartServiceAction() {
+        verifiedConsoleURL { [weak self] url, unavailable in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                guard let fragment = url?.fragment, fragment.hasPrefix("token=") else {
+                    if unavailable { self.connectOrStartService(kickstartIfDown: true) }
+                    else { self.showFailure("无法验证本机服务，未提交重启请求。") }
+                    return
+                }
+                self.submitRestart(token: String(fragment.dropFirst(6)))
+            }
+        }
+    }
+
+    private func showFailure(_ text: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = text
+        alert.runModal()
+    }
+
+    private func submitRestart(token: String) {
+        let base = config.baseURL.appendingPathComponent("_mau/v1/local")
+        serviceStatusMenuItem?.title = "后台服务：正在申请重启…"
+        let session = directSession
+        Task { @MainActor in
+            do {
+                var request = URLRequest(url: base.appendingPathComponent("update"))
+                request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+                request.timeoutInterval = 10
+                let (body, response) = try await session.data(for: request)
+                guard (response as? HTTPURLResponse)?.statusCode == 200, response.url == request.url,
+                      let state = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+                      let pid = state["pid"] as? Int else { throw URLError(.badServerResponse) }
+                request.url = base.appendingPathComponent("restart")
+                request.httpMethod = "POST"
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = try JSONSerialization.data(withJSONObject: ["pid": pid, "fromHost": false])
+                let (_, result) = try await session.data(for: request)
+                guard (result as? HTTPURLResponse)?.statusCode == 202, result.url == request.url else {
+                    throw URLError(.badServerResponse)
+                }
+                serviceStatusMenuItem?.title = "后台服务：任务结束后重启"
+            } catch {
+                serviceStatusMenuItem?.title = "后台服务：重启请求未确认"
+                showFailure("无法确认安全重启请求，请在「设置 → 通用」检查重启回执。")
+            }
+        }
+    }
+
+    @objc private func forceRestartAction() {
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = "强制重启后台服务？"
+        alert.informativeText = "会立即中断正在运行的任务。"
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "强制重启")
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
         showMainWindow()
-        showLoadingScreen(message: "正在重启 Mau 后台服务…")
-        serviceStatusMenuItem?.title = "后台服务：重启中…"
+        showLoadingScreen(message: "正在强制重启 Mau 后台服务…")
         kickstartLaunchAgent(forceRestart: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
             self?.connectOrStartService(kickstartIfDown: false)
@@ -664,7 +730,7 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
             guard let session = body["session"] as? String, issued?.fragment == "token=" + session,
                   Date().timeIntervalSince(lastRestart) >= 10 else { return }
             lastRestart = Date()
-            kickstartLaunchAgent(forceRestart: true)
+            restartServiceAction()
         case "openUrl":
             guard let raw = body["url"] as? String,
                   let url = URL(string: raw),
@@ -868,6 +934,7 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         downloadDestinations.removeValue(forKey: ObjectIdentifier(download))
+        showFailure("下载失败，未能保存文件。请检查网络和下载目录权限后重试。")
     }
 }
 

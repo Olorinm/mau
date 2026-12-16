@@ -168,9 +168,11 @@ function ConnectConsent({ session, account, product, agentId, onClose, onStarted
     error={connect.error ? failureMessage(t, connect.error) : undefined}
     onConfirm={() => connect.mutate({ account, ...(agentId ? { agentId } : {}) }, { onSuccess: () => { onStarted?.(); if (account.kind === "feishu" || account.verification === "none") onClose(); } })}
     items={[
-      { icon: <ProductIcon name="eye" size={18} />, title: zh ? "它可以读取什么" : "What it can read", body: zh ? product.reads : product.readsEn },
+      { icon: <ProductIcon name="eye" size={18} />, title: zh ? "授权范围" : "Access scopes",
+        body: account.scopes?.length ? (zh ? "当前上报的权限 " : "Reported scopes ") + account.scopes.join(" · ")
+          : zh ? "尚未收到权限清单。请在服务商授权页核对读取和写入范围。" : "Scopes unavailable. Check read and write permissions on the provider consent screen." },
       { icon: <ProductIcon name="locked" size={18} />, title: zh ? "凭据保存在 Mau" : "Credentials stay in Mau",
-        body: zh ? "授权凭据保存在 Mau，不会进入伙伴的沙箱。" : "Authorization credentials stay in Mau and never enter the partner's sandbox." },
+        body: zh ? "授权后可在连接器设置中查看和撤销授权。" : "Review and revoke authorization in Connectors." },
       { icon: <ProductIcon name="shield" size={18} />, title: zh ? "由你决定能做什么" : "You decide what it can do",
         body: ownerPrivate
           ? zh ? "写入操作按你的设置请求批准；只在你和伙伴的私聊中可用，群聊中不可用。你可以随时断开连接。" : "Writes ask for your approval as you set them. It works only in your private chats with the partner, never in groups. You can disconnect at any time."
@@ -270,7 +272,8 @@ function AccountDetail({ session, account, product }: { session: Session; accoun
       <ListRow icon={<InitialAvatar name={identity} />} title={identity} />
     </SettingsSection> : null}
     <SettingsSection title={zh ? "使用此连接的伙伴" : "Partners using this connection"}>
-      {listed.length ? listed.map((agent) => <ListRow key={agent.agent.id}
+      {agents.isError ? <ListRow title={zh ? "伙伴分配情况读取失败" : "Failed to load assignments"}
+        trailing={<TextButton onClick={() => void agents.refetch()}>{zh ? "重试" : "Retry"}</TextButton>} /> : listed.length ? listed.map((agent) => <ListRow key={agent.agent.id}
         icon={<PartnerAvatar seed={agent.agent.id} fallbackName={agent.agent.name} size={32} />} title={agent.agent.name}
         trailing={account.usage === "owner_private" || feishu ? <span>{zh ? "仅私聊" : "Private chat only"}</span> : null} />)
         : <ListRow muted title={agents.isPending ? zh ? "正在读取…" : "Loading…" : zh ? "暂未分配伙伴" : "No partner assigned"} />}
@@ -309,7 +312,9 @@ function SiteAccessSections({ session, account }: { session: Session; account: C
     },
   });
   // A server without site permissions opens every site directly; there is nothing to set.
-  if (!access.data) return null;
+  if (access.isError) return <SettingsSection><ListRow title={zh ? "网站权限读取失败" : "Could not load site permissions"}
+    trailing={<TextButton onClick={() => void access.refetch()}>{zh ? "重试" : "Retry"}</TextButton>} /></SettingsSection>;
+  if (!access.data) return <SettingsSection><ListRow title="…" /></SettingsSection>;
   const title = zh ? "新网站" : "New sites";
   const modes = [{ value: "direct" as const, label: zh ? "直接访问" : "Open directly" }, { value: "ask" as const, label: zh ? "始终询问" : "Always ask" }];
   return <>

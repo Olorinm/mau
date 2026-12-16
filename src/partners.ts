@@ -1676,12 +1676,16 @@ export class Partners {
     // Something happened in a session when a turn ended in one of its contexts. Contexts of the partner's other sessions are passed over.
     // A thread the owner wrote in a moment ago is among them before its first turn has ended.
     const active = new Map<string, PartnerSession>(), mine = (id: string) => { const session = this.sessions.get(id); return session?.owner === owner && session.agentId === agentId ? session : undefined; };
+    // Pending decisions stay visible even if all recent slots are already occupied.
+    const approvals = new Set(ledger?.pendingCardSessions() ?? []);
+    for (const id of approvals) { const session = mine(id); if (session) active.set(id, session); }
     for (const id of working) { const session = mine(id); if (session && active.size < ACTIVE_THREADS) active.set(id, session); }
     for (const session of this.sessions.restored(owner, agentId, ACTIVE_THREADS, now, prefs)) if (active.size < ACTIVE_THREADS) active.set(session.id, session);
     for (const session of began) if (session.ownerLast && visibleThread(session, now, prefs) && active.size < ACTIVE_THREADS) active.set(session.id, session);
     for (let from = 0, chunk = this.sessions.uses(agentId, 200); active.size < ACTIVE_THREADS && chunk.length; chunk = chunk.length < 200 ? [] : this.sessions.uses(agentId, 200, from += 200))
       for (const use of chunk) { const session = mine(sessionOf(use.sessionId)); if (session && active.size < ACTIVE_THREADS) active.set(session.id, session); }
-    return { data: data.map(view), earlier: began.length > limit ? data[0]!.id : null, active: [...active.values()].map(view) };
+    return { data: data.map(view), earlier: began.length > limit ? data[0]!.id : null, activeLimitReached: active.size >= ACTIVE_THREADS, active: [...active.values()].map(session =>
+      ({ ...view(session), ...(approvals.has(session.id) ? { pendingApproval: true } : {}) })) };
   }
   /**
    * The owner opens a thread with a partner: with what the owner writes, and when it is opened on a message, with that

@@ -6,7 +6,8 @@ import type { SessionUsage, UsageSummary } from "./api/client";
 export function compact(n: number) {
   return n >= 1e6 ? Number((n / 1e6).toFixed(2)) + "M" : n >= 1000 ? Number((n / 1000).toFixed(1)) + "K" : String(n);
 }
-export function duration(ms: number) {
+export function duration(ms: number, zh = true) {
+  if (ms < 1000) return zh ? "<1 秒" : "<1s";
   const s = Math.floor(ms / 1000);
   return s >= 3600
     ? Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m"
@@ -29,7 +30,7 @@ export function ContextMeter({ usage: u, zh }: { usage: SessionUsage; zh: boolea
     [zh ? "当前上下文" : "Current context", u.context == null ? (zh ? "未上报" : "Not reported") : compact(u.context) + " Token"],
     [zh ? "上下文上限" : "Context limit", u.capacity ? compact(u.capacity) : (zh ? "未知" : "Unknown")],
     [zh ? "缓存读取占比" : "Cache read share", cacheShare(u)],
-    [zh ? "累计耗时" : "Run time", u.durationMs == null ? "—" : duration(u.durationMs)],
+    [zh ? "累计耗时" : "Run time", u.durationMs == null ? "—" : duration(u.durationMs, zh)],
     [zh ? "已计价金额" : "Priced amount", amount(u)],
     [zh ? "计价覆盖" : "Price coverage", u.pricing ? u.pricing.priced + " / " + (u.pricing.priced+u.pricing.unpriced) : "—"],
   ];

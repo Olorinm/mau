@@ -68,7 +68,8 @@ async function fixture() {
   const server = createServer((req, res) => {
     const url = req.url!.slice(1);
     calls.push(url);
-    if (url === api) res.end(JSON.stringify(mock.records));
+    if (url === api) res.end(JSON.stringify(mock.records.slice(0, 20)));
+    else if (url === api + "&page=2") res.end(JSON.stringify(mock.records.slice(20)));
     else if (url === repo + tag + "/" + file) res.end(archive);
     else if (url === repo + tag + "/" + file + ".sha256") res.end(mock.checksum + "  " + file);
     else res.writeHead(404).end();
@@ -125,6 +126,7 @@ it("checks without staging, rejects bad checksums, switches only verified releas
   mock.checksum = "f".repeat(64);
   await expect(updater.update()).rejects.toThrow("runtime_checksum_mismatch");
   expect(realpathSync(link)).toBe(root);
+  expect(updater.status()).toMatchObject({ failure: "download" });
   mock.checksum = hash;
   expect(await updater.update()).toMatchObject({ status: "ready", targetVersion: tag.slice(1), readyAt: expect.any(String) });
   expect(realpathSync(link)).toBe(join(prefix, "releases", hash));
@@ -135,7 +137,7 @@ it("checks without staging, rejects bad checksums, switches only verified releas
   expect(realpathSync(link)).toBe(join(prefix, "releases", hash));
 }, 30_000);
 
-it("falls back after latest 404 and bypasses release discovery for a pinned tag", async () => {
+it("uses ordered releases and bypasses release discovery for a pinned tag", async () => {
   const { prefix, base, calls, mock } = await fixture();
   const bin = join(prefix, "test-bin");
   mkdirSync(bin);
@@ -150,12 +152,33 @@ exec /usr/bin/curl -fsS "${base}$url" -o "$out"
   const install = (version: string) => promisify(execFile)("sh", ["scripts/install.sh"], { env: {
     PATH: bin + ":/usr/bin:/bin", HOME: prefix, MAU_VERSION: version, TEST_NODE: process.execPath,
   } });
+  mock.records = [...mock.records.slice(0, 3), ...Array.from({length: 17}, () => release("v0.1.0-alpha.99")), ...mock.records.slice(3)];
   await install("");
   const assets = [repo + tag + "/" + file, repo + tag + "/" + file + ".sha256"];
-  expect(calls.splice(0)).toEqual(["https://github.com/Olorinm/mau/releases/latest/download/" + file, api, ...assets]);
+  expect(calls.splice(0)).toEqual([api, api + "&page=2", ...assets]);
   await install(tag);
   expect(calls.splice(0)).toEqual(assets);
   mock.records = mock.records.slice(0, 3);
   await expect(install("")).rejects.toThrow("No complete Mau release");
-  expect(calls).toEqual(["https://github.com/Olorinm/mau/releases/latest/download/" + file, api]);
+  expect(calls).toEqual([api]);
 }, 30_000);
+
+it("isolates stable and preview tracks across pages and excludes releases marked as previews from stable", async () => {
+  const {root} = installed();
+  const stable = { ...release("v0.2.0"), prerelease: false };
+  const request = async (url: string | URL | Request) => Response.json(String(url) === api
+    ? Array.from({length: 20}, () => release("v0.5.0-rc.1"))
+    : [release("v2.0.0"), stable, release("v0.5.0-rc.10")]);
+  expect(await new SelfUpdate(root, request).update(true)).toMatchObject({targetVersion:"0.5.0-rc.10"});
+  runtime(root, "0.1.0");
+  expect(await new SelfUpdate(root, request).update(true)).toMatchObject({targetVersion:"0.2.0"});
+});
+
+it("keeps version lookup failures visible and never selects a track by guessing", async () => {
+  const {root} = installed();
+  writeFileSync(join(root, "package.json"), "{}");
+  const request = vi.fn();
+  const updater = new SelfUpdate(root, request);
+  expect(await updater.update()).toMatchObject({status:"unavailable"});
+  expect(request).not.toHaveBeenCalled();
+});

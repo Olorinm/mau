@@ -123,7 +123,7 @@ function Summary({ report, zh }: { report: UsageReport; zh: boolean }) {
   const measures = [
     [
       zh ? "运行耗时" : "Run time",
-      total.turns && total.durationMs != null ? duration(total.durationMs) : "—",
+      total.turns && total.durationMs != null ? duration(total.durationMs, zh) : "—",
       zh ? total.turns + " 轮" : total.turns + " turns",
     ],
     [zh ? "未缓存输入" : "Uncached", field(total, "input"), (zh ? "输出 " : "Output ") + field(total, "output")],

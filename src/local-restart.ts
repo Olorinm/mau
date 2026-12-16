@@ -22,6 +22,16 @@ export class LocalRestart {
   constructor(private store: DurableStore, private service: RestartService,
     private ledgers: (owner: string) => Array<{ agentId: string; ledger: Ledger }>) {}
 
+  receipt(owner: string, id = this.store.get<string>("restart_latest", owner)) {
+    if (!id) return;
+    return this.store.get<{ id: string; status: string; at: string }>("restart_receipts", JSON.stringify([owner, id]));
+  }
+
+  private record(intent: Intent, status: string) {
+    this.store.set("restart_latest", intent.owner, intent.id);
+    this.store.set("restart_receipts", JSON.stringify([intent.owner, intent.id]), { id: intent.id, status, at: new Date().toISOString() });
+  }
+
   private activity(owner: string) {
     const running: Target[] = [];
     let busy = false;
@@ -37,27 +47,29 @@ export class LocalRestart {
   request(owner: string, pid: number, fromHost: boolean, expected?: string) {
     if (pid !== this.service.pid) throw new RouterError("launch_agent_changed", 409);
     const previous = this.store.get<Intent>(collection, key);
-    if (previous && previous.pid === pid && this.timer) return { status: "scheduled", id: previous.id, expected: previous.expected };
+    if (previous && previous.owner === owner && previous.pid === pid && this.timer) return { status: "scheduled", id: previous.id, expected: previous.expected };
     if (previous) throw new RouterError("restart_check_pending", 409);
     const { busy, running } = this.activity(owner);
     const intent: Intent = { id: randomUUID(), owner, startedAt: Date.now(), pid, expected: expected ?? this.service.expected(),
       ...(fromHost && running.length === 1 ? { target: running[0]! } : {}) };
     this.store.set(collection, key, intent);
+    this.record(intent, "waiting");
     // A turn's last output can enqueue another turn. Require two consecutive idle checks.
     let quiet = false;
     this.timer = setInterval(() => {
       try {
         if (Date.now() - intent.startedAt >= maxWait) {
-          this.report(intent, "Mau 等待任务结束超时，本次没有重启。"); this.close(); return;
+          this.report(intent, "timeout", "Mau 等待任务结束超时，本次没有重启。"); this.close(); return;
         }
         if (this.activity(owner).busy) { quiet = false; return; }
         if (!quiet) { quiet = true; return; }
         this.store.set(collection, key, { ...intent, stopping: true });
         this.close();
+        this.record(intent, "stopping");
         this.service.stop();
       } catch {
         this.close();
-        this.report(intent, "Mau 无法安全重启，请检查本机服务状态。");
+        this.report(intent, "failed", "Mau 无法安全重启，请检查本机服务状态。");
       }
     }, 750);
     this.timer.unref();
@@ -68,7 +80,8 @@ export class LocalRestart {
 
   close() { clearInterval(this.timer); delete this.timer; }
 
-  private report(intent: Intent, text: string) {
+  private report(intent: Intent, status: string, text: string) {
+    this.record(intent, status);
     try {
       if (!intent.target) return;
       const { agentId, sessionKey, generation } = intent.target;
@@ -86,13 +99,13 @@ export class LocalRestart {
     const intent = this.store.get<Intent>(collection, key);
     if (!intent) return;
     if (intent.pid === this.service.pid) {
-      if (!this.timer) this.store.delete(collection, key);
+      if (!this.timer) this.report(intent, "failed", "重启请求已中断。");
       return;
     }
-    if (Date.now() - intent.startedAt > maxWait + 120_000) { this.store.delete(collection, key); return; }
-    const { healthy, buildId } = await this.service.probe();
+    if (Date.now() - intent.startedAt > maxWait + 120_000) { this.report(intent, "timeout", "重启验证超时。"); return; }
+    const { healthy, buildId } = await this.service.probe().catch(() => ({ healthy: false, buildId: null }));
     const verified = !!intent.stopping && healthy && !!intent.expected && buildId === intent.expected;
-    this.report(intent, verified ? `Mau 已重启，健康检查通过，当前版本 ${buildId}。`
+    this.report(intent, verified ? "verified" : "unverified", verified ? `Mau 已重启，健康检查通过，当前版本 ${buildId}。`
       : "Mau 已重新启动，但未能确认服务健康状态或目标版本，请检查后再操作。");
     return { id: intent.id, verified, healthy, buildId };
   }

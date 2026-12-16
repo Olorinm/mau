@@ -136,7 +136,7 @@ interface Trigger {
   cursorUpdates?: Array<{ sourceId: string; cursor: string; status: "applied" | "unverified" | "held" }>;
 }
 interface Notice { id: string; ruleId: string; runId: string; text: string; authorization: boolean;
-  status: "queued" | "submitted" | "sent" | "uncertain" | "failed" | "cancelled"; externalId?: string; error?: string; }
+  webOnly?: boolean; status: "queued" | "submitted" | "sent" | "uncertain" | "failed" | "cancelled"; externalId?: string; error?: string; }
 const resultSchema = z.object({
   decision: z.enum(["quiet", "notify", "ask", "blocked"]), reason: z.string().max(2000), summary: z.string().max(12000),
   findings: z.array(z.object({ sourceId: z.string(), entityId: z.string().min(1).max(500), version: z.string().min(1).max(500),
@@ -163,6 +163,21 @@ export function nextOccurrence(rule: Pick<ProactiveRule, "schedule" | "timeZone"
   }
   throw new RouterError("schedule_next_occurrence_unavailable", 422);
 }
+// Skip exhausted slots on the original cadence, including across DST changes.
+function afterBudget(rule: ProactiveRule, now: Date, next: string) {
+  const day = localTime(now, rule.timeZone).day;
+  let lo = Math.floor(+now / 60000), hi = lo + 48 * 60;
+  while (hi - lo > 1) {
+    const mid = Math.floor((hi + lo) / 2);
+    if (localTime(new Date(mid * 60000), rule.timeZone).day === day) lo = mid;
+    else hi = mid;
+  }
+  const midnight = hi * 60000;
+  if (Date.parse(next) >= midnight) return next;
+  if (rule.schedule.type === "daily") return nextOccurrence(rule, new Date(midnight - 1));
+  const step = rule.schedule.minutes * 60000, first = Date.parse(next);
+  return new Date(first + Math.ceil((midnight - first) / step) * step).toISOString();
+}
 export function inQuietHours(rule: Pick<ProactiveRule, "quietHours" | "timeZone">, now: Date): boolean {
   if (!rule.quietHours || rule.quietHours.start === rule.quietHours.end) return false;
   const current = localTime(now, rule.timeZone).time, { start, end } = rule.quietHours;
@@ -178,15 +193,42 @@ export class ProactiveWork {
     store.db.exec("CREATE INDEX IF NOT EXISTS proactive_rule_history ON documents(collection,json_extract(value,'$.rule.id')); CREATE INDEX IF NOT EXISTS proactive_rule_notices ON documents(collection,json_extract(value,'$.ruleId'));");
   }
   list(owner: string) { return this.store.entries<ProactiveRule>("rules").map(r => r.value).filter(r => r.owner === owner); }
+  private usedToday(rule: ProactiveRule, now: Date) {
+    return this.store.get<number>("daily_budgets", rule.id + ":" + localTime(now, rule.timeZone).day) ?? 0;
+  }
+  overview(owner: string) {
+    const now = this.clock();
+    return this.list(owner).map(rule => {
+      const { id, name, version, status, maxRunsPerDay, timeZone } = rule;
+      const used = this.usedToday(rule, now), latest = this.runs(owner, id, 1)[0];
+      const notice = latest && this.store.db.prepare("SELECT json_extract(value,'$.status') AS status, json_extract(value,'$.webOnly') AS webOnly FROM documents WHERE collection='notices' AND json_extract(value,'$.ruleId')=? AND json_extract(value,'$.runId')=? LIMIT 1").get(id, latest.id);
+      return { id, name, version, status, maxRunsPerDay, timeZone, used,
+        resumeAt: used >= maxRunsPerDay ? afterBudget(rule, now, rule.nextAt) : undefined,
+        execution: latest?.status, delivery: notice?.webOnly ? "web" : notice?.status as Notice["status"] | undefined };
+    });
+  }
+  async limit(owner: string, id: string, expectedVersion: number, maxRunsPerDay: number) {
+    const rule = this.rule(owner, id);
+    if (!Number.isInteger(maxRunsPerDay) || maxRunsPerDay < 1 || maxRunsPerDay > 288) throw new RouterError("invalid_request", 400);
+    if (rule.version !== expectedVersion) throw new RouterError("proactive_rule_version_conflict", 409);
+    if (rule.activeRun) throw new RouterError("proactive_rule_has_active_run", 409);
+    const now = this.clock(), used = this.usedToday(rule, now);
+    const nextAt = used >= maxRunsPerDay ? afterBudget(rule, now, rule.nextAt)
+      : used >= rule.maxRunsPerDay ? nextOccurrence(rule, now) : rule.nextAt;
+    const updated = { ...rule, version: rule.version + 1, maxRunsPerDay, nextAt, updatedAt: now.toISOString() };
+    this.store.set("rules", id, updated);
+    await this.supersede(this.proposals(owner).filter(p => p.ruleId === id));
+    return updated;
+  }
   rule(owner: string, id: string): ProactiveRule {
     const rule = this.store.get<ProactiveRule>("rules", id);
     if (!rule || rule.owner !== owner) throw new RouterError("proactive_rule_not_found", 404);
     return rule;
   }
-  runs(owner: string, id: string): Trigger[] {
+  runs(owner: string, id: string, limit = 100): Trigger[] {
     this.rule(owner, id);
-    return this.store.db.prepare("SELECT value FROM documents WHERE collection='triggers' AND json_extract(value,'$.rule.id')=? ORDER BY rowid DESC LIMIT 100")
-      .all(id).map(row => JSON.parse(row.value as string) as Trigger);
+    return this.store.db.prepare("SELECT value FROM documents WHERE collection='triggers' AND json_extract(value,'$.rule.id')=? ORDER BY rowid DESC LIMIT ?")
+      .all(id, limit).map(row => JSON.parse(row.value as string) as Trigger);
   }
   notices(owner: string, id: string): Notice[] {
     this.rule(owner, id);
@@ -380,7 +422,8 @@ export class ProactiveWork {
       const trigger: Trigger = { id, rule: { ...rule }, scheduledAt, createdAt: now.toISOString(), status: "queued" };
       this.store.set("triggers", id, trigger);
       this.store.set("daily_budgets", budgetKey, used + 1);
-      this.store.set("rules", rule.id, { ...current, activeRun: id, nextAt: nextOccurrence(rule, now) });
+      const next = nextOccurrence(rule, now);
+      this.store.set("rules", rule.id, { ...current, activeRun: id, nextAt: used + 1 >= rule.maxRunsPerDay ? afterBudget(rule, now, next) : next });
       return trigger;
     });
   }
@@ -389,7 +432,12 @@ export class ProactiveWork {
     await this.settleProposals();
     for (const { value: rule } of this.store.entries<ProactiveRule>("rules")) {
       if (rule.status === "active" && !rule.activeRun && Date.parse(rule.nextAt) <= this.clock().getTime()) {
-        try { this.enqueue(rule, rule.nextAt); } catch (error) { if (!(error instanceof RouterError)) throw error; }
+        const now = this.clock();
+        if (this.usedToday(rule, now) >= rule.maxRunsPerDay) {
+          this.store.set("rules", rule.id, { ...rule, nextAt: afterBudget(rule, now, rule.nextAt) });
+          continue;
+        }
+        this.enqueue(rule, rule.nextAt);
       }
     }
     for (const { value: trigger } of this.store.entriesByStatus<Trigger>("triggers", ["queued", "checking", "submitting", "running", "uncertain"])) {
@@ -406,20 +454,24 @@ export class ProactiveWork {
         // rule edit. Never re-submit a lost receipt under the new partner.
         let receipt = await this.port.delivery(original, notice.id);
         if (!receipt) {
+          // A limit-only edit does not invalidate an otherwise unchanged, already earned notification.
+          const compatible = (candidate: ProactiveRule) => candidate.version === original.version ||
+            (candidate.maxRunsPerDay !== original.maxRunsPerDay &&
+              stable(ruleContent(candidate)) === stable(ruleContent({ ...original, maxRunsPerDay: candidate.maxRunsPerDay })));
           this.store.acquireLease(this.lease, this.clock().getTime());
           const current = this.rule(rule.owner, rule.id);
-          if (current.version !== original.version) {
+          if (!compatible(current)) {
             this.store.set("notices", notice.id, { ...notice, status: "cancelled", error: "rule_changed" }); continue;
           }
           if (current.status === "paused" || (current.status !== "active" && !notice.authorization) || inQuietHours(current, this.clock())) continue;
           if (!notice.authorization && !await this.port.authorized(original)) {
             this.store.set("notices", notice.id, { ...notice, error: "authorization_required" });
             const latest = this.rule(current.owner, current.id);
-            if (latest.status === "active" && latest.version === original.version) this.store.set("rules", current.id, { ...latest, status: "authorization_required" });
+            if (latest.status === "active" && compatible(latest)) this.store.set("rules", current.id, { ...latest, status: "authorization_required" });
             continue;
           }
           const ready = this.rule(current.owner, current.id);
-          if (ready.version !== original.version || ready.status === "paused" || (ready.status !== "active" && !notice.authorization) || inQuietHours(ready, this.clock())) continue;
+          if (!compatible(ready) || ready.status === "paused" || (ready.status !== "active" && !notice.authorization) || inQuietHours(ready, this.clock())) continue;
           // Triggers of rules saved before `notify` carry no target: Router then follows the newest owner conversation.
           receipt = await this.port.deliver(original, { eventId: notice.id, targetSessionId: original.targetSessionId, text: notice.text,
             ...(original.notify ? { connectionId: original.notify.channel } : {}) });
@@ -428,7 +480,7 @@ export class ProactiveWork {
         // `web`: recorded in the conversation, no channel requested. `suppressed`: the named channel has no conversation.
         const status = ["sent", "completed", "delivered", "web"].includes(receipt.status) ? "sent" : receipt.status === "suppressed" ? "failed"
           : ["uncertain", "failed"].includes(receipt.status) ? receipt.status : "submitted";
-        this.store.set("notices", notice.id, { ...notice, status, ...(receipt.externalId ? { externalId: receipt.externalId } : {}), ...(receipt.error ? { error: receipt.error } : {}) });
+        this.store.set("notices", notice.id, { ...notice, status, ...(receipt.status === "web" ? {webOnly: true} : {}), ...(receipt.externalId ? { externalId: receipt.externalId } : {}), ...(receipt.error ? { error: receipt.error } : {}) });
       } catch { /* Router's stable outbox identity is reused; no new message key is minted. */ }
     }
   }

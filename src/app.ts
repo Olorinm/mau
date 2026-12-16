@@ -446,8 +446,8 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   });
   let stopUpdates: (() => void) | undefined;
   product.get("/local/update", (_req, res) => {
-    tokenOwner(res);
-    res.json({ ...(serving.updates?.status() ?? { status: "unavailable" }), pid: serving.restart?.pid, restarting: restart?.pending });
+    const owner = tokenOwner(res);
+    res.json({ receipt: restart?.receipt(owner), ...(serving.updates?.status() ?? { status: "unavailable" }), pid: serving.restart?.pid, restarting: restart?.pending });
   });
   product.get("/local/idle", (_req,res) => {
     const idle = ownerLedgers(tokenOwner(res)).every(({ledger}) => ledger.sessions().every(({sessionKey}) => {
@@ -455,6 +455,11 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
       return !queuedInputs.length && !activeTurns.length;
     }));
     res.json({idle});
+  });
+  product.get("/local/restart/:id", (req, res) => {
+    const receipt = restart?.receipt(tokenOwner(res), String(req.params.id));
+    if (!receipt) throw new RouterError("restart_receipt_not_found", 404);
+    res.json(receipt);
   });
   product.post("/local/restart", (req, res) => {
     const owner = tokenOwner(res);
@@ -466,7 +471,11 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   product.post("/tokens", (req, res) => res.status(201).json(tokens.create(tokenOwner(res), req.body)));
   product.delete("/tokens/:id", (req, res) => { tokens.revoke(tokenOwner(res), String(req.params.id)); res.status(204).end(); });
   product.get("/reference", (_req, res) => res.json(apiReference()));
-  product.get("/proactive", (_req, res) => res.json({ data: proactive.list(res.locals.owner) }));
+  product.get("/proactive", (req, res) => res.json({ data: req.query.summary === "1" ? proactive.overview(res.locals.owner) : proactive.list(res.locals.owner) }));
+  product.post("/proactive/:id/limit", async (req, res) => {
+    const { expectedVersion, maxRunsPerDay } = apiInput.ruleLimit.parse(req.body);
+    res.json(await proactive.limit(res.locals.owner, String(req.params.id), expectedVersion, maxRunsPerDay));
+  });
   product.post("/proactive", async (req, res) => res.status(201).json(await proactive.save(res.locals.owner, req.body)));
   product.put("/proactive/:id", async (req, res) => {
     const { expectedVersion, rule } = apiInput.ruleUpdate.parse(req.body);
@@ -616,6 +625,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     // The figure the owner chose for it in the console, which knows the figures there are.
     figure: businessStore.get<{ figure: string }>("partner_figures", id)?.figure ?? null,
     kernel: kernel(id) ?? null,
+    contextReported: partners.sessions.uses(id, 1)[0]?.tokens !== undefined,
     permissionSemantics: externals.has(id) ? null : permissionSemantics(kernel(id) ?? "", environments.permissionMode(id)),
     permissionMode: externals.has(id) ? null : environments.permissionMode(id),
     environment: environments.summary(owner, id),
@@ -717,8 +727,14 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     if(!file || file.split(/[\\/]/).some(x=>!x || x.startsWith(".")) || file.includes("\0") || isAbsolute(file))
       throw new RouterError("workspace_unavailable",403);
     const endpoint="/v1/sessions/"+encodeURIComponent(run.sessionId)+"/files";
-    if(save) await http.request(endpoint,{body:{path:file,encoding:"utf8",content:save.content,expectedRevision:save.revision}});
-    const data=z.object({content:z.string(),revision:z.string()}).parse(await http.request(endpoint+"?encoding=utf8&path="+encodeURIComponent(file)));
+    const response = save
+      ? await http.request(endpoint, { body: { path: file, encoding: "utf8", content: save.content, expectedRevision: save.revision } })
+          .catch(error => {
+            if (error?.code === "workspace_revision_conflict") throw new RouterError("workspace_revision_conflict", 409);
+            throw error;
+          })
+      : await http.request(endpoint + "?encoding=utf8&path=" + encodeURIComponent(file));
+    const data = z.object({ content: z.string(), revision: z.string() }).parse(response);
     if(/[\0\ufffd]/.test(data.content)) throw new RouterError("workspace_not_text",415);
     const localPath = options.environments.execution === "native" && isAbsolute(cwd) ? join(cwd, file) : undefined;
     res.json({ ...data, localPath });

@@ -97,13 +97,14 @@ export function activateRuntime(prefix: string, dest: string, upgrade = false) {
   }
 }
 
-type Release = { tag_name: string; draft: boolean; assets: { name: string; browser_download_url: string }[] };
-function newest(records: Release[]) {
+type Release = { tag_name: string; draft: boolean; prerelease?: boolean; assets: { name: string; browser_download_url: string }[] };
+function newest(records: Release[], preview: boolean) {
   let latest: { targetVersion: string; url: string } | undefined;
   for (const record of records) {
     if (record.draft !== false || !record.tag_name?.startsWith("v") || !Array.isArray(record.assets)) continue;
     const targetVersion = record.tag_name.slice(1);
-    if (!parts(targetVersion) || (latest && compareVersions(targetVersion, latest.targetVersion) <= 0)) continue;
+    const parsed = parts(targetVersion);
+    if (!parsed || !!parsed.pre.length !== preview || (!preview && record.prerelease) || (latest && compareVersions(targetVersion, latest.targetVersion) <= 0)) continue;
     const base = "https://github.com/" + repository + "/releases/download/" + record.tag_name + "/";
     if ([file, file + ".sha256"].every(name =>
       record.assets.some(asset => asset.name === name && asset.browser_download_url === base + name)))
@@ -118,14 +119,24 @@ export class SelfUpdate {
   readonly currentVersion;
   constructor(root = runtimeRoot, private request = fetch) {
     this.prefix = installPrefix(root);
-    this.currentVersion = version(root);
+    try { this.currentVersion = version(root); }
+    catch { this.currentVersion = ""; }
   }
 
+  private failure: "check" | "download" | undefined;
   status() {
+    const status = this.readStatus();
+    return this.failure ? { ...status, failure: this.failure } : status;
+  }
+
+  private readStatus() {
     const currentVersion = this.currentVersion;
+    if (!currentVersion) return { status: "unavailable", currentVersion } as const;
     if (!this.prefix) return { status: "source_install", currentVersion } as const;
     const link = join(this.prefix, "current");
-    const targetVersion = version(link);
+    let targetVersion: string;
+    try { targetVersion = version(link); }
+    catch { return { status: "unavailable", currentVersion } as const; }
     if (compareVersions(targetVersion, currentVersion) > 0)
       return { status: "ready", currentVersion, targetVersion, readyAt: lstatSync(link).mtime.toISOString() } as const;
     return { status: "current", currentVersion } as const;
@@ -136,17 +147,38 @@ export class SelfUpdate {
   }
 
   async update(checkOnly = false, signal = new AbortController().signal) {
+    let phase: "check" | "download" = "check";
+    try {
+      const result = await this.prepare(checkOnly, signal, () => { phase = "download"; });
+      this.failure = undefined;
+      return result;
+    } catch (error) {
+      this.failure = phase;
+      throw error;
+    }
+  }
+
+  private async prepare(checkOnly: boolean, signal: AbortSignal, downloading: () => void) {
     const prefix = this.prefix;
-    if (!prefix) return this.status();
+    if (!prefix || !this.currentVersion) return this.readStatus();
     const get = async (url: string, timeout = 30_000) => {
       const response = await this.request(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]) });
       if (!response.ok || !response.body) throw Error("runtime_download_failed_" + response.status);
       return response;
     };
-    const { targetVersion, url } = newest(await (await get(releases)).json());
-    const state = this.status();
+    const records: Release[] = [];
+    for (let page = 1; ; page++) {
+      if (page > 50) throw Error("runtime_release_page_limit");
+      const rows = await (await get(page === 1 ? releases : releases + "&page=" + page)).json();
+      if (!Array.isArray(rows)) throw Error("invalid_release_list");
+      records.push(...rows);
+      if (rows.length < 20) break;
+    }
+    const { targetVersion, url } = newest(records, !!parts(this.currentVersion)!.pre.length);
+    const state = this.readStatus();
     if (compareVersions(targetVersion, state.targetVersion ?? state.currentVersion) <= 0) return state;
     if (checkOnly) return { status: "available", currentVersion: this.currentVersion, targetVersion } as const;
+    downloading();
     const expected = (await (await get(url + ".sha256")).text()).trim().split(/\s+/)[0]!;
     if (!digest.test(expected)) throw Error("invalid_runtime_checksum");
     const stage = mkdtempSync(join(prefix, ".update-"));
@@ -168,7 +200,7 @@ export class SelfUpdate {
       if (!existsSync(dest)) renameSync(extracted, dest);
       if (realpathSync(dest) !== dest || version(dest) !== targetVersion || !releaseRoot(dest)) throw Error("invalid_runtime_destination");
       activateRuntime(prefix, dest, true);
-      return this.status();
+      return this.readStatus();
     } finally { rmSync(stage, { recursive: true, force: true }); }
   }
 

@@ -13,14 +13,22 @@ import { PurgeChatDialog } from "../screens/purge-chat-dialog";
 
 import { UpdateSettings } from "./updates";
 import { closeSettings } from "./route";
-import { resetPreferences, setPreference, usePreferences, type Preferences } from "./preferences";
+import { Schedules } from "./schedules";
+import { refreshPreferences, usePreferenceState, resetPreferences, setPreference, usePreferences, type Preferences } from "./preferences";
+
+function PreferenceNotice() {
+  const {language} = useI18n(), zh = language === "zh-CN";
+  const error = usePreferenceState() === "error";
+  return <SettingsSection><ListRow title={error ? zh ? "偏好读取失败" : "Could not load preferences" : "…"}
+    trailing={error && <TextButton onClick={() => void refreshPreferences()}>{zh ? "重试" : "Retry"}</TextButton>} /></SettingsSection>;
+}
 
 /** 通用: language, how the console looks and reads, and the way back into the team introduction. */
 export function GeneralPage({ session }: { session: Session }) {
   const { language, setLanguage } = useI18n(), zh = language === "zh-CN";
   const [theme, setTheme] = useThemePreference();
   const [avatar, setAvatar] = useAvatarAppearance();
-  const preferences = usePreferences();
+  const preferences = usePreferences(), ready = usePreferenceState() === "ready";
   return <SettingsPage title={zh ? "通用" : "General"}>
     <SettingsSection>
       <ListRow title={zh ? "语言" : "Language"} trailing={<SelectMenu label={zh ? "语言" : "Language"} value={language}
@@ -32,7 +40,7 @@ export function GeneralPage({ session }: { session: Session }) {
         options={[{ value: "pixel", label: zh ? "像素小动物" : "Pixel animals" }, { value: "illustrated", label: zh ? "插画" : "Illustrated" }]}
         onChange={setAvatar} />} />
     </SettingsSection>
-    <SettingsSection title={zh ? "阅读" : "Reading"}>
+    {!ready ? <PreferenceNotice /> : <SettingsSection title={zh ? "阅读" : "Reading"}>
       <ListRow title={zh ? "对话字号" : "Conversation text size"}
         trailing={<SelectMenu label={zh ? "对话字号" : "Conversation text size"} value={preferences["ui.fontSize"]}
           options={[{ value: "small", label: zh ? "小" : "Small" }, { value: "standard", label: zh ? "标准" : "Standard" }, { value: "large", label: zh ? "大" : "Large" }]}
@@ -42,7 +50,7 @@ export function GeneralPage({ session }: { session: Session }) {
         trailing={<SelectMenu label={zh ? "消息宽度" : "Message width"} value={preferences["ui.readingWidth"]}
           options={[{ value: "standard", label: zh ? "标准" : "Standard" }, { value: "wide", label: zh ? "宽屏" : "Wide" }]}
           onChange={(value) => setPreference("ui.readingWidth", value)} />} />
-    </SettingsSection>
+    </SettingsSection>}
     {!session.edge && <UpdateSettings session={session} />}
     <SettingsSection>
       <ListRow title={zh ? "团队引导" : "Team introduction"}
@@ -56,9 +64,11 @@ export function GeneralPage({ session }: { session: Session }) {
  * 对话与协作: the thresholds and defaults the product itself keeps. How a partner should behave (when to open a
  * thread, how to write) is said to the partner, not set here.
  */
-export function CollaborationPage() {
+export function CollaborationPage({session}: {session: Session}) {
+  const agents = useQuery({ queryKey: ["agents", session.owner], queryFn: () => mauApi(session.token).agents(), refetchInterval: 15000 });
+  const missing = agents.data?.filter(agent => !agent.dismissed && !agent.contextReported).map(agent => agent.agent.name);
   const { language, t } = useI18n(), zh = language === "zh-CN";
-  const preferences = usePreferences();
+  const preferences = usePreferences(), ready = usePreferenceState() === "ready";
   const confirm = useConfirm();
   const select = <K extends keyof Preferences>(key: K, label: string, options: ReadonlyArray<{ value: Preferences[K] & string; label: string; description?: string }>,
     onChange: (value: Preferences[K] & string) => void = (value) => setPreference(key, value)) =>
@@ -81,6 +91,7 @@ export function CollaborationPage() {
   const delegatedThreads = zh ? "伙伴之间派单的话题" : "Threads partners hand to each other";
   const permission = zh ? "新建伙伴默认权限" : "Default permission for new partners";
   return <SettingsPage title={zh ? "对话与协作" : "Conversations"}>
+    {!ready ? <PreferenceNotice /> : <>
     <SettingsSection title={zh ? "上下文" : "Context"}>
       <ListRow title={autoRotate}
         subtitle={zh ? "对话又长又久未活动时，下一条消息从新的上下文开始；聊天记录和记忆都保留。" : "When a conversation is long and has gone quiet, the next message starts a fresh context. History and memory are kept."}
@@ -90,6 +101,8 @@ export function CollaborationPage() {
           { value: "long", label: zh ? "延长" : "Long", description: zh ? "超过 400K 且空闲 24 小时" : "Over 400K and idle 24 hours" },
           { value: "off", label: zh ? "关闭" : "Off", description: zh ? "只在你输入 /new 时更换" : "Only when you send /new" },
         ])} />
+      {agents.isError ? <ListRow title={zh ? "上下文状态读取失败" : "Could not load context status"} /> : !!missing?.length && preferences["session.autoRotate"] !== "off" &&
+        <ListRow title={zh ? "当前未上报上下文大小，自动换窗暂不触发" : "No context size reported yet. Automatic rotation is inactive."} subtitle={missing.join(" · ")} />}
     </SettingsSection>
     <SettingsSection title={zh ? "侧栏话题" : "Threads in the sidebar"}
       note={zh ? "收起的话题没有删除：在伙伴的对话里随时能翻到，有新回复时会回到侧栏。" : "A thread that is put away is not deleted: it stays in the partner's conversation, and comes back when it has a new reply."}>
@@ -122,7 +135,8 @@ export function CollaborationPage() {
     </SettingsSection>
     <div className="mau-settings-end">
       <TextButton tone="neutral" onClick={() => resetPreferences(["session.autoRotate", "threads.autoHideOwnerAfter", "threads.autoHideDelegatedAfter", "partners.defaultPermissionMode"])}>{zh ? "恢复默认" : "Restore defaults"}</TextButton>
-    </div>
+    </div></>}
+    <Schedules session={session} />
   </SettingsPage>;
 }
 

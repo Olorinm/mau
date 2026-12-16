@@ -67,7 +67,8 @@ it("coalesces missed intervals, prevents overlapping runs, enforces daily budget
   const f = fixture(), rule = await f.service.save("alice", { ...f.input, maxRunsPerDay: 1 });
   f.setNow("2026-10-29T02:00:00Z"); await f.service.tick();
   expect(f.submitted).toHaveLength(1);
-  expect(f.service.rule("alice", rule.id).nextAt).toBe("2026-10-29T02:05:00.000Z");
+  expect(f.service.rule("alice", rule.id).nextAt).toBe("2026-10-29T16:00:00.000Z");
+  expect(f.service.overview("alice")[0]).toMatchObject({ used: 1, resumeAt: "2026-10-29T16:00:00.000Z", execution: "completed", delivery: "sent" });
   await expect(f.service.runNow("alice", rule.id, "manual")).rejects.toThrow("proactive_daily_budget_exhausted");
   expect(() => f.service.rule("bob", rule.id)).toThrow("proactive_rule_not_found");
   expect(f.service.list("bob")).toEqual([]);
@@ -176,6 +177,7 @@ it("records provider notification failure distinctly and does not mint another d
   f.port.deliver = async () => { calls++; return { status: "failed", error: "provider_rejected" }; };
   await f.service.runNow("alice", rule.id, "notice"); await f.service.tick(); await f.service.tick();
   expect(f.service.notices("alice", rule.id)[0]).toMatchObject({ status: "failed", error: "provider_rejected" });
+  expect(f.service.overview("alice")[0]).toMatchObject({ execution: "completed", delivery: "failed" });
   expect(calls).toBe(1);
 });
 
@@ -449,4 +451,17 @@ it("lets the owner's own save take effect at once and withdraws what the Agent p
   await expect(f.service.propose("alice", agent, { ...content, name: "Rule 5" })).rejects.toThrow("proactive_owner_confirmation_limit");
   // A deleted Agent's proposals go with its rules.
   f.service.forgetAgent(agent); expect(f.service.proposals("alice")).toEqual([]);
+});
+
+it("edits a daily cap without resetting consumption or overwriting a concurrent edit", async () => {
+  const f = fixture(), rule = await f.service.save("alice", f.input);
+  expect(rule.maxRunsPerDay).toBe(24);
+  await f.service.runNow("alice", rule.id, "once");
+  await f.service.tick();
+  for (const n of [0, 289, 2.4]) await expect(f.service.limit("alice", rule.id, rule.version, n)).rejects.toThrow("invalid_request");
+  const limited = await f.service.limit("alice", rule.id, rule.version, 1);
+  expect(f.service.overview("alice")[0]).toMatchObject({used:1, resumeAt:limited.nextAt});
+  await expect(f.service.limit("alice", rule.id, rule.version, 288)).rejects.toThrow("version_conflict");
+  await f.service.limit("alice", rule.id, limited.version, 288);
+  expect(f.service.overview("alice")[0]).toMatchObject({used:1, maxRunsPerDay:288, resumeAt:undefined});
 });

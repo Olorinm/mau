@@ -234,13 +234,14 @@ export function AgentDetail(props: {
   // Model, effort and speed apply to the partner's following turns. They are the kernel's own menu; without one they are read-only.
   const modelRows = () => {
     const view = models.data, modelTitle = zh ? "模型" : "Model", effortTitle = zh ? "思考强度" : "Reasoning effort";
-    if (!view?.models.length) return <ListRow title={modelTitle} trailing={<span className="mau-profile-value">{view?.defaultModel ?? "—"}</span>} />;
+    if (!view?.models.length) return <ListRow title={modelTitle} subtitle={models.isPending ? "…" : zh ? "无法读取可选模型" : "Model list unavailable"} trailing={<span className="mau-profile-value">{view?.defaultModel ?? "—"}</span>} />;
     const chosen = view.models.find((option) => option.id === (view.selection.model ?? view.defaultModel));
     const efforts = chosen?.efforts ?? view.efforts, standard = zh ? "默认" : "Default";
     const speedTitle = zh ? "生成速度" : "Generation speed";
     const pick = (model: string) => selectModel.mutate({ model });
     return <>
-      <ListRow title={modelTitle} trailing={<SelectMenu label={modelTitle} disabled={selectModel.isPending} value={view.selection.model ?? null}
+      <ListRow title={modelTitle} subtitle={view.source === "saved" ? (zh ? "缓存菜单，非实时" : "Cached menu, not live") :
+        view.unavailable ? (zh ? "已保存的选项当前不可用，请重新选择 " : "Saved options unavailable. Choose again ") + Object.values(view.unavailable).join(" · ") : undefined} trailing={<SelectMenu label={modelTitle} disabled={selectModel.isPending} value={view.selection.model ?? null}
         placeholder={view.defaultModel ? view.models.find(option => option.id === view.defaultModel)?.label ?? view.defaultModel : standard}
         options={view.models.map(option => ({ value: option.id, label: option.label }))}
         onChange={pick} />} />
@@ -433,6 +434,7 @@ export function AgentDetail(props: {
             </SettingsSection>
             <SettingsSection title={zh ? "运行方式" : "Runtime"}>
               <ListRow title={zh ? "内核" : "Kernel"} trailing={<span className="mau-profile-value">{kernel ?? "—"}</span>} />
+              {!props.summary.contextReported && <ListRow title={zh ? "上下文" : "Context"} subtitle={zh ? "当前未上报上下文大小，自动换窗暂不触发" : "No context size reported yet. Automatic rotation is inactive."} />}
               {external ? null : modelRows()}
               {external ? null : (
                 <ListRow

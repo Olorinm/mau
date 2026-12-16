@@ -47,6 +47,9 @@ export function StarterTeamCanvas({ seats, pending, onStart, onBlank, onOpenTerm
         <ul className="mau-onb-seats" onPointerLeave={() => setLook(0)}>
           {seats.map((seat, index) => {
             const waiting = seat.state === "waiting", name = seat.name[at], expanded = shown?.role === seat.role;
+            const hint = seat.wants ? seat.wants.product + " · " + (seat.wants.status === "missing" ? zh ? "未安装" : "Not installed"
+              : seat.wants.status === "signedOut" ? zh ? "未登录" : "Signed out"
+              : seat.wants.status === "ready" ? zh ? "就绪" : "Ready" : zh ? "状态未知" : "Unknown") : "";
             const aside = () => setLook(index - (seats.length - 1) / 2);
             return (
               <li key={seat.role} className="mau-onb-seat" data-state={seat.state} style={{ "--mau-onb-order": index } as CSSProperties}>
@@ -55,16 +58,16 @@ export function StarterTeamCanvas({ seats, pending, onStart, onBlank, onOpenTerm
                   onClick={() => waiting ? setLogin({ kernel: seat.wants!, seat: name }) : setOpen(expanded ? undefined : seat.role)}>
                   <span className="mau-onb-seat-figure">
                     <span className="mau-onb-quip" aria-hidden="true">
-                      {waiting ? (zh ? `登录 ${seat.wants!.product} 我就来` : `Sign in to ${seat.wants!.product} and I'm in`) : seat.quip[at]}
+                      {waiting ? hint : seat.quip[at]}
                     </span>
                     <PartnerAvatar seed={seat.seed} fallbackName={name} size={64} state={waiting ? "offline" : "idle"} />
                   </span>
                   <strong>{name}</strong>
-                  {waiting ? <span className="mau-onb-seat-wait">{zh ? `登录 ${seat.wants!.product}` : `Sign in to ${seat.wants!.product}`}</span> : null}
+                  {waiting ? <span className="mau-onb-seat-wait">{hint}</span> : <span className="mau-onb-seat-wait">{seat.kernel?.product} · {zh ? "就绪" : "Ready"}</span>}
                 </button>
                 {seat.state === "fallback" ? (
                   <button type="button" className="mau-onb-seat-note" onClick={() => setLogin({ kernel: seat.wants!, seat: name })}>
-                    {zh ? `暂代 · 登录 ${seat.wants!.product}` : `Standing in · sign in to ${seat.wants!.product}`}
+                    {zh ? "使用 " : "Using "}{seat.kernel?.product} · {hint}
                   </button>
                 ) : null}
               </li>
@@ -76,7 +79,7 @@ export function StarterTeamCanvas({ seats, pending, onStart, onBlank, onOpenTerm
           <div>{shown ? <p>
             {shown.duty[at]}
             {/* The model is said here, for the curious: a seat on its own model may hide it, one standing in never does. */}
-            {<code>{modelTag(shown.kernel!)}{shown.state === "fallback" ? (zh ? " · 暂代" : " · standing in") : ""}</code>}
+            {<code>{modelTag(shown.kernel!)}{shown.state === "fallback" ? (zh ? " · 创建后不会自动切换" : " · No automatic switch after creation") : ""}</code>}
           </p> : null}</div>
         </div>
 

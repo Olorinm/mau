@@ -137,7 +137,7 @@ export class StarterTeams {
     };
     if (!this.native)
       return {
-        kernels: offered.map((kernel) => describe({ kernel, installed: true, auth: "unknown", modelSource: "unknown" })),
+        kernels: offered.map((kernel) => describe({ kernel, installed: true, auth: "managed", modelSource: "unknown" })),
         warnings: [],
       };
     if (!this.probe || this.probe.until < Date.now()) this.probe = { until: Date.now() + 30_000, result: preflight() };
@@ -147,7 +147,7 @@ export class StarterTeams {
   async plan(owner: string) {
     const team = this.team(owner),
       report = await this.doctor(owner);
-    const available = report.kernels.filter((k) => k.installed && k.auth !== "unauthenticated").map((k) => k.kernel);
+    const available = report.kernels.filter((k) => k.installed && (k.auth === "authenticated" || k.auth === "managed")).map((k) => k.kernel);
     const choices = this.env
       .profiles(owner)
       .map((p) => ({

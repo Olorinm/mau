@@ -30,6 +30,7 @@ export const apiInput = {
   empty: z.object({}).strict(),
   restart: z.object({ pid: z.number().int().positive(), fromHost: z.boolean(), expected: z.string().regex(/^[a-zA-Z0-9._-]{1,128}$/).optional() }).strict(),
   ruleUpdate: z.object({ expectedVersion: z.number().int().positive(), rule: z.unknown() }).strict(),
+  ruleLimit: z.object({ expectedVersion: z.number().int().positive(), maxRunsPerDay: z.number().int().min(1).max(288) }).strict(),
   ruleState: z.object({ status: z.enum(["active", "paused"]) }).strict(),
   ruleRun: z.object({ requestId: z.string().min(1).max(160) }).strict(),
   memorySeen: z.object({ through: z.number().int().min(0) }).strict(),
@@ -106,6 +107,7 @@ export const mauApiReference: ApiRoute[] = [
   { ...route("GET", "/usage", "Summarize usage and time over range=24h or 7d. Only scope=all on a native local installation includes local tool logs. The default scope is mau."), scope: "owner" },
   { ...route("GET", "/local/update", "Read the running version and any prepared runtime update."), scope: "owner" },
   { ...route("GET", "/local/idle", "Check for running turns and pending inputs across the owner's conversations."), scope: "owner" },
+  { ...route("GET", "/local/restart/:id", "Read a restart receipt."), scope: "owner" },
   route("POST", "/local/restart", "Ask the managed local service to restart once active conversations are idle.", apiInput.restart, "owner"),
 
   route("GET", "/agents", "The owner's partners, each with its kind, channel connections, duty, kernel, environment or computer, and dismissal."),
@@ -175,6 +177,7 @@ export const mauApiReference: ApiRoute[] = [
   route("GET", rule, "One scheduled rule."),
   route("PUT", rule, "Change a scheduled rule; expectedVersion is the version that was read.", apiInput.ruleUpdate, "manage"),
   route("GET", rule + "/runs", "The runs and notifications of a scheduled rule."),
+  route("POST", rule + "/limit", "Change the daily execution limit.", apiInput.ruleLimit, "manage"),
   route("POST", rule + "/state", "Pause or resume a scheduled rule.", apiInput.ruleState, "manage"),
   route("POST", rule + "/run", "Run a scheduled rule now.", apiInput.ruleRun, "manage"),
   route("POST", rule + "/cancel", "Cancel the running work of a scheduled rule.", apiInput.empty, "manage"),

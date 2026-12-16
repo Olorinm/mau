@@ -38,7 +38,7 @@ export function App() {
   const queries = useQueryClient();
   const [boot, setBoot] = useState<Boot>();
   const [session, setSession] = useState<Session | null>(null);
-  useEffect(() => session ? connectPreferences(session.token, () => toast({kind:"error",title: t("common.retry")})) : undefined, [session?.owner, session?.token]);
+  useEffect(() => session ? connectPreferences(session.token, () => toast({kind:"error",title: language === "zh-CN" ? "偏好保存失败，请重试" : "Could not save preferences. Try again."})) : undefined, [session?.owner, session?.token]);
   const phase = useSyncExternalStore(recovery.subscribe, recovery.snapshot);
   const paused = authBlocked(phase);
   useEffect(() => {

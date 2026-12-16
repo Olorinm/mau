@@ -17,6 +17,7 @@ interface Guide {
   peers: { id: string; name: string; kernel: string }[];
 }
 interface Plan {
+  report?: { kernels: { kernel: string; installed: boolean; auth: string }[] };
   enabled: boolean;
   canOpenTerminal?: boolean;
   kernels: KernelId[];
@@ -31,13 +32,17 @@ interface Plan {
 }
 export function fromPlan(plan: Plan): StarterSeat[] {
   return plan.seats.map((item) => {
+    const probe = plan.report?.kernels.find(k => k.kernel === item.preferred);
+    const status = !probe ? "unknown" as const : !probe.installed ? "missing" as const :
+      probe.auth === "unauthenticated" ? "signedOut" as const :
+      ["authenticated", "managed"].includes(probe.auth) ? "ready" as const : "unknown" as const;
     const spec = starterSeats.find((s) => s.role === item.role)!;
     return {
       ...spec,
       duty: [item.duty, spec.duty[1]],
       state: item.state,
       ...(item.kernel ? { kernel: { ...starterKernels[item.kernel], model: item.model ?? "default" } } : {}),
-      ...(item.state === "active" ? {} : { wants: starterKernels[item.preferred] }),
+      ...(item.state === "active" ? {} : { wants: { ...starterKernels[item.preferred], status } }),
     };
   });
 }
