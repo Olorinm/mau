@@ -1,3 +1,4 @@
+import { backgroundRead } from "../api/read-retry";
 import { composeTimeline, liveDiscussions } from "./ledger-timeline";
 import { recovery, sendingBlocked, unconfirmedSteer } from "../api/recovery";
 import { ConnectionNotice } from "./connection-notice";
@@ -321,13 +322,13 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const queries = useQueryClient();
   const phase = useSyncExternalStore(recovery.subscribe, recovery.snapshot);
   const sendDisabled = sendingBlocked(phase);
-  const agents = useQuery({ queryKey: ["agents", session.owner], queryFn: () => mauApi(session.token).agents(),
+  const agents = useQuery({ ...backgroundRead, queryKey: ["agents", session.owner], queryFn: () => mauApi(session.token).agents(),
     // Provisioning and lifecycle changes are durable server operations; poll faster only while one runs.
     refetchInterval: (query) => query.state.data?.some((item) => item.environment?.busy) ? 1000
       // A computer that is pairing shows up within seconds.
       : query.state.data?.some((item) => item.connection === "pairing" && !item.dismissed) ? 3000 : 10_000 });
   // The partners as they work together: who recruited whom, and what waits at each. Read more often while something waits.
-  const partnerViews = useQuery({ queryKey: ["partners", session.owner], queryFn: () => mauApi(session.token).partners(), retry: false,
+  const partnerViews = useQuery({ queryKey: ["partners", session.owner], queryFn: () => mauApi(session.token).partners(), ...backgroundRead,
     refetchInterval: (query) => query.state.data?.some((item) => item.waiting.messages || item.waiting.approvals) ? 3000 : 10_000 });
   const api = useMemo(() => ledgerApi(session.token), [session.token]);
   const client = useMemo(() => new LedgerClient(api, { onReconnectAttempt: attempt => recovery.socket(attempt), socket: (url) => new WebSocket(url) as unknown as LedgerSocket }), [api]);
@@ -460,7 +461,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       if (previousThreads.current && previousThreads.current.get(chat.chatId) !== state) changed.add(chat.agentIds[0]);
     }
     previousThreads.current = next;
-    for (const id of changed) void refreshThreads(id);
+    for (const id of changed) refreshThreads(id);
   }, [activity]);
   // If a selected partner disappears, desktop opens the next conversation and mobile returns to the list.
   useEffect(() => {
@@ -598,15 +599,12 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       item?.lastEvent && (!newest?.lastEvent || item.lastEvent.at > newest.lastEvent.at) ? item : newest, undefined) ?? chat;
     // The figure's eyes carry the state: aside while a reply runs (the owner's or another partner's message), closed
     // when the environment cannot take messages or the partner is dismissed.
-    const hot = hotLists[withThreads.findIndex(item => item.agent.id === agent.id)];
-    const notice = hot?.isError ? zh ? "活跃话题读取失败，正在重试" : "Threads unavailable. Retrying"
-      : "";
     const figure = dismissed || away ? "offline" : working ? "working" : !device && unavailable.includes(state) ? "offline" : "idle";
     return { key: "agent:" + agent.id, title: agent.name,
       status: dismissed ? t("partners.dismissedState") : waiting?.approvals ? t("partners.waitingApproval") : working ? (zh ? "正在处理" : "Working") : t(device ? `device.${device}` : `state.${state}`),
       preview: preview(latest), time: clock(latest?.lastEvent?.at), unread: chat?.unread ?? 0, chat, agentId: agent.id,
       threadUnread: sessions.reduce((sum, item) => sum + item.unread, 0),
-      ...(notice || waiting?.approvals ? { note: [waiting?.approvals ? t("partners.waitingApproval") : "", notice].filter(Boolean).join(" · ") } : {}),
+      ...(waiting?.approvals ? { note: t("partners.waitingApproval") } : {}),
       threads: dismissed ? undefined : threadRows.get(agent.id),
       avatar: (size) => <PartnerAvatar seed={agent.id} fallbackName={agent.name} size={size} state={figure} /> };
   };
@@ -616,7 +614,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const threadHistory = (agents.data ?? []).filter(item => item.kind !== "external" || item.partnerSessions);
   const withThreads = threadHistory.filter(item => !item.dismissed);
   const hotLists = useQueries({ queries: withThreads.map(({ agent }) => queryOptions({ queryKey: ["partner-threads-hot", session.owner, agent.id],
-    queryFn: () => mauApi(session.token).sessions(agent.id), retry: false,
+    queryFn: () => mauApi(session.token).sessions(agent.id), ...backgroundRead,
     refetchInterval: query => threadPoll(!!query.state.data?.active?.some(item => item.working), query.state.dataUpdateCount) })) });
   const summaries = new Map(list.map((chat) => [chat.chatId, chat]));
   // How a thread stands, from what is known of it: a reply runs, an approval or a question waits for the owner, something is unread.
@@ -647,7 +645,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     mutationKey: archiveKey,
     mutationFn: ({ agentId, id, archived }: { agentId: string; id: string; archived: boolean }) =>
       mauApi(session.token).archiveThread(agentId, id, archived),
-    onSuccess: async ({ archived, readSeq }, { agentId, id }) => {
+    onSuccess: ({ archived, readSeq }, { agentId, id }) => {
       if (readSeq !== undefined) client.acknowledgeRead(`obs:${agentId}:${id}`, readSeq);
       // A paged-in thread can predate both first pages. Keep its header in sync too.
       setBooks(values => {
@@ -656,16 +654,20 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       });
       toast({ kind: "success", placement: "top", title: t(archived ? "threads.archived" : "threads.restored"),
         ...(archived ? { action: { label: t("common.undo"), onClick: () => archive.mutate({ agentId, id, archived: false }) } } : {}) });
-      await refreshThreads(agentId);
+      refreshThreads(agentId);
     },
     onError: (error, { agentId }) => {
       if (error instanceof ApiError && error.status === 401) return;
       toast({ kind: "error", title: failureMessage(t, error) });
-      void refreshThreads(agentId);
+      refreshThreads(agentId);
     },
   });
-  const refreshThreads = (agentId: string) => Promise.all(["partner-sessions", "partner-threads-hot"].map(key =>
-    queries.invalidateQueries({ queryKey: [key, session.owner, agentId] })));
+  // A successful write must finish even if the next read needs to reconnect.
+  const refreshThreads = (agentId: string) => {
+    for (const key of ["partner-sessions", "partner-threads-hot"]) {
+      void queries.invalidateQueries({ queryKey: [key, session.owner, agentId] });
+    }
+  };
   const threadRows = new Map(withThreads.map(({ agent }, index) => {
     const page = hotLists[index]?.data, seen = new Set<string>();
     const rows = [...page?.active ?? [], ...page?.data ?? []].flatMap((thread): ThreadRow[] => {
@@ -732,7 +734,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   // The threads of each partner the page has been given, page by page.
   const given = useRef(books);
   given.current = books;
-  const threads = useQuery({ queryKey: ["partner-sessions", session.owner, threadAgent], enabled: !!threadAgent, retry: false,
+  const threads = useQuery({ queryKey: ["partner-sessions", session.owner, threadAgent], enabled: !!threadAgent, ...backgroundRead,
     queryFn: () => newestPages(given.current[threadAgent!], (before) => mauApi(session.token).sessions(threadAgent!, before ? { before, limit: OPEN_THREADS } : {})),
     refetchInterval: (query) => threadPoll([...query.state.data?.data ?? [], ...query.state.data?.active ?? []].some((item) => item.working), query.state.dataUpdateCount) });
   useEffect(() => {
@@ -1306,14 +1308,14 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const openNewThread = useMutation({
     mutationFn: (input: { agentId: string; draftKey: string; body: ThreadBody; navigation: number }) =>
       mauApi(session.token).openSession(input.agentId, input.body),
-    onSuccess: async (opened, input) => {
+    onSuccess: (opened, input) => {
       sentThreadBody(input.draftKey, input.body);
       clearDraft(input.draftKey);
       if (navigation.current === input.navigation) {
         setDraftThread(undefined);
         setTarget({ kind: "thread", agentId: input.agentId, sessionId: opened.id, chatId: opened.chatId, title: opened.title });
       }
-      await refreshThreads(input.agentId);
+      refreshThreads(input.agentId);
     },
     onError: (failed) => { if (!(failed instanceof ApiError && failed.status === 401)) toast({ kind: "error", title: failureMessage(t, failed) }); },
   });

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Button, Dialog, DialogContent, DialogTitle, useToast } from "@olorinm/agent-ui/app";
+import { ApiError } from "../api/http";
 import { useI18n } from "../i18n";
 import type { KernelInfo } from "./starter-team";
 import "./onboarding.css";
@@ -22,16 +23,6 @@ export function KernelLoginDialog({ kernel, seat, onRun, onClose }: {
   if (!kernel) return null;
   const install = kernel.status === "missing" && kernel.installCommand;
   const command = install || kernel.login;
-  if (!install && kernel.status && kernel.status !== "signedOut") return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
-    <DialogContent aria-describedby={undefined} className="mau-onb-login">
-      <DialogTitle>{kernel.product}</DialogTitle>
-      <p className="mau-muted">{kernel.status === "missing"
-        ? zh ? "尚未安装。请先安装，再重启 Mau 检查状态。" : "Not installed. Install the tool and restart Mau to check again."
-        : kernel.status === "ready" ? zh ? "已就绪" : "Ready"
-        : zh ? "无法确认登录状态。请在终端检查后刷新，或从空白开始手动选择内核。" : "Sign-in status unknown. Check in Terminal and refresh, or start from blank."}</p>
-      <Button onClick={onClose}>{zh ? "知道了" : "Got it"}</Button>
-    </DialogContent>
-  </Dialog>;
   const copy = () => void navigator.clipboard?.writeText(command)
     .then(() => toast({ kind: "success", title: zh ? "已复制" : "Copied" }), () => undefined);
   const runInTerminal = async () => {
@@ -41,7 +32,12 @@ export function KernelLoginDialog({ kernel, seat, onRun, onClose }: {
       await onRun();
       toast({ kind: "success", title: zh ? "已打开终端，登录后请刷新页面" : "Terminal opened. Refresh after signing in." });
       onClose();
-    } catch {
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "kernel_installation_changed") {
+        toast({ kind: "info", title: zh ? "安装状态已变化，请重新选择席位" : "Installation status changed. Select the seat again." });
+        onClose();
+        return;
+      }
       toast({ kind: "error", title: zh ? "未能自动打开终端，可点上方命令复制后手动运行" : "Could not open Terminal. Copy the command above to run it manually." });
     } finally {
       setOpening(false);
@@ -67,7 +63,7 @@ export function KernelLoginDialog({ kernel, seat, onRun, onClose }: {
             <>
               <Button disabled={opening} onClick={onClose}>{zh ? "关闭" : "Close"}</Button>
               <Button variant="primary" disabled={opening} onClick={() => void runInTerminal()}>
-                {opening ? (zh ? "正在打开终端…" : "Opening Terminal…") : install ? (zh ? "打开终端安装并登录" : "Install and sign in via Terminal") : (zh ? "打开终端执行" : "Run in Terminal")}
+                {opening ? (zh ? "正在打开终端…" : "Opening Terminal…") : install ? (zh ? "打开终端安装并登录" : "Install and sign in via Terminal") : (zh ? "打开终端登录" : "Sign in via Terminal")}
               </Button>
             </>
           ) : (

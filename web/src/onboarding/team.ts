@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { backgroundRead } from "../api/read-retry";
 import type { Session } from "../api/session";
 import { refreshPreferences } from "../settings/preferences";
-import { request } from "../api/http";
+import { ApiError, request } from "../api/http";
 import { newIdempotencyKey } from "../api/ledger";
 import { starterSeats, starterKernels, type KernelId, type KernelInfo, type StarterSeat, type StarterRole } from "./starter-team";
 
@@ -56,7 +57,7 @@ export function useTeam({ token, owner }: Session, empty: boolean) {
   const guide = useQuery({
     queryKey: key,
     queryFn: () => request<Guide>(root + "/onboarding", { token }),
-    retry: false,
+    ...backgroundRead,
     refetchInterval: (q) => (q.state.data?.stage === "welcome" ? 3500 : 30000),
   });
   const single = !!guide.data?.members && Object.keys(guide.data.members).length === 2;
@@ -64,7 +65,7 @@ export function useTeam({ token, owner }: Session, empty: boolean) {
     queryKey: ["starter-plan", owner],
     queryFn: () => request<Plan>(root + "/starter-teams/plan", { token }),
     enabled: empty || single || !!guide.data?.partial,
-    retry: false,
+    ...backgroundRead,
     refetchInterval: single ? 30000 : false,
   });
   const apply = useMutation({
@@ -110,10 +111,15 @@ export function useTeam({ token, owner }: Session, empty: boolean) {
     return next;
   };
   const openTerminal = async (kernel: KernelInfo) => {
-    await request<{ opened: boolean; kernel: KernelId; command: string }>(root + "/starter-teams/login", {
-      token,
-      body: { kernel: kernel.id, ...(kernel.status === "missing" && kernel.installCommand ? { install: true } : {}) },
-    });
+    try {
+      await request(root + "/starter-teams/login", {
+        token,
+        body: { kernel: kernel.id, ...(kernel.status === "missing" ? { install: true } : {}) },
+      });
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "kernel_installation_changed") void plan.refetch();
+      throw error;
+    }
   };
   return { guide: guide.data, plan: plan.data, apply, action, permission, single, openTerminal };
 }

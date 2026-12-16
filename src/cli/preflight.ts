@@ -3,11 +3,15 @@ import { promisify } from "node:util";
 import { findCodex } from "./codex.js";
 const run = promisify(execFile);
 export const warnings = ["Native partners run without container isolation and can use your files, credentials and network."];
-export async function preflight() {
+export async function installedKernels() {
   const { availableKernels } = await import("@olorinm/agent-host/server");
   const installed = new Set<string>(await availableKernels());
   const codex = findCodex();
   if (codex) installed.add("codex");
+  return { installed, codex };
+}
+export async function preflight() {
+  const { installed, codex } = await installedKernels();
   const kernels = await Promise.all(
     [...new Set(["agy", "codex", "claude", ...installed])].map(async (kernel) => {
       let auth = "unknown";

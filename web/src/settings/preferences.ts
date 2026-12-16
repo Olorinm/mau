@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { readDelay } from "../api/read-retry";
 import { request } from "../api/http";
 import type { PermissionMode } from "../api/client";
 import "./preferences.css";
@@ -32,7 +33,7 @@ interface Snapshot {
   data: Preferences;
 }
 let current = defaultPreferences;
-let state: "pending" | "ready" | "error" = "pending";
+let state: "pending" | "ready" = "pending";
 export function usePreferenceState() {
   return useSyncExternalStore(subscribe, () => state);
 }
@@ -54,28 +55,44 @@ export function connectPreferences(token: string, failed: () => void) {
     closed = false,
     pending = Promise.resolve();
   const receive = (result: Snapshot) => {
-    if (closed || result.version <= version) return;
+    if (closed) return;
+    if (!Number.isInteger(result?.version) || result.version < 0 || !result.data ||
+        (Object.keys(defaultPreferences) as PreferenceKey[]).some(key => typeof result.data[key] !== typeof defaultPreferences[key])) {
+      throw Error("preferences_unavailable");
+    }
+    if (result.version <= version) return;
     state = "ready";
     version = result.version;
-    render({ ...defaultPreferences, ...result.data });
+    render(result.data);
   };
-  const refresh = () =>
-    request<Snapshot>(endpoint, { token })
-      .then(receive)
-      .catch(() => {
-        if (!closed && version < 0) {
-          state = "error";
-          listeners.forEach(listener => listener());
-        }
-      });
+  let failures = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let inFlight: Promise<void> | undefined;
+  const controller = new AbortController();
+  const refresh = (): Promise<void> => {
+    if (closed) return Promise.resolve();
+    if (inFlight) return inFlight;
+    clearTimeout(timer);
+    inFlight = request<Snapshot>(endpoint, { token, signal: controller.signal })
+      .then(result => {
+        receive(result);
+        failures = 0;
+        if (!closed) timer = setTimeout(poll, 15_000);
+      })
+      .catch(error => {
+        if (!closed) timer = setTimeout(refresh, readDelay(failures++, error));
+      })
+      .finally(() => { inFlight = undefined; });
+    return inFlight;
+  };
+  const poll = () => {
+    if (document.hidden) timer = setTimeout(poll, 15_000);
+    else void refresh();
+  };
   reload = refresh;
-  const focus = () => {
-    if (!document.hidden) void refresh();
-  };
   write = (changes) => {
     pending = pending
       .then(async () => {
-        if (version < 0) await refresh();
         if (closed) return;
         if (version < 0) throw Error("preferences_unavailable");
         const confirmBypass = changes["partners.defaultPermissionMode"] === "bypass";
@@ -95,12 +112,14 @@ export function connectPreferences(token: string, failed: () => void) {
       });
   };
   void refresh();
-  const timer = setInterval(focus, 15000);
-  window.addEventListener("focus", focus);
+  window.addEventListener("focus", refresh);
+  window.addEventListener("online", refresh);
   return () => {
     closed = true;
-    clearInterval(timer);
-    window.removeEventListener("focus", focus);
+    controller.abort();
+    clearTimeout(timer);
+    window.removeEventListener("focus", refresh);
+    window.removeEventListener("online", refresh);
     reload = undefined;
     state = "pending";
     write = undefined;

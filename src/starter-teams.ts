@@ -10,8 +10,7 @@ import { act, finishPermissionQuestion, guideView, welcome } from "./onboarding.
 import type { ModelSettings, ModelOption } from "./model-settings.js";
 import type { DurableStore } from "./store.js";
 import { patchPreferences, recruitmentMode, unchosenPermissionVersion } from "./preferences.js";
-import { findCodex } from "./cli/codex.js";
-import { preflight } from "./cli/preflight.js";
+import { installedKernels, preflight } from "./cli/preflight.js";
 
 const spec = z.object({
   role: z.enum(["leader", "advisor", "engineer"]),
@@ -36,9 +35,10 @@ export const starterPermissionInput = z.strictObject({
 });
 export const loginInput = z.union([
   z.strictObject({ kernel: z.enum(["agy", "claude", "codex"]) }),
-  z.strictObject({ kernel: z.enum(["claude", "codex"]), install: z.literal(true) }),
+  z.strictObject({ kernel: z.enum(["agy", "claude", "codex"]), install: z.literal(true) }),
 ]);
 const installCommands = {
+  agy: "curl -fsSL https://antigravity.google/cli/install.sh | bash && agy login",
   claude: "curl -fsSL https://claude.ai/install.sh | bash && claude auth login",
   codex: "npm install -g @openai/codex && codex login",
 };
@@ -140,7 +140,7 @@ export class StarterTeams {
       return {
         ...item,
         offered: offered.includes(item.kernel),
-        ...(!item.installed && (item.kernel === "claude" || item.kernel === "codex")
+        ...(!item.installed && (item.kernel === "agy" || item.kernel === "claude" || item.kernel === "codex")
           ? { installCommand: installCommands[item.kernel] } : {}),
         ...(cached ? { modelSource: "saved", models: cached.models, defaultModel: cached.defaultModel } : {}),
       };
@@ -214,7 +214,13 @@ export class StarterTeams {
     const { kernel } = action;
     const installing = "install" in action;
     const command = installing ? installCommands[action.kernel] : loginCommands[kernel];
-    const codex = !installing && kernel === "codex" ? findCodex() : undefined;
+    // A stale sign-in click must never start an installation, or reinstall an existing tool.
+    const tools = await installedKernels();
+    if (tools.installed.has(kernel) === installing) {
+      delete this.probe;
+      throw new RouterError("kernel_installation_changed", 409);
+    }
+    const codex = kernel === "codex" ? tools.codex : undefined;
     // Only fixed commands can be run verbatim. A discovered app path is always a quoted executable.
     const script = codex?.desktop
       ? 'tell application "Terminal" to do script ((quoted form of item 1 of argv) & " login")'

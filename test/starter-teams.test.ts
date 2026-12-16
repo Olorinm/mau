@@ -1,9 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { StarterTeams, loginInput } from "../src/starter-teams.js";
 
-const { execute, desktop } = vi.hoisted(() => ({
+const { execute, desktop, installed } = vi.hoisted(() => ({
   execute: vi.fn(),
   desktop: vi.fn(),
+  installed: new Set<string>(),
 }));
 vi.mock("node:child_process", async importOriginal => ({
   ...await importOriginal<typeof import("node:child_process")>(),
@@ -14,6 +15,7 @@ vi.mock("node:child_process", async importOriginal => ({
 }));
 vi.mock("../src/cli/codex.js", () => ({ findCodex: desktop }));
 vi.mock("../src/cli/preflight.js", () => ({
+  installedKernels: async () => ({ installed, codex: desktop() }),
   preflight: async () => ({
     kernels: ["agy", "claude", "codex"].map(kernel => ({ kernel, installed: false, auth: "unknown", modelSource: "unknown" })),
   }),
@@ -27,9 +29,11 @@ afterEach(() => {
   vi.restoreAllMocks();
   execute.mockReset();
   desktop.mockReset();
+  installed.clear();
 });
 
 it.each([
+  ["agy", "curl -fsSL https://antigravity.google/cli/install.sh | bash && agy login"],
   ["claude", "curl -fsSL https://claude.ai/install.sh | bash && claude auth login"],
   ["codex", "npm install -g @openai/codex && codex login"],
 ])("uses the same allowlisted %s command for display and execution", async (kernel, command) => {
@@ -37,7 +41,6 @@ it.each([
   vi.spyOn(starter, "canOpenTerminal").mockReturnValue(true);
   const plan = await starter.plan("owner");
   expect(plan.report.kernels.find(k => k.kernel === kernel)).toMatchObject({ installCommand: command });
-  expect(plan.report.kernels.find(k => k.kernel === "agy")).not.toHaveProperty("installCommand");
   expect(execute).not.toHaveBeenCalled();
   await expect(starter.openLoginTerminal("owner", { kernel, install: true }, true)).resolves.toEqual({ opened: true, kernel, command });
   expect(execute).toHaveBeenCalledExactlyOnceWith("/usr/bin/osascript", expect.arrayContaining([command]), { timeout: 10000 });
@@ -46,7 +49,7 @@ it.each([
 it("rejects arbitrary commands, unsupported installation, remote owners and unconfirmed requests", async () => {
   const starter = local();
   for (const input of [
-    { kernel: "agy", install: true }, { kernel: "claude", command: "anything" },
+    { kernel: "agy", install: false }, { kernel: "claude", command: "anything" },
     { kernel: "codex", install: "yes" }, { kernel: "other", install: true },
   ]) expect(loginInput.safeParse(input).success).toBe(false);
   const body = { kernel: "claude", install: true };
@@ -58,6 +61,8 @@ it("rejects arbitrary commands, unsupported installation, remote owners and unco
 it("keeps login-only commands separate and quotes a bundled Codex executable", async () => {
   const starter = local();
   vi.spyOn(starter, "canOpenTerminal").mockReturnValue(true);
+  installed.add("claude");
+  installed.add("codex");
   await starter.openLoginTerminal("owner", { kernel: "claude" }, true);
   expect(execute.mock.calls[0]?.[1].at(-1)).toBe("claude auth login");
   desktop.mockReturnValue({ desktop: true, command: "/Applications/Example App/Codex" });
@@ -65,3 +70,16 @@ it("keeps login-only commands separate and quotes a bundled Codex executable", a
   expect(execute.mock.calls[1]?.[1]).toContainEqual(expect.stringContaining("quoted form of item 1"));
   expect(execute.mock.calls[1]?.[1].at(-1)).toBe("/Applications/Example App/Codex");
 });
+
+it.each([["agy", "agy login"], ["claude", "claude auth login"], ["codex", "codex login"]])(
+  "rechecks installation before opening Terminal for %s", async (kernel, command) => {
+    const starter = local();
+    vi.spyOn(starter, "canOpenTerminal").mockReturnValue(true);
+    await expect(starter.openLoginTerminal("owner", { kernel }, true)).rejects.toThrow("kernel_installation_changed");
+    installed.add(kernel);
+    await expect(starter.openLoginTerminal("owner", { kernel, install: true }, true)).rejects.toThrow("kernel_installation_changed");
+    expect(execute).not.toHaveBeenCalled();
+    await starter.openLoginTerminal("owner", { kernel }, true);
+    expect(execute.mock.calls[0]?.[1].at(-1)).toBe(command);
+  },
+);

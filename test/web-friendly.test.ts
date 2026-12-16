@@ -213,18 +213,19 @@ it.skipIf(!existsSync(webRoot + "index.html")).each(["light", "dark"] as const)(
   }, 60000,
 );
 
-it.skipIf(!existsSync(webRoot + "index.html"))("lets the owner copy missing kernel commands and sends only the approved action on local macOS", async () => {
+it.skipIf(!existsSync(webRoot + "index.html"))("lets the owner copy installation and login commands and sends only the approved action on local macOS", async () => {
   const f = await partnersFixture(cleanup, { webRoot });
   await f.service.delete(alice, f.agent.id);
   const browser = await chromium.launch({ headless: true });
   cleanup.push(() => browser.close());
   const page = await browser.newPage({ locale: "zh-CN", reducedMotion: "reduce", extraHTTPHeaders: f.edgeHeaders() });
   const commands = {
+    agy: "curl -fsSL https://antigravity.google/cli/install.sh | bash && agy login",
     claude: "curl -fsSL https://claude.ai/install.sh | bash && claude auth login",
     codex: "npm install -g @openai/codex && codex login",
   };
   const actions: unknown[] = [];
-  let local = true;
+  let local = true, installed = false;
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "clipboard", { value: {
       writeText: async (value: string) => sessionStorage.setItem("test-copy", value),
@@ -233,7 +234,7 @@ it.skipIf(!existsSync(webRoot + "index.html"))("lets the owner copy missing kern
   await page.route("**/starter-teams/plan", route => route.fulfill({ json: {
     enabled: true, canOpenTerminal: local, kernels: [],
     report: { kernels: ["agy", "claude", "codex"].map(kernel => ({
-      kernel, installed: false, auth: "unknown", installCommand: commands[kernel as keyof typeof commands],
+      kernel, installed, auth: kernel === "agy" ? "unknown" : "unauthenticated", installCommand: installed ? undefined : commands[kernel as keyof typeof commands],
     })) },
     seats: ["leader", "advisor", "engineer"].map((role, i) =>
       ({ role, preferred: ["agy", "claude", "codex"][i], state: "waiting", duty: role })),
@@ -245,23 +246,57 @@ it.skipIf(!existsSync(webRoot + "index.html"))("lets the owner copy missing kern
   await page.goto(f.base);
   const modal = page.locator(".mau-onb-login");
   const install = modal.getByRole("button", { name: "打开终端安装并登录" });
-  await page.locator(".mau-onb-seat-main").first().click();
-  await see(modal).toContainText("尚未安装");
-  await see(install).toHaveCount(0);
-  await modal.getByText("知道了").click();
-  for (const [index, [kernel, command]] of Object.entries(commands).entries()) {
-    await page.locator(".mau-onb-seat-main").nth(index + 1).click();
-    await modal.locator(".mau-onb-command").click();
-    expect(await page.evaluate(() => sessionStorage.getItem("test-copy"))).toBe(command);
-    expect(actions).toHaveLength(index);
-    await install.click();
-    await see(modal).toHaveCount(0);
-    expect(actions[index]).toEqual({ kernel, install: true });
+  for (const loginOnly of [false, true]) {
+    if (loginOnly) {
+      installed = true;
+      await page.reload();
+    }
+    for (const [index, [kernel, command]] of Object.entries(commands).entries()) {
+      await page.locator(".mau-onb-seat-main").nth(index).click();
+      await modal.locator(".mau-onb-command").click();
+      expect(await page.evaluate(() => sessionStorage.getItem("test-copy"))).toBe(loginOnly ? command.split(" && ")[1] : command);
+      expect(actions).toHaveLength(index + (loginOnly ? 3 : 0));
+      await (loginOnly ? modal.getByRole("button", { name: "打开终端登录" }) : install).click();
+      await see(modal).toHaveCount(0);
+      expect(actions.at(-1)).toEqual(loginOnly ? { kernel } : { kernel, install: true });
+    }
   }
+  installed = false;
   local = false;
   await page.reload();
   await page.locator(".mau-onb-seat-main").nth(1).click();
   await see(modal.locator("code")).toHaveText(commands.claude);
   await see(install).toHaveCount(0);
-  expect(actions).toHaveLength(2);
+  expect(actions).toHaveLength(6);
 }, 60000);
+
+it.skipIf(!existsSync(webRoot + "index.html"))("silently reconnects preferences and never offers guessed permissions", async () => {
+  const f = await partnersFixture(cleanup, { webRoot });
+  const browser = await chromium.launch({ headless: true });
+  cleanup.push(() => browser.close());
+  const page = await browser.newPage({ locale: "zh-CN", reducedMotion: "reduce", extraHTTPHeaders: f.edgeHeaders() });
+  const reads: number[] = [], writes: string[] = [];
+  let available = false;
+  await page.route("**/preferences", async route => {
+    if (route.request().method() !== "GET") {
+      writes.push(route.request().method());
+      return route.abort();
+    }
+    reads.push(Date.now());
+    // An endpoint failure exercises the read backoff independently of the global 502/503/504 transport probe.
+    if (!available) return route.fulfill({ status: 500, json: { error: "request_failed" } });
+    const snapshot = await (await route.fetch()).json();
+    snapshot.data["partners.defaultPermissionMode"] = "ask";
+    return route.fulfill({ json: snapshot });
+  });
+  await page.goto(f.base + "/#/settings/collaboration");
+  const settings = page.getByRole("dialog", { name: "设置" });
+  await see(settings).toBeVisible();
+  await see.poll(() => reads.length).toBeGreaterThanOrEqual(2);
+  expect(reads[1]! - reads[0]!).toBeGreaterThanOrEqual(900);
+  await see(settings).not.toContainText(/重试|读取失败|新建伙伴默认权限/);
+  available = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await see(settings.getByRole("combobox", { name: "新建伙伴默认权限" })).toContainText("按需询问");
+  expect(writes).toEqual([]);
+}, 30000);

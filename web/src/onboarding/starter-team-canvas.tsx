@@ -50,11 +50,13 @@ export function StarterTeamCanvas({ seats, pending, onStart, onBlank, onOpenTerm
             const hint = seat.wants ? seat.wants.product + " · " + (seat.wants.status === "missing" ? zh ? "未安装" : "Not installed"
               : seat.wants.status === "signedOut" ? zh ? "未登录" : "Signed out"
               : seat.wants.status === "ready" ? zh ? "就绪" : "Ready" : zh ? "状态未知" : "Unknown") : "";
+            const action = seat.wants?.status === "missing" ? (zh ? "安装并登录" : "Install and sign in")
+              : (zh ? "登录" : "Sign in");
             const aside = () => setLook(index - (seats.length - 1) / 2);
             return (
               <li key={seat.role} className="mau-onb-seat" data-state={seat.state} style={{ "--mau-onb-order": index } as CSSProperties}>
                 <button type="button" className="mau-onb-seat-main" data-avatar-hover onPointerEnter={aside} onFocus={aside} onBlur={() => setLook(0)}
-                  {...(waiting ? { "aria-haspopup": "dialog" as const } : { "aria-expanded": expanded, "aria-controls": "mau-onb-duty" })}
+                  {...(waiting ? { "aria-haspopup": "dialog" as const, "aria-label": name + " · " + hint + " · " + action } : { "aria-expanded": expanded, "aria-controls": "mau-onb-duty" })}
                   onClick={() => waiting ? setLogin({ kernel: seat.wants!, seat: name }) : setOpen(expanded ? undefined : seat.role)}>
                   <span className="mau-onb-seat-figure">
                     <span className="mau-onb-quip" aria-hidden="true">
@@ -63,11 +65,11 @@ export function StarterTeamCanvas({ seats, pending, onStart, onBlank, onOpenTerm
                     <PartnerAvatar seed={seat.seed} fallbackName={name} size={64} state={waiting ? "offline" : "idle"} />
                   </span>
                   <strong>{name}</strong>
-                  {waiting ? <span className="mau-onb-seat-wait">{hint}</span> : <span className="mau-onb-seat-wait">{seat.kernel?.product} · {zh ? "就绪" : "Ready"}</span>}
+                  {waiting ? <span className="mau-onb-seat-wait">{seat.wants?.product} · <span style={{ whiteSpace: "nowrap" }}>{action}</span></span> : <span className="mau-onb-seat-wait">{seat.kernel?.product} · {zh ? "就绪" : "Ready"}</span>}
                 </button>
                 {seat.state === "fallback" ? (
-                  <button type="button" className="mau-onb-seat-note" onClick={() => setLogin({ kernel: seat.wants!, seat: name })}>
-                    {zh ? "使用 " : "Using "}{seat.kernel?.product} · {hint}
+                  <button type="button" className="mau-onb-seat-note" title={action} onClick={() => setLogin({ kernel: seat.wants!, seat: name })}>
+                    {zh ? "使用 " : "Using "}{seat.kernel?.product} · {seat.wants?.product} {action}
                   </button>
                 ) : null}
               </li>

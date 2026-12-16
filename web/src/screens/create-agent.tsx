@@ -1,4 +1,5 @@
-import { usePreference, usePreferenceState, refreshPreferences } from "../settings/preferences";
+import { backgroundRead } from "../api/read-retry";
+import { usePreference, usePreferenceState } from "../settings/preferences";
 import { normalizeAgentName, validAgentName } from "@agent-router/server/agent-name";
 import { permissionOptions } from "./permission-mode";
 import { useState, type FormEvent } from "react";
@@ -26,6 +27,7 @@ export function CreateAgentDialog(props: {
   const preferenceState = usePreferenceState();
   const api = mauApi(props.session.token);
   const options = useQuery({
+    ...backgroundRead,
     queryKey: ["options", props.session.owner],
     queryFn: api.options,
   });
@@ -52,13 +54,16 @@ export function CreateAgentDialog(props: {
   const [override, setPermissionMode] = useState<PermissionMode>();
   const chosenMode = override ?? preferred;
   const kernel = picked !== null && kernels.includes(picked) ? picked : kernels[0] ?? null;
-  const permissionKernel = shared ? kernel : profiles.find(profile => profile.id === profileId)?.kernel;
+  const selectedProfile = profiles.find(profile => profile.id === profileId);
+  const permissionKernel = shared ? kernel : selectedProfile?.kernel;
   const liveModes = useQuery({
+    ...backgroundRead,
     queryKey: ["permission-modes", shareWith], queryFn: () => api.permissionModes(shareWith!), enabled: shared && !!shareWith,
   });
-  const catalog = shared ? liveModes.data : profiles.find(profile => profile.id === profileId)?.permissionModes;
+  const catalog = shared ? liveModes.data : selectedProfile?.permissionModes;
   const modes = catalog?.[permissionKernel ?? ""] ?? [];
-  const ready = preferenceState === "ready" && options.isSuccess && (!shared || (liveModes.isSuccess && !liveModes.isFetching));
+  const ready = preferenceState === "ready" && options.isSuccess && options.fetchStatus === "idle" &&
+    (shared ? liveModes.isSuccess && liveModes.fetchStatus === "idle" : !!selectedProfile);
   const supported = chosenMode === "default" || modes.includes(chosenMode);
   const permission = { permissionMode: chosenMode };
   const environment = external ? { kind: "external" as const } : shared ? (shareWith ? { shareWith, ...(kernel && kernel !== kernels[0] ? { kernel } : {}), ...permission } : null) : profileId ? { profileId, ...permission } : null;
@@ -187,7 +192,7 @@ export function CreateAgentDialog(props: {
                 <SelectMenu
                   label={t("permission.title")}
                   value={ready && supported ? chosenMode : null}
-                  placeholder={ready ? t("permission.unavailable") : (zh ? "待核验" : "Unverified")}
+                  placeholder={ready ? t("permission.unavailable") : "…"}
                   readOnly={!ready || (!modes.length && supported)}
                   onChange={(value) => setPermissionMode(value as PermissionMode)}
                   options={permissionOptions(t, ["default", ...modes], permissionKernel)}
@@ -195,7 +200,7 @@ export function CreateAgentDialog(props: {
               }
             />
           </GroupPanel>
-        ) : options.isPending ? (
+        ) : !options.data ? (
           <p className="mau-muted">{t("common.loading")}</p>
         ) : options.isSuccess && !profiles.length ? (
           <p className="mau-muted">{t("create.noProfiles")}</p>
@@ -216,10 +221,6 @@ export function CreateAgentDialog(props: {
             ))}
           </div>
         )}
-        {!external && environment && !ready && (preferenceState === "error" || liveModes.isError || options.isError) ?
-          <Button type="button" onClick={() => { void refreshPreferences(); void options.refetch(); if (shared) void liveModes.refetch(); }}>
-            {zh ? "无法核验审批设置，重试" : "Cannot verify approvals. Retry"}
-          </Button> : null}
         {!external && environment && ready && !supported ? <p>{zh ? "内核不支持所选审批方式，请另选一项。" : "Choose an approval mode supported by this kernel."}</p> : null}
         {external || shared ? null : (
           <GroupPanel>
@@ -229,7 +230,7 @@ export function CreateAgentDialog(props: {
                 <SelectMenu
                   label={t("permission.title")}
                   value={ready && supported ? chosenMode : null}
-                  placeholder={ready ? t("permission.unavailable") : (zh ? "待核验" : "Unverified")}
+                  placeholder={ready ? t("permission.unavailable") : "…"}
                   readOnly={!ready || (!modes.length && supported)}
                   onChange={(value) => setPermissionMode(value as PermissionMode)}
                   options={permissionOptions(t, ["default", ...modes], permissionKernel)}

@@ -58,9 +58,7 @@ export function ChannelsPage({ session }: { session: Session }) {
   </SettingsPage>;
 
   return <SettingsPage title={zh ? "消息渠道" : "Messaging"}>
-    {(agents.isError || accounts.isError) && <SettingsSection><ListRow title={zh ? "消息渠道或个人权限读取失败" : "Could not load channels or personal access"}
-      trailing={<TextButton onClick={() => { void agents.refetch(); void accounts.refetch(); }}>{zh ? "重试" : "Retry"}</TextButton>} /></SettingsSection>}
-    {agents.isPending ? <p className="mau-settings-note" role="status">{zh ? "正在读取…" : "Loading…"}</p> : null}
+    {!agents.data && <p className="mau-settings-note" role="status">…</p>}
     {agents.isSuccess && !active.length ? <SettingsSection>
       <ListRow muted title={zh ? "先新建一个伙伴，再连接消息渠道。" : "Create a partner first, then connect a channel."} />
     </SettingsSection> : null}
@@ -76,7 +74,7 @@ export function ChannelsPage({ session }: { session: Session }) {
             {connected
               ? <><TextButton disabled={check.isPending} aria-label={zh ? `检查${t(`channel.${kind}`)}` : `Check ${t(`channel.${kind}`)}`}
                   onClick={() => check.mutate({ agent, kind })}>{zh ? "检查" : "Check"}</TextButton></>
-              : <TextButton aria-label={zh ? `连接${t(`channel.${kind}`)}` : `Connect ${t(`channel.${kind}`)}`} onClick={() => setConnecting({ agent, kind })}>{zh ? "连接" : "Connect"}</TextButton>}
+              : <TextButton disabled={kind === "feishu" && !accounts.data} aria-label={zh ? `连接${t(`channel.${kind}`)}` : `Connect ${t(`channel.${kind}`)}`} onClick={() => setConnecting({ agent, kind })}>{zh ? "连接" : "Connect"}</TextButton>}
           </>} />;
       })}
     </SettingsSection>)}

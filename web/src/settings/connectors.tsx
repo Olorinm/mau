@@ -1,3 +1,4 @@
+import { backgroundRead } from "../api/read-retry";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -31,10 +32,10 @@ type Accounts = { configured: boolean; data: ConnectorAccount[] };
 
 export function useConnectorAccounts(session: Session) {
   return useQuery({ queryKey: ["connector-accounts", session.owner], queryFn: mauApi(session.token).connectorAccounts,
-    retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false });
+    ...backgroundRead });
 }
 export function useAgents(session: Session) {
-  return useQuery({ queryKey: ["agents", session.owner], queryFn: mauApi(session.token).agents });
+  return useQuery({ ...backgroundRead, queryKey: ["agents", session.owner], queryFn: mauApi(session.token).agents });
 }
 function useAccountUpdate(session: Session) {
   const client = useQueryClient();
@@ -106,10 +107,6 @@ export function ConnectorsPage({ session, item }: { session: Session; item?: str
         { value: "connected", label: zh ? "已连接" : "Connected", ...(accounts.isSuccess ? { badge: list.filter(connected).length } : {}) },
       ]} />
     </div>
-    {accounts.isError ? <SettingsSection>
-      <ListRow title={errorMessage(t, accounts.error instanceof ApiError ? accounts.error.code : "request_failed")} muted
-        trailing={<TextButton onClick={() => void accounts.refetch()}>{zh ? "重新加载" : "Reload"}</TextButton>} />
-    </SettingsSection> : null}
     {expiredAccounts.length ? <SettingsSection>
       <ListRow tone="danger" title={zh ? `${expiredAccounts.map((account) => account.label).join("、")}的授权已过期` : `${expiredAccounts.map((account) => account.label).join(", ")}: authorization expired`}
         subtitle={zh ? "伙伴暂时无法使用，需要重新授权。" : "Partners cannot use it until you re-authorize."} />
@@ -272,11 +269,10 @@ function AccountDetail({ session, account, product }: { session: Session; accoun
       <ListRow icon={<InitialAvatar name={identity} />} title={identity} />
     </SettingsSection> : null}
     <SettingsSection title={zh ? "使用此连接的伙伴" : "Partners using this connection"}>
-      {agents.isError ? <ListRow title={zh ? "伙伴分配情况读取失败" : "Failed to load assignments"}
-        trailing={<TextButton onClick={() => void agents.refetch()}>{zh ? "重试" : "Retry"}</TextButton>} /> : listed.length ? listed.map((agent) => <ListRow key={agent.agent.id}
+      {listed.length ? listed.map((agent) => <ListRow key={agent.agent.id}
         icon={<PartnerAvatar seed={agent.agent.id} fallbackName={agent.agent.name} size={32} />} title={agent.agent.name}
         trailing={account.usage === "owner_private" || feishu ? <span>{zh ? "仅私聊" : "Private chat only"}</span> : null} />)
-        : <ListRow muted title={agents.isPending ? zh ? "正在读取…" : "Loading…" : zh ? "暂未分配伙伴" : "No partner assigned"} />}
+        : <ListRow muted title={!agents.data ? "…" : zh ? "暂未分配伙伴" : "No partner assigned"} />}
     </SettingsSection>
     {account.kind === "browser" ? <SiteAccessSections session={session} account={account} /> : null}
     <PolicySections session={session} account={account} product={product} />
@@ -297,7 +293,7 @@ function SiteAccessSections({ session, account }: { session: Session; account: C
   const client = useQueryClient();
   const api = mauApi(session.token);
   const key = ["connector-site-access", account.id];
-  const access = useQuery({ queryKey: key, queryFn: () => api.connectorSiteAccess(account.id), retry: false });
+  const access = useQuery({ queryKey: key, queryFn: () => api.connectorSiteAccess(account.id), ...backgroundRead });
   const update = useMutation({
     mutationFn: (change: { webAccess: WebAccess } | { remove: string }) => api.updateConnectorSiteAccess(account.id, change),
     onMutate: (change) => {
@@ -312,9 +308,7 @@ function SiteAccessSections({ session, account }: { session: Session; account: C
     },
   });
   // A server without site permissions opens every site directly; there is nothing to set.
-  if (access.isError) return <SettingsSection><ListRow title={zh ? "网站权限读取失败" : "Could not load site permissions"}
-    trailing={<TextButton onClick={() => void access.refetch()}>{zh ? "重试" : "Retry"}</TextButton>} /></SettingsSection>;
-  if (!access.data) return <SettingsSection><ListRow title="…" /></SettingsSection>;
+  if (!access.data || access.failureCount) return <SettingsSection><ListRow title="…" /></SettingsSection>;
   const title = zh ? "新网站" : "New sites";
   const modes = [{ value: "direct" as const, label: zh ? "直接访问" : "Open directly" }, { value: "ask" as const, label: zh ? "始终询问" : "Always ask" }];
   return <>
@@ -338,7 +332,7 @@ function PolicySections({ session, account, product }: { session: Session; accou
   const client = useQueryClient();
   const api = mauApi(session.token);
   const key = ["connector-policy", account.id];
-  const policy = useQuery({ queryKey: key, queryFn: () => api.connectorPolicy(account.id), retry: false });
+  const policy = useQuery({ queryKey: key, queryFn: () => api.connectorPolicy(account.id), ...backgroundRead });
   const data = policy.data;
   const [allowing, setAllowing] = useState<PolicyOperation>(), [resetting, setResetting] = useState(false);
   const failed = (error: unknown) => toast({ kind: "error", title: errorMessage(t, error instanceof ApiError ? error.code : "request_failed") });
@@ -363,10 +357,7 @@ function PolicySections({ session, account, product }: { session: Session; accou
     onError: (error) => toast({ kind: "error", title: error instanceof ApiError && error.status >= 400 && error.status < 500
       ? zh ? "暂时无法添加这项权限。" : "This permission cannot be added yet." : errorMessage(t, error instanceof ApiError ? error.code : "request_failed") }) });
 
-  if (policy.isPending) return <p className="mau-settings-note" role="status">{zh ? "正在读取权限…" : "Loading permissions…"}</p>;
-  if (!data) return policy.isError ? <SettingsSection>
-    <ListRow muted title={zh ? "无法读取权限设置" : "Permissions could not be loaded"} trailing={<TextButton onClick={() => void policy.refetch()}>{zh ? "重新加载" : "Reload"}</TextButton>} />
-  </SettingsSection> : null;
+  if (!data || policy.failureCount) return null;
   const label = (operation: PolicyOperation) => zh ? operation.labelZh : operation.label;
   const change = (operation: PolicyOperation, setting: PolicySetting) => {
     if (operation.risk !== "read" && setting === "allow") setAllowing(operation);

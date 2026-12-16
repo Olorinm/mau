@@ -1,3 +1,4 @@
+import { backgroundRead } from "../api/read-retry";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ListRow, PartnerAvatar, ProductIcon, SelectMenu, SettingsPage, SettingsSection, TextButton, useConfirm, useToast } from "@olorinm/agent-ui/app";
@@ -5,7 +6,7 @@ import { mauApi, type AgentSummary } from "../api/client";
 import { ApiError } from "../api/http";
 import { ledgerApi, newIdempotencyKey, type ChatSummary } from "../api/ledger";
 import type { Session } from "../api/session";
-import { errorMessage, failureMessage, useI18n, type Language } from "../i18n";
+import { failureMessage, useI18n, type Language } from "../i18n";
 import { useThemePreference } from "../theme";
 import { useAvatarAppearance } from "../avatar";
 import { privacyPolicyUrl } from "./connectors";
@@ -13,14 +14,7 @@ import { PurgeChatDialog } from "../screens/purge-chat-dialog";
 
 import { UpdateSettings } from "./updates";
 import { closeSettings } from "./route";
-import { refreshPreferences, usePreferenceState, resetPreferences, setPreference, usePreferences, type Preferences } from "./preferences";
-
-function PreferenceNotice() {
-  const {language} = useI18n(), zh = language === "zh-CN";
-  const error = usePreferenceState() === "error";
-  return <SettingsSection><ListRow title={error ? zh ? "偏好读取失败" : "Could not load preferences" : "…"}
-    trailing={error && <TextButton onClick={() => void refreshPreferences()}>{zh ? "重试" : "Retry"}</TextButton>} /></SettingsSection>;
-}
+import { usePreferenceState, resetPreferences, setPreference, usePreferences, type Preferences } from "./preferences";
 
 /** 通用: language, how the console looks and reads, and the way back into the team introduction. */
 export function GeneralPage({ session }: { session: Session }) {
@@ -39,7 +33,7 @@ export function GeneralPage({ session }: { session: Session }) {
         options={[{ value: "pixel", label: zh ? "像素小动物" : "Pixel animals" }, { value: "illustrated", label: zh ? "插画" : "Illustrated" }]}
         onChange={setAvatar} />} />
     </SettingsSection>
-    {!ready ? <PreferenceNotice /> : <SettingsSection title={zh ? "阅读" : "Reading"}>
+    {ready && <SettingsSection title={zh ? "阅读" : "Reading"}>
       <ListRow title={zh ? "对话字号" : "Conversation text size"}
         trailing={<SelectMenu label={zh ? "对话字号" : "Conversation text size"} value={preferences["ui.fontSize"]}
           options={[{ value: "small", label: zh ? "小" : "Small" }, { value: "standard", label: zh ? "标准" : "Standard" }, { value: "large", label: zh ? "大" : "Large" }]}
@@ -88,7 +82,7 @@ export function CollaborationPage() {
   const delegatedThreads = zh ? "伙伴之间派单的话题" : "Threads partners hand to each other";
   const permission = zh ? "新建伙伴默认权限" : "Default permission for new partners";
   return <SettingsPage title={zh ? "对话与协作" : "Conversations"}>
-    {!ready ? <PreferenceNotice /> : <>
+    {ready && <>
     <SettingsSection title={zh ? "上下文" : "Context"}>
       <ListRow title={autoRotate}
         subtitle={zh ? "对话又长又久未活动时，下一条消息从新的上下文开始；聊天记录和记忆都保留。" : "When a conversation is long and has gone quiet, the next message starts a fresh context. History and memory are kept."}
@@ -140,7 +134,7 @@ export function DismissedPartnersPage({ session }: { session: Session }) {
   const queries = useQueryClient();
   const api = mauApi(session.token);
   const queryKey = ["agents", session.owner];
-  const agents = useQuery({ queryKey, queryFn: () => api.agents(), retry: false });
+  const agents = useQuery({ queryKey, queryFn: () => api.agents(), ...backgroundRead });
   const subtitle = ({ duty, dismissed }: AgentSummary) => {
     const date = dismissed ? new Date(dismissed) : undefined;
     const when = date && Number.isFinite(date.getTime()) ? t("partners.dismissedDate", {
@@ -165,9 +159,7 @@ export function DismissedPartnersPage({ session }: { session: Session }) {
   return <SettingsPage title={t("partners.dismissedTitle")}>
     <p className="agent-settings-section-note">{t("partners.dismissedDescription")}</p>
     <SettingsSection>
-      {agents.isPending ? <ListRow muted title={t("common.loading")} />
-        : agents.isError ? <ListRow muted title={t("partners.dismissedLoadError")}
-          trailing={<TextButton disabled={agents.isFetching} onClick={() => void agents.refetch()}>{t("common.retry")}</TextButton>} />
+      {!agents.data ? <ListRow muted title="…" />
         : dismissed?.length ? dismissed.map(item => <ListRow key={item.agent.id} title={item.agent.name} subtitle={subtitle(item)}
           icon={<PartnerAvatar seed={item.agent.id} fallbackName={item.agent.name} size={32} state="offline" />}
           trailing={<TextButton disabled={restore.isPending} aria-label={`${t("partners.restoreShort")} · ${item.agent.name}`}
@@ -179,18 +171,17 @@ export function DismissedPartnersPage({ session }: { session: Session }) {
 
 /** 数据控制: permanently clear a chat's history through Router's ledger purge. There is no export API yet. */
 export function DataControlsPage({ session }: { session: Session }) {
-  const { language, t } = useI18n(), zh = language === "zh-CN";
+  const { language } = useI18n(), zh = language === "zh-CN";
   const { toast } = useToast();
   const api = ledgerApi(session.token);
-  const chats = useQuery({ queryKey: ["data-control-chats", session.owner], queryFn: ({ signal }) => api.chats(null, signal) });
+  const chats = useQuery({ ...backgroundRead, queryKey: ["data-control-chats", session.owner], queryFn: ({ signal }) => api.chats(null, signal) });
   const [purging, setPurging] = useState<ChatSummary>();
   const writable = (chats.data?.data ?? []).filter((chat) => !chat.readOnly);
   return <SettingsPage title={zh ? "数据控制" : "Data controls"}>
     <SettingsSection title={zh ? "聊天记录" : "Chat history"}
       note={zh ? "清空会永久删除 Mau 保存的这段对话和搜索记录，并开始新对话。伙伴已经写入的记忆不会被删除。飞书、邮件等外部副本仍会保留。附件引用会移除，无引用的文件满 7 天后可被回收。"
         : "Clear this chat and its search history in Mau permanently and start a new chat. Written memories and copies in other services are kept. Attachment links are removed. Unreferenced files may be collected after seven days."}>
-      {chats.isPending ? <ListRow muted title={zh ? "正在读取…" : "Loading…"} />
-        : chats.isError ? <ListRow muted title={errorMessage(t, chats.error instanceof ApiError ? chats.error.code : "request_failed")} />
+      {!chats.data ? <ListRow muted title="…" />
         : writable.length ? writable.map((chat) => <ListRow key={chat.chatId} title={chat.title}
           trailing={<TextButton tone="danger" onClick={() => setPurging(chat)}>{zh ? "清空" : "Clear"}</TextButton>} />)
         : <ListRow muted title={zh ? "还没有聊天记录。" : "No chats yet."} />}

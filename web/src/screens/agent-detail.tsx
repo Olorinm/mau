@@ -1,3 +1,4 @@
+import { backgroundRead } from "../api/read-retry";
 import { normalizeAgentName, validAgentName } from "@agent-router/server/agent-name";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -107,6 +108,7 @@ export function AgentDetail(props: {
   const zh = language === "zh-CN";
   // The connector accounts this partner may use; the same query as the settings page, read when the tab opens.
   const accounts = useQuery({
+    ...backgroundRead,
     queryKey: ["connector-accounts", props.session.owner],
     queryFn: mau.connectorAccounts,
     enabled: tab === "abilities" && !external,
@@ -122,7 +124,7 @@ export function AgentDetail(props: {
     setFresh((ids) => [...new Set([...ids, ...unseen.map((mutation) => mutation.id)])]);
     void mau.seenAgentMemoryMutations(agent.id, Math.max(...unseen.map((mutation) => mutation.seq))).catch(() => undefined);
   }, [mutations.data, agent.id]);
-  const models = useQuery({ queryKey: ["model-settings", agent.id], queryFn: () => mau.modelSettings(agent.id), enabled: tab === "config" && !external });
+  const models = useQuery({ ...backgroundRead, queryKey: ["model-settings", agent.id], queryFn: () => mau.modelSettings(agent.id), enabled: tab === "config" && !external });
   const usable = (accounts.data?.data ?? []).filter((account) => account.assignedAgents?.includes(agent.id));
   const accountStatus = (account: ConnectorAccount) =>
     account.state === "connected" ? <StatusLine tone="success">{zh ? "可用" : "Available"}</StatusLine>
@@ -130,6 +132,7 @@ export function AgentDetail(props: {
       : account.state === "authorization_pending" ? <StatusLine tone="warning">{zh ? "等待授权" : "Waiting"}</StatusLine>
       : <StatusLine>{zh ? "未连接" : "Not connected"}</StatusLine>;
   const options = useQuery({
+    ...backgroundRead,
     queryKey: ["options", props.session.owner],
     queryFn: mau.options,
   });
@@ -203,6 +206,7 @@ export function AgentDetail(props: {
     onError: failed,
   });
   const liveModes = useQuery({
+    ...backgroundRead,
     queryKey: ["permission-modes", agent.id], queryFn: () => mau.permissionModes(agent.id), enabled: tab === "config" && !external,
   });
   const availableModes = liveModes.data?.[kernel ?? ""] ?? [];
@@ -393,8 +397,7 @@ export function AgentDetail(props: {
         ) : tab === "abilities" ? (
           <SettingsSection title={zh ? "连接器" : "Connectors"}
             action={<TextButton onClick={() => openSettings({ section: "connectors" })}>{zh ? "管理" : "Manage"}</TextButton>}>
-            {accounts.isPending ? <ListRow muted title={zh ? "正在读取…" : "Loading…"} />
-              : accounts.isError ? <ListRow muted title={errorMessage(t, accounts.error instanceof ApiError ? accounts.error.code : "request_failed")} />
+            {!accounts.data ? <ListRow muted title="…" />
               : usable.length ? usable.map((account) => {
                 const product = productFor(productIdFor(account), usable);
                 return <ListRow key={account.id} icon={<AppMark id={productIdFor(account)} />}
@@ -441,21 +444,19 @@ export function AgentDetail(props: {
                   trailing={
                     <SelectMenu
                       label={t("permission.title")}
-                      disabled={setPermission.isPending || !liveModes.isSuccess || liveModes.isFetching}
+                      disabled={setPermission.isPending || !liveModes.isSuccess || liveModes.fetchStatus !== "idle"}
                       value={availableModes.some(mode => mode === permissionMode) ? permissionMode : null}
-                      placeholder={permissionMode !== "default" && liveModes.isSuccess && !availableModes.includes(permissionMode) ? t("permission.unavailable") : permissionLabel(t, permissionMode, kernel)}
+                      placeholder={!liveModes.data ? "…" : permissionMode !== "default" && !availableModes.includes(permissionMode) ? t("permission.unavailable") : permissionLabel(t, permissionMode, kernel)}
                       readOnly={!availableModes.length && permissionMode === "default"}
                       options={permissionOptions(t, availableModes.length ? availableModes : ["default"], kernel)}
                       onChange={(value) => {
                         const mode = value as PermissionMode;
-                        if (mode !== permissionMode && !setPermission.isPending) setPermission.mutate(mode);
+                        if (liveModes.isSuccess && liveModes.fetchStatus === "idle" && mode !== permissionMode && !setPermission.isPending) setPermission.mutate(mode);
                       }}
                     />
                   }
                 />
               )}
-              {!external && liveModes.isError ? <ListRow tone="action" onClick={() => void liveModes.refetch()}
-                title={zh ? "无法读取审批方式，重试" : "Cannot read approval modes. Retry"} /> : null}
               {external ? null : sharedRow ?? <ListRow title={t("env.profile")} trailing={<span className="mau-profile-value">{profile?.label ?? "—"}</span>} />}
             </SettingsSection>
             <SettingsSection>

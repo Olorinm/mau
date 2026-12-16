@@ -92,7 +92,7 @@ export const mauApiReference: ApiRoute[] = [
   route("GET", "/doctor", "The available runtimes and their authentication status when known."),
   route("GET", "/starter-teams/plan", "Preview the initial team on this service."),
   route("POST", "/starter-teams/apply", "Create the initial team or finish a partial setup.", teamInput, "manage"),
-  route("POST", "/starter-teams/login", "Open Terminal on local macOS to sign in, optionally installing Claude or Codex first.", loginInput, "owner"),
+  route("POST", "/starter-teams/login", "Open Terminal on local macOS to sign in, optionally installing Antigravity, Claude or Codex first.", loginInput, "owner"),
   route("GET", "/onboarding", "Current team introduction."),
   route("POST", "/onboarding/permission", "Choose the starter team's permission mode in the owner's browser.", starterPermissionInput, "owner"),
   route("POST", "/onboarding/action", "Start, skip or replay the introduction.", guideAction, "manage"),

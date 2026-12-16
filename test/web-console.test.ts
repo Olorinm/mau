@@ -416,6 +416,39 @@ async function newPartnerDialog(page: Page) {
     partner: dialog.getByRole("combobox", { name: "伙伴", exact: true }), create: dialog.getByRole("button", { name: "创建" }) };
 }
 
+it.skipIf(!built)("keeps new partner creation disabled until both environment and live permissions recover", async () => {
+  const f = await mauFixture(cleanup, { webRoot });
+  await f.api(f.path, { profileId: "cloud" });
+  expect((await f.settled()).state).toBe("ready");
+  const { page } = await browser(f);
+  const posted: unknown[] = [];
+  page.on("request", req => {
+    if (req.method() === "POST" && req.url().endsWith("/_mau/v1/agents")) posted.push(req.postDataJSON());
+  });
+  let available = false;
+  for (const endpoint of ["options", "permission-modes"]) {
+    await page.route("**/" + endpoint, route => available ? route.continue() : route.fulfill({ status: 503, json: { error: "request_failed" } }));
+  }
+  const failed = (endpoint: string) => page.waitForResponse(res => res.url().endsWith("/" + endpoint) && res.status() === 503);
+  const options = failed("options");
+  const form = await newPartnerDialog(page);
+  await form.dialog.getByLabel("名称").fill("writer");
+  await options;
+  await see(form.create).toBeDisabled();
+  await see(form.dialog).not.toContainText(/读取失败|重试/);
+  available = true;
+  await see(form.create).toBeEnabled();
+  available = false;
+  const modes = failed("permission-modes");
+  await form.kind("与伙伴共用").click();
+  await modes;
+  await see(form.create).toBeDisabled();
+  await see(form.dialog).not.toContainText(/读取失败|重试/);
+  available = true;
+  await see(form.create).toBeEnabled();
+  expect(posted).toEqual([]);
+}, 30000);
+
 it.skipIf(!built)(
   "a partner created in another partner's environment is usable at once; profiles show its duty and who shares the environment",
   async () => {
@@ -1093,11 +1126,11 @@ it.skipIf(!built)("connects Gmail after consent, returns to its page, edits perm
   await see(settings.getByRole("button", { name: "Google 日历", exact: true })).toHaveCount(0);
   await see(settings.getByRole("heading", { name: "精选" })).toHaveCount(0);
   await see(settings.locator(".agent-status-line").first()).toBeVisible();
-  // An unavailable policy is reported; the user can reload it.
+  // Unsupported policies expose no controls or manual retry prompt.
   await settings.getByRole("button", { name: "Gmail", exact: true }).click();
   await see(settings.getByRole("heading", { name: "Gmail" })).toBeVisible();
   await see(page).toHaveURL(/#\/settings\/connectors\/gmail$/);
-  await see(settings.getByText("无法读取权限设置")).toBeVisible();
+  await see(settings.getByText(/无法读取权限设置|重试/)).toHaveCount(0);
   await see(settings.getByRole("combobox")).toHaveCount(0);
   await see(settings.getByRole("button", { name: "重置为默认" })).toHaveCount(0);
   await settings.getByRole("button", { name: "所有连接器" }).click();
@@ -1302,7 +1335,7 @@ it.skipIf(!built)("browser connection: new sites open directly or always ask, an
       { id: "alice-browser", kind: "browser", label: "浏览器", state: "connected", verification: "provider", scopes: [], assignedAgents: [f.agent.id] }] } });
     if (path.endsWith("/policy")) return route.fulfill({ status: 404, json: { error: "not_found" } });
     if (path.endsWith("/access")) {
-      if (!supported) return route.fulfill({ status: 404, json: { error: "connection_access_unavailable" } });
+      if (!supported) return route.fulfill({ status: 503, json: { error: "connection_access_unavailable" } });
       if (request.method() === "PUT") {
         const change = request.postDataJSON(); changes.push(change);
         access = "remove" in change ? { ...access, sites: access.sites.filter(site => site !== change.remove) } : { ...access, ...change };
@@ -1312,14 +1345,16 @@ it.skipIf(!built)("browser connection: new sites open directly or always ask, an
     return route.fulfill({ json: { state: "connected", verification: "provider", scopes: [] } });
   });
   await page.reload();
+  const outage = page.waitForResponse(response => response.url().endsWith("/access") && response.status() === 503);
   await page.evaluate(() => { location.hash = "#/settings/connectors/browser"; });
   const settings = page.getByRole("dialog", { name: "设置" });
   await see(settings.getByRole("heading", { name: "浏览器" })).toBeVisible();
-  // A server without site permissions shows no setting for them.
-  await see(settings.getByText("无法读取权限设置")).toBeVisible();
+  // No permissions can be changed until the background retry succeeds.
+  await outage;
+  await see(settings.getByText(/无法读取权限设置|重试/)).toHaveCount(0);
   await see(settings.getByRole("combobox", { name: "新网站" })).toHaveCount(0);
+  expect(changes).toEqual([]);
   supported = true;
-  await page.reload();
   const detail = page.getByRole("dialog", { name: "设置" });
   await see(detail.getByRole("combobox", { name: "新网站" })).toHaveText(/直接访问/);
   await detail.getByRole("combobox", { name: "新网站" }).click();

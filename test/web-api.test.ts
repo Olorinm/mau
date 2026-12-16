@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiError, accessExpiredEvent, request, safeExternalUrl } from "../web/src/api/http.js";
+import { backgroundRead, readDelay } from "../web/src/api/read-retry.js";
 import { bootSession, logout, reloadDrafts, reloadReplyKeys, saveReloadDrafts, saveReloadReplyKeys } from "../web/src/api/session.js";
 import { mauApi, routerApi } from "../web/src/api/client.js";
 import { errorMessage, translator } from "../web/src/i18n.js";
@@ -22,6 +23,18 @@ function stubFetch(respond: (call: Call) => Response) {
   return calls;
 }
 afterEach(() => { vi.unstubAllGlobals(); });
+
+it("backs off transient reads without repeating denials or ignoring a server retry delay", () => {
+  const failed = new ApiError("request_failed", 500);
+  expect([0, 1, 2, 3, 4, 5].map(i => readDelay(i, failed))).toEqual([1000, 2000, 4000, 8000, 15000, 15000]);
+  expect(readDelay(0, new ApiError("rate_limited", 429, { retryAfterMs: 20000 }))).toBe(20000);
+  for (const status of [0, 408, 429, 500, 503]) {
+    expect(backgroundRead.retry(100, new ApiError("request_failed", status))).toBe(true);
+  }
+  for (const status of [401, 403, 404, 409]) {
+    expect(backgroundRead.retry(0, new ApiError("request_failed", status))).toBe(false);
+  }
+});
 
 it("bounds stalled requests and preserves caller cancellation", async () => {
   vi.stubGlobal("fetch", (_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
