@@ -2034,7 +2034,6 @@ function activityItemElapsedMs(item: ActivityItem): number | undefined {
 
 function formatElapsedMs(elapsedMs: number | undefined): string {
   if (elapsedMs === undefined || elapsedMs < 0) return "";
-  if (elapsedMs >= 0 && elapsedMs < 1000) return "<1s";
   const totalSeconds = Math.round(elapsedMs / 1000);
   if (totalSeconds <= 0) return "";
   if (totalSeconds < 60) return `${totalSeconds}s`;

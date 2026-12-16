@@ -1782,7 +1782,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         </div>
       )}
       <KernelLoginDialog kernel={kernelLogin?.kernel} seat={kernelLogin?.seat}
-        onRun={plan?.canOpenTerminal && kernelLogin ? () => openTerminal(kernelLogin.kernel.id) : undefined}
+        onRun={plan?.canOpenTerminal && kernelLogin ? () => openTerminal(kernelLogin.kernel) : undefined}
         onClose={()=>setKernelLogin(undefined)}/>
       {creating ? <CreateAgentDialog session={session} partners={activeAgents} onClose={() => setCreating(false)}
         onCreated={(id) => { setCreating(false); void agents.refetch().then(() => startDm(id)); }} /> : null}

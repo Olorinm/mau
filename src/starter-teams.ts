@@ -34,7 +34,14 @@ export const starterPermissionInput = z.strictObject({
   choice: z.enum(["default", "bypass"]),
   confirmBypass: z.literal(true).optional(),
 });
-export const loginInput = z.strictObject({ kernel: z.enum(["agy", "claude", "codex"]) });
+export const loginInput = z.union([
+  z.strictObject({ kernel: z.enum(["agy", "claude", "codex"]) }),
+  z.strictObject({ kernel: z.enum(["claude", "codex"]), install: z.literal(true) }),
+]);
+const installCommands = {
+  claude: "curl -fsSL https://claude.ai/install.sh | bash && claude auth login",
+  codex: "npm install -g @openai/codex && codex login",
+};
 const loginCommands: Record<z.infer<typeof loginInput>["kernel"], string> = {
   agy: "agy login",
   claude: "claude auth login",
@@ -114,6 +121,7 @@ export class StarterTeams {
     private dismissed: (id: string) => boolean,
     private native: boolean,
     private enabled: boolean,
+    private terminalOwner?: string,
   ) {}
   private team(owner: string) {
     return this.store.get<Team>(collection, owner);
@@ -132,6 +140,8 @@ export class StarterTeams {
       return {
         ...item,
         offered: offered.includes(item.kernel),
+        ...(!item.installed && (item.kernel === "claude" || item.kernel === "codex")
+          ? { installCommand: installCommands[item.kernel] } : {}),
         ...(cached ? { modelSource: "saved", models: cached.models, defaultModel: cached.defaultModel } : {}),
       };
     };
@@ -185,7 +195,7 @@ export class StarterTeams {
     return {
       template: "starter",
       enabled: this.enabled,
-      canOpenTerminal: this.canOpenTerminal(),
+      canOpenTerminal: this.canOpenTerminal(owner),
       profileId: profile?.id,
       kernels,
       seats,
@@ -194,26 +204,32 @@ export class StarterTeams {
       teamId: team?.id,
     };
   }
-  canOpenTerminal() {
-    return this.native && process.platform === "darwin";
+  canOpenTerminal(owner: string) {
+    return this.native && process.platform === "darwin" && owner === this.terminalOwner;
   }
-  async openLoginTerminal(input: unknown, webOwner: boolean) {
-    const { kernel } = loginInput.parse(input);
+  async openLoginTerminal(owner: string, input: unknown, webOwner: boolean) {
+    const action = loginInput.parse(input);
     if (!webOwner) throw new RouterError("human_confirmation_required", 403);
-    if (!this.canOpenTerminal()) throw new RouterError("terminal_open_unsupported", 400);
-    const codex = kernel === "codex" ? findCodex() : undefined;
-    const command = loginCommands[kernel];
+    if (!this.canOpenTerminal(owner)) throw new RouterError("terminal_open_unsupported", 400);
+    const { kernel } = action;
+    const installing = "install" in action;
+    const command = installing ? installCommands[action.kernel] : loginCommands[kernel];
+    const codex = !installing && kernel === "codex" ? findCodex() : undefined;
+    // Only fixed commands can be run verbatim. A discovered app path is always a quoted executable.
+    const script = codex?.desktop
+      ? 'tell application "Terminal" to do script ((quoted form of item 1 of argv) & " login")'
+      : 'tell application "Terminal" to do script (item 1 of argv)';
     try {
       await runFile(
-        "osascript",
+        "/usr/bin/osascript",
         ["-e", "on run argv", "-e", 'tell application "Terminal" to activate',
-          "-e", 'tell application "Terminal" to do script ((quoted form of item 1 of argv) & " " & item 2 of argv)',
-          "-e", "end run", codex?.desktop ? codex.command : kernel, command.slice(kernel.length + 1)],
+          "-e", script, "-e", "end run", codex?.desktop ? codex.command : command],
         { timeout: 10_000 },
       );
     } catch {
       throw new RouterError("terminal_open_failed", 502);
     }
+    delete this.probe;
     return { opened: true, kernel, command };
   }
   private permissionVersion(owner: string, team: Team | undefined, guide: ReturnType<typeof guideView>) {

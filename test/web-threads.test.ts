@@ -1568,7 +1568,12 @@ it.skipIf(!built)("reads real completed-turn usage in the composer and switches 
   await page.evaluate(() => { location.hash = "#/settings/usage"; });
   const settings = page.locator(".mau-usage");
   await see(settings.locator(".mau-stick")).toHaveCount(24);
-  await see(settings).toContainText("0/1 已计价");
+  await see(settings.locator(".mau-stats span")).toHaveText(["总 Token", "等价 API", "缓存命中率", "运行耗时"]);
+  await see(settings.locator(".mau-stats strong").first()).toHaveText("4.31M");
+  await see(settings.locator(".mau-stats small")).toHaveText("1 轮");
+  await see(settings.locator(".mau-stats > div").nth(1)).toHaveAttribute("title", /0\/1 已计价/);
+  await see(settings).not.toContainText("已计价");
+  await see(settings.locator("p.mau-note")).toHaveCount(0);
   await see(settings).toContainText("按模型统计");
   await see(settings.locator("details")).toHaveCount(0);
   await see(settings.locator(".mau-cols").first()).toHaveText("输入输出金额");
@@ -1590,6 +1595,14 @@ it.skipIf(!built)("keeps local usage out of team totals and combines billed mode
   await page.route("**/usage?**", async route => {
     const response = await route.fetch();
     const report = await response.json();
+    if (route.request().url().includes("range=7d")) {
+      await route.fulfill({ json: {
+        ...report, local: true, total: {
+          ...report.team, known: { ...report.team.known, output: 1 }, measured: true,
+        },
+      } });
+      return;
+    }
     const row = (input: number) => ({
       ...report.team, input, measured: true, known: { input: 1, output: 1, cacheWrite: 1, cached: 1 },
       pricing: { amount: input / 100, priced: 1, catalog: 1, unpriced: 0, reported: 0 },
@@ -1624,5 +1637,12 @@ it.skipIf(!built)("keeps local usage out of team totals and combines billed mode
   await page.getByRole("option", { name: "仅 Mau 团队" }).click();
   await see(usage).not.toContainText("Claude Code");
   await see(model).toContainText("$0.10");
+  await usage.getByText("过去 24 小时").click();
+  await page.getByRole("option", { name: "近 7 天" }).click();
+  const tokens = usage.locator(".mau-stats strong").first();
+  await see(tokens).toHaveText("—");
+  await usage.getByText("仅 Mau 团队").click();
+  await page.getByRole("option", { name: "全部本机工具" }).click();
+  await see(tokens).toHaveText("0");
   expect(errors).toEqual([]);
 }, 60000);

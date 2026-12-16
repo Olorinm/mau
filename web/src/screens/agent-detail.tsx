@@ -433,7 +433,6 @@ export function AgentDetail(props: {
             </SettingsSection>
             <SettingsSection title={zh ? "运行方式" : "Runtime"}>
               <ListRow title={zh ? "内核" : "Kernel"}
-                subtitle={!props.summary.contextReported && <span className="mau-context-note">{zh ? "未上报上下文，暂不自动换窗" : "No context size yet. Automatic rotation paused."}</span>}
                 trailing={<span className="mau-profile-value">{kernel ?? "—"}</span>} />
               {external ? null : modelRows()}
               {external ? null : (
@@ -457,11 +456,6 @@ export function AgentDetail(props: {
               )}
               {!external && liveModes.isError ? <ListRow tone="action" onClick={() => void liveModes.refetch()}
                 title={zh ? "无法读取审批方式，重试" : "Cannot read approval modes. Retry"} /> : null}
-              {!external && permissionMode === "ask" ? <ListRow muted title={
-                props.summary.permissionSemantics === "workspace-write" ? (zh ? "允许工作区内写入，其他操作按内核规则询问" : "Workspace writes allowed. Other operations follow kernel policy.") :
-                props.summary.permissionSemantics === "pi-tool-approval" ? (zh ? "按 Pi 的工具审批规则询问" : "Uses Pi tool approvals") :
-                (zh ? "由内核决定何时询问，连接器另行授权" : "The kernel decides when to ask. Connectors have separate permissions.")
-              } /> : null}
               {external ? null : sharedRow ?? <ListRow title={t("env.profile")} trailing={<span className="mau-profile-value">{profile?.label ?? "—"}</span>} />}
             </SettingsSection>
             <SettingsSection>

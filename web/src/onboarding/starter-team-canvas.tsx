@@ -4,7 +4,7 @@ import { useI18n } from "../i18n";
 import { MauMark } from "../mau-mark";
 
 import { KernelLoginDialog } from "./kernel-login-dialog";
-import { modelTag, starterSeats, type KernelId, type KernelInfo, type StarterSeat } from "./starter-team";
+import { modelTag, starterSeats, type KernelInfo, type StarterSeat } from "./starter-team";
 import "./onboarding.css";
 
 // The starter partners keep their figures wherever their seeds are drawn.
@@ -25,7 +25,7 @@ export function StarterTeamCanvas({ seats, pending, onStart, onBlank, onOpenTerm
   /** No team: the owner creates partners themselves. */
   onBlank(): void;
   /** Available on local macOS native installs: opens Terminal.app to run the kernel login command. */
-  onOpenTerminal?: ((kernel: KernelId) => Promise<void>) | undefined;
+  onOpenTerminal?: ((kernel: KernelInfo) => Promise<void>) | undefined;
 }) {
   const { language } = useI18n(), zh = language === "zh-CN", at = zh ? 0 : 1;
 
@@ -91,7 +91,7 @@ export function StarterTeamCanvas({ seats, pending, onStart, onBlank, onOpenTerm
         </div>
       </div>
       <KernelLoginDialog kernel={login?.kernel} seat={login?.seat}
-        onRun={onOpenTerminal && login ? () => onOpenTerminal(login.kernel.id) : undefined}
+        onRun={onOpenTerminal && login ? () => onOpenTerminal(login.kernel) : undefined}
         onClose={() => setLogin(undefined)} />
     </main>
   );

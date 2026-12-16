@@ -3,7 +3,7 @@ import type { Session } from "../api/session";
 import { refreshPreferences } from "../settings/preferences";
 import { request } from "../api/http";
 import { newIdempotencyKey } from "../api/ledger";
-import { starterSeats, starterKernels, type KernelId, type StarterSeat, type StarterRole } from "./starter-team";
+import { starterSeats, starterKernels, type KernelId, type KernelInfo, type StarterSeat, type StarterRole } from "./starter-team";
 
 interface Guide {
   version: number;
@@ -17,7 +17,7 @@ interface Guide {
   peers: { id: string; name: string; kernel: string }[];
 }
 interface Plan {
-  report?: { kernels: { kernel: string; installed: boolean; auth: string }[] };
+  report?: { kernels: { kernel: string; installed: boolean; auth: string; installCommand?: string }[] };
   enabled: boolean;
   canOpenTerminal?: boolean;
   kernels: KernelId[];
@@ -42,7 +42,8 @@ export function fromPlan(plan: Plan): StarterSeat[] {
       duty: [item.duty, spec.duty[1]],
       state: item.state,
       ...(item.kernel ? { kernel: { ...starterKernels[item.kernel], model: item.model ?? "default" } } : {}),
-      ...(item.state === "active" ? {} : { wants: { ...starterKernels[item.preferred], status } }),
+      ...(item.state === "active" ? {} : { wants: { ...starterKernels[item.preferred], status,
+        ...(status === "missing" && probe?.installCommand ? { installCommand: probe.installCommand } : {}) } }),
     };
   });
 }
@@ -108,10 +109,10 @@ export function useTeam({ token, owner }: Session, empty: boolean) {
     update(next);
     return next;
   };
-  const openTerminal = async (kernel: KernelId) => {
+  const openTerminal = async (kernel: KernelInfo) => {
     await request<{ opened: boolean; kernel: KernelId; command: string }>(root + "/starter-teams/login", {
       token,
-      body: { kernel },
+      body: { kernel: kernel.id, ...(kernel.status === "missing" && kernel.installCommand ? { install: true } : {}) },
     });
   };
   return { guide: guide.data, plan: plan.data, apply, action, permission, single, openTerminal };

@@ -212,3 +212,56 @@ it.skipIf(!existsSync(webRoot + "index.html")).each(["light", "dark"] as const)(
     expect(errors).toEqual([]);
   }, 60000,
 );
+
+it.skipIf(!existsSync(webRoot + "index.html"))("lets the owner copy missing kernel commands and sends only the approved action on local macOS", async () => {
+  const f = await partnersFixture(cleanup, { webRoot });
+  await f.service.delete(alice, f.agent.id);
+  const browser = await chromium.launch({ headless: true });
+  cleanup.push(() => browser.close());
+  const page = await browser.newPage({ locale: "zh-CN", reducedMotion: "reduce", extraHTTPHeaders: f.edgeHeaders() });
+  const commands = {
+    claude: "curl -fsSL https://claude.ai/install.sh | bash && claude auth login",
+    codex: "npm install -g @openai/codex && codex login",
+  };
+  const actions: unknown[] = [];
+  let local = true;
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", { value: {
+      writeText: async (value: string) => sessionStorage.setItem("test-copy", value),
+    } });
+  });
+  await page.route("**/starter-teams/plan", route => route.fulfill({ json: {
+    enabled: true, canOpenTerminal: local, kernels: [],
+    report: { kernels: ["agy", "claude", "codex"].map(kernel => ({
+      kernel, installed: false, auth: "unknown", installCommand: commands[kernel as keyof typeof commands],
+    })) },
+    seats: ["leader", "advisor", "engineer"].map((role, i) =>
+      ({ role, preferred: ["agy", "claude", "codex"][i], state: "waiting", duty: role })),
+  } }));
+  await page.route("**/starter-teams/login", route => {
+    actions.push(route.request().postDataJSON());
+    return route.fulfill({ json: { opened: true } });
+  });
+  await page.goto(f.base);
+  const modal = page.locator(".mau-onb-login");
+  const install = modal.getByRole("button", { name: "打开终端安装并登录" });
+  await page.locator(".mau-onb-seat-main").first().click();
+  await see(modal).toContainText("尚未安装");
+  await see(install).toHaveCount(0);
+  await modal.getByText("知道了").click();
+  for (const [index, [kernel, command]] of Object.entries(commands).entries()) {
+    await page.locator(".mau-onb-seat-main").nth(index + 1).click();
+    await modal.locator(".mau-onb-command").click();
+    expect(await page.evaluate(() => sessionStorage.getItem("test-copy"))).toBe(command);
+    expect(actions).toHaveLength(index);
+    await install.click();
+    await see(modal).toHaveCount(0);
+    expect(actions[index]).toEqual({ kernel, install: true });
+  }
+  local = false;
+  await page.reload();
+  await page.locator(".mau-onb-seat-main").nth(1).click();
+  await see(modal.locator("code")).toHaveText(commands.claude);
+  await see(install).toHaveCount(0);
+  expect(actions).toHaveLength(2);
+}, 60000);

@@ -6,8 +6,7 @@ import type { SessionUsage, UsageSummary } from "./api/client";
 export function compact(n: number) {
   return n >= 1e6 ? Number((n / 1e6).toFixed(2)) + "M" : n >= 1000 ? Number((n / 1000).toFixed(1)) + "K" : String(n);
 }
-export function duration(ms: number, zh = true) {
-  if (ms < 1000) return zh ? "<1 秒" : "<1s";
+export function duration(ms: number) {
   const s = Math.floor(ms / 1000);
   return s >= 3600
     ? Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m"
@@ -29,7 +28,7 @@ export function ContextMeter({ usage: u, zh }: { usage: SessionUsage; zh: boolea
   const stats = [
     [zh ? "上下文" : "Context", u.context == null ? "—" : compact(u.context) + (percent == null ? "" : " / " + compact(u.capacity!))],
     [zh ? "缓存读取" : "Cache read", u.known?.cached ? compact(u.cached) : "—"],
-    [zh ? "耗时" : "Time", u.durationMs == null ? "—" : duration(u.durationMs, zh)],
+    [zh ? "耗时" : "Time", u.durationMs == null ? "—" : duration(u.durationMs)],
     [zh ? "金额" : "Cost", amount(u)],
   ];
   const [state, set] = useState<"hover" | "pin" | "closed">("closed");

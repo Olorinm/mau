@@ -595,7 +595,8 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     res.json(result);
   });
   const starter = new StarterTeams(businessStore, environments, modelSettings, router.service,
-    id => !!partners.dismissedAt(id), options.environments.execution === "native", options.nativeWork.partnerTools);
+    id => !!partners.dismissedAt(id), options.environments.execution === "native", options.nativeWork.partnerTools,
+    edgeIdentity ? undefined : localOwner(config.serverName));
   const webOwner = (req: express.Request, res: express.Response) =>
     !res.locals.principal.operator && res.locals.principal.via !== "edge-service" &&
     req.get("sec-fetch-site") === "same-origin" && !!req.get("origin");
@@ -607,7 +608,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   product.get("/starter-teams/plan", async (_req,res) => res.json(await starter.plan(res.locals.owner)));
   product.post("/starter-teams/apply", async (req,res) => res.json(await starter.apply(res.locals.owner,req.body)));
   product.post("/starter-teams/login", async (req,res) => {
-    res.json(await starter.openLoginTerminal(req.body, webOwner(req,res)));
+    res.json(await starter.openLoginTerminal(res.locals.owner, req.body, webOwner(req,res)));
   });
   product.get("/onboarding", (_req,res) => res.json(starter.view(res.locals.owner)));
   product.post("/onboarding/permission", async (req,res) =>

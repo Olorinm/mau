@@ -28,7 +28,7 @@ export function SettingsModal({ session, route, onSignOut }: { session: Session;
   const page = (section: SettingsSection) => {
     switch (section) {
       case "general": return <GeneralPage session={session} />;
-      case "collaboration": return <CollaborationPage session={session} />;
+      case "collaboration": return <CollaborationPage />;
       case "usage": return <Usage session={session} zh={zh} />;
       case "connectors": return <ConnectorsPage session={session} {...(route.item ? { item: route.item } : {})} />;
       case "channels": return <ChannelsPage session={session} />;

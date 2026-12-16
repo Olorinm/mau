@@ -123,19 +123,38 @@ function Summary({ report, zh, all }: { report: UsageReport; zh: boolean; all: b
     <span>{zh ? "输入" : "Input"}</span><span>{zh ? "输出" : "Output"}</span><span>{zh ? "金额" : "Cost"}</span>
   </span>;
   const date = report.priceDate && new Date(report.priceDate).toLocaleDateString(zh ? "zh-CN" : "en-US");
+  const known = (["input", "cached", "cacheWrite", "output"] as const).filter(k => total.known[k] > 0);
+  const tokens = known.reduce((sum, key) => sum + total[key], 0);
   const measures = [
-    [
-      zh ? "运行耗时" : "Run time",
-      total.turns && total.durationMs != null ? duration(total.durationMs, zh) : "—",
-      zh ? total.turns + " 轮" : total.turns + " turns",
-    ],
-    [zh ? "未缓存输入" : "Uncached", field(total, "input"), (zh ? "输出 " : "Output ") + field(total, "output")],
-    [
-      zh ? "缓存命中率" : "Cache hit rate",
-      cacheShare(total),
-      (zh ? "读 " : "Read ") + field(total, "cached") + (total.cacheWrite ? (zh ? " · 写 " : " · Write ") + field(total, "cacheWrite") : ""),
-    ],
-    [zh ? "参考金额" : "Estimated cost", amount(total), total.pricing.unpriced ? coverage(total) + (zh ? " 已计价" : " priced") : total.pricing.catalog ? "models.dev" : ""],
+    {
+      label: zh ? "总 Token" : "Total tokens",
+      value: known.length ? compact(tokens) : "—",
+      hint: [
+        (zh ? "未缓存输入 " : "Uncached input ") + field(total, "input"),
+        (zh ? "缓存读取 " : "Cache read ") + field(total, "cached"),
+        (zh ? "缓存写入 " : "Cache write ") + field(total, "cacheWrite"),
+        (zh ? "输出 " : "Output ") + field(total, "output"),
+      ].join(" · "),
+    },
+    {
+      label: zh ? "等价 API" : "API equivalent",
+      value: amount(total),
+      hint: [
+        total.pricing.priced + total.pricing.unpriced > 0 && coverage(total) + (zh ? " 已计价" : " priced"),
+        total.pricing.catalog > 0 && (date ? "models.dev (" + date + ")" : "models.dev"),
+      ].filter(Boolean).join(" · "),
+    },
+    {
+      label: zh ? "缓存命中率" : "Cache hit rate",
+      value: cacheShare(total),
+      hint: (zh ? "读 " : "Read ") + field(total, "cached") + (zh ? " · 写 " : " · Write ") + field(total, "cacheWrite"),
+    },
+    {
+      label: zh ? "运行耗时" : "Run time",
+      value: total.turns && total.durationMs != null ? duration(total.durationMs) : "—",
+      sub: total.turns + (zh ? " 轮" : " turns"),
+      hint: all ? (zh ? "仅 Mau 团队" : "Mau team only") : undefined,
+    },
   ];
   const seven = buckets.length === 7;
   const peak = Math.max(1, ...buckets.map((b) => b.input));
@@ -147,11 +166,11 @@ function Summary({ report, zh, all }: { report: UsageReport; zh: boolean; all: b
     <>
       <SettingsSection panel={false}>
         <div className="mau-stats">
-          {measures.map(([key, value, sub]) => (
-            <div key={key}>
-              <span>{key}</span>
+          {measures.map(({ label, value, sub, hint }) => (
+            <div key={label} title={hint}>
+              <span>{label}</span>
               <strong>{value}</strong>
-              <small>{sub}</small>
+              {sub && <small>{sub}</small>}
             </div>
           ))}
         </div>
@@ -221,10 +240,6 @@ function Summary({ report, zh, all }: { report: UsageReport; zh: boolean; all: b
             : empty}
         </div>
       </SettingsSection>
-      {(date || all) && <p className="mau-note">
-        {[date && (zh ? "价格按 models.dev (" + date + ") 折算" : "Prices from models.dev (" + date + ")"),
-          all && (zh ? "耗时与话题仅统计 Mau" : "Time and topics cover Mau only")].filter(Boolean).join(zh ? "；" : ". ")}
-      </p>}
     </>
   );
 }

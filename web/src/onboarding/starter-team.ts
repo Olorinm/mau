@@ -14,6 +14,7 @@ export interface KernelInfo {
   model: string;
   /** What signs it in, run in a terminal. */
   login: string;
+  installCommand?: string;
 }
 export const starterKernels: Record<KernelId, KernelInfo> = {
   agy: { id: "agy", product: "Antigravity", model: "gemini-4-neon", login: "agy login" },

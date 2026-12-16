@@ -63,9 +63,7 @@ export function GeneralPage({ session }: { session: Session }) {
  * 对话与协作: the thresholds and defaults the product itself keeps. How a partner should behave (when to open a
  * thread, how to write) is said to the partner, not set here.
  */
-export function CollaborationPage({session}: {session: Session}) {
-  const agents = useQuery({ queryKey: ["agents", session.owner], queryFn: () => mauApi(session.token).agents(), refetchInterval: 15000 });
-  const missing = agents.data?.filter(agent => !agent.dismissed && !agent.contextReported).map(agent => agent.agent.name);
+export function CollaborationPage() {
   const { language, t } = useI18n(), zh = language === "zh-CN";
   const preferences = usePreferences(), ready = usePreferenceState() === "ready";
   const confirm = useConfirm();
@@ -93,11 +91,7 @@ export function CollaborationPage({session}: {session: Session}) {
     {!ready ? <PreferenceNotice /> : <>
     <SettingsSection title={zh ? "上下文" : "Context"}>
       <ListRow title={autoRotate}
-        subtitle={<>{zh ? "对话又长又久未活动时，下一条消息从新的上下文开始；聊天记录和记忆都保留。" : "When a conversation is long and has gone quiet, the next message starts a fresh context. History and memory are kept."}
-          {preferences["session.autoRotate"] !== "off" && (agents.isError
-            ? <span className="mau-context-note">{zh ? "上下文状态读取失败" : "Could not load context status"}</span>
-            : !!missing?.length && <span className="mau-context-note">{missing.join("、")}{zh ? " 未上报上下文，暂不自动换窗" : " — no context size yet, automatic rotation paused"}</span>)}
-        </>}
+        subtitle={zh ? "对话又长又久未活动时，下一条消息从新的上下文开始；聊天记录和记忆都保留。" : "When a conversation is long and has gone quiet, the next message starts a fresh context. History and memory are kept."}
         trailing={select("session.autoRotate", autoRotate, [
           { value: "saving", label: zh ? "节省" : "Saving", description: zh ? "超过 100K 且空闲 4 小时" : "Over 100K and idle 4 hours" },
           { value: "balanced", label: zh ? "平衡" : "Balanced", description: zh ? "超过 200K 且空闲 12 小时" : "Over 200K and idle 12 hours" },
