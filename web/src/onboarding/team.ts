@@ -1,11 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Session } from "../api/session";
+import { refreshPreferences } from "../settings/preferences";
 import { request } from "../api/http";
 import { newIdempotencyKey } from "../api/ledger";
 import { starterSeats, starterKernels, type KernelId, type StarterSeat, type StarterRole } from "./starter-team";
 
 interface Guide {
   version: number;
+  permissionVersion?: number;
   stage: "pending" | "welcome" | "discuss" | "done";
   leaderId?: string;
   partial: boolean;
@@ -74,6 +76,25 @@ export function useTeam({ token, owner }: Session, empty: boolean) {
       void guide.refetch();
     },
   });
+  const permission = useMutation({
+    mutationFn: (choice: "bypass" | "default") =>
+      request<Guide>(root + "/onboarding/permission", {
+        token,
+        body: {
+          version: guide.data?.version,
+          preferenceVersion: guide.data?.permissionVersion,
+          choice,
+          ...(choice === "bypass" ? { confirmBypass: true } : {}),
+        },
+      }),
+    retry: false,
+    onSuccess: update,
+    onSettled: () => {
+      void refreshPreferences();
+      void queries.invalidateQueries({ queryKey: ["agents", owner] });
+      void guide.refetch();
+    },
+  });
   const action = async (action: "replay" | "skip" | "delegate", text?: string) => {
     const next = await request<Guide>(root + "/onboarding/action", {
       token,
@@ -88,5 +109,5 @@ export function useTeam({ token, owner }: Session, empty: boolean) {
       body: { kernel },
     });
   };
-  return { guide: guide.data, plan: plan.data, apply, action, single, openTerminal };
+  return { guide: guide.data, plan: plan.data, apply, action, permission, single, openTerminal };
 }

@@ -37,6 +37,12 @@ export function guideView(store: DurableStore, owner: string) {
     question: guide?.question,
   };
 }
+export function finishPermissionQuestion(store: DurableStore, owner: string, version: number) {
+  const guide = read(store, owner);
+  if (guide?.stage !== "welcome" || guide.version !== 1 || guide.version !== version)
+    throw new RouterError("onboarding_changed", 409);
+  store.set(collection, owner, { ...guide, version: version + 1 });
+}
 export function act(store: DurableStore, owner: string, input: unknown) {
   const { action, key, version, text } = guideAction.parse(input);
   const guide = read(store, owner);

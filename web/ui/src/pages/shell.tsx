@@ -26,6 +26,7 @@ export function AppShell({
   logo,
   label,
   destinations,
+  action,
   selectedId,
   expandedId,
   dropTarget,
@@ -40,6 +41,7 @@ export function AppShell({
   /** The accessible name of the destinations. */
   label: string;
   destinations: readonly Destination[];
+  action?: ReactNode;
   selectedId?: string;
   /** The destination that has opened something over the page (a list to choose from), when one has. */
   expandedId?: string;
@@ -94,6 +96,7 @@ export function AppShell({
                 <span className="app-switch-label">{item.label}</span>
               </button>
             ))}
+            {action}
           </nav>
         </header>
         <main className="workspace af-workspace">{children}</main>

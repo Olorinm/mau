@@ -17,7 +17,12 @@ export function LeaderGuide({ leader }: { leader: PartnerRef }) {
   );
 }
 
-export function LeaderGuideQuestion({ teammates, thread, discuss, onTry }: {
+export function LeaderGuideQuestion({ teammates, thread, discuss, permission, onTry }: {
+  permission: {
+    mutate(choice: "default" | "bypass"): void;
+    isPending: boolean;
+    isError: boolean;
+  } | undefined;
   teammates: readonly PartnerRef[];
   thread: boolean;
   discuss: boolean;
@@ -45,14 +50,35 @@ export function LeaderGuideQuestion({ teammates, thread, discuss, onTry }: {
     <div className="mau-question-dock mau-onb-qdock">
       <ChatProvider Button={Button}>
         <QuestionForm
-          pending={false}
-          questions={[{
+          key={permission ? "permission" : "start"}
+          pending={permission?.isPending ?? false}
+          error={permission?.isError && <div className="thread-approval-error" role="alert">
+            {zh ? "权限未能全部保存，请检查伙伴权限后重试，或保持默认确认。" : "Could not save all changes. Check partner permissions and retry or keep defaults."}
+          </div>}
+          questions={[permission ? {
+            id: "onboarding-permission",
+            title: zh
+              ? "当前小队和新伙伴执行操作前，要先问你吗？\n本机运行没有容器隔离。跳过审批后，伙伴可直接执行命令、读写文件。"
+              : "Should this team and new partners ask before acting?\nLocal runs have no container isolation. Skipping approvals lets partners run commands and edit files without asking.",
+            allowCustom: false,
+            options: [
+              { value: "bypass", label: zh ? "全部跳过审批（更流畅，无需每次点确认）· 推荐" : "Skip all approvals (fewer interruptions) · Recommended" },
+              { value: "default", label: zh ? "保持默认确认（更稳妥，执行前询问我）" : "Keep default approvals (safer, ask before acting)" },
+            ],
+          } : {
             id: "onboarding-start",
             title: zh ? "先试哪一招？" : "Which move first?",
             allowCustom: false,
             options,
           }]}
-          onChoose={(value) => { const draft = drafts[value]; if (draft) onTry(draft, value === "delegate"); }}
+          onChoose={(value) => {
+            if (permission) {
+              if (value === "bypass" || value === "default") permission.mutate(value);
+              return;
+            }
+            const draft = drafts[value];
+            if (draft) onTry(draft, value === "delegate");
+          }}
           onWrite={() => undefined}
         />
       </ChatProvider>

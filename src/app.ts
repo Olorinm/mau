@@ -42,6 +42,7 @@ import { ModelSettings } from "./model-settings.js";
 import { privateConnections, ownerPrivateAdmission } from "./owner-private.js";
 import { chatChannelApplication } from "./feishu-entry.js";
 import { readGuards } from "./outbound-guards.js";
+import type { SelfUpdate } from "./cli/self-update.js";
 import { LocalRestart, type RestartService } from "./local-restart.js";
 
 export type { AppDirectory, AppSummary } from "./apps.js";
@@ -85,7 +86,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   environments?: () => Promise<Environments>;
   /** The owner's apps, from the deployment's app service. Without it the console is told there is none. */
   apps?: AppDirectory;
-} = {}, serving: { webRoot?: string; restart?: RestartService; desktopProof?(challenge: unknown): { instance: string; proof: string } | undefined } = {}) {
+} = {}, serving: { updates?: SelfUpdate; webRoot?: string; restart?: RestartService; desktopProof?(challenge: unknown): { instance: string; proof: string } | undefined } = {}) {
   const base = dirname(resolve(optionsFile));
   const guards = readGuards(base);
   const options = optionsSchema.parse(JSON.parse(readFileSync(optionsFile, "utf8")));
@@ -432,6 +433,11 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
         return { agentId, peak, main: !!main, title, name: names.get(String(agentId)) };
       }) });
   });
+  let stopUpdates: (() => void) | undefined;
+  product.get("/local/update", (_req, res) => {
+    tokenOwner(res);
+    res.json({ ...(serving.updates?.status() ?? { status: "unavailable" }), pid: serving.restart?.pid, restarting: restart?.pending });
+  });
   product.get("/local/idle", (_req,res) => {
     const idle = ownerLedgers(tokenOwner(res)).every(({ledger}) => ledger.sessions().every(({sessionKey}) => {
       const { queuedInputs, activeTurns } = ledger.busy(sessionKey);
@@ -570,19 +576,22 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   });
   const starter = new StarterTeams(businessStore, environments, modelSettings, router.service,
     id => !!partners.dismissedAt(id), options.environments.execution === "native", options.nativeWork.partnerTools);
+  const webOwner = (req: express.Request, res: express.Response) =>
+    !res.locals.principal.operator && res.locals.principal.via !== "edge-service" &&
+    req.get("sec-fetch-site") === "same-origin" && !!req.get("origin");
   product.get("/preferences", (_req,res) => res.json(preferenceView(businessStore,res.locals.owner)));
   product.patch("/preferences", (req,res) => {
-    const webOwner = !res.locals.principal.operator && req.get("sec-fetch-site")==="same-origin" && !!req.get("origin");
-    res.json(patchPreferences(businessStore,res.locals.owner,req.body,webOwner));
+    res.json(patchPreferences(businessStore,res.locals.owner,req.body,webOwner(req,res)));
   });
   product.get("/doctor", async (_req,res) => res.json(await starter.doctor(res.locals.owner)));
   product.get("/starter-teams/plan", async (_req,res) => res.json(await starter.plan(res.locals.owner)));
   product.post("/starter-teams/apply", async (req,res) => res.json(await starter.apply(res.locals.owner,req.body)));
   product.post("/starter-teams/login", async (req,res) => {
-    const webOwner = !res.locals.principal.operator && req.get("sec-fetch-site")==="same-origin" && !!req.get("origin");
-    res.json(await starter.openLoginTerminal(req.body, webOwner));
+    res.json(await starter.openLoginTerminal(req.body, webOwner(req,res)));
   });
   product.get("/onboarding", (_req,res) => res.json(starter.view(res.locals.owner)));
+  product.post("/onboarding/permission", async (req,res) =>
+    res.json(await starter.choosePermission(tokenOwner(res), req.body, webOwner(req,res))));
   product.post("/onboarding/action", (req,res) => res.json(starter.action(res.locals.owner,req.body)));
   product.get("/options", (_req, res) => res.json({
     environments: environments.profiles(res.locals.owner).map(profile =>
@@ -798,13 +807,15 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
         ...(error instanceof MemoryError ? { details: error.details } : {}) });
   });
   const sshServers = new Set<() => void>();
-  return { app, router, environments, proactive, facts, partners, completedTurns, restart, start: async () => { await connectorRuntime?.start(); await router.start(); proactive.start(); completedTurns.start(); nativeRelay.start(); if (options.nativeWork.partnerTools) partners.start(); },
+  return { app, router, environments, proactive, facts, partners, completedTurns, restart, start: async () => { await connectorRuntime?.start(); await router.start(); proactive.start(); completedTurns.start();
+    stopUpdates = serving.updates?.start(() => preferences(businessStore, "@owner:localhost")["updates.auto"]);
+    nativeRelay.start(); if (options.nativeWork.partnerTools) partners.start(); },
     // One upgrade listener: Router's ledger event socket (`/_agent-router/v1/web/socket`) first, then SSH, which
     // answers 404 for every other path.
     attach: (server: Server) => { sshServers.add(attachSsh(server, async req => (await authenticateRequest(req)).ownerId,
       (owner, agentId, keyId) => environments.connectSsh(owner, agentId, keyId),
       (req, socket, head) => router.upgrade(req, socket, head))); },
-    close: async () => { restart?.close(); for (const close of sshServers) close(); await proactive.close(); await partners.close(); await completedTurns.close(); await usage.close(); await nativeRelay.close(); await environments.close(); externals.close(); await router.close(); await connectorRuntime?.close(); proactiveStore.close(); businessStore.close(); } };
+    close: async () => { stopUpdates?.(); restart?.close(); for (const close of sshServers) close(); await proactive.close(); await partners.close(); await completedTurns.close(); await usage.close(); await nativeRelay.close(); await environments.close(); externals.close(); await router.close(); await connectorRuntime?.close(); proactiveStore.close(); businessStore.close(); } };
 }
 
 function assertThreadText(text: string) {

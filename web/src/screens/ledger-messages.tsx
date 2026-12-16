@@ -693,7 +693,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const groupEntries = list.filter((chat) => chat.kind === "group").map(chatEntry);
   const otherEntries = otherChats.map(chatEntry);
   const allEntries = [...agentEntries, ...groupEntries, ...otherEntries];
-  const {guide,plan,apply,action,single,openTerminal} = useTeam(session, agents.isSuccess && agents.data.length===0);
+  const {guide,plan,apply,action,permission,single,openTerminal} = useTeam(session, agents.isSuccess && agents.data.length===0);
   const [kernelLogin,setKernelLogin] = useState<{kernel:KernelInfo;seat:string}>();
   const delegateDraft = useRef<string | undefined>(undefined);
   const guideFailed = (error:unknown) => toast({kind:"error",title:failureMessage(t,error)});
@@ -1728,7 +1728,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
                 ? { empty: activeView.error || threadStalled ? null : !activeView.loaded || activeView.hasOlder ? <LoadingSurface label={t("common.loading")} /> : t("threads.empty") }
                 : !activeView.loaded ? { empty: <LoadingSurface label={t("common.loading")} /> } : {})}
               messages={isThread ? threadMessages : shownMessages}
-              dock={<>{!isThread && welcome ? <LeaderGuideQuestion teammates={peers} thread={canOpenThread} discuss={!!guide?.canDiscuss && canDiscuss}
+              dock={<>{!isThread && welcome ? <LeaderGuideQuestion permission={guide.permissionVersion === undefined ? undefined : permission} teammates={peers} thread={canOpenThread} discuss={!!guide?.canDiscuss && canDiscuss}
                 onTry={(text, delegate) => { delegateDraft.current = delegate ? activeChat.chatId : undefined; insertPrompt(text); }} />
                 : !isThread && discuss && leader ? <DiscussNextStep leader={leader} reviewers={peers.slice(0, 2)}
                   onPrefill={text => { insertPrompt(text.replace("上面的方案", "以下问题").replace("the plan above", "this question") + "\n" + (guide?.question ?? "")); finishGuide(); }}

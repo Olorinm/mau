@@ -118,3 +118,97 @@ it.skipIf(!existsSync(webRoot + "index.html")).each(["light", "dark"] as const)(
   },
   100000,
 );
+
+it.skipIf(!existsSync(webRoot + "index.html")).each([true, false])(
+  "shows only one update control and drains through the owner API (desktop=%s)",
+  async desktop => {
+    const f = await partnersFixture(cleanup, { webRoot });
+    const browser = await chromium.launch();
+    cleanup.push(() => browser.close());
+    const page = await browser.newPage({ locale: "zh-CN", extraHTTPHeaders: f.edgeHeaders() });
+    const messages: any[] = [], requests: unknown[] = [], errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+    await page.exposeFunction("nativeMessage", (body: any) => {
+      if (body.action === "updateState") messages.push(body);
+    });
+    await page.addInitScript(native => {
+      sessionStorage.setItem("mau.localToken", "alice");
+      if (native) Object.assign(window, { webkit: { messageHandlers: { mauNative: { postMessage: (window as any).nativeMessage } } } });
+    }, desktop);
+    let ready = true;
+    await page.route("**/_mau/v1/info", route => route.fulfill({ json: { login: "local" } }));
+    await page.route("**/_mau/v1/local/update", route => route.fulfill({ json: ready
+      ? { status: "ready", currentVersion: "1.0.0", targetVersion: "1.1.0", pid: 42 }
+      : { status: "current", currentVersion: "1.1.0", pid: 43 } }));
+    await page.route("**/_mau/v1/local/restart", route => {
+      requests.push(route.request().postDataJSON());
+      return route.fulfill({ status: 202, json: { status: "scheduled" } });
+    });
+    await page.goto(f.base);
+    const button = page.locator('[data-id="update"]');
+    if (desktop) {
+      await expect.poll(() => messages.at(-1)).toMatchObject({ ready: true, restarting: false, targetVersion: "v1.1.0" });
+      await see(button).toHaveCount(0);
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event("mau:apply-update"));
+        window.dispatchEvent(new Event("mau:apply-update"));
+      });
+      await expect.poll(() => messages.at(-1)?.restarting).toBe(true);
+    } else {
+      await see(button).toBeVisible();
+      await button.click();
+      await see(button).toBeDisabled();
+    }
+    await see(page.getByText("任务结束后将自动重启更新")).toBeVisible();
+    expect(requests).toEqual([{ pid: 42, fromHost: false }]);
+    ready = false;
+    await page.evaluate(() => window.dispatchEvent(new Event("mau:session-restored")));
+    if (desktop) await expect.poll(() => messages.at(-1)?.ready).toBe(false);
+    await see(button).toHaveCount(0);
+    expect(errors).toEqual([]);
+  }, 45_000,
+);
+
+it.skipIf(!existsSync(webRoot + "index.html")).each(["light", "dark"] as const)(
+  "asks for starter permissions only on an explicit click in %s",
+  async (theme) => {
+    const f = await partnersFixture(cleanup, {
+      webRoot,
+      runtimes: { "personal--bypass": { available: true, permissionVariant: { mode: "bypass", baseId: "personal" } } },
+    });
+    await f.service.delete(alice, f.agent.id);
+    const browser = await chromium.launch({ headless: true });
+    cleanup.push(() => browser.close());
+    const page = await browser.newPage({
+      locale: "zh-CN", colorScheme: theme, reducedMotion: "reduce", extraHTTPHeaders: f.edgeHeaders(),
+      viewport: { width: 1320, height: 850 },
+    });
+    const errors: string[] = [], submissions: unknown[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
+    page.on("request", (req) => {
+      if (req.url().endsWith("/onboarding/permission")) submissions.push(req.postDataJSON());
+    });
+    await page.goto(f.base);
+    await page.getByText("带这支小队开工").click();
+    const dock = page.locator(".mau-onb-qdock");
+    await see(dock.getByText(/本机运行没有容器隔离/)).toBeVisible({ timeout: 35000 });
+    await see(dock.locator(".selected")).toHaveCount(0);
+    const mode = async () => (await f.api("/preferences")).data.data["partners.defaultPermissionMode"];
+    expect(await mode()).toBe("default");
+    expect(submissions).toEqual([]);
+    await page.evaluate(() => document.fonts.ready.then(() => true));
+    if (process.env.MAU_SHOTS) {
+      await page.screenshot({ path: process.env.MAU_SHOTS + "/onboarding-" + theme + ".png", animations: "disabled" });
+    }
+    const bypass = theme === "light", choice = bypass ? "bypass" : "default";
+    await dock.getByRole("button", { name: bypass ? /全部跳过审批/ : /保持默认确认/ }).click();
+    await see(dock.getByText("先试哪一招？")).toBeVisible({ timeout: 15000 });
+    expect(submissions).toEqual([{ version: 1, preferenceVersion: 0, choice, ...(bypass ? { confirmBypass: true } : {}) }]);
+    expect(await mode()).toBe(choice);
+    for (const agent of f.service.agents(alice)) expect(f.mau.environments.permissionMode(agent.id)).toBe(choice);
+    expect(f.turns).toHaveLength(0);
+    expect(errors).toEqual([]);
+  }, 60000,
+);

@@ -72,6 +72,17 @@ try {
     '#!/bin/sh\nset -eu\nbase=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)\nexport PATH="$base/bin:$PATH"\nexec "$base/bin/node" "$base/dist/cli.js" "$@"\n',
   );
   chmodSync(join(stage, "bin/mau"), 0o755);
+  const desktop = platform === "darwin-arm64";
+  if (desktop) {
+    execFileSync("bash", ["macos/build.sh", "--no-install"], {
+      env: { ...process.env, MAU_PORTABLE_BUILD: "1", MAU_DESKTOP_URL: "", MAU_DESKTOP_DIR: "", MAU_LAUNCH_AGENT_LABEL: "" },
+      stdio: "inherit",
+    });
+    mkdirSync(join(stage, "macos"));
+    const app = join(stage, "macos/Mau.app");
+    execFileSync("ditto", ["macos/build/Mau.app", app]);
+    execFileSync("codesign", ["--verify", "--deep", "--strict", app]);
+  }
   const files = [
     "package.json",
     "components.json",
@@ -91,7 +102,7 @@ try {
     "node_modules/@olorinm/agent-host/dist/service/cli.js",
   ])
     if (!existsSync(entry)) throw Error("Missing " + entry);
-  execFileSync("tar", ["-czf", destination, ...files, "-C", stage, "bin", "LICENSE.node"], {
+  execFileSync("tar", ["-czf", destination, ...files, "-C", stage, "bin", "LICENSE.node", ...(desktop ? ["macos/Mau.app"] : [])], {
     env: { ...process.env, COPYFILE_DISABLE: "1" },
     stdio: "inherit",
   });

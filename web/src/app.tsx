@@ -1,6 +1,7 @@
 import "./upgrade.css";
 import { useThemePreference } from "./theme";
 import { MauMark } from "./mau-mark";
+import { UpdateAction } from "./settings/updates";
 import { connectPreferences } from "./settings/preferences";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -161,6 +162,7 @@ export function App() {
         logo={<MauMark weight={26} />}
         label={zh ? "主导航" : "Navigation"}
         destinations={destinations}
+        action={!session.edge && <UpdateAction session={session} />}
         selectedId="messages"
         {...(launcher ? { expandedId: "apps" } : {})}
         dropTarget={dropping}

@@ -11,11 +11,12 @@ import { useAvatarAppearance } from "../avatar";
 import { privacyPolicyUrl } from "./connectors";
 import { PurgeChatDialog } from "../screens/purge-chat-dialog";
 
+import { UpdateSettings } from "./updates";
 import { closeSettings } from "./route";
 import { resetPreferences, setPreference, usePreferences, type Preferences } from "./preferences";
 
 /** 通用: language, how the console looks and reads, and the way back into the team introduction. */
-export function GeneralPage() {
+export function GeneralPage({ session }: { session: Session }) {
   const { language, setLanguage } = useI18n(), zh = language === "zh-CN";
   const [theme, setTheme] = useThemePreference();
   const [avatar, setAvatar] = useAvatarAppearance();
@@ -42,6 +43,7 @@ export function GeneralPage() {
           options={[{ value: "standard", label: zh ? "标准" : "Standard" }, { value: "wide", label: zh ? "宽屏" : "Wide" }]}
           onChange={(value) => setPreference("ui.readingWidth", value)} />} />
     </SettingsSection>
+    {!session.edge && <UpdateSettings session={session} />}
     <SettingsSection>
       <ListRow title={zh ? "团队引导" : "Team introduction"}
         subtitle={zh ? "回到与 Leader 的第一次对话，再走一遍分工与 /discuss。" : "Back to the first conversation with the Leader: delegation, then /discuss."}

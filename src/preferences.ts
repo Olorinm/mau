@@ -3,6 +3,7 @@ import { RouterError } from "@agent-router/server";
 import type { DurableStore } from "./store.js";
 
 const fields = {
+  "updates.auto": z.boolean(),
   "ui.fontSize": z.enum(["small", "standard", "large"]),
   "ui.readingWidth": z.enum(["standard", "wide"]),
   "session.autoRotate": z.enum(["saving", "balanced", "long", "off"]),
@@ -14,6 +15,7 @@ export type Preferences = z.infer<z.ZodObject<typeof fields>>;
 type Key = keyof Preferences;
 const keys = Object.keys(fields) as Key[];
 const defaults: Preferences = {
+  "updates.auto": true,
   "ui.fontSize": "standard",
   "ui.readingWidth": "standard",
   "session.autoRotate": "balanced",
@@ -22,6 +24,7 @@ const defaults: Preferences = {
   "partners.defaultPermissionMode": "default",
 };
 const descriptions: Record<Key, string> = {
+  "updates.auto": "自动下载更新，等你确认后重启。",
   "ui.fontSize": "调整对话正文的文字大小。",
   "ui.readingWidth": "宽屏模式适合查看长代码与宽表格，不影响侧栏宽度。",
   "session.autoRotate": "大上下文闲置后自动换新，保留历史记录。",
@@ -36,7 +39,12 @@ export const preferencePatch = z.strictObject({
 });
 const collection = "owner_preferences";
 function saved(store: DurableStore, owner: string) {
-  return store.get<{ version: number; overrides: Partial<Preferences> }>(collection, owner) ?? { version: 0, overrides: {} };
+  return store.get<{ version: number; overrides: Partial<Preferences>; permissionChosen?: boolean }>(collection, owner) ?? { version: 0, overrides: {} };
+}
+// Even an explicit choice of the default removes its override. Remember it across resets.
+export function unchosenPermissionVersion(store: DurableStore, owner: string) {
+  const current = saved(store, owner);
+  if (!current.permissionChosen && current.overrides["partners.defaultPermissionMode"] === undefined) return current.version;
 }
 export function preferences(store: DurableStore, owner: string): Preferences {
   return { ...defaults, ...saved(store, owner).overrides };
@@ -53,7 +61,7 @@ export function preferenceView(store: DurableStore, owner: string) {
         {
           value: data[key],
           default: defaults[key],
-          allowed: fields[key].options,
+          allowed: key === "updates.auto" ? [true, false] : fields[key].options,
           description: descriptions[key],
           requiresHuman: key === "partners.defaultPermissionMode" ? ["bypass"] : [],
         },
@@ -75,7 +83,8 @@ export function patchPreferences(store: DurableStore, owner: string, input: unkn
       if (value === null || value === defaults[key]) delete overrides[key];
       else Object.assign(overrides, { [key]: value });
     }
-    store.set(collection, owner, { version: version + 1, overrides });
+    const permissionChosen = current.permissionChosen || Object.hasOwn(changes, "partners.defaultPermissionMode");
+    store.set(collection, owner, { version: version + 1, overrides, permissionChosen });
     return preferenceView(store, owner);
   });
 }

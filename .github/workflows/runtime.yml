@@ -24,7 +24,13 @@ jobs:
       - run: npm install --global npm@11.16.0
       - run: node scripts/bootstrap.mjs
       - run: npm run build && npm run build:web
-      - run: node scripts/pack-runtime.mjs
+      - name: Check Apple Silicon desktop build tools
+        if: runner.os == 'macOS'
+        run: |
+          test "$(uname -m)" = arm64
+          xcrun swiftc --version
+      - name: Pack runtime including Mau.app on macOS
+        run: node scripts/pack-runtime.mjs
       - run: sh scripts/verify-runtime.sh
       - uses: actions/upload-artifact@v4
         with:

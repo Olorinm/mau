@@ -1,5 +1,5 @@
 import { preferencePatch } from "./preferences.js";
-import { loginInput, teamInput } from "./starter-teams.js";
+import { loginInput, starterPermissionInput, teamInput } from "./starter-teams.js";
 import { guideAction } from "./onboarding.js";
 import { z } from "zod";
 import { agentProfileName, routerApiReference, routerRouteScope } from "@agent-router/server";
@@ -93,6 +93,7 @@ export const mauApiReference: ApiRoute[] = [
   route("POST", "/starter-teams/apply", "Create the initial team or finish a partial setup.", teamInput, "manage"),
   route("POST", "/starter-teams/login", "Open a local terminal on macOS to run a kernel sign-in command.", loginInput, "owner"),
   route("GET", "/onboarding", "Current team introduction."),
+  route("POST", "/onboarding/permission", "Choose the starter team's permission mode in the owner's browser.", starterPermissionInput, "owner"),
   route("POST", "/onboarding/action", "Start, skip or replay the introduction.", guideAction, "manage"),
   { method: "GET", path: "/oauth/callback", scope: "read", summary: "Where a provider sends the owner's browser back after OAuth consent; not under /_mau/v1, not a JSON route, and accepted only from the browser that started the consent." },
   route("GET", "/info", "How to sign in and out; the only route that needs no sign-in."),
@@ -103,8 +104,9 @@ export const mauApiReference: ApiRoute[] = [
   route("POST", "/tokens", "Create an access token that lets an Access service token of the owner do more than read; the answer has the token, once.", apiInput.newToken, "owner"),
   route("DELETE", "/tokens/:id", "Revoke an access token.", undefined, "owner"),
   { ...route("GET", "/usage", "Summarize usage and time over range=24h or 7d. Only scope=all on a native local installation includes local tool logs. The default scope is mau."), scope: "owner" },
+  { ...route("GET", "/local/update", "Read the running version and any prepared runtime update."), scope: "owner" },
   { ...route("GET", "/local/idle", "Check for running turns and pending inputs across the owner's conversations."), scope: "owner" },
-  route("POST", "/local/restart", "Ask the local macOS LaunchAgent to restart once active conversations are idle.", apiInput.restart, "owner"),
+  route("POST", "/local/restart", "Ask the managed local service to restart once active conversations are idle.", apiInput.restart, "owner"),
 
   route("GET", "/agents", "The owner's partners, each with its kind, channel connections, duty, kernel, environment or computer, and dismissal."),
   route("POST", "/agents", "Create a partner with an environment of its own (profileId), in another partner's environment (shareWith), or as an agent on the owner's computer (kind external), which answers with a pairing code.", apiInput.newAgent, "manage"),
