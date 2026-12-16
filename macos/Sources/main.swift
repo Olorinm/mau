@@ -118,6 +118,7 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
     private var config = MauRuntimeConfig.resolve()
     private var window: NSWindow!
     private var webView: WKWebView!
+    private var updateAccessory: (controller: NSTitlebarAccessoryViewController, button: NSButton)?
     private var statusItem: NSStatusItem?
     private var serviceStatusMenuItem: NSMenuItem?
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
@@ -200,6 +201,57 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
             webView.isInspectable = true
         }
         window.contentView?.addSubview(webView)
+    }
+
+    // Right-side accessories take their height from AppKit. Remove the controller when
+    // idle so there is no empty reservation next to the window title.
+    private func showUpdate(version: String?, restarting: Bool = false) {
+        guard let version, !version.isEmpty else {
+            if let item = updateAccessory,
+               let index = window.titlebarAccessoryViewControllers.firstIndex(of: item.controller) {
+                window.removeTitlebarAccessoryViewController(at: index)
+            }
+            updateAccessory = nil
+            return
+        }
+        if updateAccessory == nil {
+            let accessory = NSTitlebarAccessoryViewController()
+            accessory.layoutAttribute = .trailing
+            let container = NSView(frame: NSRect(x: 0, y: 0, width: 40, height: 24))
+            let button = NSButton()
+            button.isBordered = false
+            button.imagePosition = .imageOnly
+            button.contentTintColor = .labelColor
+            button.target = self
+            button.action = #selector(applyUpdate)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(button)
+            NSLayoutConstraint.activate([
+                button.centerXAnchor.constraint(equalTo: container.centerXAnchor, constant: -2),
+                button.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+                button.widthAnchor.constraint(equalToConstant: 28),
+                button.heightAnchor.constraint(equalTo: container.heightAnchor)
+            ])
+            accessory.view = container
+            window.addTitlebarAccessoryViewController(accessory)
+            updateAccessory = (accessory, button)
+        }
+        guard let button = updateAccessory?.button else { return }
+        let title = restarting ? "等待任务结束后重启更新至 \(version)" : "\(version) 已就绪，点击重启更新"
+        button.image = NSImage(systemSymbolName: restarting ? "hourglass" : "arrow.down.circle",
+                               accessibilityDescription: title)?
+            .withSymbolConfiguration(.init(pointSize: 15, weight: .regular))
+        button.toolTip = title
+        button.setAccessibilityLabel(title)
+        button.isEnabled = !restarting
+    }
+
+    @objc private func applyUpdate() {
+        guard issued != nil, let url = webView.url, isMauLocalOrigin(url) else { return }
+        // The console owns the authenticated, idle-only restart. Never kickstart launchd here.
+        webView.callAsyncJavaScript("""
+            if (location.origin === origin) window.dispatchEvent(new Event("mau:apply-update"));
+            """, arguments: ["origin": config.baseURL.absoluteString], in: nil, in: .defaultClient, completionHandler: nil)
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -601,6 +653,10 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
             return
         }
         switch action {
+        case "updateState":
+            guard issued != nil else { return }
+            let version = body["ready"] as? Bool == true ? body["targetVersion"] as? String : nil
+            showUpdate(version: version, restarting: body["restarting"] as? Bool == true)
         case "renewSession", "reconnect":
             guard issued != nil else { return }
             refreshSession(requested: true)
@@ -677,6 +733,14 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
 
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
         download.delegate = self
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        showUpdate(version: nil)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        showUpdate(version: nil)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {

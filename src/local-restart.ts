@@ -64,7 +64,9 @@ export class LocalRestart {
     return { status: busy ? "scheduled" : "restarting", id: intent.id, expected: intent.expected };
   }
 
-  close() { clearInterval(this.timer); }
+  get pending() { return !!this.timer; }
+
+  close() { clearInterval(this.timer); delete this.timer; }
 
   private report(intent: Intent, text: string) {
     try {

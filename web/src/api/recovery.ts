@@ -2,9 +2,12 @@
  * rotations so the ledger, drafts, scroll anchors and in-flight uploads survive. */
 type Phase = "online" | "waiting" | "retrying" | "offline" | "local-auth" | "local-help" | "edge-auth";
 type Probe = (token: string) => Promise<string>;
-type Bridge = { postMessage(body: { action: string; session?: string }): void };
-const bridge = () => (globalThis as { webkit?: { messageHandlers?: { mauNative?: Bridge } } }).webkit?.messageHandlers?.mauNative;
-export const desktop = () => !!bridge();
+type Bridge = { postMessage(body:
+  | { action: "restartService" | "renewSession" | "reconnect"; session?: string }
+  | { action: "updateState"; ready: boolean; targetVersion: string; restarting: boolean }
+): void };
+export const desktopBridge = () => (globalThis as { webkit?: { messageHandlers?: { mauNative?: Bridge } } }).webkit?.messageHandlers?.mauNative;
+export const desktop = () => !!desktopBridge();
 export const rotationEvent = "mau:desktop-session";
 export const localTokenKey = "mau.localToken";
 export const authBlocked = (phase: Phase) => phase === "edge-auth" || phase === "local-auth" || phase === "local-help";
@@ -118,7 +121,7 @@ export class Recovery {
 
   private focus = () => { if (this.gate && !this.phase.startsWith("local-")) void this.check(); };
   retryNow = () => {
-    if (this.phase === "offline" && this.local && desktop()) bridge()?.postMessage({ action: "restartService", session: this.bearer });
+    if (this.phase === "offline" && this.local && desktop()) desktopBridge()?.postMessage({ action: "restartService", session: this.bearer });
     if (this.phase.startsWith("local-")) this.renew(true);
     else if (!this.gate) this.recovered();
     else void this.check();
@@ -126,7 +129,7 @@ export class Recovery {
 
   private renew(manual = false) {
     if (this.timeout) return;
-    const shell = bridge();
+    const shell = desktopBridge();
     if (!shell) { this.show("local-auth"); return; }
     this.timeout = setTimeout(() => {
       this.timeout = undefined;

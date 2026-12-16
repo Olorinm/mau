@@ -118,3 +118,54 @@ it.skipIf(!existsSync(webRoot + "index.html")).each(["light", "dark"] as const)(
   },
   100000,
 );
+
+it.skipIf(!existsSync(webRoot + "index.html")).each([true, false])(
+  "shows only one update control and drains through the owner API (desktop=%s)",
+  async desktop => {
+    const f = await partnersFixture(cleanup, { webRoot });
+    const browser = await chromium.launch();
+    cleanup.push(() => browser.close());
+    const page = await browser.newPage({ locale: "zh-CN", extraHTTPHeaders: f.edgeHeaders() });
+    const messages: any[] = [], requests: unknown[] = [], errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+    await page.exposeFunction("nativeMessage", (body: any) => {
+      if (body.action === "updateState") messages.push(body);
+    });
+    await page.addInitScript(native => {
+      sessionStorage.setItem("mau.localToken", "alice");
+      if (native) Object.assign(window, { webkit: { messageHandlers: { mauNative: { postMessage: (window as any).nativeMessage } } } });
+    }, desktop);
+    let ready = true;
+    await page.route("**/_mau/v1/info", route => route.fulfill({ json: { login: "local" } }));
+    await page.route("**/_mau/v1/local/update", route => route.fulfill({ json: ready
+      ? { status: "ready", currentVersion: "1.0.0", targetVersion: "1.1.0", pid: 42 }
+      : { status: "current", currentVersion: "1.1.0", pid: 43 } }));
+    await page.route("**/_mau/v1/local/restart", route => {
+      requests.push(route.request().postDataJSON());
+      return route.fulfill({ status: 202, json: { status: "scheduled" } });
+    });
+    await page.goto(f.base);
+    const button = page.locator('[data-id="update"]');
+    if (desktop) {
+      await expect.poll(() => messages.at(-1)).toMatchObject({ ready: true, restarting: false, targetVersion: "v1.1.0" });
+      await see(button).toHaveCount(0);
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event("mau:apply-update"));
+        window.dispatchEvent(new Event("mau:apply-update"));
+      });
+      await expect.poll(() => messages.at(-1)?.restarting).toBe(true);
+    } else {
+      await see(button).toBeVisible();
+      await button.click();
+      await see(button).toBeDisabled();
+    }
+    await see(page.getByText("任务结束后将自动重启更新")).toBeVisible();
+    expect(requests).toEqual([{ pid: 42, fromHost: false }]);
+    ready = false;
+    await page.evaluate(() => window.dispatchEvent(new Event("mau:session-restored")));
+    if (desktop) await expect.poll(() => messages.at(-1)?.ready).toBe(false);
+    await see(button).toHaveCount(0);
+    expect(errors).toEqual([]);
+  }, 45_000,
+);

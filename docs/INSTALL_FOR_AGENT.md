@@ -13,6 +13,6 @@ export PATH="$HOME/.local/bin:$PATH"
 mau doctor
 ```
 
-Installed runtimes check for updates after startup and every six hours. Turn off automatic downloads in General settings or with `mau config set updates.auto false`. Run `mau update --check` to inspect, `mau update` to prepare a verified newer runtime, or `mau update --restart` to also request an idle restart. The download icon appears when a managed service can restart into the prepared version. Source checkouts are skipped.
+Installed runtimes check for updates after startup and every six hours. Turn off automatic downloads in General settings or with `mau config set updates.auto false`. Run `mau update --check` to inspect, `mau update` to prepare a verified newer runtime, or `mau update --restart` to also request an idle restart. When a managed service can restart into the prepared version, the download icon appears in the Mau.app title bar or in the navigation rail in a browser. Source checkouts are skipped.
 
 Commands emit JSON. Use `--pretty` for indentation. On failure read the last JSON line of stderr. Only execute a non-null `fixCommand` after checking its relevance. If `requiresHuman` is true, describe `humanAction` to the user. Source installations retain the foreground `mau local` and Docker deployment workflows.

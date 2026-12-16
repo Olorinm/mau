@@ -28,7 +28,9 @@ async function setup() {
 it("waits for the initiating reply, confirms the new build once in that thread and never repeats the turn", async () => {
   const { f, id, owner, stop, first, finish, notices, boot } = await setup();
   expect(() => first.request(owner, 42, true)).toThrow("launch_agent_changed");
+  expect(first.pending).toBe(false);
   const plan = first.request(owner, 101, true);
+  expect(first.pending).toBe(true);
   expect(plan.status).toBe("scheduled");
   expect(first.request(owner, 101, true).id).toBe(plan.id);
   await f.settle(1700);
@@ -36,6 +38,7 @@ it("waits for the initiating reply, confirms the new build once in that thread a
   finish();
   await f.until(() => stop.mock.calls.length, "restart after idle");
   expect((await f.thread(f.agent.id, id)).some(e => e.kind === "message" && e.text === "Restart scheduled")).toBe(true);
+  expect(first.pending).toBe(false);
   expect(await boot().ready()).toMatchObject({ verified: true, id: plan.id });
   expect(await boot().ready()).toBeUndefined();
   expect(await notices()).toMatchObject([{ text: expect.stringContaining("new-build") }]);

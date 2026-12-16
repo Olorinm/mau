@@ -424,7 +424,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   let stopUpdates: (() => void) | undefined;
   product.get("/local/update", (_req, res) => {
     tokenOwner(res);
-    res.json({ ...(serving.updates?.status() ?? { status: "unavailable" }), pid: serving.restart?.pid });
+    res.json({ ...(serving.updates?.status() ?? { status: "unavailable" }), pid: serving.restart?.pid, restarting: restart?.pending });
   });
   product.get("/local/idle", (_req,res) => {
     const idle = ownerLedgers(tokenOwner(res)).every(({ledger}) => ledger.sessions().every(({sessionKey}) => {
