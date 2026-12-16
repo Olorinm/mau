@@ -34,6 +34,7 @@ export interface AgentSummary {
   kernel: string | null;
   /** Permission mode for managed partners: `default` asks per runtime policy; `bypass` skips native command/file approvals. */
   permissionMode?: PermissionMode | null;
+  permissionSemantics?: string | null;
   environment: EnvironmentView | null;
   /** `external`: it runs on the owner's own computer, which pairs with it; it has no environment. */
   kind: "managed" | "external";
@@ -57,16 +58,25 @@ export interface PartnerView {
   waiting: { messages: number; approvals: number };
   sharesEnvironmentOf?: string; recruitedBy?: PartnerRef; recruitedAt?: string; dismissedAt?: string;
 }
-export interface UsageReport {
-  now: number; local: boolean;
-  total: SessionUsage & { turns: number };
-  buckets: { at: number; input: number }[];
-  agents: { agentId: string; name?: string; measured: boolean; input: number; cached: number; output: number }[];
-  topics: { agentId: string; name?: string; title?: string; main: boolean; peak: number }[];
+export type UsageFields = Record<"input" | "cached" | "cacheWrite" | "output", number>;
+export interface UsageSummary extends UsageFields {
+  known: UsageFields;
+  measured: boolean;
+  coverage: Record<"complete" | "partial" | "missing" | "failed" | "pending", number>;
+  pricing: { amount: number | null; priced: number; unpriced: number; reported: number; catalog: number };
 }
-export interface SessionUsage {
-  input: number; cached: number; output: number; durationMs: number;
-  context?: number; capacity?: number; measured: boolean;
+export interface ModelUsage extends UsageSummary { model: string | null; provider: string | null }
+export interface UsageReport {
+  now: number; local: boolean; priceDate?: number; checkedAt?: number;
+  team: UsageSummary & { turns: number; durationMs: number | null };
+  buckets: { at: number; input: number; observed: boolean; partial: boolean }[];
+  agents: (UsageSummary & { agentId: string; name?: string; models: ModelUsage[] })[];
+  topics: { agentId: string; name?: string; title?: string; main: boolean; peak: number }[];
+  tools: (UsageSummary & { source: string; state: string; files: number; bad: number; checkedAt: number; models: ModelUsage[] })[];
+  models: ModelUsage[];
+}
+export interface SessionUsage extends UsageSummary {
+  durationMs: number | null; context?: number; capacity?: number;
 }
 /**
  * A session a partner works in beside its conversation with the owner: a thread. The owner opened it (`startedBy.id`

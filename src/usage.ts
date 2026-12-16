@@ -1,11 +1,14 @@
 import { chmodSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { sessionOf } from "./partner-sessions.js";
-import { scanLocalUsage, digest } from "./usage-files.js";
+import { scanLocalUsage, digest, type Scan } from "./usage-files.js";
+import { Prices, type UsageCall } from "./pricing.js";
+import { complete } from "./call-evidence.js";
 
 export interface Counts {
   input: number;
   cached: number;
+  cacheWrite?: number;
   output: number;
 }
 export interface Measurement extends Counts {
@@ -14,6 +17,9 @@ export interface Measurement extends Counts {
   context?: number;
   capacity?: number;
   thread?: string;
+  state?: "complete" | "partial" | "unavailable" | "pending" | "failed";
+  calls?: UsageCall[];
+  reportedUsd?: number;
 }
 export interface UsageTurn extends Measurement {
   owner: string;
@@ -21,38 +27,22 @@ export interface UsageTurn extends Measurement {
   sessionId: string;
   runId: string;
   at: number;
-  durationMs: number;
+  durationMs: number | null;
   main: boolean;
+  kernel?: string;
+  status?: string;
 }
 export type UsageScope = "mau" | "all";
 export type UsageRange = "24h" | "7d";
 
-const hour = 3600000;
-const empty = (): Counts => ({ input: 0, cached: 0, output: 0 });
-function add(to: Counts, from: Counts) {
-  to.input += from.input;
-  to.cached += from.cached;
-  to.output += from.output;
-}
-
-// One immutable row per run. A trigger maintains the small session read model used by
-// the existing thread list. A replay of the durable completion queue changes neither.
-export class UsageStore {
-  private db: DatabaseSync;
-  private insert;
-  private bySession;
-  private byMain;
-  private scanning?: Promise<void> | undefined;
-
-  constructor(
-    file: string,
-    private home?: string,
-  ) {
-    this.db = new DatabaseSync(file);
-    if (file !== ":memory:") chmodSync(file, 0o600);
-    this.db.exec(`
-      PRAGMA journal_mode=WAL;
-      PRAGMA synchronous=NORMAL;
+function migrate(db: DatabaseSync) {
+  const version = Number(db.prepare("PRAGMA user_version").get()!.user_version);
+  if (version === 1) return;
+  if (version !== 0) throw Error("unsupported_usage_schema");
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(`
+      DROP TRIGGER IF EXISTS accumulate;
       CREATE TABLE IF NOT EXISTS turns (
         owner TEXT, agentId TEXT, runId TEXT, sessionId TEXT, topic TEXT, main INTEGER,
         at INTEGER, durationMs INTEGER, input INTEGER, cached INTEGER, output INTEGER,
@@ -61,133 +51,329 @@ export class UsageStore {
       ) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS by_time ON turns(owner,at);
       CREATE INDEX IF NOT EXISTS native_threads ON turns(native);
-      CREATE TABLE IF NOT EXISTS totals (
-        owner TEXT, agentId TEXT, topic TEXT, main INTEGER, at INTEGER, durationMs INTEGER,
-        input INTEGER, cached INTEGER, output INTEGER, measured INTEGER, context INTEGER, capacity INTEGER,
-        PRIMARY KEY(owner,agentId,topic)
-      ) WITHOUT ROWID;
-      CREATE INDEX IF NOT EXISTS main_session ON totals(owner,agentId,main,at);
-      CREATE TRIGGER IF NOT EXISTS accumulate AFTER INSERT ON turns BEGIN
-        INSERT INTO totals VALUES(new.owner,new.agentId,new.topic,new.main,new.at,new.durationMs,
-          new.input,new.cached,new.output,new.measured,new.context,new.capacity)
-        ON CONFLICT(owner,agentId,topic) DO UPDATE SET
-          input=input+new.input,cached=cached+new.cached,output=output+new.output,
-          durationMs=durationMs+new.durationMs, measured=max(measured,new.measured),
-          context=CASE WHEN new.at>=at THEN new.context ELSE context END,
-          capacity=CASE WHEN new.at>=at THEN new.capacity ELSE capacity END,at=max(at,new.at);
-      END;
-      CREATE TABLE IF NOT EXISTS files (
-        file TEXT PRIMARY KEY, inode TEXT, mtime REAL, size INTEGER, byteOffset INTEGER, native TEXT, excluded INTEGER
-      );
-      CREATE TABLE IF NOT EXISTS external (
-        file TEXT, entry TEXT, agentId TEXT, at INTEGER, input INTEGER, cached INTEGER, output INTEGER,
-        PRIMARY KEY(file, entry)
-      );
+      ALTER TABLE turns ADD COLUMN model TEXT;
+      ALTER TABLE turns ADD COLUMN provider TEXT;
+      ALTER TABLE turns ADD COLUMN kernel TEXT;
+      ALTER TABLE turns ADD COLUMN cacheWrite INTEGER;
+      ALTER TABLE turns ADD COLUMN state TEXT DEFAULT 'partial';
+      ALTER TABLE turns ADD COLUMN status TEXT;
+      ALTER TABLE turns ADD COLUMN reportedUsd REAL;
+      UPDATE turns SET state='unavailable' WHERE measured=0;
+      CREATE TABLE usage_calls(owner TEXT,agentId TEXT,runId TEXT,entry TEXT,provider TEXT,model TEXT,input INTEGER,
+        cached INTEGER,cacheWrite INTEGER,output INTEGER,costUsd REAL,fact TEXT NOT NULL,
+        PRIMARY KEY(owner,agentId,runId,entry)) WITHOUT ROWID;
+      INSERT INTO usage_calls(owner,agentId,runId,entry,input,cached,output,fact)
+        SELECT owner,agentId,runId,'legacy',input,cached,output,json_object('id','legacy','input',input,'cached',cached,'output',output,'partial',1)
+        FROM turns WHERE measured=1;
+      DROP TABLE IF EXISTS totals;
+      CREATE INDEX by_topic ON turns(owner,agentId,topic,at);
+      CREATE INDEX by_context ON turns(owner,agentId,sessionId,at);
+      CREATE VIEW session_totals AS SELECT owner,agentId,topic,sum(durationMs) durationMs,sum(input) input,sum(cached) cached,
+        sum(cacheWrite) cacheWrite,sum(output) output,count(*) runs FROM turns GROUP BY owner,agentId,topic;
+      CREATE VIEW session_model_totals AS SELECT t.owner,t.agentId,t.topic,c.provider,c.model,sum(c.input) input,sum(c.cached) cached,
+        sum(c.cacheWrite) cacheWrite,sum(c.output) output FROM turns t JOIN usage_calls c USING(owner,agentId,runId)
+        GROUP BY t.owner,t.agentId,t.topic,c.provider,c.model;
+      CREATE VIEW context_snapshots AS SELECT owner,agentId,sessionId,context,capacity,at FROM
+        (SELECT *,row_number() OVER(PARTITION BY owner,agentId,sessionId ORDER BY at DESC,runId DESC) rn FROM turns) WHERE rn=1;
+      CREATE TABLE IF NOT EXISTS files(file TEXT PRIMARY KEY,inode TEXT,mtime REAL,size INTEGER,byteOffset INTEGER,native TEXT,excluded INTEGER);
+      ALTER TABLE files ADD COLUMN source TEXT;
+      ALTER TABLE files ADD COLUMN model TEXT;
+      ALTER TABLE files ADD COLUMN provider TEXT;
+      ALTER TABLE files ADD COLUMN bad INTEGER DEFAULT 0;
+      UPDATE files SET inode='' ;
+      CREATE TABLE IF NOT EXISTS external(file TEXT, entry TEXT, agentId TEXT, at INTEGER,input INTEGER,cached INTEGER,output INTEGER,PRIMARY KEY(file,entry));
+      ALTER TABLE external ADD COLUMN model TEXT;
+      ALTER TABLE external ADD COLUMN provider TEXT;
+      ALTER TABLE external ADD COLUMN cacheWrite INTEGER;
+      ALTER TABLE external ADD COLUMN fact TEXT;
       CREATE INDEX IF NOT EXISTS external_time ON external(at);
-    `);
-    this.insert = this.db.prepare("INSERT OR IGNORE INTO turns VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
-    const read = "SELECT input,cached,output,durationMs,measured,context,capacity FROM totals WHERE owner=? AND agentId=? AND ";
-    this.bySession = this.db.prepare(read + "topic=?");
-    this.byMain = this.db.prepare(read + "main=1 ORDER BY at DESC LIMIT 1");
+      PRAGMA user_version=1;
+      COMMIT;`);
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
   }
-
+}
+const fields = ["input", "cached", "cacheWrite", "output"] as const;
+function summary() {
+  return {
+    input: 0,
+    cached: 0,
+    cacheWrite: 0,
+    output: 0,
+    measured: false,
+    known: { input: 0, cached: 0, cacheWrite: 0, output: 0 },
+    coverage: { complete: 0, partial: 0, missing: 0, pending: 0, failed: 0 },
+    pricing: { amount: null as number | null, priced: 0, unpriced: 0, reported: 0, catalog: 0 },
+  };
+}
+type Summary = ReturnType<typeof summary>;
+function add(s: Summary, c: UsageCall | undefined, prices: Prices, reported?: number | null) {
+  if (c)
+    for (const k of fields)
+      if (c[k] != null) {
+        s.measured = true;
+        s[k] += c[k];
+        s.known[k]++;
+      }
+  if (!c) s.coverage.missing++;
+  else if (complete(c)) s.coverage.complete++;
+  else s.coverage.partial++;
+  const q = reported != null ? { amount: reported, origin: "reported" as const } : c && prices.quote(c);
+  if (q) {
+    s.pricing.amount = (s.pricing.amount ?? 0) + q.amount;
+    s.pricing.priced++;
+    s.pricing[q.origin]++;
+  } else s.pricing.unpriced++;
+}
+function modelRow(c?: UsageCall) {
+  return { model: c?.model ?? null, provider: c?.provider ?? null, ...summary() };
+}
+function group(map: Map<string, ReturnType<typeof modelRow>>, c?: UsageCall) {
+  const key = JSON.stringify([c?.provider, c?.model]);
+  if (!map.has(key)) map.set(key, modelRow(c));
+  return map.get(key)!;
+}
+function bucketsFor(range: UsageRange, now: number) {
+  const starts = Array.from({ length: range === "7d" ? 7 : 24 }, (_, i) => {
+    if (range === "24h") return now - (24 - i) * 3600000;
+    const d = new Date(now);
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - 6 + i);
+    return d.getTime();
+  });
+  return starts.map((at) => ({ at, input: 0, observed: false, partial: false }));
+}
+export class UsageStore {
+  private db: DatabaseSync;
+  // Meter requests can repeat on each thread index update. Keep computed totals until the
+  // corresponding topic changes or a new price snapshot becomes active.
+  private snapshots = new Map<string, Summary & { durationMs: number | null }>();
+  private priceVersion: number | undefined;
+  private scanning: Promise<Scan[]> | undefined;
+  constructor(
+    file: string,
+    private home?: string,
+    readonly prices = new Prices(),
+  ) {
+    this.db = new DatabaseSync(file);
+    if (file !== ":memory:") chmodSync(file, 0o600);
+    this.db.exec("PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL");
+    migrate(this.db);
+  }
   record(u: UsageTurn) {
-    return (
-      this.insert.run(
-        u.owner,
-        u.agentId,
-        u.runId,
-        u.sessionId,
-        sessionOf(u.sessionId),
-        +u.main,
-        u.at,
-        u.durationMs,
-        u.input,
-        u.cached,
-        u.output,
-        +u.measured,
-        u.context ?? null,
-        u.capacity ?? null,
-        u.peak,
-        u.thread ? digest(u.thread) : null,
-      ).changes > 0
-    );
+    const key = [u.owner, u.agentId, u.runId] as const;
+    const calls =
+      u.calls ??
+      (u.measured
+        ? [
+            {
+              id: "aggregate",
+              input: u.input,
+              cached: u.cached,
+              cacheWrite: u.cacheWrite,
+              output: u.output,
+              aggregate: true,
+            },
+          ]
+        : []);
+    const state = u.state ?? (calls.length ? (calls.every(complete) ? "complete" : "partial") : "unavailable");
+    const prior = this.db.prepare("SELECT state FROM turns WHERE owner=? AND agentId=? AND runId=?").get(...key);
+    if (
+      prior &&
+      (prior.state === "complete" ||
+        prior.state === state ||
+        state === "pending" ||
+        (prior.state === "partial" && state !== "complete"))
+    )
+      return false;
+    const first = calls[0],
+      single = calls.every((c) => c.provider === first?.provider && c.model === first?.model);
+    this.db.exec("BEGIN");
+    try {
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO turns(owner,agentId,runId,sessionId,topic,main,at,durationMs,input,cached,output,measured,
+        context,capacity,peak,native,model,provider,kernel,cacheWrite,state,status,reportedUsd) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        )
+        .run(
+          ...key,
+          u.sessionId,
+          sessionOf(u.sessionId),
+          +u.main,
+          u.at,
+          u.durationMs,
+          u.measured ? u.input : null,
+          u.measured ? u.cached : null,
+          u.measured ? u.output : null,
+          +u.measured,
+          u.context ?? null,
+          u.capacity ?? null,
+          u.peak,
+          u.thread ? digest(u.thread) : null,
+          single ? (first?.model ?? null) : null,
+          single ? (first?.provider ?? null) : null,
+          u.kernel ?? null,
+          u.cacheWrite ?? null,
+          state,
+          u.status ?? null,
+          u.reportedUsd ?? null,
+        );
+      this.db.prepare("DELETE FROM usage_calls WHERE owner=? AND agentId=? AND runId=?").run(...key);
+      const insert = this.db.prepare("INSERT INTO usage_calls VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
+      for (const c of calls)
+        insert.run(
+          ...key,
+          digest(c.id),
+          c.provider ?? null,
+          c.model ?? null,
+          c.input ?? null,
+          c.cached ?? null,
+          c.cacheWrite ?? null,
+          c.output ?? null,
+          c.costUsd ?? null,
+          JSON.stringify({ ...c, id: digest(c.id) }),
+        );
+      this.db.exec("COMMIT");
+      this.snapshots.delete(JSON.stringify([u.owner, u.agentId, sessionOf(u.sessionId)]));
+      return true;
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
   }
-
-  session(owner: string, agentId: string, topic?: string) {
-    const row = topic ? this.bySession.get(owner, agentId, topic) : this.byMain.get(owner, agentId);
-    if (!row) return;
-    const { measured, context, capacity, ...totals } = row;
-    return { ...totals, measured: !!measured, ...(context != null && { context }), ...(capacity && { capacity }) };
+  private rows(where: string, ...values: (string | number)[]) {
+    return this.db
+      .prepare(
+        `SELECT t.agentId,t.runId,t.sessionId,t.at,t.durationMs,t.state,t.reportedUsd,c.fact
+      FROM turns t LEFT JOIN usage_calls c USING(owner,agentId,runId) WHERE ${where} ORDER BY t.at,t.agentId,t.runId`,
+      )
+      .iterate(...values);
   }
-
+  session(owner: string, agentId: string, topic?: string, contextId?: string) {
+    const last = this.db
+      .prepare(
+        "SELECT topic,sessionId FROM turns WHERE owner=? AND agentId=? AND " +
+          (topic ? "topic=?" : "main=1") +
+          " ORDER BY at DESC,runId DESC LIMIT 1",
+      )
+      .get(owner, agentId, ...(topic ? [topic] : []));
+    if (!last || (contextId && sessionOf(contextId) !== last.topic)) return;
+    const current = this.db
+      .prepare(
+        "SELECT context,capacity FROM turns WHERE owner=? AND agentId=? AND sessionId=? ORDER BY at DESC,runId DESC LIMIT 1",
+      )
+      .get(owner, agentId, contextId ?? String(last.sessionId));
+    if (this.priceVersion !== this.prices.catalog?.fetchedAt) {
+      this.snapshots.clear();
+      this.priceVersion = this.prices.catalog?.fetchedAt;
+    }
+    const key = JSON.stringify([owner, agentId, last.topic]);
+    const context = {
+      ...(current?.context != null && { context: Number(current.context) }),
+      ...(current?.capacity && { capacity: Number(current.capacity) }),
+    };
+    const cached = this.snapshots.get(key);
+    if (cached) return { ...cached, ...context };
+    const s = summary();
+    let durationMs: number | null = 0,
+      previous;
+    for (const row of this.rows("t.owner=? AND t.agentId=? AND t.topic=?", owner, agentId, String(last.topic))) {
+      const first = previous !== row.runId;
+      if (first) {
+        durationMs = durationMs == null || row.durationMs == null ? null : durationMs + Number(row.durationMs);
+        previous = row.runId;
+      }
+      const reported = row.reportedUsd != null;
+      const c = row.fact ? JSON.parse(String(row.fact)) : undefined;
+      add(s, c, this.prices, reported ? (first ? Number(row.reportedUsd) : 0) : null);
+    }
+    if (this.snapshots.size >= 2048) this.snapshots.clear();
+    this.snapshots.set(key, { ...s, durationMs });
+    return { ...s, durationMs, ...context };
+  }
   async report(owner: string, range: UsageRange, scope: UsageScope, now = Date.now()) {
     const local = scope === "all" && !!this.home;
-    if (local) {
-      this.scanning ??= scanLocalUsage(this.db, this.home!).finally(() => {
-        this.scanning = undefined;
-      });
-      await this.scanning;
+    const scans = local
+      ? await (this.scanning ??= scanLocalUsage(this.db, this.home!).finally(() => {
+          this.scanning = undefined;
+        }))
+      : [];
+    const buckets = bucketsFor(range, now),
+      from = buckets[0]!.at;
+    const agents = new Map<string, Summary & { agentId: string; models: Map<string, ReturnType<typeof modelRow>> }>();
+    const team = { ...summary(), durationMs: 0 as number | null, turns: 0 };
+    const models = new Map<string, ReturnType<typeof modelRow>>();
+    let prior = "";
+    for (const row of this.rows("t.owner=? AND t.at>=? AND t.at<=?", owner, from, now)) {
+      const agentId = String(row.agentId),
+        key = JSON.stringify([agentId, row.runId]),
+        first = prior !== key;
+      if (first) {
+        team.turns++;
+        prior = key;
+        team.durationMs =
+          team.durationMs == null || row.durationMs == null ? null : team.durationMs + Number(row.durationMs);
+      }
+      const agent = agents.get(agentId) ?? { agentId, ...summary(), models: new Map() };
+      agents.set(agentId, agent);
+      const c: UsageCall | undefined = row.fact ? JSON.parse(String(row.fact)) : undefined;
+      for (const s of [team, agent]) {
+        add(s, c, this.prices, row.reportedUsd == null ? null : first ? Number(row.reportedUsd) : 0);
+        if (row.state === "failed" || row.state === "pending") s.coverage[row.state]++;
+      }
+      for (const map of [models, agent.models]) add(group(map, c), c, this.prices);
+      const bucket = buckets.findLast((b) => b.at <= Number(row.at))!;
+      if (c?.inputTotal != null || c?.input != null || c?.cached != null || c?.cacheWrite != null) {
+        bucket.observed = true;
+        bucket.input += c.inputTotal ?? (c.input ?? 0) + (c.cached ?? 0) + (c.cacheWrite ?? 0);
+      }
+      if (!c || !complete(c)) bucket.partial = true;
     }
-    const length = range === "24h" ? 24 : 7,
-      interval = range === "24h" ? hour : 24 * hour;
-    const from = now - interval * length;
-    const buckets = Array.from({ length }, (_, i) => ({ at: from + (i + 1) * interval, input: 0 }));
-    const agents = new Map<string, Counts & { agentId: string; measured: boolean }>();
-    const total = { ...empty(), durationMs: 0, turns: 0, measured: false };
-    // Only Mau runs have reliable start and stop times. Never sum external response
-    // counts into the number of turns, or charge idle gaps between transcript lines.
-    const sql =
-      `SELECT agentId,at,input,cached,output,durationMs,measured,1 as internal FROM turns
-      WHERE owner=? AND at>? AND at<=?` +
-      (local
-        ? `
-      UNION ALL SELECT agentId,at,input,cached,output,0,1,0 FROM external JOIN files USING(file)
-      WHERE at>? AND at<=? AND excluded=0 AND NOT EXISTS(SELECT 1 FROM turns WHERE native=files.native)`
-        : "");
-    // Bound the rows crossing the SQLite/JS boundary by agents × buckets rather
-    // than the number of model calls in the local transcripts.
-    const rows = this.db.prepare(`WITH events AS (${sql})
-      SELECT agentId, CAST((at - ? - 1) / ? AS INTEGER) AS bucket, SUM(input) AS input,
-        SUM(cached) AS cached, SUM(output) AS output, SUM(durationMs) AS durationMs,
-        MAX(measured) AS measured, SUM(internal) AS internal FROM events GROUP BY agentId, bucket`)
-      .iterate(owner, from, now, ...(local ? [from, now] : []), from, interval);
-    for (const row of rows) {
-      const data = row as unknown as Counts & {
-        agentId: string;
-        bucket: number;
-        internal: number;
-        durationMs: number;
-        measured: number;
-      };
-      const agent = agents.get(data.agentId) ?? { ...empty(), agentId: data.agentId, measured: false };
-      agent.measured ||= !!data.measured;
-      agents.set(data.agentId, agent);
-      add(agent, data);
-      add(total, data);
-      total.durationMs += data.durationMs;
-      total.turns += data.internal;
-      total.measured ||= !!data.measured;
-      buckets[data.bucket]!.input += data.input + data.cached;
+    const total = structuredClone(team);
+    const tools = scans.map((scan) => ({ ...scan, ...summary(), models: new Map<string, ReturnType<typeof modelRow>>() }));
+    if (local) {
+      const seen = new Set<string>();
+      for (const row of this.db
+        .prepare(
+          `SELECT agentId,entry,at,fact,source FROM external e JOIN files f USING(file)
+        WHERE at>=? AND at<=? AND excluded=0 AND NOT EXISTS(SELECT 1 FROM turns WHERE native=f.native) ORDER BY at DESC`,
+        )
+        .iterate(from, now)) {
+        const tool = tools.find((t) => t.source === row.source);
+        if (!tool || !["complete", "partial"].includes(tool.state) || !row.fact || seen.has(String(row.entry))) continue;
+        seen.add(String(row.entry));
+        const c = JSON.parse(String(row.fact));
+        add(tool, c, this.prices);
+        add(total, c, this.prices);
+        add(group(tool.models, c), c, this.prices);
+      }
     }
     const topics = this.db
       .prepare(
         `SELECT agentId,topic AS sessionId,main,max(peak) AS peak FROM turns
-      WHERE owner=? AND at>? AND at<=? AND peak>0 GROUP BY agentId,topic ORDER BY peak DESC LIMIT 5`,
+      WHERE owner=? AND at>=? AND at<=? AND peak>0 GROUP BY agentId,topic ORDER BY peak DESC LIMIT 5`,
       )
       .all(owner, from, now);
+    const sorted = <T extends { input: number; cached: number }>(rows: Iterable<T>) =>
+      [...rows].sort((a, b) => b.input + b.cached - a.input - a.cached);
+    const catalog = this.prices.catalog;
     return {
       now,
       total,
-      buckets,
+      team,
       local,
       topics,
-      agents: [...agents.values()].sort((a, b) => b.input + b.cached - a.input - a.cached),
+      buckets,
+      models: sorted(models.values()),
+      priceDate: catalog?.fetchedAt,
+      checkedAt: catalog?.checkedAt,
+      agents: sorted(agents.values()).map((a) => ({ ...a, models: sorted(a.models.values()) })),
+      tools: tools.map((t) => ({ ...t, models: sorted(t.models.values()) })),
     };
   }
-
   async close() {
-    await this.scanning?.catch(() => undefined);
+    await this.scanning?.catch(() => {});
     this.db.close();
   }
 }

@@ -1560,7 +1560,7 @@ it.skipIf(!built)("reads real completed-turn usage in the composer and switches 
   const meter = page.locator(".mau-meter");
   await meter.hover();
   const readout = page.locator(".mau-readout");
-  await see(readout.locator("div span:last-child")).toHaveText(["228K / 400K","95.7%","32m 18s","$4.20"]);
+  await see(readout.locator("div span:last-child")).toHaveText(["228K Token","400K","—","32m 18s","—","0 / 1"]);
   await meter.click();
   await page.mouse.move(0,0);
   await see(readout).toBeVisible();
@@ -1568,16 +1568,15 @@ it.skipIf(!built)("reads real completed-turn usage in the composer and switches 
   await page.evaluate(() => { location.hash = "#/settings/usage"; });
   const settings = page.locator(".mau-usage");
   await see(settings.locator(".mau-stick")).toHaveCount(24);
-  await see(settings).toContainText("示例费率估算");
+  await see(settings).toContainText("未计价 1");
   await see(settings).toContainText("核对周报中的数据");
   await page.emulateMedia({ colorScheme: "dark" });
   await see(page.locator("html")).toHaveAttribute("data-theme", "dark");
-  await settings.getByText("仅 Mau 团队",{exact:true}).click();
-  await page.getByRole("option",{name:"全部本机工具"}).click();
+  await see(settings.getByRole("combobox")).toHaveCount(1);
   await see(settings.locator(".mau-stick")).toHaveCount(24);
   await settings.getByText("过去 24 小时",{exact:true}).click();
   await page.getByRole("option",{name:"近 7 天"}).click();
   await see(settings.locator(".mau-stick")).toHaveCount(7);
-  expect(requests).toEqual(["?range=24h&scope=mau","?range=24h&scope=all","?range=7d&scope=all"]);
+  expect(requests).toEqual(["?range=24h&scope=all","?range=7d&scope=all"]);
   expect(errors).toEqual([]);
 }, 60000);

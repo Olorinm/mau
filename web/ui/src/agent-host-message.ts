@@ -112,7 +112,7 @@ export function projectHostMessage(events: readonly HostEvent[], options: { acti
           id: `${id}:call`, type: "tool", phase: "call", toolId: text(item.type), callId: id, title: text(item.type), nativeType:text(item.type),
           input: json(item), status: "running", error: "", approvalId: "", approvalStatus: "", approvalReason: "",
           questionId: "", questionStatus: "", questionPrompt: "" };
-        const failed = text(item.status) === "failed";
+        const failed = ["failed","error","interrupted","rejected","canceled","cancelled"].includes(text(item.status)) || Number(item.exitCode ?? item.exit_code ?? 0) !== 0;
         if (finished) call.status = failed ? "error" : "complete";
         calls.set(id, call); parts.set(call.id, call);
         if (finished) parts.set(`${id}:result`, { ...call, id: `${id}:result`, phase: "result", result: json(item) });
@@ -127,11 +127,17 @@ export function projectHostMessage(events: readonly HostEvent[], options: { acti
     const previous = calls.get(key);
     const finished = row.phase === "finished" || event.type === "tool.finished";
     const result = record(row.result);
-    const exit = row.exitCode ?? native.exitCode ?? record(native.rawOutput).exit_code ?? record(native.result).exitCode;
+    const sources = [row, native, record(native.rawOutput), record(native.result), result, record(row.rawOutput)];
+    const codes = sources.flatMap(source => [source.exitCode, source.exit_code])
+      .filter(code => typeof code === "number" || (typeof code === "string" && /^-?[0-9]+$/.test(code))).map(Number);
+    const exit = codes.find(code => code !== 0) ?? codes[0];
     const duration = row.durationMs ?? native.durationMs ?? native.elapsedMs;
-    const declined = native.status === "declined" || native.status === "rejected";
-    const failed = declined || row.status === "failed" || native.error != null || record(native.result).isError===true || result.success === false || result.ok === false || result.isError === true || result.is_error === true || native.isError === true || native.is_error === true || native.success === false ||
-      native.status === "failed" || (typeof native.exitCode === "number" && native.exitCode !== 0);
+    const states = sources.map(source => text(source.status).toLowerCase()).filter(Boolean);
+    const declined = states.some(state => ["blocked", "denied", "rejected", "declined"].includes(state));
+    const interrupted = states.some(state => ["interrupted", "cancelled", "canceled", "aborted"].includes(state));
+    const failed = (exit != null && exit !== 0) || states.some(state => ["failed", "failure", "error"].includes(state)) ||
+      sources.some(source => source.isError === true || source.is_error === true || source.success === false || source.ok === false || !!source.error);
+    const uncertain = states.some(state => !["complete", "completed", "succeeded", "success", "finished", "done", "ok"].includes(state));
     const nativeName = text(native.name) || text(native.toolName) || text(native.title) || text(native.type);
     const toolId = text(row.tool) || previous?.toolId || nativeName || "tool";
     if (event.type === "tool.started") hostCalls.add(key);
@@ -171,7 +177,7 @@ export function projectHostMessage(events: readonly HostEvent[], options: { acti
       if (native.partialResult !== undefined) call.result = json(native.partialResult);
       calls.set(key, call); parts.set(call.id, call);
     } else {
-      const status = declined ? "rejected" : failed ? "error" : "complete";
+      const status = declined ? "rejected" : interrupted ? "interrupted" : failed ? "error" : uncertain ? "incomplete" : "complete";
       if (previous) previous.status = status;
       parts.set(`${key}:result`, { ...base, id: `${key}:result`, phase: "result", input: previous?.input ?? json(input),
         result: json(output), status, error });

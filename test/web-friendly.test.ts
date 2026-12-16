@@ -203,7 +203,7 @@ it.skipIf(!existsSync(webRoot + "index.html")).each(["light", "dark"] as const)(
       await page.screenshot({ path: process.env.MAU_SHOTS + "/onboarding-" + theme + ".png", animations: "disabled" });
     }
     const bypass = theme === "light", choice = bypass ? "bypass" : "default";
-    await dock.getByRole("button", { name: bypass ? /全部跳过审批/ : /保持默认确认/ }).click();
+    await dock.getByRole("button", { name: bypass ? /全部跳过审批/ : /沿用运行环境的审批策略/ }).click();
     await see(dock.getByText("先试哪一招？")).toBeVisible({ timeout: 15000 });
     expect(submissions).toEqual([{ version: 1, preferenceVersion: 0, choice, ...(bypass ? { confirmBypass: true } : {}) }]);
     expect(await mode()).toBe(choice);

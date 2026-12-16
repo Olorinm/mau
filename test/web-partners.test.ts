@@ -48,7 +48,7 @@ it.skipIf(!built)("asks the owner before replacing a used kernel session and kee
   const mode = profile(page).getByRole("combobox", { name: "权限模式" });
   const requestChange = async () => {
     await mode.click();
-    await see(page.getByRole("option")).toHaveText(["按需审批", "自动审批", "跳过审批"]);
+    await see(page.getByRole("option")).toHaveText(["按需询问", "自动审批", "跳过审批"]);
     await page.getByRole("option", { name: "自动审批", exact: true }).click();
     return page.getByRole("dialog", { name: /开始新内核会话/ });
   };
@@ -689,7 +689,7 @@ it.skipIf(!built)("a partner sharing an environment that offers several kernels 
   await see(kernel).toContainText("codex");
   await dialog.getByRole("button", { name: "创建" }).click();
   await see(dialog).toHaveCount(0);
-  expect(posted).toEqual([{ name: "writer", shareWith: f.agent.id, kernel: "claude" }, { name: "writer", shareWith: f.agent.id, kernel: "claude" }, { name: "clerk", shareWith: f.agent.id }]);
+  expect(posted).toEqual([{ name: "writer", shareWith: f.agent.id, kernel: "claude", permissionMode: "default" }, { name: "writer", shareWith: f.agent.id, kernel: "claude", permissionMode: "default" }, { name: "clerk", shareWith: f.agent.id, permissionMode: "default" }]);
   const kernelOf = async (name: string) => (await f.api(`/agents/${f.partner(name).id}`)).data.kernel;
   expect([await kernelOf("helper"), await kernelOf("writer"), await kernelOf("clerk")]).toEqual(["codex", "claude", "codex"]);
   expect(errors).toEqual([]);

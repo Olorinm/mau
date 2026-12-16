@@ -16,7 +16,7 @@ stores, backend startup or credential discovery in this package.
 | `./agent-host` | Agent Host adapter: `AgentInteraction`, `projectHostMessage`, `projectHostInteraction`, run views |
 | `./app` | Application primitives and design-system components: buttons, dialogs, confirm, toasts, avatars, settings pages and rows |
 | `./app.css` | Design tokens, base and application component styles (plain CSS on `:root`) |
-| `./pages` | Page components: `AppShell`, `ListDetailLayout`, `Conversation`, `RunMessage`, `AppCreateDialog`, `ProfileDialog`, `CreateGroupForm`, `FileEditor` |
+| `./pages` | Page components: `AppShell`, `ListDetailLayout`, `Conversation`, `RunMessage`, `ProfileDialog`, `CreateGroupForm`, `FileEditor` |
 | `./pages.css` | One complete stylesheet for the page components, scoped under `.af-scope` at build time |
 
 The console imports `./pages.css` and then `./app.css`.
@@ -76,7 +76,6 @@ native approvals, questions, forms and URL requests without renaming IDs or addi
   `InlineNotice`: list/detail layout with compact back navigation, an inspector slot and empty states.
 - `Conversation`, `RoomHeaderActions`, `MessageFileCard`: room stream, message bubbles, attachments
   and the IME-aware composer. `RunMessage` renders a run's process, approvals, questions and answer.
-- `AppCreateDialog`: the app-creation dialog; creating anything is a callback.
 - `ProfileDialog`, `CreateGroupForm`: a one-page form dialog and the group-creation form, with caller-owned data.
 - `FileEditor`: the Markdown editor (Milkdown), falling back to the source editor (CodeMirror) when the
   rich editor cannot start. `value` and changes are caller-owned; reading and saving stay outside.

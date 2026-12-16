@@ -131,6 +131,10 @@ export class PartnerSessions {
    */
   used(owner: string, agentId: string, sessionId: string, tokens: number | undefined, at = Date.now()) {
     const key = `${agentId}:${sessionId}`, prior = this.store.get<SessionUse>(USE, key);
+    if (prior && prior.lastAt > iso(at)) {
+      this.store.set(USE, key, { ...prior, turns: prior.turns + 1 });
+      return;
+    }
     this.store.set(USE, key, { owner, agentId, sessionId, turns: (prior?.turns ?? 0) + 1, lastAt: iso(at), ...(tokens !== undefined ? { tokens } : {}) } satisfies SessionUse);
   }
   use(agentId: string, sessionId: string) { return this.store.get<SessionUse>(USE, `${agentId}:${sessionId}`); }

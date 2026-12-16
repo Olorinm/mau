@@ -73,6 +73,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY config/starter-teams.json ./config/starter-teams.json
+COPY config/model-prices.json.gz ./config/model-prices.json.gz
 COPY --from=build /app/web/dist ./web
 COPY --from=build /opt/gws /opt/gws
 COPY --from=litestream /out/litestream /usr/local/bin/

@@ -1,10 +1,10 @@
 {
   "repository": "Olorinm/agent-kit",
   "version": "0.11.0-alpha.36",
-  "revision": "39f3f03ea80c220fdce22eff4377cf922d95796c",
+  "revision": "32fc58d230ebff8c29269f91bba318440537ac86",
   "integrity": {
-    "host": "sha512-QTThVbcb4U9eLV1i10QnXMGgh8I7bGPKDOGpDxvmCAySigWdAEKuaBSy+igXfJgjeiN9Mttz/QTVFboWLUSAaQ==",
-    "router": "sha512-rDuypXn4iF6PQlERxX6vJta54jkWFLFaGTlCTAlZFB9mfX2FPh9RfsqWuqBwp1LSFrKm5/q0BTyvymyWI+Gq7Q==",
+    "host": "sha512-bSflGX7D1jHbN52N/ZS11ONGR+cbvdd751hzD1IrSV0VAFt8MxoAgWTTXHz4sugGuDgy3ukp7gedXx7d/YgOJQ==",
+    "router": "sha512-U7GYx5qoF/X4YzVq7rqdB9b+HTmViXr0kj5KVFA7NeFzXkxPEazJvMMXiKGwqm1CHXTLPufH/3kvl2zrzjGp8w==",
     "connectors": "sha512-t4UVWu1wSPBcRDs4B9Iv5xddOQuW+etdAUvHCmThpMhYwNJw/JFP/MD+Rx1oy2b0q65hLrtf18SARvmkySx7qg==",
     "environment": "sha512-H4PvQ+g/0UY8behWIvN/GdPEmwQZph6hzAMzJIpVC6mxc1G77OXuBoeBqy7BYEB92GrKvtnkk21E/RMshVm2UQ=="
   },

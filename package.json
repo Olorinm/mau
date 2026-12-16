@@ -25,6 +25,7 @@
   "files": [
     "dist",
     "config/starter-teams.json",
+    "config/model-prices.json.gz",
     "web/dist",
     "README.md",
     "LICENSE",

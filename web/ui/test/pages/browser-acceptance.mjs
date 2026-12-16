@@ -65,18 +65,6 @@ export async function checkBrowser(url) {
       "profile",
       "A new person",
     ]);
-    await page.getByRole("button", { name: "builder", exact: true }).click();
-    await page.getByPlaceholder("Sample Workbench").fill("Disabled builder");
-    const source = page.locator(".app-create-source-field input");
-    await source.fill("/tmp/example");
-    await source.press("Enter");
-    assert.equal(
-      (await page.evaluate(() => window.actions)).some(
-        (action) => action[0] === "build",
-      ),
-      false,
-      "unavailable builder must not submit via Enter",
-    );
     await page.getByRole("button", { name: "files", exact: true }).click();
     const editor = page.locator(".cm-content");
     await editor.waitFor();

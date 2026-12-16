@@ -9,7 +9,7 @@ import { dutySchema, type EnvironmentManager, type PermissionMode } from "./envi
 import { act, finishPermissionQuestion, guideView, welcome } from "./onboarding.js";
 import type { ModelSettings, ModelOption } from "./model-settings.js";
 import type { DurableStore } from "./store.js";
-import { patchPreferences, preferences, unchosenPermissionVersion } from "./preferences.js";
+import { patchPreferences, recruitmentMode, unchosenPermissionVersion } from "./preferences.js";
 import { findCodex } from "./cli/codex.js";
 import { preflight } from "./cli/preflight.js";
 
@@ -325,7 +325,7 @@ export class StarterTeams {
     if (!plan.enabled || !plan.profileId || !plan.kernels.length) throw new RouterError("starter_kernel_unavailable", 409);
     const team: Team = this.team(owner) ?? { id: randomUUID(), profileId: plan.profileId, members: {}, complete: false };
     const save = () => this.store.set(collection, owner, team);
-    const mode = preferences(this.store, owner)["partners.defaultPermissionMode"];
+    const mode = recruitmentMode(this.store, owner);
     const agents = () => this.service.agents(owner);
     for (const seat of plan.seats) {
       const saved = team.members[seat.role];

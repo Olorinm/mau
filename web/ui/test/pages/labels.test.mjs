@@ -54,7 +54,7 @@ test("every label key a component asks for has text in each language", async () 
       if (ts.isCallExpression(node) && node.arguments.length) {
         const callee = node.expression;
         const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : "";
-        if (name === "t") {
+        if (name === "t" || name === "translate") {
           const found = [];
           literals(node.arguments[0], found);
           for (const key of found) if (/^[a-zA-Z]+\.[\w.-]+$/.test(key)) keys.set(key, path);

@@ -58,12 +58,12 @@ export function LeaderGuideQuestion({ teammates, thread, discuss, permission, on
           questions={[permission ? {
             id: "onboarding-permission",
             title: zh
-              ? "当前小队和新伙伴执行操作前，要先问你吗？\n本机运行没有容器隔离。跳过审批后，伙伴可直接执行命令、读写文件。"
-              : "Should this team and new partners ask before acting?\nLocal runs have no container isolation. Skipping approvals lets partners run commands and edit files without asking.",
+              ? "当前小队和新伙伴执行操作前，要先问你吗？\n本机运行没有容器隔离。跳过审批后，伙伴可直接执行命令、读写文件。仅适用于支持该设置的内核，连接器另行授权。"
+              : "Should this team and new partners ask before acting?\nLocal runs have no container isolation. Skipping approvals lets partners run commands and edit files without asking. Only supported kernels are affected. Connectors have separate permissions.",
             allowCustom: false,
             options: [
               { value: "bypass", label: zh ? "全部跳过审批（更流畅，无需每次点确认）· 推荐" : "Skip all approvals (fewer interruptions) · Recommended" },
-              { value: "default", label: zh ? "保持默认确认（更稳妥，执行前询问我）" : "Keep default approvals (safer, ask before acting)" },
+              { value: "default", label: zh ? "沿用运行环境的审批策略" : "Use the environment’s approval policy" },
             ],
           } : {
             id: "onboarding-start",

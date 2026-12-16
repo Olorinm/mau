@@ -32,6 +32,10 @@ interface Snapshot {
   data: Preferences;
 }
 let current = defaultPreferences;
+let state: "pending" | "ready" | "error" = "pending";
+export function usePreferenceState() {
+  return useSyncExternalStore(subscribe, () => state);
+}
 const listeners = new Set<() => void>();
 let reload: (() => Promise<void>) | undefined;
 export function refreshPreferences() {
@@ -45,18 +49,25 @@ function render(prefs: Preferences) {
   listeners.forEach((listener) => listener());
 }
 export function connectPreferences(token: string, failed: () => void) {
+  state = "pending";
   let version = -1,
     closed = false,
     pending = Promise.resolve();
   const receive = (result: Snapshot) => {
     if (closed || result.version <= version) return;
+    state = "ready";
     version = result.version;
     render({ ...defaultPreferences, ...result.data });
   };
   const refresh = () =>
     request<Snapshot>(endpoint, { token })
       .then(receive)
-      .catch(() => undefined);
+      .catch(() => {
+        if (!closed && version < 0) {
+          state = "error";
+          listeners.forEach(listener => listener());
+        }
+      });
   reload = refresh;
   const focus = () => {
     if (!document.hidden) void refresh();

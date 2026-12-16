@@ -295,7 +295,7 @@ const zh = {
   "threads.first": "说说这件事…",
   "permission.title": "权限模式",
   "permission.default": "环境默认",
-  "permission.ask": "按需审批",
+  "permission.ask": "按需询问",
   "permission.auto": "自动审批",
   "permission.unavailable": "当前模式不可用",
   "permission.bypass": "跳过审批",

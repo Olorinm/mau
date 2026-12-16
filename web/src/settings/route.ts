@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 /** Pages of the settings modal. The URL hash `#/settings/<section>/<item>` deep-links into them. */
-export const settingsSections = ["general", "collaboration", "usage", "connectors", "channels", "identity", "extensions", "dismissed", "data", "help"] as const;
+export const settingsSections = ["general", "collaboration", "usage", "connectors", "channels", "identity", "dismissed", "data", "help"] as const;
 export type SettingsSection = (typeof settingsSections)[number];
 export interface SettingsRoute { section: SettingsSection | null; item?: string }
 

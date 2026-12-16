@@ -36,21 +36,12 @@ export { RoomChatSurface } from "./presentation/room-chat-surface";
 export { RoomMessageStream } from "./presentation/room-message-stream";
 export { MessageFileCard } from "./presentation/message-file-card";
 export {
-  AppCreateWizard,
-  type AppBuilderRequest,
-} from "./presentation/app-create-wizard";
-export {
-  AppIconPicker,
-  AppIconPickerField,
-} from "./presentation/app-icon-picker";
-export {
   useI18n as usePresentationLabels,
   type TranslationFn as PresentationTranslate,
 } from "./presentation/i18n";
 
 export { RoomHeaderActions } from "./presentation/room-header-actions";
 
-export * from "./presentation/app-create-dialog";
 export * from "./process";
 export { StandardFileEditor, type StandardFileEditorProps, type StandardFileEditorHandle } from "./files/standard-file-editor";
 

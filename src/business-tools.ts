@@ -123,7 +123,7 @@ export class BusinessTools {
     return host;
   }
 }
-export interface CompletedPartnerTurn { createdAt?: number; finishedAt?: number; admission: RunAdmission; runId: string; sessionId: string; sessionKey: string; input: string; inputRole?: "user" | "tool"; answer: string; }
+export interface CompletedPartnerTurn { outcome?:string; createdAt?: number; finishedAt?: number; admission: RunAdmission; runId: string; sessionId: string; sessionKey: string; input: string; inputRole?: "user" | "tool"; answer: string; }
 /** Records a site the owner allowed for a browser connection: always, or with `task` for that conversation only. */
 export interface SitePort { allowSite(owner: string, connection: string, site: string, task?: string): Promise<void>; }
 /**
@@ -318,14 +318,14 @@ export class BusinessHost extends SandboxHost {
     this.observeCompleted(run);
   }
   private observeCompleted(run: Awaited<ReturnType<HostPort["get"]>>) {
-    if (!this.completed || run.status !== "completed" || run.outcome?.outcomeUnknown) return;
+    if (!this.completed || run.status === "running") return;
     const key = `${this.scope}:${run.id}`;
     const grant = this.store.get<{ admission?: RunAdmission }>("business_runs", key);
     const turn = this.store.get<{ sessionKey: string; sessionId: string; input: string; inputRole?: "user" | "tool" }>("business_turn_inputs", key);
     if (!grant?.admission || !turn || this.store.get("business_turn_observed", key)) return;
     // The observer only enqueues local work; no model or remote calls on the foreground path.
     try {
-      this.completed({ ...turn, admission: grant.admission, runId: run.id, answer: run.answer,
+      this.completed({ ...turn, outcome:run.outcome?.outcomeUnknown?"unknown":run.status, admission: grant.admission, runId: run.id, answer: run.answer,
         ...(typeof run.createdAt === "string" && { createdAt: Date.parse(run.createdAt) }),
         ...(typeof run.finishedAt === "string" && { finishedAt: Date.parse(run.finishedAt) }) });
       this.store.set("business_turn_observed", key, true);

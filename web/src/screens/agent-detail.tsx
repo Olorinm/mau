@@ -440,7 +440,7 @@ export function AgentDetail(props: {
                   trailing={
                     <SelectMenu
                       label={t("permission.title")}
-                      disabled={setPermission.isPending}
+                      disabled={setPermission.isPending || !liveModes.isSuccess || liveModes.isFetching}
                       value={availableModes.some(mode => mode === permissionMode) ? permissionMode : null}
                       placeholder={permissionMode !== "default" && liveModes.isSuccess && !availableModes.includes(permissionMode) ? t("permission.unavailable") : permissionLabel(t, permissionMode, kernel)}
                       readOnly={!availableModes.length && permissionMode === "default"}
@@ -453,6 +453,13 @@ export function AgentDetail(props: {
                   }
                 />
               )}
+              {!external && liveModes.isError ? <ListRow tone="action" onClick={() => void liveModes.refetch()}
+                title={zh ? "无法读取审批方式，重试" : "Cannot read approval modes. Retry"} /> : null}
+              {!external && permissionMode === "ask" ? <ListRow muted title={
+                props.summary.permissionSemantics === "workspace-write" ? (zh ? "允许工作区内写入，其他操作按内核规则询问" : "Workspace writes allowed. Other operations follow kernel policy.") :
+                props.summary.permissionSemantics === "pi-tool-approval" ? (zh ? "按 Pi 的工具审批规则询问" : "Uses Pi tool approvals") :
+                (zh ? "由内核决定何时询问，连接器另行授权" : "The kernel decides when to ask. Connectors have separate permissions.")
+              } /> : null}
               {external ? null : sharedRow ?? <ListRow title={t("env.profile")} trailing={<span className="mau-profile-value">{profile?.label ?? "—"}</span>} />}
             </SettingsSection>
             <SettingsSection>

@@ -87,6 +87,7 @@ try {
     "package.json",
     "components.json",
     "config/starter-teams.json",
+    "config/model-prices.json.gz",
     "dist",
     "web/dist",
     "LICENSE",

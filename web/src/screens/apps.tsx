@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
-import { ProductIcon } from "@olorinm/agent-ui/app";
 import type { AppSummary } from "../api/client";
 
 /** How many apps can stand among the destinations, beside the conversations and the list of all apps. */
@@ -48,7 +47,7 @@ export function AppMark({ app, size }: { app: AppSummary; size: number }) {
 }
 
 const pin = <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M14 2l8 8-4 1-3 3 1 5-2 2-5-5-6 6v-2l5-6-5-5 2-2 5 1 3-3z" /></svg>;
-type Labels = { title: string; pinned(count: number): string; pin: string; unpin: string; create: string; hint: string };
+type Labels = { title: string; pinned(count: number): string; pin: string; unpin: string; hint: string };
 
 /**
  * All of the owner's apps, opened from the apps destination.
@@ -56,9 +55,9 @@ type Labels = { title: string; pinned(count: number): string; pin: string; unpin
  * On a narrow screen they are a dial above the destinations: a drag turns it, a press opens an app, and a held app
  * can be carried onto the destinations to pin it. The app in the middle has its name and its pin under it.
  */
-export function AppLauncher({ apps, pins, compact, labels, onClose, onCreate, onDropping }: {
+export function AppLauncher({ apps, pins, compact, labels, onClose, onDropping }: {
   apps: readonly AppSummary[]; pins: PinnedApps; compact: boolean; labels: Labels;
-  onClose(): void; onCreate(): void;
+  onClose(): void;
   /** Whether a held app is over the destinations, where letting go pins it. */
   onDropping(over: boolean): void;
 }) {
@@ -76,7 +75,7 @@ export function AppLauncher({ apps, pins, compact, labels, onClose, onCreate, on
   return <>
     <div className="mau-apps-veil" onClick={onClose} />
     {compact
-      ? <AppDial apps={apps} pins={pins} labels={labels} onOpen={open} onCreate={() => { onClose(); onCreate(); }} onDropping={onDropping} pinButton={pinButton} />
+      ? <AppDial apps={apps} pins={pins} labels={labels} onOpen={open} onDropping={onDropping} pinButton={pinButton} />
       : <section className="mau-apps-grid" role="dialog" aria-label={labels.title}>
         <header><strong>{labels.title}</strong><small>{labels.pinned(pins.pinned.length)}</small></header>
         <div className="mau-apps-tiles">
@@ -84,19 +83,15 @@ export function AppLauncher({ apps, pins, compact, labels, onClose, onCreate, on
             <button type="button" className="mau-app-open" onClick={() => open(app)}><AppMark app={app} size={48} /><span>{app.name}</span></button>
             {pinButton(app, "mau-app-pin")}
           </div>)}
-          <div className="mau-app-tile">
-            <button type="button" className="mau-app-open" onClick={() => { onClose(); onCreate(); }}>
-              <span className="mau-app-mark mau-app-add" style={{ width: 48, height: 48 }}><ProductIcon name="add" /></span><span>{labels.create}</span>
-            </button>
-          </div>
+
         </div>
       </section>}
   </>;
 }
 
 const step = 13.5 * Math.PI / 180, radius = 270, holdMs = 420;
-function AppDial({ apps, pins, labels, onOpen, onCreate, onDropping, pinButton }: {
-  apps: readonly AppSummary[]; pins: PinnedApps; labels: Labels; onOpen(app: AppSummary): void; onCreate(): void;
+function AppDial({ apps, pins, labels, onOpen, onDropping, pinButton }: {
+  apps: readonly AppSummary[]; pins: PinnedApps; labels: Labels; onOpen(app: AppSummary): void;
   onDropping(over: boolean): void; pinButton(app: AppSummary, className: string, text?: boolean): React.ReactNode;
 }) {
   const last = Math.max(0, apps.length - 1);
@@ -150,7 +145,6 @@ function AppDial({ apps, pins, labels, onOpen, onCreate, onDropping, pinButton }
     <section className="mau-apps-dial" role="dialog" aria-label={labels.title}>
       <div className="mau-dial-middle">
         {middle ? <><strong>{middle.name}</strong>{pinButton(middle, "mau-dial-pin", true)}</> : null}
-        <button type="button" className="mau-dial-create" onClick={onCreate}><ProductIcon name="add" size={14} /><span>{labels.create}</span></button>
       </div>
       <div className="mau-dial-track" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
         onWheel={(event) => { setTurn((value) => clamp(value + (event.deltaX || event.deltaY) / 90));

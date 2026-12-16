@@ -115,27 +115,14 @@ export function CollaborationPage() {
       <ListRow title={permission}
         trailing={select("partners.defaultPermissionMode", permission, [
           { value: "default", label: t("permission.default"), description: zh ? "按运行环境自己的策略询问" : "Asks as the environment's own policy says" },
-          { value: "ask", label: t("permission.ask"), description: zh ? "每次操作前都先问你" : "Asks before every operation" },
+          { value: "ask", label: t("permission.ask"), description: zh ? "内核按自己的规则决定何时询问，连接器另有权限设置" : "The kernel decides when to ask. Connector permissions are separate." },
           { value: "auto", label: t("permission.auto"), description: zh ? "安全的操作自动放行，其余询问" : "Safe operations pass; the rest ask" },
-          { value: "bypass", label: t("permission.bypass"), description: zh ? "不再询问 · 只能在这里开启" : "Never asks · can only be turned on here" },
+          { value: "bypass", label: t("permission.bypass"), description: zh ? "跳过受支持的内核审批，连接器权限不变" : "Skip supported kernel approvals. Connector permissions stay the same." },
         ], (mode) => void setPermission(mode))} />
     </SettingsSection>
     <div className="mau-settings-end">
       <TextButton tone="neutral" onClick={() => resetPreferences(["session.autoRotate", "threads.autoHideOwnerAfter", "threads.autoHideDelegatedAfter", "partners.defaultPermissionMode"])}>{zh ? "恢复默认" : "Restore defaults"}</TextButton>
     </div>
-  </SettingsPage>;
-}
-
-/** 扩展: Skills, MCP and other kernel extensions. Graphical management is not connected yet. */
-export function ExtensionsPage() {
-  const { language } = useI18n(), zh = language === "zh-CN";
-  const rows: Array<[string, Parameters<typeof ProductIcon>[0]["name"]]> = [["Skills", "tools"], ["MCP", "network"], [zh ? "内核插件" : "Kernel plugins", "extensions"],
-    ["Hooks", "refresh"], ["Tools", "tools"], ["CLI", "kernel"]];
-  return <SettingsPage title={zh ? "扩展" : "Extensions"}>
-    <SettingsSection note={zh ? "Mau 尚未接入图形化扩展管理。伙伴可以在自己的环境里安装和使用这些扩展。" : "Graphical extension management is not connected to Mau yet. Partners can install and use extensions in their own environment."}>
-      {rows.map(([label, icon]) => <ListRow key={label} icon={<span className="mau-settings-glyph"><ProductIcon name={icon} size={18} /></span>}
-        title={label} trailing={<span>{zh ? "尚未接入" : "Not connected"}</span>} />)}
-    </SettingsSection>
   </SettingsPage>;
 }
 
@@ -192,8 +179,8 @@ export function DataControlsPage({ session }: { session: Session }) {
   const writable = (chats.data?.data ?? []).filter((chat) => !chat.readOnly);
   return <SettingsPage title={zh ? "数据控制" : "Data controls"}>
     <SettingsSection title={zh ? "聊天记录" : "Chat history"}
-      note={zh ? "清空会永久删除你在所有渠道（网页、飞书、邮件等）与该伙伴或群聊的记录，并开始新对话；伙伴已经写入的记忆不会被删除。"
-        : "Clearing permanently deletes your messages in that chat on every channel and starts a new chat; memories the partner already wrote are kept."}>
+      note={zh ? "清空会永久删除 Mau 保存的这段对话和搜索记录，并开始新对话。伙伴已经写入的记忆不会被删除。飞书、邮件等外部副本仍会保留。附件引用会移除，无引用的文件满 7 天后可被回收。"
+        : "Clear this chat and its search history in Mau permanently and start a new chat. Written memories and copies in other services are kept. Attachment links are removed. Unreferenced files may be collected after seven days."}>
       {chats.isPending ? <ListRow muted title={zh ? "正在读取…" : "Loading…"} />
         : chats.isError ? <ListRow muted title={errorMessage(t, chats.error instanceof ApiError ? chats.error.code : "request_failed")} />
         : writable.length ? writable.map((chat) => <ListRow key={chat.chatId} title={chat.title}

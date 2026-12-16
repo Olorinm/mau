@@ -1305,10 +1305,6 @@ button.mau-chat-title:enabled:hover {
   object-fit: cover;
   place-items: center;
 }
-.mau-app-add {
-  background: var(--c-fill);
-  color: var(--c-text-secondary);
-}
 /* Behind the apps the page stays in view, out of focus. */
 .mau-apps-veil {
   position: fixed;
@@ -1453,21 +1449,6 @@ button.mau-chat-title:enabled:hover {
   text-align: center;
 }
 .mau-dial-pin,
-.mau-dial-create {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 34px;
-  border: 0;
-  border-radius: var(--r-pill);
-  background: var(--c-glass);
-  box-shadow: var(--shadow-glass);
-  color: var(--c-text);
-  cursor: pointer;
-  font: inherit;
-  font-size: var(--fs-note);
-  padding: 0 14px;
-}
 .mau-dial-pin:disabled {
   cursor: default;
   opacity: 0.45;

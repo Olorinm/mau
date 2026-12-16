@@ -7,11 +7,6 @@ import {
   isolationHtml,
   checkIsolation,
 } from "../test/pages/isolation-acceptance.mjs";
-import {
-  createDialogHtml,
-  createDialogEntry,
-  checkCreateDialog,
-} from "../test/pages/create-dialog-acceptance.mjs";
 const pagesHtml =
   '<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body,#root{height:100%;margin:0}*{box-sizing:border-box}</style></head><body><div id="root"></div><script type="module" src="/main.jsx"></script></body></html>';
 const root = await mkdtemp(resolve(".browser-test-"));
@@ -23,8 +18,6 @@ try {
   await writeFile(resolve(root, "isolation.html"), isolationHtml);
   await writeFile(resolve(root, "isolation.jsx"), isolationEntry);
   await copyFile("dist/pages/pages.css", resolve(root, "style.css"));
-  await writeFile(resolve(root, "create-dialog.html"), createDialogHtml);
-  await writeFile(resolve(root, "create-dialog.jsx"), createDialogEntry);
   server = await createServer({
     configFile: false,
     root,
@@ -33,7 +26,6 @@ try {
   await server.listen();
   await checkIsolation(server.resolvedUrls.local[0]);
   await checkBrowser(server.resolvedUrls.local[0]);
-  await checkCreateDialog(server.resolvedUrls.local[0]);
 } finally {
   await server?.close();
   await rm(root, { recursive: true, force: true });

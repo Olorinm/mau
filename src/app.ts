@@ -28,6 +28,7 @@ import { Partners, PartnerError, environmentPresence } from "./partners.js";
 import { homedir } from "node:os";
 import { localOwner } from "./local-login.js";
 import { UsageStore, type Measurement } from "./usage.js";
+import { Prices } from "./pricing.js";
 import { emptyMeasurement, runContextTokens } from "./context-size.js";
 import { ExternalPartners } from "./external-partners.js";
 import { closeRunApprovals } from "./connector-approvals.js";
@@ -37,7 +38,8 @@ import { watchLinkedTurns } from "./linked-turns.js";
 import { CompletedTurns } from "./completed-turns.js";
 import { NativeRelay } from "./native-relay.js";
 import { StarterTeams } from "./starter-teams.js";
-import { patchPreferences, preferences, preferenceView } from "./preferences.js";
+import { permissionSemantics } from "./host-permission-profiles.js";
+import { patchPreferences, preferences, recruitmentMode, preferenceView } from "./preferences.js";
 import { ModelSettings } from "./model-settings.js";
 import { privateConnections, ownerPrivateAdmission } from "./owner-private.js";
 import { chatChannelApplication } from "./feishu-entry.js";
@@ -107,7 +109,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   if (!edgeIdentity && !dependencies.router?.authenticate) throw new Error("edge_identity_required");
   const tokens = new AccessTokens(businessStore);
   const usage = new UsageStore(join(config.stateDir, "usage.sqlite"),
-    options.environments.execution === "native" && !edgeIdentity ? homedir() : undefined);
+    options.environments.execution === "native" && !edgeIdentity ? homedir() : undefined,new Prices(config.stateDir));
   const routerConfig: ServiceConfig = { ...config, stateDir: join(config.stateDir, "router"), ...(edgeIdentity ? { edgeIdentity } : {}) };
   const router = createRouter(routerConfig, {
     dependencies: {
@@ -119,6 +121,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
       // Deleting a partner: stop its schedules and destroy its environments while Router still has the Agent,
       // then remove Mau's per-partner state after Router has deactivated it. A partner in a shared environment
       // leaves that environment untouched.
+      beforeChatPurge:(owner,agent,session,through,native)=>history.purge(owner,agent,session,through,native),
       beforeDelete: async agent => {
         proactive.suspendAgent(agent.id);
         await environments.removeAgent(agent.owner, agent.id);
@@ -266,11 +269,19 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   };
   const completedTurns = new CompletedTurns(businessStore, history, sessions,
     async (owner, agentId, sessionId, runId, timing) => {
-      let data = emptyMeasurement();
-      const size = await contextAfter(agentId, runId, text => partners.sessions.suggestTitle(sessionId,owner,agentId,text),
-        measured => { data = measured; }).catch(() => undefined);
-      partners.sessions.used(owner, agentId, sessionId, size);
-      usage.record({ owner, agentId, sessionId, runId, ...timing, ...data });
+      const base={owner,agentId,sessionId,runId,...timing,kernel:kernel(agentId)??"unknown"};
+      usage.record({...base,...emptyMeasurement(),state:"pending"});
+      let data:Measurement|undefined;
+      try{
+        const size=await contextAfter(agentId,runId,text=>{ if(!history.erased(owner,agentId,sessionId)) partners.sessions.suggestTitle(sessionId,owner,agentId,text); },measured=>{data=measured;});
+        if(!data)throw Error("usage_events_unavailable");
+        usage.record({...base,...data});
+        if(timing.status==="completed" && !history.erased(owner,agentId,sessionId))
+          partners.sessions.used(owner,agentId,sessionId,size,timing.at);
+      }catch(e){
+        usage.record({...base,...emptyMeasurement(),state:"failed"});
+        throw e;
+      }
     },
     async (agentId, sessionId, reference) => {
       const ledger = (await routerOf(agentId))?.communication?.ledger;
@@ -369,7 +380,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   business.setPartnerTools((agentId, owner) => new NativePartnerTools(owner, agentId, partners,
     facts, proactive, options.nativeWork.partnerTools, { history }));
   business.onCompleted(turn => {
-    partners.turnCompleted(turn.admission);
+    if(!turn.outcome || turn.outcome==="completed")partners.turnCompleted(turn.admission);
     completedTurns.enqueue(turn);
   });
   const app = express();
@@ -605,6 +616,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     // The figure the owner chose for it in the console, which knows the figures there are.
     figure: businessStore.get<{ figure: string }>("partner_figures", id)?.figure ?? null,
     kernel: kernel(id) ?? null,
+    permissionSemantics: externals.has(id) ? null : permissionSemantics(kernel(id) ?? "", environments.permissionMode(id)),
     permissionMode: externals.has(id) ? null : environments.permissionMode(id),
     environment: environments.summary(owner, id),
     ...(externals.has(id) ? externals.view(owner, id) : {}),
@@ -623,7 +635,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     }
     // Asked again for a name that exists, Router answers with that partner: one on the owner's computer gets no environment.
     if (router.service.agents(owner).some(agent => agent.name.normalize() === input.name && externals.has(agent.id))) throw new RouterError("not_available_for_external_partner", 409);
-    const permission = input.permissionMode ?? preferences(businessStore, owner)["partners.defaultPermissionMode"];
+    const permission = recruitmentMode(businessStore, owner, input.permissionMode);
     if ("shareWith" in input) {
       await environments.assertShareable(owner, input.shareWith, input.kernel, permission);
       const agent = await router.service.create(owner, input.name);
@@ -716,9 +728,10 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     const page = z.object({ before: z.string().max(160).optional(), limit: z.coerce.number().int().min(1).max(200).optional() }).parse(req.query);
     const id = router.service.owned(String(req.params.id), owner).id;
     const threads = partners.threads(owner, id, page);
-    const withUsage = (thread: typeof threads.data[number]) => ({ ...thread, usage: usage.session(owner,id,thread.id) });
+    const resolved=router.service.hubs.hub(owner).resolve(`dm:${id}`);
+    const withUsage = (thread: typeof threads.data[number]) => ({ ...thread, usage: usage.session(owner,id,thread.id,resolved.ledger.contextFor(thread.id)) });
     res.json({ ...threads, data: threads.data.map(withUsage), active: threads.active?.map(withUsage),
-      mainUsage: usage.session(owner,id) });
+      mainUsage: usage.session(owner,id,undefined,resolved.ledger.contextFor(resolved.sessionKey)) });
   });
   product.post("/agents/:id/sessions", async (req, res) => {
     const { text, key, quote, attachments } = apiInput.sessionOpen.parse(req.body);
@@ -808,7 +821,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   });
   const sshServers = new Set<() => void>();
   return { app, router, environments, proactive, facts, partners, completedTurns, restart, start: async () => { await connectorRuntime?.start(); await router.start(); proactive.start(); completedTurns.start();
-    stopUpdates = serving.updates?.start(() => preferences(businessStore, "@owner:localhost")["updates.auto"]);
+    stopUpdates = serving.updates?.start(() => preferences(businessStore, localOwner(config.serverName))["updates.auto"], signal=>usage.prices.refresh(signal));
     nativeRelay.start(); if (options.nativeWork.partnerTools) partners.start(); },
     // One upgrade listener: Router's ledger event socket (`/_agent-router/v1/web/socket`) first, then SSH, which
     // answers 404 for every other path.

@@ -96,7 +96,46 @@ export class SessionHistory {
         INSERT INTO memory_history_fts(rowid,text) VALUES(new.rowid,new.text); END;
       CREATE INDEX IF NOT EXISTS memory_history_scope ON memory_history(owner,agent,session);`);
   }
+  erased(owner:string,agent:string,session:string) {
+    const match=/^(.*)\.w(\d+)$/.exec(session);
+    const through=this.store.get<number>("history_purge",JSON.stringify([owner,agent,match?.[1]??session]))??0;
+    return through>=Number(match?.[2]??1) || !!this.store.get("history_purged_native",JSON.stringify([owner,agent,session]));
+  }
+  /** Called synchronously under Router's ledger transaction after the busy check.
+   * Keep only a boundary, so retries and delayed imports cannot re-index erased text. */
+  purge(owner:string,agent:string,session:string,through:number,native:string[]){
+    this.assertOwned(owner,agent);
+    this.store.transaction(()=>{
+      const key=JSON.stringify([owner,agent,session]);
+      this.store.set("history_purge",key,Math.max(through,this.store.get<number>("history_purge",key)??0));
+      const sessions=new Set(native);
+      for(const {id,value} of this.store.entries<string>("employee_session_aliases")){
+        const [o,a,n]=JSON.parse(id);
+        if(o===owner && a===agent && this.erased(owner,agent,value)){
+          sessions.add(n);this.store.delete("employee_session_aliases",id);
+        }
+      }
+      for(const n of sessions)this.store.set("history_purged_native",JSON.stringify([owner,agent,n]),true);
+      const rows=this.store.db.prepare("SELECT rowid,session,text FROM memory_history WHERE owner=? AND agent=?").all(owner,agent);
+      const unindex=this.store.db.prepare("INSERT INTO memory_history_fts(memory_history_fts,rowid,text) VALUES('delete',?,?)");
+      const remove=this.store.db.prepare("DELETE FROM memory_history WHERE rowid=?");
+      for(const row of rows)if(this.erased(owner,agent,String(row.session))){
+        unindex.run(row.rowid!,row.text!);remove.run(row.rowid!);
+      }
+      for(const {id,value} of this.store.entries<{admission:{owner:string;agentId:string};sessionId:string}>("employee_completed_turns")){
+        if(value.admission.owner===owner && value.admission.agentId===agent && this.erased(owner,agent,value.sessionId))
+          this.store.delete("employee_completed_turns",id);
+      }
+      for(const collection of ["business_turn_inputs","business_run_requests"]){
+        for(const {id,value} of this.store.entries<{sessionId?:string;request?:{sessionId?:string}}>(collection)){
+          const sid=value.sessionId??value.request?.sessionId;
+          if(id.startsWith(agent+":") && sid && this.erased(owner,agent,sid))this.store.delete(collection,id);
+        }
+      }
+    });
+  }
   append(owner: string, agent: string, session: string, source: string, text: string) {
+    if(this.erased(owner,agent,session))return;
     this.assertOwned(owner, agent);
     if (!text || Buffer.byteLength(text) > 2_000_000) return;
     const id = createHash("sha256").update(JSON.stringify([owner, agent, session, source])).digest("hex");

@@ -91,28 +91,7 @@ it.skipIf(!built)(
     // No sign-in step: the account is the Access identity.
     await see(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
     await see(page.getByLabel("密码")).toHaveCount(0);
-    await page.getByRole("button", { name: "应用", exact: true }).click();
-    const createApp = page.getByRole("dialog", {
-      name: "新建应用",
-      exact: true,
-    });
-    await see(createApp).toContainText("尚未接入");
-    await createApp
-      .getByRole("textbox", { name: "App 名称", exact: true })
-      .fill("不可提交的草稿");
-    await see(
-      createApp.getByRole("button", { name: "创建并打开", exact: true }),
-    ).toBeDisabled();
-    await createApp.getByRole("button", { name: "取消", exact: true }).click();
-    await see(createApp).toBeHidden();
-    await see(
-      page.getByRole("button", { name: "应用", exact: true }),
-    ).toBeFocused();
-    await page.getByRole("button", { name: "应用", exact: true }).click();
-    await see(
-      createApp.getByRole("textbox", { name: "App 名称", exact: true }),
-    ).toHaveValue("");
-    await createApp.getByRole("button", { name: "取消", exact: true }).click();
+    await see(page.getByRole("button", { name: "应用", exact: true })).toHaveCount(0);
     // The roster selects the conversation. Its title opens the partner profile.
     for (const name of ["通讯录", "文件"])
       await see(page.getByRole("button", { name, exact: true })).toHaveCount(0);
@@ -485,7 +464,7 @@ it.skipIf(!built)(
     await form.partner.click(); await see(page.getByRole("option", { name: "helper", exact: true })).toBeVisible();
     await page.keyboard.press("Escape"); await see(page.getByRole("listbox")).toHaveCount(0); await see(form.dialog).toBeVisible();
     await form.create.click();
-    expect(posted).toEqual([{ name: "trip", shareWith: f.agent.id, duty: "Plans the Korea trip" }]);
+    expect(posted).toEqual([{ name: "trip", shareWith: f.agent.id, permissionMode:"default", duty: "Plans the Korea trip" }]);
     // No environment is created: the conversation opens and the partner is ready, with no time spent preparing.
     const chip = page.locator(".mau-chat-title");
     await see(chip).toHaveAttribute("title", "trip");
@@ -849,8 +828,8 @@ it.skipIf(!built)(
           path.includes("/auth/session"),
       ),
     ).toBe(false);
-    // The destinations are the conversations, the apps and the account, and nothing else.
-    await see(page.getByRole("navigation", { name: "主导航" }).getByRole("button")).toHaveText(["对话", "应用", "我"]);
+    // The destinations are the conversations and the account, and nothing else.
+    await see(page.getByRole("navigation", { name: "主导航" }).getByRole("button")).toHaveText(["对话", "我"]);
     for (const name of ["App 商店", "设置", "钱包", "提现", "直接内核聊天"])
       await see(page.getByRole("button", { name, exact: true })).toHaveCount(0);
     expect(errors).toEqual([]);
@@ -873,7 +852,7 @@ it.skipIf(!built)("apps open from the apps destination: a grid with pins in a wi
   // A wide window: the grid under the destinations lists every app by name.
   await apps.click();
   const grid = page.getByRole("dialog", { name: "应用" });
-  await see(grid.locator(".mau-app-open > span:last-child")).toHaveText([...names, "新建应用"]);
+  await see(grid.locator(".mau-app-open > span:last-child")).toHaveText(names);
   await see(apps).toHaveAttribute("aria-expanded", "true");
   // Pinned apps stand among the destinations, in the order they were pinned, three at most.
   for (const name of ["记账", "行程", "周报"]) await grid.getByRole("button", { name: "固定 · " + name, exact: true }).click();
@@ -959,21 +938,7 @@ it.skipIf(!built)(
     await see(appearance).toHaveAttribute("aria-expanded", "false");
     await settings.getByRole("button", { name: "关闭设置" }).click();
     await see(settings).toBeHidden();
-    await page.getByRole("button", { name: "应用", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "新建应用", exact: true });
-    await see(dialog).toBeVisible();
-    expect(
-      await dialog.evaluate((element) =>
-        element.closest(".af-scope")?.getAttribute("data-resolved-theme"),
-      ),
-    ).toBe("dark");
-    await see(
-      dialog.getByRole("button", { name: "创建并打开", exact: true }),
-    ).toBeDisabled();
-    await dialog.getByRole("button", { name: "取消", exact: true }).click();
-    await see(
-      page.getByRole("button", { name: "应用", exact: true }),
-    ).toBeFocused();
+    await see(page.getByRole("button", { name: "应用", exact: true })).toHaveCount(0);
     await page.setViewportSize({ width: 390, height: 844 });
     for (const language of ["zh-CN", "en"]) {
       if (language === "en") {
@@ -982,59 +947,10 @@ it.skipIf(!built)(
         await page.getByRole("option", { name: "English", exact: true }).click();
         await page.getByRole("button", { name: "Close settings" }).click();
       }
-      await page
-        .getByRole("button", {
-          name: language === "en" ? "Apps" : "应用",
-          exact: true,
-        })
-        .click();
-      const mobileDialog = page.locator(".app-create-dialog");
-      await see(mobileDialog).toBeVisible();
       for (const width of [390, 320]) {
         await page.setViewportSize({ width, height: 844 });
-        const bounds = await mobileDialog.boundingBox();
-        expect(bounds).not.toBeNull();
-        expect(bounds!.x).toBeGreaterThanOrEqual(0);
-        expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width + 1);
-        const overflow = await mobileDialog.evaluate((element) =>
-          [
-            element,
-            ...element.querySelectorAll(
-              ".app-create-wizard, .app-create-section, .app-create-group, .settings-form-actions, .settings-form-actions button",
-            ),
-          ]
-            .filter((node) => node.scrollWidth > node.clientWidth + 1)
-            .map((node) => ({
-              className: node.className,
-              width: node.clientWidth,
-              scroll: node.scrollWidth,
-            })),
-        );
-        expect(overflow).toEqual([]);
-        for (let index = 0; index < 12; index++) {
-          await page.keyboard.press("Tab");
-          expect(
-            await mobileDialog.evaluate((element) =>
-              element.contains(document.activeElement),
-            ),
-          ).toBe(true);
-        }
-        const actions = mobileDialog.locator(".settings-form-actions button");
-        for (const action of await actions.all()) {
-          await action.scrollIntoViewIfNeeded();
-          const box = await action.boundingBox();
-          expect(box).not.toBeNull();
-          expect(box!.x).toBeGreaterThanOrEqual(0);
-          expect(box!.x + box!.width).toBeLessThanOrEqual(width);
-          expect(box!.y).toBeGreaterThanOrEqual(0);
-          expect(box!.y + box!.height).toBeLessThanOrEqual(845);
-        }
-        await page.screenshot({
-          path: `/tmp/mau-review-mobile-app-dialog-${language}-${width}.png`,
-        });
+        await see(page.getByRole("button", { name: language === "en" ? "Apps" : "应用", exact: true })).toHaveCount(0);
       }
-      await page.keyboard.press("Escape");
-      await see(mobileDialog).toBeHidden();
       expect(
         await page.evaluate(
           () => document.documentElement.scrollWidth <= innerWidth,
@@ -1110,7 +1026,7 @@ it.skipIf(!built)("opens settings as a deep-linkable modal with messaging channe
   await see(settings.getByLabel("已有应用 App ID")).toBeVisible();
   await settings.getByRole("button", {name:"消息渠道", exact:true}).last().click();
   await see(settings.getByRole("heading", {name:"消息渠道"})).toBeVisible();
-  for (const [name, heading] of [["身份与配对", "身份与配对"], ["扩展", "扩展"], ["数据控制", "数据控制"], ["帮助与法律", "帮助与法律"]]) {
+  for (const [name, heading] of [["身份与配对", "身份与配对"], ["数据控制", "数据控制"], ["帮助与法律", "帮助与法律"]]) {
     await settings.getByRole("button", {name, exact:true}).click();
     await see(settings.getByRole("heading", {name:heading, exact:true})).toBeVisible();
   }

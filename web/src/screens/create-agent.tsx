@@ -1,4 +1,4 @@
-import { usePreference } from "../settings/preferences";
+import { usePreference, usePreferenceState, refreshPreferences } from "../settings/preferences";
 import { normalizeAgentName, validAgentName } from "@agent-router/server/agent-name";
 import { permissionOptions } from "./permission-mode";
 import { useState, type FormEvent } from "react";
@@ -21,7 +21,9 @@ export function CreateAgentDialog(props: {
   onClose(): void;
   onCreated(agentId: string): void;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const zh = language === "zh-CN";
+  const preferenceState = usePreferenceState();
   const api = mauApi(props.session.token);
   const options = useQuery({
     queryKey: ["options", props.session.owner],
@@ -56,8 +58,9 @@ export function CreateAgentDialog(props: {
   });
   const catalog = shared ? liveModes.data : profiles.find(profile => profile.id === profileId)?.permissionModes;
   const modes = catalog?.[permissionKernel ?? ""] ?? [];
-  const permissionMode: PermissionMode = chosenMode !== "default" && modes.includes(chosenMode) ? chosenMode : "default";
-  const permission = permissionMode !== "default" || preferred !== "default" ? { permissionMode } : {};
+  const ready = preferenceState === "ready" && options.isSuccess && (!shared || (liveModes.isSuccess && !liveModes.isFetching));
+  const supported = chosenMode === "default" || modes.includes(chosenMode);
+  const permission = { permissionMode: chosenMode };
   const environment = external ? { kind: "external" as const } : shared ? (shareWith ? { shareWith, ...(kernel && kernel !== kernels[0] ? { kernel } : {}), ...permission } : null) : profileId ? { profileId, ...permission } : null;
   const create = useMutation({
     mutationFn: () => api.createAgent(normalizeAgentName(name), environment!, duty.trim()),
@@ -66,7 +69,7 @@ export function CreateAgentDialog(props: {
   });
   const [paired, setPaired] = useState<{ agentId: string; pairing: Pairing }>();
   const validName = validAgentName(name);
-  const valid = validName && !!environment;
+  const valid = validName && !!environment && (external || (ready && supported));
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (paired) props.onCreated(paired.agentId);
@@ -183,11 +186,11 @@ export function CreateAgentDialog(props: {
               trailing={
                 <SelectMenu
                   label={t("permission.title")}
-                  value={permissionMode === "default" ? null : permissionMode}
-                  placeholder={t("permission.default")}
-                  readOnly={!modes.length}
+                  value={ready && supported ? chosenMode : null}
+                  placeholder={ready ? t("permission.unavailable") : (zh ? "待核验" : "Unverified")}
+                  readOnly={!ready || (!modes.length && supported)}
                   onChange={(value) => setPermissionMode(value as PermissionMode)}
-                  options={permissionOptions(t, modes, permissionKernel)}
+                  options={permissionOptions(t, ["default", ...modes], permissionKernel)}
                 />
               }
             />
@@ -213,6 +216,11 @@ export function CreateAgentDialog(props: {
             ))}
           </div>
         )}
+        {!external && environment && !ready && (preferenceState === "error" || liveModes.isError || options.isError) ?
+          <Button type="button" onClick={() => { void refreshPreferences(); void options.refetch(); if (shared) void liveModes.refetch(); }}>
+            {zh ? "无法核验审批设置，重试" : "Cannot verify approvals. Retry"}
+          </Button> : null}
+        {!external && environment && ready && !supported ? <p>{zh ? "内核不支持所选审批方式，请另选一项。" : "Choose an approval mode supported by this kernel."}</p> : null}
         {external || shared ? null : (
           <GroupPanel>
             <ListRow
@@ -220,11 +228,11 @@ export function CreateAgentDialog(props: {
               trailing={
                 <SelectMenu
                   label={t("permission.title")}
-                  value={permissionMode === "default" ? null : permissionMode}
-                  placeholder={t("permission.default")}
-                  readOnly={!modes.length}
+                  value={ready && supported ? chosenMode : null}
+                  placeholder={ready ? t("permission.unavailable") : (zh ? "待核验" : "Unverified")}
+                  readOnly={!ready || (!modes.length && supported)}
                   onChange={(value) => setPermissionMode(value as PermissionMode)}
-                  options={permissionOptions(t, modes, permissionKernel)}
+                  options={permissionOptions(t, ["default", ...modes], permissionKernel)}
                 />
               }
             />

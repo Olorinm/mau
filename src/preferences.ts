@@ -93,3 +93,7 @@ const hours = { immediate: 0, "2h": 2, "24h": 24, "7d": 168 };
 export function threadRetention(p: Preferences, delegated: boolean) {
   return hours[p[delegated ? "threads.autoHideDelegatedAfter" : "threads.autoHideOwnerAfter"]] * 3_600_000;
 }
+
+export function recruitmentMode(store: DurableStore, owner: string, explicit?: Preferences["partners.defaultPermissionMode"]) {
+  return explicit ?? preferences(store, owner)["partners.defaultPermissionMode"];
+}

@@ -77,7 +77,7 @@ function AssistantProcessBlock(props: {
   const items = props.entries.map(({ item }) => item);
   const hasRunningItem = props.entries.some(({ item }) => activityItemStatus(item) === "running");
   const hasProblem = props.entries.some(({ item }) =>
-    ["blocked", "incomplete", "rejected", "failed", "error"].includes(activityItemStatus(item)),
+    ["blocked", "incomplete", "rejected", "failed", "error", "interrupted", "canceled", "cancelled", "unknown"].includes(activityItemStatus(item)),
   );
   const shouldOpenByDefault =
     (props.openRunningByDefault && hasRunningItem) || hasPendingQuestion || hasPendingApproval || hasActiveChoiceForm;
@@ -432,7 +432,7 @@ function ActivityItemRow(props: {
   const editStatusLabel =
     status === "running"
       ? t("activity.editing")
-      : ["blocked", "incomplete", "rejected", "failed", "error"].includes(status)
+      : ["blocked", "incomplete", "rejected", "failed", "error", "interrupted", "canceled", "cancelled", "unknown"].includes(status)
         ? t("activity.editIncomplete")
         : t("activity.edited");
   const pendingApprovalPart =

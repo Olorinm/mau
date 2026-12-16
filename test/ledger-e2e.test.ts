@@ -3,7 +3,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LedgerClient, attachmentLimits, foldEvents, ledgerApi, newIdempotencyKey, type LedgerSocket } from "../web/src/api/ledger";
-import { mauFixture } from "./fixtures/mau.js";
+import { SessionHistory } from "../src/session-history.js";
+import { DurableStore } from "../src/store.js";
+import { alice, mauFixture } from "./fixtures/mau.js";
 
 // Mau embedding Router's ledger: an owner message is served by the ledger history API behind Mau's console
 // and pushed over the event socket on Mau's own HTTP server.
@@ -147,7 +149,19 @@ it("serves owner messages through /web history and the event socket to the ledge
     await until(() => client.view(chatId).events.some((event) => event.eventId === reset.event.eventId), "window event");
     await expect(api.purge(chatId, "dm:someone-else", "purge-confirm-000001")).rejects.toMatchObject({ status: 422, code: "purge_confirmation_required" });
     const generation = client.view(chatId).generation;
+    const db = new DurableStore(join(f.directory, "business-tools.sqlite"), "example.test");
+    cleanup.push(() => db.close());
+    const history = new SessionHistory(db, () => {});
+    const {sessionKey, ledger} = f.mau.router.service.hubs.hub(alice).resolve(chatId);
+    const old = ledger.contextFor(sessionKey);
+    const original = "unique transcript marker";
+    history.append(alice,f.agent.id,old,"proof:user",original);
+    expect(history.search(alice,f.agent.id,{query:original}).data).toHaveLength(1);
     const purged = await client.purge(chatId, chatId, true);
+    history.append(alice,f.agent.id,old,"late:user",original);
+    expect(history.search(alice,f.agent.id,{query:original}).data).toHaveLength(0);
+    history.append(alice,f.agent.id,ledger.contextFor(sessionKey),"new:user",original);
+    expect(history.search(alice,f.agent.id,{query:original}).data).toHaveLength(1);
     expect(purged).toMatchObject({ generation: generation + 1, window: reset.window + 1 });
     expect(purged.purgedEvents).toBeGreaterThan(0);
     await until(() => client.view(chatId).generation === purged.generation, "purged generation");

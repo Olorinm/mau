@@ -12,7 +12,7 @@ import type { MemorySource } from "./partner-context.js";
 import { dutySchema, permissionModeSchema, type PermissionMode } from "./environments.js";
 import { DISCUSS_COMMAND, DISCUSSION_LIMIT, DISCUSSION_REMINDER, EXTERNAL_PARTNERS, PARTNERS_DESCRIPTION, OWNER_APPROVAL, KERNEL_KEPT, NEXT, OTHER_KERNELS, OPENING_BYTES, QUOTED_ROUNDS, QUOTED_TEXT_BYTES, SESSION_REFUSED, SESSIONS_NOTE, THREAD_OPENED, THREAD_REFUSED, THREADS_DESCRIPTION, WAITING_LIMIT, discussionQuestion, discussionText, roundView, contextText, continuedText, externalIncoming, forwardedText, incoming, noticeText, returned, shortened, threadOpening } from "./partner-text.js";
 import { guideTurn, guideResult } from "./onboarding.js";
-import { preferences } from "./preferences.js";
+import { preferences, recruitmentMode } from "./preferences.js";
 import { visibleThread, OWNER_STARTED, PartnerSessions, earlierContext, sessionOf, titleOf, type PartnerSession, type SessionUse } from "./partner-sessions.js";
 
 const TRANSFERS = "partner_thread_transfers", FORWARDS = "partner_thread_forwards";
@@ -29,7 +29,7 @@ interface Transfer {
   quotes: Array<{ by: string; text: string }>; progress?: string;
 }
 
-const permissionLabel = { default: "环境默认", ask: "按需审批", auto: "自动审批", bypass: "跳过审批" } as const;
+const permissionLabel = { default: "环境默认", ask: "按需询问", auto: "自动审批", bypass: "跳过审批" } as const;
 const MESSAGES = "partner_messages", RETURNS = "partner_returns", CURSORS = "partner_cursors", RECRUITS = "partner_recruits",
   PERMISSION_REQUESTS = "recruit_permission_requests",
   DISMISSALS = "partner_dismissals", ACTIVITY = "partner_activity", WAKES = "partner_failure_wakes", CARDS = "partner_cards",
@@ -758,7 +758,8 @@ export class Partners {
       instruction: existing.id === self.agentId ? "That is your own name. Choose another." : "A partner with this name exists. Send it a message, or choose another name." });
     else {
       const holder = this.port.environmentHolder(self.agentId);
-      try { await this.port.assertShareable(owner, holder, selection.kernel, record?.permissionMode ?? input.permissionMode); }
+      const requested = record ? record.permissionMode ?? "default" : recruitmentMode(this.store, owner, input.permissionMode);
+      try { await this.port.assertShareable(owner, holder, selection.kernel, requested); }
       catch (error) {
         if (code(error, "") === "partner_permission_mode_unavailable") throw new PartnerError("partner_permission_mode_unavailable", {
           instruction: "The Host does not have this approval mode available. Choose default, or ask the owner to refresh the idle environment before retrying." });
@@ -770,7 +771,7 @@ export class Partners {
       // The intent is recorded first: a recruit that stopped half way is finished by repeating it.
       if (this.partners(owner).find(candidate => candidate.name.normalize().toLowerCase() === folded)?.id !== existing?.id || record?.createdId && record.createdId !== existing?.id)
         throw new PartnerError("partner_name_taken");
-      const intent: RecruitRecord = record ?? { owner, name: name.data, by: { agentId: self.agentId, name: self.name }, at: iso(), permissionMode: input.permissionMode ?? "default" };
+      const intent: RecruitRecord = record ?? { owner, name: name.data, by: { agentId: self.agentId, name: self.name }, at: iso(), permissionMode: requested };
       if (input.permissionMode && input.permissionMode !== (intent.permissionMode ?? "default"))
         throw new PartnerError("partners_invalid_input", { instruction: "Finish the original recruit with its original mode, then use configure." });
       if (intent.permissionMode !== undefined && intent.permissionMode !== "default" && turn.kind !== "owner") throw new PartnerError("partner_owner_conversation_required");

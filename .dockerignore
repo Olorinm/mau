@@ -26,3 +26,4 @@ web/ui/.local
 
 !config/
 !config/starter-teams.json
+!config/model-prices.json.gz

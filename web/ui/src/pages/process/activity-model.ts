@@ -151,7 +151,12 @@ function buildActivityRenderNodes(entries:ActivityEntry[]): ActivityRenderNode[]
   return nodes;
 }
 
+function unfinished(item: ActivityItem) {
+  return item.type === "tool" && !["running", "complete", "completed", "success", "succeeded"].includes(activityItemStatus(item));
+}
 function stageTitle(items:ActivityItem[]) {
+  const failure = items.find(unfinished);
+  if (failure) return activityItemTitle(failure);
   const summary = items.flatMap(item=>item.type==="tool" && item.call?.stageSummary?[item.call.stageSummary]:[]).at(-1);
   if(summary) return oneLine(summary,96);
   const counts=new Map<string,number>();
@@ -305,6 +310,8 @@ function summarizeActivityItems(
   if (options.activeChoiceForm) {
     return translate("activity.waitingChoice");
   }
+  const failure = items.find(unfinished);
+  if (failure && !options.active) return activityItemTitle(failure);
   const stats = activityStats(items);
   const fragments: string[] = [];
 
@@ -412,7 +419,7 @@ function activityStats(items: ActivityItem[]) {
     // refused action is counted with the errors.
     partnerTitles: items.flatMap((item) => {
       const call = partnerCall(item);
-      const refused = ["blocked", "incomplete", "rejected", "failed", "error"].includes(activityItemStatus(item));
+      const refused = ["blocked", "incomplete", "rejected", "failed", "error", "interrupted", "canceled", "cancelled", "unknown"].includes(activityItemStatus(item));
       return call && call.action !== "roster" && call.action !== "wait" && !refused ? [activityItemTitle(item)] : [];
     }),
     editCount: countEditedFiles(items),
@@ -424,7 +431,7 @@ function activityStats(items: ActivityItem[]) {
     questionCount: items.filter((item) => item.type === "question" && item.part.questionStatus === "pending").length,
     approvalCount: items.filter((item) => item.type === "approval" && item.part.approvalStatus === "pending").length,
     problemCount: items.filter((item) =>
-      ["blocked", "incomplete", "rejected", "failed", "error"].includes(activityItemStatus(item)),
+      ["blocked", "incomplete", "rejected", "failed", "error", "interrupted", "canceled", "cancelled", "unknown"].includes(activityItemStatus(item)),
     ).length,
   };
 }
@@ -514,6 +521,13 @@ function activityItemTitle(item: ActivityItem): string {
 
 function stepTitle(item: ActivityItem): string {
   const status = activityItemStatus(item);
+  if (item.type === "tool" && unfinished(item)) {
+    const partner = partnerActivityTitle(item);
+    if (partner) return partner.text;
+    const label = activityTargetLabel(item) || item.call?.toolId || item.result?.toolId || translate("activity.tool");
+    return translate(status === "interrupted" ? "activity.interruptedLabel" :
+      ["failed", "error"].includes(status) ? "activity.failedToolLabel" : "activity.incompleteLabel", { label });
+  }
   if (item.type === "skill") {
     const name = item.part.skillName || item.part.title || item.part.skillId || "skill";
     return `${status === "running" ? translate("activity.loadingPrefix") : translate("activity.usedPrefix")} /${name.replace(/^\//, "")}`;
@@ -665,7 +679,8 @@ function readClusterTitle(items: ActivityItem[]): string {
   const shown = names.slice(0, 3).join(translate("activity.listSeparator"));
   const label = names.length > 3 ? translate("activity.listMore", { items: shown, total: names.length, more: names.length - 3 }) : shown;
   const running = items.some((item) => activityItemStatus(item) === "running");
-  return statusAwareTitle(running ? "running" : "complete", translate("activity.readingPrefix"), translate("activity.readPrefix"),
+  const incomplete = items.some(unfinished);
+  return statusAwareTitle(incomplete ? "incomplete" : running ? "running" : "complete", translate("activity.readingPrefix"), translate("activity.readPrefix"),
     label || translate("activity.file"));
 }
 
@@ -701,7 +716,7 @@ function statusAwareTitle(status: string, runningPrefix: string, completedPrefix
   if (normalized === "running") {
     return `${runningPrefix} ${label}`;
   }
-  if (["blocked", "incomplete", "rejected", "failed", "error"].includes(normalized)) {
+  if (!["complete", "completed", "success", "succeeded"].includes(normalized)) {
     return translate("activity.incompleteLabel", { label });
   }
   return `${completedPrefix} ${label}`;
@@ -1247,7 +1262,7 @@ function partnerActivityTitle(item: ActivityItem): PartnerActivityTitle | null {
   }
   const labels = PARTNER_ACTION_LABELS[call.action] ?? PARTNER_ACTION_LABELS.roster!;
   const running = status === "running";
-  const failed = ["blocked", "incomplete", "rejected", "failed", "error"].includes(status);
+  const failed = ["blocked", "incomplete", "rejected", "failed", "error", "interrupted", "canceled", "cancelled", "unknown"].includes(status);
   let key = running ? labels[0] : failed ? labels[2] : labels[1];
   let name = call.name;
   const values: Record<string, string | number> = {};

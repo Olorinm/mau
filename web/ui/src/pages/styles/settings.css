@@ -54,32 +54,6 @@
   min-width: 132px;
 }
 
-.app-create-wizard .settings-form-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-wrap: nowrap;
-  justify-self: stretch;
-  width: 100%;
-  margin-top: 8px;
-}
-
-@media (max-width: 640px) {
-  .app-create-wizard .settings-form-actions {
-    flex-wrap: wrap;
-  }
-}
-
-.app-create-wizard .settings-form-actions button {
-  width: auto;
-  min-width: 112px;
-  white-space: nowrap;
-}
-
-.app-create-wizard .settings-form-actions button.primary {
-  min-width: 126px;
-}
-
 .settings-provider-item.active {
   background: var(--og-surface-subtle);
 }

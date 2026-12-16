@@ -24,13 +24,16 @@ export function watchLinkedTurns(work: WorkSessions, completed: CompletedTurns, 
           const events = ledger.turnEvents(taskId);
           const first = events.find(event => event.role === "user");
           const last = events.findLast(event => event.role === "assistant" && typeof event.body.text === "string");
-          if (!first || !last) continue;
+          if (!first || !last) {
+            completed.enqueue({admission:{owner,agentId,kind:"owner",reference:taskId},outcome:turn.state,runId,sessionId:context,sessionKey:session,input:"",answer:"",finishedAt:turn.finishedAt});
+            continue;
+          }
           const display = first.body.display as { partnerMessage?: {text?: string}; threadOpening?: {asked?: string} } | undefined;
           const input = display?.partnerMessage?.text ?? display?.threadOpening?.asked ?? first.body.text;
           if (typeof input !== "string" || (first.senderType === "agent" && !display?.partnerMessage)) continue;
           const kind = first.senderType === "agent" ? "delegation" : "owner";
           const reference = typeof first.body.reference === "string" ? first.body.reference : taskId;
-          completed.enqueue({ admission: { owner, agentId, kind, reference }, runId, sessionId: context,
+          completed.enqueue({ outcome:turn.state, admission: { owner, agentId, kind, reference }, runId, sessionId: context,
             sessionKey: session, input, answer: String(last.body.text) });
         }
       }

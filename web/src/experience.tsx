@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { Modal } from "@olorinm/agent-ui/app";
 import * as Popover from "@radix-ui/react-popover";
-import type { SessionUsage } from "./api/client";
+import type { SessionUsage, UsageSummary } from "./api/client";
 
 export function compact(n: number) {
   return n >= 1e6 ? Number((n / 1e6).toFixed(2)) + "M" : n >= 1000 ? Number((n / 1000).toFixed(1)) + "K" : String(n);
@@ -14,17 +14,25 @@ export function duration(ms: number) {
       ? Math.floor(s / 60) + "m " + (s % 60) + "s"
       : s + "s";
 }
-export function estimate(u: Pick<SessionUsage, "input" | "cached" | "output">) {
-  return "$" + ((u.input * 2 + u.cached * 0.2 + u.output * 10) / 1e6).toFixed(2);
+export function amount(u: UsageSummary) {
+  const n = u.pricing?.amount;
+  return n == null ? "—" : n > 0 && n < .01 ? "<$0.01" : "$" + n.toFixed(2);
+}
+export function cacheShare(u: UsageSummary) {
+  const total = u.input + u.cached + u.cacheWrite;
+  return !u.known?.cached || !total || u.coverage.missing || u.coverage.partial
+    ? "—" : (100*u.cached/total).toFixed(1)+"%";
 }
 export function ContextMeter({ usage: u, zh }: { usage: SessionUsage; zh: boolean }) {
+  const percent = u.capacity && u.capacity > 0 && u.context != null ? Math.min(100, u.context*100/u.capacity) : null;
   const stats = [
-    [zh ? "上下文" : "Context", u.context == null ? "—" : compact(u.context) + " / " + (u.capacity ? compact(u.capacity) : "—")],
-    [zh ? "缓存命中率" : "Cache hit rate", u.input + u.cached ? ((100 * u.cached) / (u.input + u.cached)).toFixed(1) + "%" : "—"],
-    [zh ? "耗时" : "Duration", duration(u.durationMs)],
-    [zh ? "等价 API" : "API equivalent", u.measured ? estimate(u) : "—"],
+    [zh ? "当前上下文" : "Current context", u.context == null ? (zh ? "未上报" : "Not reported") : compact(u.context) + " Token"],
+    [zh ? "上下文上限" : "Context limit", u.capacity ? compact(u.capacity) : (zh ? "未知" : "Unknown")],
+    [zh ? "缓存读取占比" : "Cache read share", cacheShare(u)],
+    [zh ? "累计耗时" : "Run time", u.durationMs == null ? "—" : duration(u.durationMs)],
+    [zh ? "已计价金额" : "Priced amount", amount(u)],
+    [zh ? "计价覆盖" : "Price coverage", u.pricing ? u.pricing.priced + " / " + (u.pricing.priced+u.pricing.unpriced) : "—"],
   ];
-  const percent = u.capacity && u.context ? Math.min(100, (u.context * 100) / u.capacity) : 0;
   const [state, set] = useState<"hover" | "pin" | "closed">("closed");
   const timer = useRef<number>(0);
   const keep = () => window.clearTimeout(timer.current);
@@ -57,7 +65,7 @@ export function ContextMeter({ usage: u, zh }: { usage: SessionUsage; zh: boolea
           }}
           onPointerLeave={leave}
         >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8">
+          {percent == null ? <span className="mau-context-text">{u.context == null ? "—" : compact(u.context)}</span> : <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8">
             <circle cx="8" cy="8" r="6.6" opacity=".23" />
             <circle
               cx="8"
@@ -66,9 +74,9 @@ export function ContextMeter({ usage: u, zh }: { usage: SessionUsage; zh: boolea
               transform="rotate(-90 8 8)"
               pathLength="100"
               strokeDasharray={percent + " 100"}
-              strokeLinecap="round"
+              strokeLinecap={percent === 0 ? "butt" : "round"}
             />
-          </svg>
+          </svg>}
         </button>
       </Popover.Anchor>
       <Popover.Portal>
@@ -87,7 +95,7 @@ export function ContextMeter({ usage: u, zh }: { usage: SessionUsage; zh: boolea
           }}
         >
           {stats.map(([label, value]) => (
-            <div key={label} title={label === stats[3]?.[0] ? (zh ? "示例费率估算" : "Estimated at sample rates") : undefined}>
+            <div key={label}>
               <span>{label}</span>
               <span>{value}</span>
             </div>

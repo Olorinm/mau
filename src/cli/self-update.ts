@@ -172,11 +172,12 @@ export class SelfUpdate {
     } finally { rmSync(stage, { recursive: true, force: true }); }
   }
 
-  start(enabled: () => boolean) {
-    if (!this.prefix) return;
+  start(enabled: () => boolean, prices?: (signal: AbortSignal) => Promise<void>) {
+    if (!this.prefix && !prices) return;
     const controller = new AbortController();
     const check = () => {
-      if (enabled()) void this.update(false, controller.signal).catch(() => {
+      void prices?.(controller.signal);
+      if (this.prefix && enabled()) void this.update(false, controller.signal).catch(() => {
         if (!controller.signal.aborted) process.stderr.write('{"event":"mau.update_failed"}\n');
       });
     };

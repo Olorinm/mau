@@ -7,7 +7,7 @@ import { useI18n } from "../i18n";
 import { IdentitySettings } from "../screens/identity-settings";
 import { ChannelsPage } from "./channels";
 import { ConnectorsPage } from "./connectors";
-import { CollaborationPage, DataControlsPage, DismissedPartnersPage, ExtensionsPage, GeneralPage, HelpPage } from "./pages";
+import { CollaborationPage, DataControlsPage, DismissedPartnersPage, GeneralPage, HelpPage } from "./pages";
 import { closeSettings, openSettings, type SettingsRoute, type SettingsSection } from "./route";
 
 /** 设置 as a modal over the app; its page follows the URL hash (`#/settings/connectors/gmail`). */
@@ -20,7 +20,6 @@ export function SettingsModal({ session, route, onSignOut }: { session: Session;
     { id: "connectors", label: zh ? "连接器" : "Connectors", icon: <ProductIcon name="apps" /> },
     { id: "channels", label: zh ? "消息渠道" : "Messaging", icon: <ProductIcon name="chat" /> },
     { id: "identity", label: zh ? "身份与配对" : "Identities and pairing", icon: <ProductIcon name="identity" /> },
-    { id: "extensions", label: zh ? "扩展" : "Extensions", icon: <ProductIcon name="extensions" /> },
     { id: "dismissed", label: t("partners.dismissedTitle"), icon: <ProductIcon name="archive" /> },
     { id: "data", label: zh ? "数据控制" : "Data controls", icon: <ProductIcon name="locked" /> },
     { id: "help", label: zh ? "帮助与法律" : "Help and legal", icon: <ProductIcon name="help" /> },
@@ -34,7 +33,6 @@ export function SettingsModal({ session, route, onSignOut }: { session: Session;
       case "connectors": return <ConnectorsPage session={session} {...(route.item ? { item: route.item } : {})} />;
       case "channels": return <ChannelsPage session={session} />;
       case "identity": return <IdentitySettings session={session} />;
-      case "extensions": return <ExtensionsPage />;
       case "dismissed": return <DismissedPartnersPage session={session} />;
       case "data": return <DataControlsPage session={session} />;
       case "help": return <HelpPage />;
