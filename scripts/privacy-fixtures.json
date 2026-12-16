@@ -11,5 +11,41 @@
   "84f69cb2ff2a985b0d09bf6513385a6386d46ee049fcc30c6bc3f07d9b79b187": [
     "test/ledger-client.test.ts",
     "test/ledger-groups.test.ts"
+  ],
+  "9d5ad4d12ef3e03abebb6617fc1f5db1cbc96e941fad60c786d099b735ab79e4": [
+    "config/model-prices.json.gz"
+  ],
+  "fd0bfd137f05e485f1e1f8cf62b5ea25146ad679c05fcb5d83b52eaea24158cb": [
+    "config/model-prices.json.gz"
+  ],
+  "4842ab0ce0399f3f6332f7a97902e7dac367d55cab18314b0685a816906e338b": [
+    "config/model-prices.json.gz"
+  ],
+  "fe209132c25f4898aea373b7b5e682c6bb70ea1a0ea61f59ddafd5d45c038445": [
+    "config/model-prices.json.gz"
+  ],
+  "fd8f193a317b0a783d411c9a39c8acd21a169997d246c5e04315cbd98004ffd4": [
+    "config/model-prices.json.gz"
+  ],
+  "7480fc6eeb8eadca640587d5f43152a78cb7ffd275b580648a2e14eab3e44c92": [
+    "config/model-prices.json.gz"
+  ],
+  "a5fe701b4b44e9d435c79d7e10141cb8ce57b2b526c841f4858a12689bd52f34": [
+    "config/model-prices.json.gz"
+  ],
+  "fc5daa3ca4db6f8aeac4e916060f81bf3b5b850261d5efc78d16601c0aad2bb5": [
+    "config/model-prices.json.gz"
+  ],
+  "32653d9882e0cb12cd845c1c1f57c428b825aacee7e974dc6f1db31d82e8759b": [
+    "config/model-prices.json.gz"
+  ],
+  "30228420d37a1c2f02ba5bfdf54027637e1009e46111797adb90ada7237a3b1b": [
+    "config/model-prices.json.gz"
+  ],
+  "bc2eb6e2f71432db61a2e6f8526a5a9f75f98310691be2a6fde00203629f704d": [
+    "config/model-prices.json.gz"
+  ],
+  "e75614284d462d162967c7d8151fd4bc08005c9c8c85e8c883b7ce9d08a2fb81": [
+    "config/model-prices.json.gz"
   ]
 }
