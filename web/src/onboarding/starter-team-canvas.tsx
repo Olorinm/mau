@@ -79,7 +79,7 @@ export function StarterTeamCanvas({ seats, pending, onStart, onBlank, onOpenTerm
           <div>{shown ? <p>
             {shown.duty[at]}
             {/* The model is said here, for the curious: a seat on its own model may hide it, one standing in never does. */}
-            {<code>{modelTag(shown.kernel!)}{shown.state === "fallback" ? (zh ? " · 创建后不会自动切换" : " · No automatic switch after creation") : ""}</code>}
+            <code>{modelTag(shown.kernel!)}</code>
           </p> : null}</div>
         </div>
 

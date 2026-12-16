@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { desktopBridge } from "../api/recovery";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ListRow, ProductIcon, SettingsSection, TextButton, Tooltip, useToast } from "@olorinm/agent-ui/app";
+import { ListRow, ProductIcon, SettingsSection, Tooltip, useToast } from "@olorinm/agent-ui/app";
 import { request } from "../api/http";
 import type { Session } from "../api/session";
 import { useI18n } from "../i18n";
@@ -35,7 +35,7 @@ export function UpdateAction({ session }: { session: Session }) {
         ? (zh ? "任务结束后将自动重启更新" : "Mau will restart after active tasks finish")
         : (zh ? "正在重启更新" : "Restarting to update") });
     },
-    onError: () => toast({ kind: "error", title: zh ? "未能确认重启请求，请在设置中检查回执" : "Restart request unconfirmed. Check Settings." }),
+    onError: () => toast({ kind: "error", title: zh ? "未能确认重启请求，请稍后检查版本" : "Restart request unconfirmed. Check the version later." }),
   });
   const { mutate } = restart;
   const pid = !query.isError && update?.status === "ready" ? update.pid : undefined;
@@ -75,29 +75,22 @@ export function UpdateSettings({ session }: { session: Session }) {
   const { language } = useI18n(), zh = language === "zh-CN";
   const enabled = usePreference("updates.auto");
   const ready = usePreferenceState() === "ready";
-  const receipt = update?.receipt;
-  const messages: Record<string, string[]> = {
-    waiting: ["等待任务结束", "Waiting for active tasks"], stopping: ["正在重启", "Restarting"],
-    verified: ["已重启，验证通过", "Restart verified"], timeout: ["等待任务或验证超时，请检查服务状态", "Timed out. Check the service."],
-    failed: ["安全重启失败，请检查本机服务", "Restart failed. Check the service."],
-    unverified: ["已重新启动，健康状态或版本未确认", "Restarted. Health or version unverified."],
-  };
-  const failed = query.isError || !update?.currentVersion || update.status === "unavailable";
-  const error = failed ? zh ? "无法读取更新状态或版本" : "Update status or version unavailable"
-    : update.failure === "download" ? zh ? "更新下载、校验或安装失败" : "Download, verification or installation failed"
-    : update.failure === "check" ? zh ? "更新检查失败" : "Update check failed" : undefined;
+  const status = update?.receipt?.status;
+  const restartError = status === "timeout" ? (zh ? "重启超时，请检查本机服务" : "Restart timed out. Check the local service.")
+    : status === "failed" ? (zh ? "重启失败，请检查本机服务" : "Restart failed. Check the local service.") : null;
+  const updateError = update?.failure === "download" ? (zh ? "更新下载、校验或安装失败" : "Download, verification or installation failed")
+    : update?.failure === "check" ? (zh ? "更新检查失败" : "Update check failed") : null;
+  const error = [updateError, restartError].filter(Boolean).join(" · ");
+  const failed = query.isError || update?.status === "unavailable";
+  if (!update?.currentVersion && !error) return null;
   const label = zh ? "自动下载更新" : "Automatically download updates";
   const source = update?.status === "source_install";
   return <SettingsSection title={zh ? "软件更新" : "Software updates"}>
-    {query.isPending ? <ListRow title="…" /> : error && <ListRow title={error} trailing={
-      <TextButton onClick={() => void query.refetch()}>{zh ? "刷新状态" : "Refresh"}</TextButton>} />}
+    {error && <div className="mau-update-error" role="alert">{error}</div>}
     {update?.currentVersion && <ListRow title={source ? "Mau" : label}
       subtitle={(zh ? "当前版本 " : "Current version ") + "v" + update.currentVersion +
         (source ? (zh ? " · 源码安装" : " · Source installation") : "")}
       trailing={!source && ready && <button className="mau-update-switch" type="button" role="switch" aria-label={label}
         disabled={failed} aria-checked={enabled} onClick={() => setPreference("updates.auto", !enabled)} />} />}
-    {receipt && <ListRow title={zh ? "最近重启回执" : "Latest restart receipt"}
-      subtitle={<>{messages[receipt.status]?.[zh ? 0 : 1] ?? receipt.status}<br />{new Date(receipt.at).toLocaleString(language)} · {receipt.id}</>}
-      trailing={<TextButton onClick={() => void query.refetch()}>{zh ? "刷新" : "Refresh"}</TextButton>} />}
   </SettingsSection>;
 }

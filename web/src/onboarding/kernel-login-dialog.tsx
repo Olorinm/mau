@@ -25,7 +25,7 @@ export function KernelLoginDialog({ kernel, seat, onRun, onClose }: {
       <DialogTitle>{kernel.product}</DialogTitle>
       <p className="mau-muted">{kernel.status === "missing"
         ? zh ? "尚未安装。请先安装，再重启 Mau 检查状态。" : "Not installed. Install the tool and restart Mau to check again."
-        : kernel.status === "ready" ? zh ? "已就绪，创建后不会自动切换内核。" : "Ready. Existing partners do not switch automatically."
+        : kernel.status === "ready" ? zh ? "已就绪" : "Ready"
         : zh ? "无法确认登录状态。请在终端检查后刷新，或从空白开始手动选择内核。" : "Sign-in status unknown. Check in Terminal and refresh, or start from blank."}</p>
       <Button onClick={onClose}>{zh ? "知道了" : "Got it"}</Button>
     </DialogContent>

@@ -600,7 +600,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     // when the environment cannot take messages or the partner is dismissed.
     const hot = hotLists[withThreads.findIndex(item => item.agent.id === agent.id)];
     const notice = hot?.isError ? zh ? "活跃话题读取失败，正在重试" : "Threads unavailable. Retrying"
-      : hot?.data?.activeLimitReached ? zh ? "已达 60 条候选上限，查看全部话题" : "60 recent candidates. View all threads" : "";
+      : "";
     const figure = dismissed || away ? "offline" : working ? "working" : !device && unavailable.includes(state) ? "offline" : "idle";
     return { key: "agent:" + agent.id, title: agent.name,
       status: dismissed ? t("partners.dismissedState") : waiting?.approvals ? t("partners.waitingApproval") : working ? (zh ? "正在处理" : "Working") : t(device ? `device.${device}` : `state.${state}`),

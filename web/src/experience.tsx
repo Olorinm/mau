@@ -27,12 +27,10 @@ export function cacheShare(u: UsageSummary) {
 export function ContextMeter({ usage: u, zh }: { usage: SessionUsage; zh: boolean }) {
   const percent = u.capacity && u.capacity > 0 && u.context != null ? Math.min(100, u.context*100/u.capacity) : null;
   const stats = [
-    [zh ? "当前上下文" : "Current context", u.context == null ? (zh ? "未上报" : "Not reported") : compact(u.context) + " Token"],
-    [zh ? "上下文上限" : "Context limit", u.capacity ? compact(u.capacity) : (zh ? "未知" : "Unknown")],
-    [zh ? "缓存读取占比" : "Cache read share", cacheShare(u)],
-    [zh ? "累计耗时" : "Run time", u.durationMs == null ? "—" : duration(u.durationMs, zh)],
-    [zh ? "已计价金额" : "Priced amount", amount(u)],
-    [zh ? "计价覆盖" : "Price coverage", u.pricing ? u.pricing.priced + " / " + (u.pricing.priced+u.pricing.unpriced) : "—"],
+    [zh ? "上下文" : "Context", u.context == null ? "—" : compact(u.context) + (percent == null ? "" : " / " + compact(u.capacity!))],
+    [zh ? "缓存读取" : "Cache read", u.known?.cached ? compact(u.cached) : "—"],
+    [zh ? "耗时" : "Time", u.durationMs == null ? "—" : duration(u.durationMs, zh)],
+    [zh ? "金额" : "Cost", amount(u)],
   ];
   const [state, set] = useState<"hover" | "pin" | "closed">("closed");
   const timer = useRef<number>(0);

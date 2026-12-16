@@ -5,6 +5,7 @@ import { mauApi, type UsageReport, type ModelUsage, type UsageSummary } from "./
 import type { Session } from "./api/session";
 import { compact, duration, amount, cacheShare } from "./experience";
 
+type Scope = "mau" | "all";
 type Period = "24h" | "7d";
 
 const tools = new Map([
@@ -18,6 +19,7 @@ const tools = new Map([
 export function Usage({ session, zh }: { session: Session; zh: boolean }) {
   const [period, setPeriod] = useState<Period>("24h");
 
+  const [scope, setScope] = useState<Scope>("mau");
   const report = useQuery({
     queryKey: ["usage", session.owner, period],
     queryFn: () => mauApi(session.token).usage(period, "all"),
@@ -27,6 +29,15 @@ export function Usage({ session, zh }: { session: Session; zh: boolean }) {
   });
   const menu = (
     <>
+      {report.data?.local && <SelectMenu<Scope>
+        label={zh ? "用量来源" : "Usage source"}
+        value={scope}
+        options={[
+          { value: "mau", label: zh ? "仅 Mau 团队" : "Mau team only" },
+          { value: "all", label: zh ? "全部本机工具" : "All local tools" },
+        ]}
+        onChange={setScope}
+      />}
       <SelectMenu<Period>
         label={zh ? "用量统计范围" : "Time range"}
         value={period}
@@ -45,7 +56,7 @@ export function Usage({ session, zh }: { session: Session; zh: boolean }) {
       hero={<div className="mau-range">{menu}</div>}
     >
       {report.data ? (
-        <Summary report={report.data} zh={zh} />
+        <Summary report={report.data} zh={zh} all={report.data.local && scope === "all"} />
       ) : (
         <p role="status" className="mau-note">
           {report.isError ? (zh ? "暂时无法读取用量" : "Usage unavailable") : zh ? "正在读取用量…" : "Loading usage…"}
@@ -60,66 +71,58 @@ function field(u: UsageSummary, name: keyof UsageSummary["known"]) {
 function coverage(u: UsageSummary) {
   return u.pricing.priced + "/" + (u.pricing.priced + u.pricing.unpriced);
 }
-function Metrics({ u, zh }: { u: UsageSummary; zh: boolean }) {
-  return (
-    <div className="mau-usage-values">
-      <span>
-        {zh ? "未缓存输入" : "Uncached"} {field(u, "input")}
-      </span>
-      <span>
-        {zh ? "缓存读取" : "Cache read"} {field(u, "cached")}
-      </span>
-      <span>
-        {zh ? "缓存写入" : "Cache write"} {field(u, "cacheWrite")}
-      </span>
-      <span>
-        {zh ? "输出" : "Output"} {field(u, "output")}
-      </span>
-      <span>
-        {zh ? "计价" : "Priced"} {coverage(u)}
-      </span>
-    </div>
-  );
+// The API groups by provider and source. Combine matching model names for display only.
+function byModel(rows: ModelUsage[]) {
+  const groups = new Map<string, { usage: ModelUsage; providers: Set<string> }>();
+  for (const row of rows) {
+    const id = row.model?.split("/").at(-1)?.trim() ?? "";
+    const name = /^(unknown|null|undefined|—)$/i.test(id) ? "" : id;
+    const group = groups.get(name);
+    if (!group) {
+      groups.set(name, { usage: structuredClone(row), providers: new Set(row.provider ? [row.provider] : []) });
+      continue;
+    }
+    if (row.provider) group.providers.add(row.provider);
+    const u = group.usage;
+    for (const key of ["input", "output", "cached", "cacheWrite"] as const) {
+      u[key] += row[key];
+      u.known[key] += row.known[key];
+    }
+    if (row.pricing.amount != null) u.pricing.amount = (u.pricing.amount ?? 0) + row.pricing.amount;
+    u.pricing.priced += row.pricing.priced;
+    u.pricing.unpriced += row.pricing.unpriced;
+  }
+  return [...groups].sort(([,a],[,b]) => b.usage.input + b.usage.cached - a.usage.input - a.usage.cached);
 }
-function Models({ rows, zh }: { rows: ModelUsage[]; zh: boolean }) {
-  return rows.map((m, i) => (
-    <div key={i} className="mau-model-row">
-      <div className="mau-usage-line">
-        <span>
-          {m.provider ?? (zh ? "未知服务商" : "Unknown provider")} / {m.model ?? (zh ? "未知模型" : "Unknown model")}
-        </span>
-        <span>{amount(m)}</span>
-      </div>
-      <Metrics u={m} zh={zh} />
-    </div>
-  ));
-}
-function Breakdown({
-  name,
-  u,
-  zh,
-  id,
-}: {
-  name: string;
-  u: UsageSummary & { models: ModelUsage[] };
-  zh: boolean;
-  id?: string;
+
+function UsageRow({ name, u, zh, avatar, providers }: {
+  name: string; u: UsageSummary; zh: boolean; avatar?: string; providers?: Set<string>;
 }) {
-  return (
-    <details className="mau-breakdown">
-      <summary>
-        {id && <PartnerAvatar seed={id} size={20} fallbackName={name} />}
-        <span>{name}</span>
-        <span>{amount(u)}</span>
-      </summary>
-      <Metrics u={u} zh={zh} />
-      <Models rows={u.models} zh={zh} />
-    </details>
-  );
+  const hint = [
+    name,
+    providers && ([...providers].join(", ") || (zh ? "未知服务商" : "Unknown provider")),
+    (zh ? "缓存读取 " : "Cache read ") + field(u, "cached"),
+    (zh ? "缓存写入 " : "Cache write ") + field(u, "cacheWrite"),
+    (zh ? "计价 " : "Priced ") + coverage(u),
+  ].filter(Boolean).join(" · ");
+  return <div title={hint}>
+    <ListRow title={name || (zh ? "未记录模型" : "Unrecorded model")}
+      icon={avatar && <PartnerAvatar seed={avatar} size={20} fallbackName={name} />}
+      trailing={<span className="mau-cols mau-value">
+        <span>{field(u, "input")}</span><span>{field(u, "output")}</span><span>{name ? amount(u) : "—"}</span>
+      </span>} />
+  </div>;
 }
-function Summary({ report, zh }: { report: UsageReport; zh: boolean }) {
-  const { team: total, agents, topics, buckets } = report;
-  const { coverage: c, pricing: p } = total;
+
+function Summary({ report, zh, all }: { report: UsageReport; zh: boolean; all: boolean }) {
+  const { agents, topics, buckets } = report;
+  const total = all ? report.total : report.team;
+  const external = all ? report.tools.filter(t => t.input || t.output || t.cached || t.cacheWrite || t.pricing.amount) : [];
+  const models = byModel([...report.models, ...external.flatMap(t => t.models)]);
+  const columns = <span className="mau-cols mau-note">
+    <span>{zh ? "输入" : "Input"}</span><span>{zh ? "输出" : "Output"}</span><span>{zh ? "金额" : "Cost"}</span>
+  </span>;
+  const date = report.priceDate && new Date(report.priceDate).toLocaleDateString(zh ? "zh-CN" : "en-US");
   const measures = [
     [
       zh ? "运行耗时" : "Run time",
@@ -128,11 +131,11 @@ function Summary({ report, zh }: { report: UsageReport; zh: boolean }) {
     ],
     [zh ? "未缓存输入" : "Uncached", field(total, "input"), (zh ? "输出 " : "Output ") + field(total, "output")],
     [
-      zh ? "缓存读取占比" : "Cache read share",
+      zh ? "缓存命中率" : "Cache hit rate",
       cacheShare(total),
-      (zh ? "读 " : "Read ") + field(total, "cached") + " · " + (zh ? "写 " : "Write ") + field(total, "cacheWrite"),
+      (zh ? "读 " : "Read ") + field(total, "cached") + (total.cacheWrite ? (zh ? " · 写 " : " · Write ") + field(total, "cacheWrite") : ""),
     ],
-    [zh ? "已计价金额" : "Priced amount", amount(total), (zh ? "计价覆盖 " : "Coverage ") + coverage(total)],
+    [zh ? "参考金额" : "Estimated cost", amount(total), total.pricing.unpriced ? coverage(total) + (zh ? " 已计价" : " priced") : total.pricing.catalog ? "models.dev" : ""],
   ];
   const seven = buckets.length === 7;
   const peak = Math.max(1, ...buckets.map((b) => b.input));
@@ -142,7 +145,7 @@ function Summary({ report, zh }: { report: UsageReport; zh: boolean }) {
   const title = (name?: string) => name ?? (zh ? "已移除的伙伴" : "Removed partner");
   return (
     <>
-      <SettingsSection panel={false} title={zh ? "Mau 团队" : "Mau team"}>
+      <SettingsSection panel={false}>
         <div className="mau-stats">
           {measures.map(([key, value, sub]) => (
             <div key={key}>
@@ -152,21 +155,10 @@ function Summary({ report, zh }: { report: UsageReport; zh: boolean }) {
             </div>
           ))}
         </div>
-        <p className="mau-note">
-          {zh
-            ? `用量完整 ${c.complete} · 部分 ${c.partial} · 缺失 ${c.missing}（待采集 ${c.pending}，失败 ${c.failed}）。仅汇总已知数据。`
-            : `Complete ${c.complete} · partial ${c.partial} · missing ${c.missing} (pending ${c.pending}, failed ${c.failed}). Known values only.`}
-        </p>
-        <p className="mau-note">
-          {zh
-            ? `内核上报 ${p.reported} · models.dev 估算 ${p.catalog} · 未计价 ${p.unpriced}。价格快照 `
-            : `Kernel ${p.reported} · models.dev estimates ${p.catalog} · unpriced ${p.unpriced}. Price date `}
-          {report.priceDate ? new Date(report.priceDate).toLocaleDateString() : "—"}
-        </p>
       </SettingsSection>
       <SettingsSection
         panel={false}
-        title={zh ? "输入趋势" : "Input trend"}
+        title={(all ? "Mau " : "") + (zh ? "输入趋势" : "Input trend")}
         action={<span className="mau-note">{seven ? (zh ? "按自然日" : "Calendar days") : zh ? "按小时" : "Hourly"}</span>}
       >
         <div className="mau-graph">
@@ -197,20 +189,26 @@ function Summary({ report, zh }: { report: UsageReport; zh: boolean }) {
           })}
         </div>
       </SettingsSection>
-      <SettingsSection panel={false} title={zh ? "按伙伴统计" : "By partner"}>
-        {agents.length
-          ? agents.map((a) => <Breakdown key={a.agentId} id={a.agentId} name={title(a.name)} u={a} zh={zh} />)
-          : empty}
+      <SettingsSection panel={false} density="compact" title={zh ? "按模型统计" : "By model"} action={columns}>
+        <div>{models.length ? models.map(([name, { usage, providers }]) =>
+          <UsageRow key={name} name={name} u={usage} providers={providers} zh={zh} />) : empty}</div>
+      </SettingsSection>
+      <SettingsSection panel={false} density="compact" title={zh ? "按伙伴统计" : "By partner"} action={columns}>
+        <div>
+          {agents.map(a => <UsageRow key={a.agentId} avatar={a.agentId} name={title(a.name)} u={a} zh={zh} />)}
+          {external.map(t => <UsageRow key={t.source} avatar={t.source} name={tools.get(t.source) ?? t.source} u={t} zh={zh} />)}
+          {!agents.length && !external.length && empty}
+        </div>
       </SettingsSection>
       <SettingsSection
         panel={false}
         density="compact"
-        title={zh ? "Mau 上下文峰值前 5" : "Mau · Top 5 contexts"}
+        title={zh ? "高耗话题" : "Top contexts"}
         action={<span className="mau-note">{zh ? "上下文峰值" : "Peak context"}</span>}
       >
         <div>
           {topics.length
-            ? topics.map(({ agentId, name, title: topic, main, peak }, i) => (
+            ? topics.slice(0, 5).map(({ agentId, name, title: topic, main, peak }, i) => (
                 <ListRow
                   key={i}
                   title={
@@ -223,46 +221,10 @@ function Summary({ report, zh }: { report: UsageReport; zh: boolean }) {
             : empty}
         </div>
       </SettingsSection>
-      <SettingsSection panel={false} title={zh ? "按模型明细" : "By model"} action={<span className="mau-note">Mau</span>}>
-        {report.models.length ? <Models rows={report.models} zh={zh} /> : empty}
-      </SettingsSection>
-      {report.local && (
-        <SettingsSection
-          panel={false}
-          title={zh ? "本机其他工具" : "Other local tools"}
-          note={
-            zh
-              ? "根据本机可读取的日志统计，排除已识别的 Mau 会话。未计入上方团队用量。"
-              : "Readable local logs excluding identified Mau sessions. Separate from team usage."
-          }
-        >
-          {report.tools.map((tool) => {
-            const names: Record<string, string> = zh
-              ? {
-                  complete: "扫描完成",
-                  not_found: "未发现日志",
-                  partial: "部分可读",
-                  failed: "扫描失败",
-                  permission_denied: "无读取权限",
-                  unsupported: "不支持该格式",
-                }
-              : {
-                  complete: "Scanned",
-                  not_found: "No logs found",
-                  partial: "Partial",
-                  failed: "Scan failed",
-                  permission_denied: "Permission denied",
-                  unsupported: "Unsupported format",
-                };
-            const name = (tools.get(tool.source) ?? tool.source) + " · " + names[tool.state];
-            return tool.models.length ? (
-              <Breakdown key={tool.source} name={name} u={tool} zh={zh} />
-            ) : (
-              <ListRow key={tool.source} muted title={name} trailing={<span>—</span>} />
-            );
-          })}
-        </SettingsSection>
-      )}
+      {(date || all) && <p className="mau-note">
+        {[date && (zh ? "价格按 models.dev (" + date + ") 折算" : "Prices from models.dev (" + date + ")"),
+          all && (zh ? "耗时与话题仅统计 Mau" : "Time and topics cover Mau only")].filter(Boolean).join(zh ? "；" : ". ")}
+      </p>}
     </>
   );
 }

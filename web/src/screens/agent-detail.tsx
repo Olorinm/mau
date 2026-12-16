@@ -240,8 +240,7 @@ export function AgentDetail(props: {
     const speedTitle = zh ? "生成速度" : "Generation speed";
     const pick = (model: string) => selectModel.mutate({ model });
     return <>
-      <ListRow title={modelTitle} subtitle={view.source === "saved" ? (zh ? "缓存菜单，非实时" : "Cached menu, not live") :
-        view.unavailable ? (zh ? "已保存的选项当前不可用，请重新选择 " : "Saved options unavailable. Choose again ") + Object.values(view.unavailable).join(" · ") : undefined} trailing={<SelectMenu label={modelTitle} disabled={selectModel.isPending} value={view.selection.model ?? null}
+      <ListRow title={modelTitle} subtitle={view.unavailable ? (zh ? "已保存的选项当前不可用，请重新选择 " : "Saved options unavailable. Choose again ") + Object.values(view.unavailable).join(" · ") : undefined} trailing={<SelectMenu label={modelTitle} disabled={selectModel.isPending} value={view.selection.model ?? null}
         placeholder={view.defaultModel ? view.models.find(option => option.id === view.defaultModel)?.label ?? view.defaultModel : standard}
         options={view.models.map(option => ({ value: option.id, label: option.label }))}
         onChange={pick} />} />
@@ -433,8 +432,9 @@ export function AgentDetail(props: {
               </form> : <ListRow tone="action" title={zh ? "编辑名称和描述" : "Edit name and description"} onClick={() => setDraft({})} />}
             </SettingsSection>
             <SettingsSection title={zh ? "运行方式" : "Runtime"}>
-              <ListRow title={zh ? "内核" : "Kernel"} trailing={<span className="mau-profile-value">{kernel ?? "—"}</span>} />
-              {!props.summary.contextReported && <ListRow title={zh ? "上下文" : "Context"} subtitle={zh ? "当前未上报上下文大小，自动换窗暂不触发" : "No context size reported yet. Automatic rotation is inactive."} />}
+              <ListRow title={zh ? "内核" : "Kernel"}
+                subtitle={!props.summary.contextReported && <span className="mau-context-note">{zh ? "未上报上下文，暂不自动换窗" : "No context size yet. Automatic rotation paused."}</span>}
+                trailing={<span className="mau-profile-value">{kernel ?? "—"}</span>} />
               {external ? null : modelRows()}
               {external ? null : (
                 <ListRow

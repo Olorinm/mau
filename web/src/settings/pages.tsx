@@ -13,7 +13,6 @@ import { PurgeChatDialog } from "../screens/purge-chat-dialog";
 
 import { UpdateSettings } from "./updates";
 import { closeSettings } from "./route";
-import { Schedules } from "./schedules";
 import { refreshPreferences, usePreferenceState, resetPreferences, setPreference, usePreferences, type Preferences } from "./preferences";
 
 function PreferenceNotice() {
@@ -94,15 +93,17 @@ export function CollaborationPage({session}: {session: Session}) {
     {!ready ? <PreferenceNotice /> : <>
     <SettingsSection title={zh ? "上下文" : "Context"}>
       <ListRow title={autoRotate}
-        subtitle={zh ? "对话又长又久未活动时，下一条消息从新的上下文开始；聊天记录和记忆都保留。" : "When a conversation is long and has gone quiet, the next message starts a fresh context. History and memory are kept."}
+        subtitle={<>{zh ? "对话又长又久未活动时，下一条消息从新的上下文开始；聊天记录和记忆都保留。" : "When a conversation is long and has gone quiet, the next message starts a fresh context. History and memory are kept."}
+          {preferences["session.autoRotate"] !== "off" && (agents.isError
+            ? <span className="mau-context-note">{zh ? "上下文状态读取失败" : "Could not load context status"}</span>
+            : !!missing?.length && <span className="mau-context-note">{missing.join("、")}{zh ? " 未上报上下文，暂不自动换窗" : " — no context size yet, automatic rotation paused"}</span>)}
+        </>}
         trailing={select("session.autoRotate", autoRotate, [
           { value: "saving", label: zh ? "节省" : "Saving", description: zh ? "超过 100K 且空闲 4 小时" : "Over 100K and idle 4 hours" },
           { value: "balanced", label: zh ? "平衡" : "Balanced", description: zh ? "超过 200K 且空闲 12 小时" : "Over 200K and idle 12 hours" },
           { value: "long", label: zh ? "延长" : "Long", description: zh ? "超过 400K 且空闲 24 小时" : "Over 400K and idle 24 hours" },
           { value: "off", label: zh ? "关闭" : "Off", description: zh ? "只在你输入 /new 时更换" : "Only when you send /new" },
         ])} />
-      {agents.isError ? <ListRow title={zh ? "上下文状态读取失败" : "Could not load context status"} /> : !!missing?.length && preferences["session.autoRotate"] !== "off" &&
-        <ListRow title={zh ? "当前未上报上下文大小，自动换窗暂不触发" : "No context size reported yet. Automatic rotation is inactive."} subtitle={missing.join(" · ")} />}
     </SettingsSection>
     <SettingsSection title={zh ? "侧栏话题" : "Threads in the sidebar"}
       note={zh ? "收起的话题没有删除：在伙伴的对话里随时能翻到，有新回复时会回到侧栏。" : "A thread that is put away is not deleted: it stays in the partner's conversation, and comes back when it has a new reply."}>
@@ -136,7 +137,6 @@ export function CollaborationPage({session}: {session: Session}) {
     <div className="mau-settings-end">
       <TextButton tone="neutral" onClick={() => resetPreferences(["session.autoRotate", "threads.autoHideOwnerAfter", "threads.autoHideDelegatedAfter", "partners.defaultPermissionMode"])}>{zh ? "恢复默认" : "Restore defaults"}</TextButton>
     </div></>}
-    <Schedules session={session} />
   </SettingsPage>;
 }
 

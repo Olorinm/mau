@@ -69,6 +69,7 @@ export interface UsageSummary extends UsageFields {
 export interface ModelUsage extends UsageSummary { model: string | null; provider: string | null }
 export interface UsageReport {
   now: number; local: boolean; priceDate?: number; checkedAt?: number;
+  total: UsageSummary & { turns: number; durationMs: number | null };
   team: UsageSummary & { turns: number; durationMs: number | null };
   buckets: { at: number; input: number; observed: boolean; partial: boolean }[];
   agents: (UsageSummary & { agentId: string; name?: string; models: ModelUsage[] })[];
