@@ -8,7 +8,7 @@ type Intent = { id: string; owner: string; startedAt: number; pid: number; expec
 const collection = "macos_restart", key = "requested";
 const maxWait = 5 * 60_000;
 
-/** The macOS LaunchAgent supervisor is the only process that can opt in to a deferred restart. */
+/** Managed services opt in to deferred restarts through their supervisor. */
 export interface RestartService {
   pid: number;
   expected(): string | null;

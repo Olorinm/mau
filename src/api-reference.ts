@@ -114,8 +114,9 @@ export const mauApiReference: ApiRoute[] = [
   { ...route("GET", "/tokens", "The owner's access tokens, newest first, without their secrets; for the signed-in owner only."), scope: "owner" },
   route("POST", "/tokens", "Create an access token that lets an Access service token of the owner do more than read; the answer has the token, once.", apiInput.newToken, "owner"),
   route("DELETE", "/tokens/:id", "Revoke an access token.", undefined, "owner"),
+  { ...route("GET", "/local/update", "Read the running version and any prepared runtime update."), scope: "owner" },
   { ...route("GET", "/local/idle", "Check for running turns and pending inputs across the owner's conversations."), scope: "owner" },
-  route("POST", "/local/restart", "Ask the local macOS LaunchAgent to restart once active conversations are idle.", apiInput.restart, "owner"),
+  route("POST", "/local/restart", "Ask the managed local service to restart once active conversations are idle.", apiInput.restart, "owner"),
 
   route("GET", "/agents", "The owner's partners, each with its kind, channel connections, duty, kernel, environment or computer, and dismissal."),
   route("POST", "/agents", "Create a partner with an environment of its own (profileId), in another partner's environment (shareWith), or as an agent on the owner's computer (kind external), which answers with a pairing code.", apiInput.newAgent, "manage"),

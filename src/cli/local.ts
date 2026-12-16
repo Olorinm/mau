@@ -15,6 +15,7 @@ import { privateFile } from "../files.js";
 import { mau } from "./client.js";
 import { fail, text, type Command, type Invocation } from "./command.js";
 import { findInstalledMacApp, isNativeLaunchAgent } from "./macos.js";
+import { installPrefix } from "./self-update.js";
 import { configDirectory, readSession, writeSession } from "./session.js";
 
 /** The namespace of a local Mau's one owner. */
@@ -114,8 +115,12 @@ async function local({ options, note, signal }: Invocation, runtime: Runtime = s
   const { source, url, owner, tokenFile } = prepared;
   // The server gets this process's environment without any service setting of another Mau, then its own.
   const inherited = Object.fromEntries(Object.entries(runtime.env).filter(([name]) => !/^(?:AGENT|MAU|MATRIX)_/.test(name)));
+  const managed = runtime.env.MAU_MANAGED_START === "1";
+  const launchAgent = prepared.native && isNativeLaunchAgent();
+  const prefix = prepared.native && managed ? installPrefix(source.root) : undefined;
   const server = spawn(process.execPath, [source.path("dist", "main.js")], { cwd: source.root, stdio: ["ignore", "pipe", "pipe"], env: { ...inherited,
-    ...(prepared.native && isNativeLaunchAgent() ? { MAU_MACOS_SUPERVISOR_PID: String(process.pid) } : {}),
+    ...(launchAgent ? { MAU_MACOS_SUPERVISOR_PID: String(process.pid) } :
+      prefix ? { MAU_PROCESS_SUPERVISOR_PID: String(process.pid) } : {}),
     ...(prepared.native ? { MAU_NATIVE_ROOT: prepared.path } : {}), MAU_CONFIG_FILE: prepared.config, MAU_STATE: prepared.state, MAU_LOCAL_TOKEN_FILE: tokenFile, HOST, PORT: String(prepared.port),
     AGENT_SERVER_NAME: LOCAL_SERVER, AGENT_SERVICE_URL: `${url}/_agent-router/v1`, ...(prepared.webRoot ? { MAU_WEB_ROOT: prepared.webRoot } : {}) } });
   let log = "";
@@ -142,7 +147,6 @@ async function local({ options, note, signal }: Invocation, runtime: Runtime = s
     }
     await delay(250);
   }
-  const managed = runtime.env.MAU_MANAGED_START === "1";
   const session = { url, owner, login: "local" as const, tokenFile, ...(prepared.native ? { mode: "native" } as const : {}) };
   if (managed) {
     writeSession(session, { MAU_CONFIG_DIR: prepared.path });
@@ -171,6 +175,13 @@ async function local({ options, note, signal }: Invocation, runtime: Runtime = s
     next: [...(prepared.profile ? [`mau partner create helper --profile ${prepared.profile}`] : []), 'mau chat send helper "hello"', "mau --help", "mau deploy --hostname HOSTNAME --owner-email EMAIL"],
     stop: prepared.native ? "Interrupt this command (Ctrl-C). Native Host processes stop; sessions and workspaces are kept." : "Interrupt this command (Ctrl-C). Partner environments stay as they are: containers keep their files." }, null, 2) + "\n");
   const code = await exited;
+  // An idle, explicitly requested restart returns this code only after the server closes its stores.
+  if (!signal.aborted && code === 75 && prefix && !launchAgent) {
+    const next = spawn(join(prefix, "current/bin/mau"), ["local", "--mode", "native", "--port", String(prepared.port), "--dir", prepared.path],
+      { cwd: join(prefix, "current"), env: runtime.env, detached: true, stdio: ["ignore", "ignore", "inherit"] });
+    next.unref();
+    return;
+  }
   if (!signal.aborted) fail("local_server_exited", { exitCode: code, detail: log.trim().split("\n").slice(-5).join("\n") });
 }
 

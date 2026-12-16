@@ -85,6 +85,12 @@ it("exposes config, dry run, safe creation, and partial failure in the packaged 
   const edge = await edgeProxy(cleanup, () => f.base, f.access.jwt);
   const cli = builtCli(cleanup, { CF_ACCESS_TOKEN: aliceToken });
   await cli("login", edge);
+  expect((await cli("up", "--help")).json.help).toContain("--browser");
+  expect((await cli("update", "--check")).json.status).toBe("source_install");
+  expect((await cli("update", "--restart")).json.status).toBe("source_install");
+  expect((await cli("config", "get", "updates.auto")).json.value).toBe(true);
+  expect((await cli("config", "set", "updates.auto", "false")).json.data["updates.auto"]).toBe(false);
+  expect((await cli("config", "reset", "updates.auto")).json.data["updates.auto"]).toBe(true);
   expect((await cli("config", "list")).json.keys["ui.fontSize"].allowed).toEqual(["small", "standard", "large"]);
   expect((await cli("config", "set", "partners.defaultPermissionMode", "bypass")).error.requiresHuman).toBe(true);
   expect((await cli("config", "set", "ui.fontSize", "large")).json.data["ui.fontSize"]).toBe("large");

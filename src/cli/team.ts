@@ -4,9 +4,9 @@ import { mau } from "./client.js";
 
 const path = mau + "/preferences";
 interface Entry {
-  value: string;
-  default: string;
-  allowed: string[];
+  value: string | boolean;
+  default: string | boolean;
+  allowed: (string | boolean)[];
   description: string;
   requiresHuman: string[];
 }
@@ -16,13 +16,16 @@ async function config({ client, args: [key, value] }: Invocation, action: string
     fail("unknown_preference", { key, allowed: Object.keys(view.keys) });
   if (action === "list") return view;
   if (action === "get") return { key, ...view.keys[key!] };
+  let selected: string | boolean | null = null;
   if (action === "set") {
     const item = view.keys[key!]!;
-    if (!item.allowed.includes(value!)) fail("invalid_preference", { key, allowed: item.allowed });
+    const choice = item.allowed.find(option => String(option) === value);
+    if (choice === undefined) return fail("invalid_preference", { key, allowed: item.allowed });
+    selected = choice;
     if (item.requiresHuman.includes(value!)) fail("human_confirmation_required");
   }
   const changes = Object.fromEntries(
-    (key === undefined ? Object.keys(view.keys) : [key]).map((name) => [name, value ?? null]),
+    (key === undefined ? Object.keys(view.keys) : [key]).map((name) => [name, selected]),
   );
   return client().request("PATCH", path, { version: view.version, changes });
 }

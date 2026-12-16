@@ -17,6 +17,8 @@ import {
 } from "./macos.js";
 import { probeService, webBuild } from "./restart-probe.js";
 import { configDirectory, readSession } from "./session.js";
+import { desktopPath, installPrefix, SelfUpdate } from "./self-update.js";
+import { existingMauBundle } from "./macos-bundle.js";
 import { warnings } from "./preflight.js";
 
 type Receipt = { pid: number; port: number; root: string; managedBy: "launchd" | "process" };
@@ -96,7 +98,8 @@ async function service(action: string, { options, signal, note }: Invocation) {
   const launch = process.platform === "darwin" && !options.temporary;
   if (running && before.port !== port) return fail("local_session_mismatch");
   if (running && (before.root !== runtime.root || options.restart)) {
-    if (before.managedBy !== "launchd") return fail("stop_before_restart");
+    const prefix = installPrefix(runtime.root);
+    if (before.managedBy !== "launchd" && (!prefix || installPrefix(before.root) !== prefix)) return fail("stop_before_restart");
     const fromHost = insideAgent(before.pid);
     const expected = webBuild(join(runtime.root, "web/dist"));
     const plan = await local(dir, before, "/_mau/v1/local/restart", { pid: before.pid, fromHost, ...(expected ? {expected} : {}) });
@@ -160,6 +163,14 @@ async function service(action: string, { options, signal, note }: Invocation) {
       if (healthy && (!expected || buildId === expected)) {
         note("Mau is ready at " + url + ". " + warnings[0]);
         if (!options["no-open"]) {
+          if (process.platform === "darwin" && !options.browser) {
+            for (const path of new Set([desktopPath(installPrefix(runtime.root)), join(runtime.home, "Applications/Mau.app"), "/Applications/Mau.app"])) {
+              try {
+                if (existingMauBundle(path) && spawnSync("/usr/bin/open", ["-a", path], { stdio: "ignore", timeout: 5000 }).status === 0)
+                  return { ...info, running: true, pid: r.pid, healthy, buildId };
+              } catch { /* Skip unrelated bundles. */ }
+            }
+          }
           const token = readFileSync(join(dir, "token"), "utf8").trim();
           spawnSync(process.platform === "darwin" ? "/usr/bin/open" : "xdg-open", [url + "/#token=" + token], {
             stdio: "ignore",
@@ -188,10 +199,37 @@ export const serviceCommands: Command[] = (["up", "status", "stop"] as const).ma
             port: { type: "string", value: "PORT", help: "Loopback port." },
             wait: { type: "boolean", help: "Wait up to two minutes for readiness." },
             temporary: { type: "boolean", help: "Run without installing a LaunchAgent." },
-            restart: { type: "boolean", help: "Drain and restart the native LaunchAgent." },
-            "no-open": { type: "boolean", help: "Do not open a browser." },
+            restart: { type: "boolean", help: "Drain and restart the managed native service." },
+            browser: { type: "boolean", help: "Open the default browser instead of Mau.app." },
+            "no-open": { type: "boolean", help: "Do not open Mau.app or a browser." },
           }
         : {},
     run: (invocation) => service(action, invocation),
   }),
 );
+
+serviceCommands.push({
+  path: ["update"],
+  summary: "Check or prepare a newer installed runtime. Source checkouts are skipped.",
+  options: {
+    check: { type: "boolean", help: "Check releases without writing files." },
+    restart: { type: "boolean", help: "Restart the managed service once idle." },
+  },
+  run: async ({ options, signal }) => {
+    const updater = new SelfUpdate();
+    if (options.check || !options.restart || !updater.prefix) return updater.update(!!options.check, signal);
+    const dir = resolve(configDirectory(), "native"), running = receipt(dir);
+    if (!running || !alive(running, dir)) return { ...await updater.update(false, signal), restart: "not_running" };
+    if (installPrefix(running.root) !== updater.prefix) return fail("different_runtime_running");
+    // If the daemon already prepared an update, the restart must work offline.
+    const serviceUpdate = new SelfUpdate(running.root);
+    const prepared = serviceUpdate.status();
+    const state = prepared.status === "ready" ? prepared : await serviceUpdate.update(false, signal);
+    if (state.status !== "ready") return state;
+    const restart = await local(dir, running, "/_mau/v1/local/restart", {
+      pid: running.pid, fromHost: insideAgent(running.pid), expected: updater.expected() ?? undefined,
+    });
+    if (!restart) return fail("restart_unavailable");
+    return { ...state, restart };
+  },
+});

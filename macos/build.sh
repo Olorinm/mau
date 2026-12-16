@@ -55,7 +55,12 @@ ICONSET="$STAGING/AppIcon.iconset"
 swift "$MACOS_DIR/scripts/gen-icon.swift" "$ICONSET"
 iconutil -c icns "$ICONSET" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 
-swiftc \
+# A portable archive must not inherit the build machine's deployment target.
+target=()
+if [[ "${MAU_PORTABLE_BUILD:-}" == 1 ]]; then
+  target=(-target arm64-apple-macosx13.0)
+fi
+swiftc ${target[@]+"${target[@]}"} \
   -O \
   -swift-version 5 \
   -framework AppKit \
@@ -69,7 +74,9 @@ cp "$MACOS_DIR/Info.plist" "$PLIST"
 # Stamp version and local checkout defaults into Info.plist (no hardcoded user paths in source).
 VERSION="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).version)' "$REPO_ROOT/package.json" 2>/dev/null || echo "0.1.0")"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$PLIST" >/dev/null
-/usr/libexec/PlistBuddy -c "Add :MauRepoRoot string $REPO_ROOT" "$PLIST" >/dev/null
+if [[ "${MAU_PORTABLE_BUILD:-}" != 1 ]]; then
+  /usr/libexec/PlistBuddy -c "Add :MauRepoRoot string $REPO_ROOT" "$PLIST" >/dev/null
+fi
 /usr/libexec/PlistBuddy -c "Add :MauDefaultURL string $DEFAULT_URL" "$PLIST" >/dev/null
 /usr/libexec/PlistBuddy -c "Add :MauLaunchAgentLabel string $LAUNCH_AGENT_LABEL" "$PLIST" >/dev/null
 if [[ -n "$DEFAULT_DIR" ]]; then

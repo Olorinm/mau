@@ -4,6 +4,7 @@ import type { PermissionMode } from "../api/client";
 import "./preferences.css";
 
 export interface Preferences {
+  "updates.auto": boolean;
   "ui.fontSize": "small" | "standard" | "large";
   "ui.readingWidth": "standard" | "wide";
   "session.autoRotate": "saving" | "balanced" | "long" | "off";
@@ -16,6 +17,7 @@ export interface Preferences {
 export type PreferenceKey = keyof Preferences;
 
 export const defaultPreferences: Preferences = {
+  "updates.auto": true,
   "ui.fontSize": "standard",
   "ui.readingWidth": "standard",
   "session.autoRotate": "balanced",
@@ -31,7 +33,7 @@ interface Snapshot {
 }
 let current = defaultPreferences;
 const listeners = new Set<() => void>();
-let write: ((changes: Record<string, string | null>) => void) | undefined;
+let write: ((changes: Record<string, string | boolean | null>) => void) | undefined;
 function render(prefs: Preferences) {
   current = prefs;
   document.documentElement.dataset.mauFont = prefs["ui.fontSize"];
@@ -45,7 +47,7 @@ export function connectPreferences(token: string, failed: () => void) {
   const receive = (result: Snapshot) => {
     if (closed || result.version <= version) return;
     version = result.version;
-    render(result.data);
+    render({ ...defaultPreferences, ...result.data });
   };
   const refresh = () =>
     request<Snapshot>(endpoint, { token })

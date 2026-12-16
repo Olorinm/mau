@@ -38,6 +38,7 @@ import { ModelSettings } from "./model-settings.js";
 import { privateConnections, ownerPrivateAdmission } from "./owner-private.js";
 import { chatChannelApplication } from "./feishu-entry.js";
 import { readGuards } from "./outbound-guards.js";
+import type { SelfUpdate } from "./cli/self-update.js";
 import { LocalRestart, type RestartService } from "./local-restart.js";
 
 export type { AppDirectory, AppSummary } from "./apps.js";
@@ -81,7 +82,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   environments?: () => Promise<Environments>;
   /** The owner's apps, from the deployment's app service. Without it the console is told there is none. */
   apps?: AppDirectory;
-} = {}, serving: { webRoot?: string; restart?: RestartService; desktopProof?(challenge: unknown): { instance: string; proof: string } | undefined } = {}) {
+} = {}, serving: { updates?: SelfUpdate; webRoot?: string; restart?: RestartService; desktopProof?(challenge: unknown): { instance: string; proof: string } | undefined } = {}) {
   const base = dirname(resolve(optionsFile));
   const guards = readGuards(base);
   const options = optionsSchema.parse(JSON.parse(readFileSync(optionsFile, "utf8")));
@@ -420,6 +421,11 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   };
   const ownerLedgers = (owner: string) => router.service.agents(owner).map(({ id }) => router.service.hubs.hub(owner).resolve(`dm:${id}`));
   const restart = serving.restart && new LocalRestart(businessStore, serving.restart, ownerLedgers);
+  let stopUpdates: (() => void) | undefined;
+  product.get("/local/update", (_req, res) => {
+    tokenOwner(res);
+    res.json({ ...(serving.updates?.status() ?? { status: "unavailable" }), pid: serving.restart?.pid });
+  });
   product.get("/local/idle", (_req,res) => {
     const idle = ownerLedgers(tokenOwner(res)).every(({ledger}) => ledger.sessions().every(({sessionKey}) => {
       const { queuedInputs, activeTurns } = ledger.busy(sessionKey);
@@ -886,13 +892,15 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
         ...(error instanceof MemoryError ? { details: error.details } : {}) });
   });
   const sshServers = new Set<() => void>();
-  return { app, router, environments, proactive, facts, partners, completedTurns, restart, start: async () => { await connectorRuntime?.start(); await router.start(); proactive.start(); completedTurns.start(); nativeRelay.start(); if (options.nativeWork.partnerTools) partners.start(); },
+  return { app, router, environments, proactive, facts, partners, completedTurns, restart, start: async () => { await connectorRuntime?.start(); await router.start(); proactive.start(); completedTurns.start();
+    stopUpdates = serving.updates?.start(() => preferences(businessStore, "@owner:localhost")["updates.auto"]);
+    nativeRelay.start(); if (options.nativeWork.partnerTools) partners.start(); },
     // One upgrade listener: Router's ledger event socket (`/_agent-router/v1/web/socket`) first, then SSH, which
     // answers 404 for every other path.
     attach: (server: Server) => { sshServers.add(attachSsh(server, async req => (await authenticateRequest(req)).ownerId,
       (owner, agentId, keyId) => environments.connectSsh(owner, agentId, keyId),
       (req, socket, head) => router.upgrade(req, socket, head))); },
-    close: async () => { restart?.close(); for (const close of sshServers) close(); await proactive.close(); await partners.close(); await completedTurns.close(); await nativeRelay.close(); await environments.close(); externals.close(); await router.close(); await connectorRuntime?.close(); proactiveStore.close(); businessStore.close(); } };
+    close: async () => { stopUpdates?.(); restart?.close(); for (const close of sshServers) close(); await proactive.close(); await partners.close(); await completedTurns.close(); await nativeRelay.close(); await environments.close(); externals.close(); await router.close(); await connectorRuntime?.close(); proactiveStore.close(); businessStore.close(); } };
 }
 
 function assertThreadText(text: string) {

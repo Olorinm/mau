@@ -23,7 +23,7 @@ Spaces, underscores and hyphens are allowed after the first character.
 ## Runtime and setup
 
 The full [runtime installer](https://github.com/Olorinm/mau/blob/main/docs/INSTALL_FOR_AGENT.md) includes Node and the Web console.
-Use `mau doctor` to check your machine, then `mau up --wait` to start native Mau. Native partners can access your files and network without container isolation.
+Use `mau doctor` to check your machine, then `mau up --wait` to start native Mau. macOS opens the installed Mau.app by default. Choose `--browser` for the browser, or `--no-open` for neither. For an installed runtime, `mau update --check` checks releases, `mau update` stages a verified upgrade and `mau update --restart` restarts when idle. Source checkouts and standalone CLI installs skip runtime updates. Native partners can access your files and network without container isolation.
 Use `mau status` to check the service and `mau stop` when it is idle. A saved remote login stays in place. Set `MAU_TARGET=native` to use the local service in that case.
 
 ```sh
