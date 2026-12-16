@@ -127,7 +127,8 @@ export const partnersInput = oneOperation({
 });
 const openingInput = z.object({
   title: z.string().trim().min(1).max(200).describe("Short title for the new thread."),
-  quote: z.number().int().min(1).max(QUOTED_ROUNDS).optional().describe("Number of earlier rounds to carry along verbatim."),
+  context: z.enum(["fresh", "quote", "fork"]).optional().describe("Default fresh. Supplying quote implies quote mode unless context is explicit. Use fork only to inherit a full debugging session with tool results."),
+  quote: z.number().int().min(1).max(QUOTED_ROUNDS).optional().describe("Earlier rounds to carry verbatim (default one in quote mode, ignored in fresh mode)."),
   progress: z.string().max(500).optional().describe("Essential checkpoint or job IDs only, if needed. No summary required."),
 }).strict();
 const threadId = z.string().min(1).max(160);
@@ -926,18 +927,20 @@ export class Partners {
     if (asked === undefined || (!asked && !sourceWithFiles(core.ledger, admission.reference))) throw place;
     const { owner, agentId } = admission, self = this.self(admission);
     const id = this.threadId(admission), source = core.ledger.contextFor(origin.sessionId);
-    const quotes = !input.quote ? [] : this.quoted((this.port.rounds?.(owner, agentId, source, input.quote) ?? [])
+    const context = input.context ?? (input.quote ? "quote" : "fresh");
+    const count = context === "fresh" ? 0 : input.quote ?? (context === "quote" ? 1 : 0);
+    const quotes = !count ? [] : this.quoted((this.port.rounds?.(owner, agentId, source, count) ?? [])
       .flatMap(round => [{ by: round.by, text: round.asked }, { by: "you", text: round.answered }]), asked);
     // These ACP adapters share the source's live tool connection across native
     // forks. A fresh thread keeps both conversations usable at the same time.
     const kernel = this.port.kernel(agentId);
     const plan: Transfer = { title, source, asked, quotes, by: { id: agentId, name: self.name },
       ...(input.progress?.trim() ? { progress: input.progress.trim() } : {}),
-      status: kernel === "hermes" || kernel === "kimi" ? "quoted" : "waiting" };
+      status: context === "fork" && kernel !== "hermes" && kernel !== "kimi" ? "waiting" : "quoted" };
     this.store.insert(TRANSFERS, id, plan);
     const saved = this.store.get<Transfer>(TRANSFERS, id)!;
     return { status: "opened", session: id, title: saved.title,
-      ...(input.quote ? { quotedRounds: Math.ceil(saved.quotes.length / 2) } : {}), next: THREAD_OPENED };
+      ...(count ? { quotedRounds: Math.ceil(saved.quotes.length / 2) } : {}), next: THREAD_OPENED };
   }
 
   private readonly transferring = new Map<string, Promise<void>>();
