@@ -1,6 +1,6 @@
 {
   "name": "@olorinm/mau",
-  "version": "0.1.0-alpha.90",
+  "version": "0.1.0-alpha.91",
   "private": true,
   "description": "Mau: an agent product built on Agent Kit (Router, Host, Connectors, Environment).",
   "type": "module",
@@ -68,9 +68,9 @@
     "vitest": "^4.1.11"
   },
   "peerDependencies": {
-    "@agent-router/server": "0.11.0-alpha.36",
-    "@olorinm/agent-connectors": "0.11.0-alpha.36",
-    "@olorinm/agent-environment": "0.11.0-alpha.36"
+    "@agent-router/server": "0.11.0-alpha.37",
+    "@olorinm/agent-connectors": "0.11.0-alpha.37",
+    "@olorinm/agent-environment": "0.11.0-alpha.37"
   },
   "allowScripts": {
     "@larksuite/cli@1.0.100": true,

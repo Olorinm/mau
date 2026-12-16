@@ -6,6 +6,14 @@ copied from it.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.91] - 2026-12-16
+
+- Install a portable Mau.app on Apple silicon. Mau can download a verified runtime update in the background and wait for confirmation before restarting.
+- Review usage by model and session, inspect local evidence, and see context occupancy when the provider reports it.
+- Start a thread with a fresh conversation or explicitly fork an existing one. Long pastes fold in the composer, and interrupted progress reconnects in place.
+- Choose permissions when creating a starter team. Setup can find Codex in the macOS app and retry after sign-in.
+- Use Agent Kit 0.11.0-alpha.37. Outbound rules remain strict while local adapters can share the configuration file. Portable archives omit local checkout paths and normalize archive ownership.
+
 ## [0.1.0-alpha.90] - 2026-12-15
 
 - Follow a run through plans, grouped actions and file changes. Read tool diagnostics in context, view diagrams and equations, and open inline workspace files in the side editor with revision checks on save.
