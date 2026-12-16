@@ -100,7 +100,7 @@ it("keeps the sessions a deleted partner opened at others, and removes its own",
   try {
     sessions.open({ id: "ps-a", owner: alice, agentId: "trip", title: "Hotels", startedBy: { agentId: "desk", name: "desk" } });
     sessions.open({ id: "ps-b", owner: alice, agentId: "desk", title: "Budget", startedBy: { agentId: "trip", name: "trip" } });
-    sessions.used(alice, "trip", "ps-a", 12_000); sessions.used(alice, "desk", "ps-b", undefined); sessions.used(alice, "desk", "ps-b", 9_000);
+    sessions.used(alice, "trip", "ps-a", 12_000, -1); sessions.used(alice, "desk", "ps-b", undefined); sessions.used(alice, "desk", "ps-b", 9_000);
     expect(sessions.use("desk", "ps-b")).toMatchObject({ turns: 2, tokens: 9_000 });
     // A run that reports no size leaves none: the earlier one is not the context's size any more, and a context that
     // was large then is not judged by it however long it stays unused. The next run that reports one is.
@@ -109,6 +109,9 @@ it("keeps the sessions a deleted partner opened at others, and removes its own",
     expect(sessions.spentUses(3 * SPENT_IDLE_MS)).toEqual([]);
     sessions.used(alice, "trip", "ps-a", SPENT_TOKENS + 10_000, 0);
     expect(sessions.spentUses(3 * SPENT_IDLE_MS)).toMatchObject([{ sessionId: "ps-a", turns: 4 }]);
+    // A delayed receipt counts as another turn without overriding a newer occupancy.
+    sessions.used(alice, "trip", "ps-a", undefined, -1);
+    expect(sessions.use("trip", "ps-a")).toMatchObject({turns:5, tokens:SPENT_TOKENS + 10_000, lastAt:new Date(0).toISOString()});
     sessions.forget("desk");
     expect(sessions.began(alice, "trip", 10)).toMatchObject([{ id: "ps-a", startedBy: { name: "desk" } }]);
     expect(sessions.began(alice, "desk", 10)).toEqual([]); expect(sessions.use("desk", "ps-b")).toBeUndefined();
