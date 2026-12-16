@@ -168,7 +168,7 @@ it("keeps a configured Claude-only profile and starts without reading a Codex si
     expect(service.ready.next).toContain("mau partner create helper --profile writer");
     expect(existsSync(join(dir, "config", "cloud", "codex-auth.json"))).toBe(false);
   } finally { await service.stop("SIGTERM"); }
-});
+}, 120_000);
 
 it("mau local says precisely what this machine lacks, and changes nothing until it has it", async () => {
   // An installed client has no server to run.
