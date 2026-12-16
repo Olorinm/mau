@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { chromium, expect as see, type Page } from "@playwright/test";
+import { chromium, webkit, expect as see, type Page } from "@playwright/test";
 import { mauFixture } from "./fixtures/mau.js";
 
 // Browser acceptance for the built console (`npm run build:web`). CI sets MAU_WEB_E2E=1 so a missing build fails.
@@ -414,6 +414,45 @@ async function newPartnerDialog(page: Page) {
   const dialog = page.getByRole("dialog", { name: "新建伙伴" });
   return { dialog, kind: (name: string) => dialog.getByRole("group", { name: "环境类型" }).getByRole("button", { name, exact: true }),
     partner: dialog.getByRole("combobox", { name: "伙伴", exact: true }), create: dialog.getByRole("button", { name: "创建" }) };
+}
+
+for (const engine of [webkit, chromium]) {
+  it.skipIf(!built || (engine === webkit && !process.env.CI && !existsSync(webkit.executablePath())))(
+    `keeps the new partner form in place when reopening permissions in ${engine.name()}`, async () => {
+      const f = await mauFixture(cleanup, { webRoot });
+      const instance = await engine.launch({ headless: true });
+      cleanup.push(() => instance.close());
+      const page = await instance.newPage({
+        locale: "zh-CN", viewport: { width: 2048, height: 1090 }, deviceScaleFactor: 2,
+        extraHTTPHeaders: f.edgeHeaders(),
+      });
+      await page.route("**/_mau/v1/options", async route => {
+        const response = await route.fetch(), data = await response.json();
+        data.environments = Array.from({ length: 8 }, (_, i) => ({
+          ...data.environments[0], id: `test-${i}`, label: `Local ${i}`, permissionModes: { codex: ["ask", "auto", "bypass"] },
+        }));
+        await route.fulfill({ response, json: data });
+      });
+      await page.goto(f.base);
+      const { dialog } = await newPartnerDialog(page);
+      await dialog.locator(".partner-dialog-kernel-option").last().click();
+      const trigger = dialog.getByRole("combobox", { name: "权限模式" });
+      await trigger.click();
+      await dialog.getByRole("option", { name: "跳过审批" }).click();
+      await see(trigger).toHaveText("跳过审批");
+      const body = dialog.locator(".partner-dialog-body");
+      const before = await body.boundingBox();
+      for (let i = 0; i < 2; i++) {
+        await trigger.click();
+        await see(dialog.getByRole("option", { name: "跳过审批" })).toBeFocused();
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        expect(await body.boundingBox()).toEqual(before);
+        await page.keyboard.press("Escape");
+        await see(trigger).toBeFocused();
+        await see(trigger).toHaveText("跳过审批");
+      }
+    }, 30_000,
+  );
 }
 
 it.skipIf(!built)("keeps new partner creation disabled until both environment and live permissions recover", async () => {

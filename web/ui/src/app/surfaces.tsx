@@ -14,6 +14,7 @@ import {
   type Ref,
 } from "react";
 import { ProductIcon } from "./product-icon.js";
+import { useInsideDialogContent } from "./dialog.js";
 import { Tooltip } from "./tooltip.js";
 import { PortalProvider, usePortalContainer } from "./portal.js";
 
@@ -210,6 +211,7 @@ export function SelectMenu<T extends string>({
   className?: string | undefined;
 }) {
   const container = usePortalContainer();
+  const inDialog = useInsideDialogContent();
   const current = options.find((option) => option.value === value);
   if (readOnly)
     return (
@@ -234,7 +236,10 @@ export function SelectMenu<T extends string>({
         </Select.Icon>
       </Select.Trigger>
       <Select.Portal container={container}>
-        <Select.Positioner className="agent-select-positioner" sideOffset={6} align="end" alignItemWithTrigger={false}>
+        {/* Keep the same coordinate system while focusing the selected item. Switching from
+            fixed to absolute during placement can scroll the entire dialog in WebKit. */}
+        <Select.Positioner className="agent-select-positioner" sideOffset={6} align="end" alignItemWithTrigger={false}
+          positionMethod={inDialog ? "fixed" : "absolute"}>
           <Select.Popup className="agent-select-popup">
             {options.map((option) => (
               <Select.Item key={option.value} value={option.value} disabled={option.disabled} className="agent-select-item">
