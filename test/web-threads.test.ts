@@ -1462,3 +1462,46 @@ it.skipIf(!built)("resumes a long running thread without painting a partial back
     later.resolve();
   }
 }, 45000);
+
+it.skipIf(!built)("folds long pastes per thread and sends the original text, with a read-only live delegation", async () => {
+  const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id, end = f.hold();
+  const owner = "@alice:example.test";
+  const thread = await f.mau.partners.open(owner, id, "核对本周进展", "review");
+  const first = await f.turnOf(id);
+  await first.call("partners", { recruit: { name: "数据分析师", duty: "检查数据" } });
+  await first.call("partners", { message: { to: "数据分析师", title: "数据检查", text: "核对本周数据" } });
+  const child = await f.turnOf(f.partner("数据分析师").id);
+  expect(f.mau.partners.threads(owner, id).data[0]?.delegated?.[0]?.active).toHaveLength(1);
+  end(first, "已请数据分析师核对本周数据。");
+  const { page, errors } = await browser(f);
+  await openChat(page, f, id);
+  await page.locator(`[data-thread-row="${thread.id}"]`).click();
+  const panel = page.locator(`[data-thread-page="${thread.id}"]`), editor = panel.locator("textarea");
+  await see(panel.locator(".mau-run[data-run-id]")).toHaveCount(2);
+  await see(panel.getByRole("button", { name: "停止运行", exact: true })).toHaveCount(0);
+  const paste = (text: string) => editor.evaluate((node, value) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", value);
+    return node.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  }, text);
+  expect(await paste("🙂".repeat(200))).toBe(true);
+  expect(await paste("行\n".repeat(3))).toBe(true);
+  expect(await paste("字".repeat(201))).toBe(false);
+  const card = panel.locator("[data-clip]");
+  await see(card).toHaveCSS("height", "54px");
+  await card.locator(".opengrove-attachment-remove").click();
+  await see(card).toHaveCount(0);
+  const text = "第一行\n第二行\n第三行\n第四行\n第五行";
+  expect(await paste(text)).toBe(false);
+  await card.locator(".mau-clip-view").click();
+  await see(page.locator(".mau-preview-text")).toHaveText(text);
+  await page.keyboard.press("Escape");
+  await editor.fill("请补充以下内容");
+  await editor.press("Enter");
+  const followup = await f.turnOf(id, 1);
+  expect(followup.text).toBe("请补充以下内容\n\n" + text);
+  await see(card).toHaveCount(0);
+  end(followup);
+  end(child);
+  expect(errors).toEqual([]);
+}, 60000);

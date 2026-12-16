@@ -49,6 +49,8 @@ export function RoomComposer(props: {
   autoFocus?: boolean;
   fileInputRef: RefObject<HTMLInputElement | null>;
   roomTitle: string;
+  onPreviewClip?: (id: string) => void;
+  footerMeter?: ReactNode;
   draft: string;
   attachments: AttachmentView[];
   replyPreview?: { senderName?: string; text: string; attachments?: ReactNode };
@@ -201,6 +203,7 @@ export function RoomComposer(props: {
         {props.attachments.length ? (
           <RoomAttachmentBar
             attachments={props.attachments}
+            onPreviewClip={props.onPreviewClip}
             onRemoveAttachment={props.onRemoveAttachment}
           />
         ) : null}
@@ -277,6 +280,7 @@ export function RoomComposer(props: {
             </Tooltip>
           </div>
           <div className="opengrove-composer-footer-right">
+            {props.footerMeter}
             {props.running && !props.canSend ? (
               <Tooltip content={t("composer.stop")}>
                 <button
@@ -311,6 +315,7 @@ export function RoomComposer(props: {
 }
 
 function RoomAttachmentBar(props: {
+  onPreviewClip?: (id: string) => void;
   attachments: AttachmentView[];
   onRemoveAttachment(attachmentId: string): void;
 }) {
@@ -319,16 +324,22 @@ function RoomAttachmentBar(props: {
     <div className="attachment-bar room-attachment-bar">
       {props.attachments.map((attachment) => {
         const Icon = attachmentIcon(attachment);
-        if (attachment.kind === "image") {
+        const preview = !!props.onPreviewClip && attachment.kind === "text" && attachment.id.startsWith("clip:");
+        if (attachment.kind === "image" || preview) {
           const previewUrl = attachmentImagePreviewUrl(attachment);
           return (
             <div
               className="opengrove-attachment"
               key={attachment.id}
-              data-kind="image"
+              data-kind={attachment.kind}
+              data-clip={props.onPreviewClip ? true : undefined}
               aria-label={attachment.name}
             >
-              {previewUrl ? (
+              {preview ? <Tooltip content={attachment.description ?? attachment.name}>
+                <button type="button" className="mau-clip-view" aria-label={attachment.name} onClick={()=>props.onPreviewClip?.(attachment.id)}>
+                  <Icon size={17} /><span>{attachment.name}<small>{attachment.description?.split(" · ")[0]}</small></span>
+                </button>
+              </Tooltip> : previewUrl ? (
                 <img
                   className="opengrove-attachment-thumb"
                   src={previewUrl}

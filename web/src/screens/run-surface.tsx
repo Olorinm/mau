@@ -63,6 +63,8 @@ function Interaction({ call, claimId, api, active, onAnswered, controls }: {
 
 /** The fields a run surface reads; a Router task or a ledger turn (TurnDetail) both provide them. */
 export interface TaskLike {
+  /** Read-only view from the sending thread. Empty after the result has arrived. */
+  delegatedAt?: string | undefined;
   id: string; status: string; cancelRequested?: boolean;
   runs: ReadonlyArray<{ claimId: string; runId: string | null; phase: string; error?: string | null; toolCount?: number; summary?: {durationMs?:number;plan?:{done:number;total:number};rejected?:boolean;externalFailed?:boolean} }>;
 }
@@ -108,6 +110,7 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
   const api = useMemo(() => runApi(token, agentId), [token, agentId]);
   const claimId = run?.claimId ?? task.id;
   const poll = useMemo(() => new RunPoll(api, claimId, run?.runId), [api, claimId, run?.runId]);
+  const delegated = task.delegatedAt !== undefined;
   const canRead = Boolean(run?.runId);
   const uncertain = run?.phase === "unknown" || task.status === "unknown";
   const terminal = uncertain || ["completed", "failed", "canceled", "rejected"].includes(task.status);
@@ -116,7 +119,7 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
   // The ledger already has the delivered reply. Fetch a finished process
   // only on expansion, or finish draining a stream we are already following.
   const query = useQuery<RunSnapshot>({ queryKey: key,
-    enabled: q => canRead && (!terminal || opened || q.state.data?.detail.run.status === "running" || !!q.state.data?.more),
+    enabled: q => canRead && (!terminal || opened || (!delegated && (q.state.data?.detail.run.status === "running" || !!q.state.data?.more))),
     retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false,
     // A thread switch unmounts the surface. Resume the last committed cursor,
     // including its source, rather than replacing cached progress with page one.
@@ -160,13 +163,21 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     : errorCode === "model_refusal" ? zh ? "模型拒绝了这次请求" : "Model refused the request"
     : status === "completed" ? zh ? "已完成" : "Completed" : status === "cancelled" ? zh ? "已取消" : "Cancelled" : zh ? "执行未完成" : "Execution failed");
   // A sleeping partner is woken only by an explicit expansion.
-  const sleeping = !data && terminal && query.error instanceof ApiError && query.error.code === "environment_not_ready";
+  const sleeping = !delegated && !data && terminal && query.error instanceof ApiError && query.error.code === "environment_not_ready";
   // Until a finished run's process arrives, hold its place with the same collapsed row.
   const placeholder = canRead && !data && terminal;
   const plan = useMemo(()=>processTimeline(data?.view.events??[]).steps,[data?.view.events]);
   const saved=run?.summary;
   const duration = saved?.durationMs ?? (data ? Date.parse(String(data.detail.run.finishedAt))-Date.parse(String(data.detail.run.createdAt)):NaN);
-  const durationLabel = Number.isFinite(duration) ? (zh?"用时 ":"")+Math.max(1,Math.round(duration/1000))+(zh?" 秒":"s") : "";
+  const delegatedSince = !terminal && task.delegatedAt ? Date.parse(task.delegatedAt) : undefined;
+  const [now, tick] = useState(Date.now);
+  useEffect(() => {
+    if (delegatedSince === undefined) return;
+    const timer = window.setInterval(() => tick(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [delegatedSince]);
+  const elapsed = delegatedSince === undefined ? undefined : Math.max(0, Math.floor((now - delegatedSince) / 1000));
+  const durationLabel = elapsed !== undefined ? Math.floor(elapsed / 60) + "m " + String(elapsed % 60).padStart(2, "0") + "s" : Number.isFinite(duration) ? (zh?"用时 ":"")+Math.max(1,Math.round(duration/1000))+(zh?" 秒":"s") : "";
   const wake = useMutation({
     mutationFn: async () => {
       const api = mauApi(token);
@@ -213,7 +224,7 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     describeError: (code, tool) => errorSentence(t, code) ?? (/(^|\.)partners$/.test(tool) ? errorMessage(t, code) : undefined)})) : [];
   // Replace partial native text with the delivered message while retaining the process rows.
   const parts = staleRun && fallback ? projected.filter(part => part.type !== "text") : projected;
-  for (const {call, request} of interactions) {
+  for (const {call, request} of delegated ? [] : interactions) {
     const available = active && call.status === "pending" && Date.parse(call.deadlineAt) > Date.now();
     const chosen = request.choices?.find(choice => sameNativeAnswer(answerInteraction(request, {choice: choice.id}), call.result));
     const interactionStatus = call.status === "completed" ? request.kind === "approval" ? chosen ? chosen.allows ? "approved" : "rejected" : "completed" : "answered" : available ? "pending" : "canceled";
@@ -227,6 +238,7 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     }
   }
   const reply = async (id: string, action: string, response?: unknown) => {
+    if (delegated) return;
     const entry = interactions.find(entry => entry.call.id === id);
     if (!entry) throw new Error(zh ? "请求不存在" : "Request unavailable");
     const answer = action === "answer" || action === "approve" ? response as InteractionAnswer : {action: action === "reject" ? "decline" : action} as InteractionAnswer;
@@ -235,21 +247,21 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
   };
   return <section className="mau-run" data-density="compact" data-run-id={run?.claimId} aria-label={notice ?? label}>
     {cancel.error && !terminal ? <p role="alert">{zh ? "停止请求未完成" : "Stop request failed"} <Button onClick={() => cancel.mutate()}>{zh ? "重试停止" : "Retry stop"}</Button></p> : null}
-    {interactions.filter(({request,call}) => active && call.status==="pending" && Date.parse(call.deadlineAt)>Date.now() && request.kind !== "approval" && request.kind !== "questions").map(({call}) =>
+    {!delegated && interactions.filter(({request,call}) => active && call.status==="pending" && Date.parse(call.deadlineAt)>Date.now() && request.kind !== "approval" && request.kind !== "questions").map(({call}) =>
       <Interaction key={call.id} call={call} claimId={claimId} api={api} active={active} onAnswered={() => query.refetch()} controls={controls} />)}
     <RunMessage plan={plan} processSummary={saved ?? (run?.toolCount ? {toolCount: run.toolCount} : {})} duration={durationLabel} id={claimId} parts={parts} fallbackText={!data || staleRun ? normalizeFileMarkdownLinks(fallback) : ""}
       {...(notice ? {progressNotice: {label: notice, stopped: blocked, action: !stoppingNow && (blocked || manual) ? refresh : null}} : {})}
       onProcessToggle={setOpened}
-      {...(placeholder || notes.length || historyError ? {placeholder: {
+      {...(placeholder || notes.length || historyError || (delegated && !terminal && !parts.length) ? {placeholder: {
         ...(wake.isPending ? {label: zh ? "正在唤醒伙伴…" : "Waking the partner…"} : {}),
-        content: historyNotice ?? (notes.length ? notes : sleeping ? <p className="mau-muted">{wake.isPending ? zh ? "伙伴醒来后会自动加载执行过程。" : "The process loads once the partner is awake."
+        content: historyNotice ?? (notes.length ? notes : delegated && !terminal && !parts.length ? <p className="mau-muted">{label}</p> : sleeping ? <p className="mau-muted">{wake.isPending ? zh ? "伙伴醒来后会自动加载执行过程。" : "The process loads once the partner is awake."
           : <>{wake.error ? zh ? "唤醒伙伴失败。" : "Wake-up failed. " : zh ? "伙伴暂时不可用。" : "Partner unavailable. "}<Button onClick={() => wake.mutate()}>{zh ? "重试唤醒" : "Retry wake-up"}</Button></>}</p>
           : opened && query.isFetching ? <p className="mau-muted">{zh ? "正在加载步骤…" : "Loading steps…"}</p> : null),
       }} : {})}
       status={uncertain ? "interrupted" : !terminal && (!data || active || blocked) ? "running" : status === "completed" ? "done" : status === "cancelled" ? "interrupted" : "failed"}
       {...(uncertain || status === "cancelled" || status === "failed" || status === "rejected" ? {statusText: label} : {})}
       {...(active || (!data && !terminal && !blocked) ? {agentPresentation: {state: pending || (!canRead && waiting) ? "listening" as const : "working" as const, label: active || !canRead || stoppingNow ? label : zh ? "正在执行" : "Running"}} : {})}
-      {...(!terminal && (controls ? !!controls.cancel : data?.detail.run.status === "running") ? {cancel: {pending: cancel.isPending || (controls ? stopping : !!task.cancelRequested), onCancel: () => cancel.mutate()}} : {})}
+      {...(!delegated && !terminal && (controls ? !!controls.cancel : data?.detail.run.status === "running") ? {cancel: {pending: cancel.isPending || (controls ? stopping : !!task.cancelRequested), onCancel: () => cancel.mutate()}} : {})}
       {...(partnerLink ? {partnerLink} : {})} {...(incoming ? {incoming} : {})}
       onOpenResource={handleOpenResource}
       onResolveApproval={reply} onResolveQuestion={reply} onInsertPrompt={onInsertPrompt} />

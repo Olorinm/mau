@@ -1555,8 +1555,13 @@ export class Partners {
     // Live state is owner-only. The leader sees nothing until submitBatch records the complete round.
     const waitingFor = new Set<string>();
     const pending = new Map<string, PartnerMessage[]>();
+    const delegated = new Map<string, { messageId: string; createdAt: string }[]>();
     for (const m of this.outstanding(owner, ["sending", "running", "settled"])) {
       if(m.from.agentId===agentId && m.status!=="settled") waitingFor.add(sessionOf(m.origin.sessionId));
+      if (!m.discussion && m.from.agentId === agentId && m.status !== "settled" && m.sessionId) {
+        const key = sessionOf(m.origin.sessionId) + ":" + m.sessionId;
+        delegated.set(key, [...delegated.get(key) ?? [], { messageId: m.id, createdAt: m.createdAt }]);
+      }
       if (!m.discussion || m.from.agentId !== agentId) continue;
       const session = m.origin.sessionId;
       working.add(session);
@@ -1580,7 +1585,10 @@ export class Partners {
       hot: working.has(session.id) || visibleThread(session, now, prefs, usage.lastAt),
       ...(session.ownerLast ? { ownerLast: session.ownerLast.text } : {}),
       ...(session.from && names.has(session.from.agentId) ? { parent: other(session.from) } : {}),
-      ...(session.sent?.some(link => names.has(link.agentId)) ? { delegated: session.sent.filter(link => names.has(link.agentId)).map(other) } : {}) };
+      ...(session.sent?.some(link => names.has(link.agentId)) ? { delegated: session.sent.filter(link => names.has(link.agentId)).map(link => {
+        const active = delegated.get(session.id + ":" + link.sessionId);
+        return { ...other(link), ...(active && { active }) };
+      }) } : {}) };
     };
     const began = this.sessions.began(owner, agentId, limit + 1, { before: page.before }), data = began.slice(0, limit).reverse();
     if (page.before !== undefined) return { data: data.map(view), earlier: began.length > limit ? data[0]!.id : null };
