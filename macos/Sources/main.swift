@@ -456,21 +456,24 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         let label = config.launchAgentLabel
         let plistPath = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/LaunchAgents/\(label).plist").path
-        DispatchQueue.global(qos: .userInitiated).async {
-            let kickstart = Process()
-            kickstart.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-            kickstart.arguments = forceRestart
-                ? ["kickstart", "-k", "gui/\(uid)/\(label)"]
-                : ["kickstart", "gui/\(uid)/\(label)"]
-            do { try kickstart.run() } catch { return }
-            kickstart.waitUntilExit()
-
-            if kickstart.terminationStatus != 0, FileManager.default.fileExists(atPath: plistPath) {
-                let bootstrap = Process()
-                bootstrap.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-                bootstrap.arguments = ["bootstrap", "gui/\(uid)", plistPath]
-                do { try bootstrap.run() } catch { return }
-                bootstrap.waitUntilExit()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            func launchctl(_ arguments: [String]) -> Bool {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+                process.arguments = arguments
+                do { try process.run() } catch { return false }
+                process.waitUntilExit()
+                return process.terminationStatus == 0
+            }
+            let domain = "gui/\(uid)"
+            let command = forceRestart ? ["kickstart", "-k"] : ["kickstart"]
+            if launchctl(command + ["\(domain)/\(label)"]) { return }
+            if FileManager.default.fileExists(atPath: plistPath), launchctl(["bootstrap", domain, plistPath]) { return }
+            // On startup the regular connection retry displays its own failure screen.
+            if forceRestart {
+                DispatchQueue.main.async { [weak self] in
+                    self?.showFailure("强制重启未成功，请查看服务日志并检查后台服务是否已安装。")
+                }
             }
         }
     }
@@ -628,7 +631,9 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         config = MauRuntimeConfig.resolve()
         verifiedConsoleURL { url, _ in
             DispatchQueue.main.async {
-                if let url = url { NSWorkspace.shared.open(url) }
+                if let url = url {
+                    if !NSWorkspace.shared.open(url) { self.showFailure("无法打开浏览器，请检查默认浏览器设置。") }
+                }
                 else { self.showMainWindow(); self.showLoadingScreen(message: "无法验证本机 Mau 服务，请检查或重启后台服务。") }
             }
         }
@@ -636,18 +641,22 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
 
     @objc private func openWorkspacesFolder() {
         config = MauRuntimeConfig.resolve()
-        let dir = FileManager.default.fileExists(atPath: config.workspacesDir.path) ? config.workspacesDir : config.mauDir
-        NSWorkspace.shared.open(dir)
+        if !NSWorkspace.shared.open(config.workspacesDir) {
+            showFailure("无法打开工作区目录，请确认目录已创建且可以访问。")
+        }
     }
 
     @objc private func openServiceLog() {
         config = MauRuntimeConfig.resolve()
-        NSWorkspace.shared.open(config.serviceLogFile)
+        if !NSWorkspace.shared.open(config.serviceLogFile) {
+            showFailure("无法打开服务日志，请确认日志已生成且可以访问。")
+        }
     }
 
     @objc private func openDocs() {
-        if let readme = config.repoReadmeFile {
-            NSWorkspace.shared.open(readme)
+        guard let readme = config.repoReadmeFile, NSWorkspace.shared.open(readme) else {
+            showFailure("无法打开 Mau 文档，请检查安装目录。")
+            return
         }
     }
 
