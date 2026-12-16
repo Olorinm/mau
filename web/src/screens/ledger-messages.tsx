@@ -1,5 +1,5 @@
 import { composeTimeline, liveDiscussions } from "./ledger-timeline";
-import { recovery, sendingBlocked } from "../api/recovery";
+import { recovery, sendingBlocked, unconfirmedSteer } from "../api/recovery";
 import { ConnectionNotice } from "./connection-notice";
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type DragEvent } from "react";
 import { keepPreviousData, queryOptions, useMutation, useMutationState, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -1487,6 +1487,11 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         },
         (err) => {
           inFlightSteers.current.delete(chatId);
+          if (err instanceof ApiError && unconfirmedSteer(err.code)) {
+            // Keep a newer draft intact. Resending the original would use a fresh key.
+            toast({ kind: "error", title: zh ? "补充是否送达尚未确认，请先核对话题" : "Delivery is unconfirmed. Check the thread before sending again." });
+            return;
+          }
           if (err instanceof ApiError && [400, 409].includes(err.status)
               && ["turn_not_running", "steering_unsupported", "native_steering_unsupported"].includes(err.code)) asMessage();
           else {

@@ -137,7 +137,7 @@ it("admits owner-identity connections only in the owner's private conversation",
   expect(await ownerPrivateAdmission({ ...owner, reference: "event-shared" }, router)).toBe(false); // in a session shared with a group
   expect(await ownerPrivateAdmission({ ...owner, reference: "unknown" }, router)).toBe(false);
   expect(await ownerPrivateAdmission({ ...owner, kind: "delegation", toolGrants: {} }, router)).toBe(false);
-  expect(await ownerPrivateAdmission({ ...owner, kind: "schedule", toolGrants: {} }, router)).toBe(false);
+  expect(await ownerPrivateAdmission({ ...owner, kind: "schedule", toolGrants: {} }, router)).toBe(true); // owner-created, read-only, owner-conversation targets
   expect(await ownerPrivateAdmission(owner, undefined)).toBe(false);
 });
 it("uses the service's personal usage and treats missing assignments as private", async () => {

@@ -493,9 +493,10 @@ export class BusinessHost extends SandboxHost {
     }
     const scope = blocked.length ? { connections, ...(granted?.operations ? { operations: granted.operations } : {}) } : granted;
     const browser = (apps?.browser() ?? []).filter(id => connections.includes(id));
-    // The owner can be asked in the owner's own turn, and for a partner turn that came from one. Schedules keep read-only tokens.
+    // Schedules can request approval only when the employee has an owner desk.
     const desk = this.approvalDesk(admission, partnerTurn);
-    const write = !!this.approvals && (admission.kind === "owner" || partnerTurn?.write === true);
+    const mayAsk = admission.kind === "owner" || partnerTurn?.write === true || (admission.kind === "schedule" && !!desk);
+    const write = !!this.approvals && mayAsk;
     const options = write ? { write: true } : undefined;
     const read = (value: z.infer<typeof connectedAppInput>) => options ? this.appReader!(value, scope, options)
       : scope ? this.appReader!(value, scope) : this.appReader!(value);
@@ -508,11 +509,8 @@ export class BusinessHost extends SandboxHost {
     const refused = blocked.find(id => input.name?.startsWith(`${id.replaceAll("-", "_")}__`));
     if (refused) return ownerPrivateRefusal(refused);
     const found = input.name ? browserTool(input.name, browser) : undefined;
-    // Site permissions given "for this task" belong to the conversation of an owner's own turn. Other turns cannot
-    // ask the owner about a site and carry no task, so they reach always-allowed sites only.
-    const mayAskSite = (admission.kind === "owner" && !partnerTurn) ||
-      partnerTurn?.write === true;
-    const session = found && mayAskSite && apps?.sites
+    // Site access follows the same owner approval boundary, even for a read-only browser command.
+    const session = found && mayAsk && apps?.sites
       ? this.store.get<{ sessionKey: string }>("business_turn_inputs", `${this.scope}:${call.runId}`)?.sessionKey : undefined;
     const task = session === undefined ? undefined : createHash("sha256").update(session).digest("hex");
     const commands = found?.tool === "agent_browser_read" || found?.tool === "agent_browser_write";

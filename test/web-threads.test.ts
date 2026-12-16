@@ -241,6 +241,8 @@ for (const engine of [chromium, webkit]) {
       const current = f.record(messageIds[0]!).sessionId!;
       const target = await f.mau.partners.open("@alice:example.test", trip.id, "整理费用明细", "expenses");
       end(await f.turnOf(trip.id, 1), "新的费用明细");
+      // Releasing the fake Host does not publish the reply synchronously. Start with a completed, unread thread.
+      await f.until(async () => (await f.thread(trip.id, target.id)).some(e => e.kind === "message" && e.text === "新的费用明细"), "expense reply");
       await f.say(hub, "再确认一次");
       const asking = await f.turnOf(hub, 2);
       const { page, errors } = await browser(f, engine);
@@ -1357,7 +1359,7 @@ it.skipIf(!built)("unifies failed-attachment blocking, thread stop/withdraw, sla
   expect(errors).toEqual([]);
 }, 60_000);
 
-it.skipIf(!built)("steers text, restores ambiguous failures, then queues behind B and stops A before C", async () => {
+it.skipIf(!built)("steers text, keeps uncertain delivery out of drafts, restores refusals and queues behind B", async () => {
   const f = await partnersFixture(cleanup, { webRoot }), end = f.hold(), agent = f.agent.id;
   const thread = await f.mau.partners.open("@alice:example.test", agent, "第一轮", "first");
   const a = await f.turnOf(agent);
@@ -1372,6 +1374,24 @@ it.skipIf(!built)("steers text, restores ambiguous failures, then queues behind 
   await see.poll(() => f.steers).toEqual([{ runId: a.runId, input: "这条补充给当前任务" }]);
   await see(panel.locator("article.from-user").last()).toContainText("这条补充给当前任务");
   const route = "**/chats/obs*/turns/*/steer";
+  const warning = page.getByText("补充是否送达尚未确认，请先核对话题", { exact: true });
+  for (const [error, next] of [["steer_outcome_unknown", ""], ["steer_failed", "新草稿"]] as const) {
+    const pending = page.waitForRequest(route);
+    const release = Promise.withResolvers<void>();
+    await page.route(route, async request => {
+      await release.promise;
+      await request.fulfill({ status: 503, json: { error } });
+    }, { times: 1 });
+    await send("回执未知的补充");
+    await pending;
+    if (next) await input.fill(next);
+    release.resolve();
+    await see(warning).toBeVisible();
+    await see(input).toHaveValue(next);
+    await see(panel.getByText("排队中", { exact: true })).toHaveCount(0);
+    await page.locator('.toast[data-kind="error"] .toast-close').click();
+    await see(warning).toHaveCount(0);
+  }
   let calls = 0;
   await page.route(route, async request => {
     ++calls;

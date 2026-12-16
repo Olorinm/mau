@@ -8,7 +8,7 @@ import type { RunAdmission } from "./run-admission.js";
 export interface OwnerPrivatePolicy {
   /** IDs of owner-private connections; undefined when unknown, in which case every connection is treated as private. */
   connections(admission: RunAdmission, assigned: string[]): Promise<Set<string> | undefined>;
-  /** True only for a run admitted from the owner's private conversation. */
+  /** True only for a run admitted from the owner's private conversation (or an owner-created schedule, see below). */
   admitted(admission: RunAdmission): Promise<boolean>;
 }
 
@@ -32,11 +32,13 @@ export const ownerPrivateRefusal = (connection: string) => ({ status: "failed", 
  *   private groups (owner plus the owner's Agents) as `owner`; those are groups and are refused.
  * - `owner` admission for an owner-authenticated work event (Router's work-events API): allowed unless its session
  *   contains any message that is not the owner's direct input (a group or visitor session).
- * - `schedule`: unattended runs do not have the owner present.
+ * - `schedule`: rules are created by the owner, their target and conversation sessions must be owner conversations
+ *   (Router `validateTarget`). Writes still require a separate approval at the owner desk.
  * - `delegation` (a turn that handles a partner's message, a turn that hands a partner's result over, memory
  *   review) and anything unresolvable: refused.
  */
 export async function ownerPrivateAdmission(admission: RunAdmission, router: RouterConversations | undefined): Promise<boolean> {
+  if (admission.kind === "schedule") return true;
   if (admission.kind !== "owner" || !router?.communication) return false;
   const communication = router.communication;
   const input = communication.input(admission.reference);

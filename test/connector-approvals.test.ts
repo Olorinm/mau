@@ -521,15 +521,17 @@ it("a turn that hands results to their sender asks with a card of its own run, a
   expect(g.readerCalls[0]!.options).toBeUndefined(); expect(g.executed).toEqual([]);
 });
 
-it("an employee schedule remains read-only even with a lead desk", async () => {
+it("an employee schedule asks at the lead desk and a denial never reaches the provider", async () => {
   const lead = desk(), f = await fixture({ employeeDesk: lead.value });
   await f.start(scheduleAdmission);
   f.call("browser__click", { site: "https://work.example", ref: "send" });
   expect(await f.host.calls("run")).toEqual([]);
-  expect(lead.cards.size).toBe(0);
-  expect(f.readerCalls[0]!.options).toBeUndefined();
+  expect(lead.only().card.arguments).toEqual({ site: "https://work.example", ref: "send" });
   expect(f.executed).toEqual([]);
   await expect(f.host.resolve("run", "mau-approval:call-1", { choice: "once" })).rejects.toThrow("approval_not_found");
+  lead.answer("denied");
+  await f.host.calls("run"); await f.host.settled("run");
+  expect(f.text()).toMatchObject({ status: "failed", error: "owner_denied" });
   expect(f.executed).toEqual([]);
 });
 

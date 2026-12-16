@@ -142,3 +142,14 @@ it("keeps one Host's transport and protocol errors local to the progress reader"
   await vi.advanceTimersByTimeAsync(35000);
   expect(probe).not.toHaveBeenCalled();
 });
+
+it.each(["steer_outcome_unknown", "steer_failed"])("keeps %s local to the steer without recovery or replay", async code => {
+  const probe = vi.fn();
+  stop = recovery.start(session, probe, vi.fn());
+  const send = vi.fn().mockRejectedValue(new ApiError(code, 503));
+  await expect(recovery.run(old, true, send)).rejects.toMatchObject({ code });
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(probe).not.toHaveBeenCalled();
+  expect(recovery.snapshot()).toBe("online");
+});

@@ -9,9 +9,11 @@ export const rotationEvent = "mau:desktop-session";
 export const localTokenKey = "mau.localToken";
 export const authBlocked = (phase: Phase) => phase === "edge-auth" || phase === "local-auth" || phase === "local-help";
 export const sendingBlocked = (phase: Phase) => phase === "offline" || authBlocked(phase);
+// Router reports an ambiguous first delivery as steer_failed and a pending receipt on replay as steer_outcome_unknown.
+export const unconfirmedSteer = (code: string) => code === "steer_outcome_unknown" || code === "steer_failed";
 // A reachable Router reporting one Host failure is not a page-wide outage.
 const network = (e: Failure) => e.code === "network_error" || e.code === "request_timeout" ||
-  ([502, 503, 504].includes(e.status) && !["host_unavailable", "host_offline", "host_link_timeout",
+  ([502, 503, 504].includes(e.status) && !unconfirmedSteer(e.code) && !["host_unavailable", "host_offline", "host_link_timeout",
     "host_link_interrupted", "invalid_response"].includes(e.code));
 type Failure = { code: string; status: number };
 type Timer = ReturnType<typeof setTimeout>;

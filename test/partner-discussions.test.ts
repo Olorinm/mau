@@ -192,6 +192,30 @@ it("leaves the decision to continue to the host and refuses a fourth round", asy
   expect(f.messages()).toHaveLength(6);
 }, 45000);
 
+it.each(["dismissed", "quota"])("rechecks discussion eligibility before fork when the roster or load changes (%s)", async change => {
+  const f = await partnersFixture(cleanup), end = f.hold();
+  await f.say(f.agent.id, question);
+  const source = await f.turnOf(f.agent.id);
+  await recruit(source);
+  const receipt = await source.call("partners", start);
+  expect(receipt.status).toBe("reserved");
+  if (change === "dismissed") {
+    expect(await source.call("partners", { dismiss: { name: "Green" } })).toMatchObject({ status: "dismissed" });
+  } else {
+    for (const name of ["One", "Two", "Three"]) {
+      await source.call("partners", { recruit: { name, duty: "Review" } });
+      expect(await source.call("partners", { message: { to: name, text: "Other work" } })).toMatchObject({ status: "sent" });
+    }
+  }
+  end(source);
+  await f.until(async () => (await f.events(f.agent.id)).some(e => e.kind === "notice" && e.text.includes("未能确认交接")), "failed transfer");
+  expect(f.forks).toHaveLength(0);
+  expect(f.messages().filter(m => participants.includes(m.to.name))).toHaveLength(0);
+  expect(f.mau.partners.sessions.get(receipt.session)).toBeUndefined();
+  const work = (await f.service.runtime(f.agent.id)).extension!.sessions!;
+  expect(() => work.getSession(receipt.session)).toThrow("session_not_found");
+}, 45_000);
+
 it("reserves only the handoff until the source completes and cancels the entire round with it", async () => {
   const f = await partnersFixture(cleanup), end = f.hold();
   await f.say(f.agent.id, question);

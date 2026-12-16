@@ -971,6 +971,15 @@ export class Partners {
     const sourceEventId = ledger.turn(admission.reference)?.originEventId ?? null;
     let roundOpening: Parameters<WorkSessions["openTranscript"]>[0] | undefined;
     try {
+      // The tool reserved an intent only. Check policy again after the source turn ends,
+      // then validate the current roster and quota before creating any native binding.
+      if (round) {
+        await this.checkRound(admission, round);
+        if (!this.roundReservations(admission, round)) {
+          this.store.delete(TRANSFERS, id);
+          return;
+        }
+      }
       if (!work.lookup(eventId)) {
         // Host fork is not retry-idempotent. After interruption trust only a confirmed Router binding.
         if (plan.status === "forking") {
@@ -1174,9 +1183,8 @@ export class Partners {
     const discussion = { id, round, members: prepared.map(p => p.message.id), reference, ...(background ? { background } : {}) };
     const plan: RoundPlan = { id, sessionId, reference, title, round, external: recipients.map(to => this.external(owner, to.agentId)), previous: prior?.members ?? [],
       messages: prepared.map(({ message }) => ({ ...message, discussion, grants: { ...message.grants, write: false } })) };
+    await this.checkRound(admission, plan);
     if (handoff) {
-      // Reject a blocked call synchronously. Check again at dispatch since policy can change during fork.
-      await this.checkRound(admission, plan);
       await this.openOwn(admission, turn, { title, quote: QUOTED_ROUNDS }, { kind: "discussion", plan });
     } else await this.commitRound(admission, plan);
     return receipt(discussion);
@@ -1194,37 +1202,42 @@ export class Partners {
     for (const result of checks) if (result.status === "rejected") throw result.reason;
   }
 
-  private async commitRound(admission: RunAdmission, plan: RoundPlan, register?: () => void) {
+  /** Read-only checks, repeated in the reservation transaction because fork yields to other turns. */
+  private roundReservations(admission: RunAdmission, plan: RoundPlan) {
     const { owner, agentId } = admission;
     const { messages, sessionId, id, reference, previous, round } = plan;
-    const latest = () => this.latestRound(admission, id, sessionId)?.discussion;
-    if (latest()?.reference === reference) return;
-    await this.checkRound(admission, plan);
+    const prior = this.latestRound(admission, id, sessionId)?.discussion;
+    if (prior?.reference === reference) return undefined;
+    if ((prior?.round ?? 0) + 1 !== round || digest(prior?.members ?? []) !== digest(previous))
+      throw new PartnerError("discussion_wrong_round");
+    if (this.outstanding(owner, ["sending", "running"]).filter(m => m.from.agentId === agentId).length + messages.length > WAITING_LIMIT)
+      throw new PartnerError("partner_message_limit_reached");
+    return messages.map((message, i) => {
+      const to = this.recipient(admission, message.to.name.normalize());
+      if (to.agentId !== message.to.agentId || this.external(owner, to.agentId) !== plan.external[i] || !this.port.presence(owner, to.agentId)?.reachable)
+        throw new PartnerError("partner_unavailable");
+      const priorMember = previous[i] && this.store.get<PartnerMessage>(MESSAGES, previous[i]!);
+      if (previous.length && (!priorMember || priorMember.to.agentId !== to.agentId ||
+        !["returned", "returning"].includes(priorMember.status))) throw new PartnerError("discussion_wrong_round");
+      const place = this.place(owner, message.from, to, previous.length ? { session: message.sessionId } : { title: plan.title });
+      if (!!message.sessionId !== !!place || this.store.get(MESSAGES, message.id)) throw new PartnerError("discussion_conflict");
+      return { message, place };
+    });
+  }
+
+  private async commitRound(admission: RunAdmission, plan: RoundPlan, register?: () => void) {
     const won = this.store.transaction(() => {
-      const prior = latest();
-      if (prior?.reference === reference) return false;
-      if ((prior?.round ?? 0) + 1 !== round || digest(prior?.members ?? []) !== digest(previous))
-        throw new PartnerError("discussion_wrong_round");
-      if (this.outstanding(owner, ["sending", "running"]).filter(m => m.from.agentId === agentId).length + messages.length > WAITING_LIMIT)
-        throw new PartnerError("partner_message_limit_reached");
-      const reservations = messages.map((message, i) => {
-        const to = this.recipient(admission, message.to.name.normalize());
-        message.createdAt = iso();
-        if (to.agentId !== message.to.agentId || this.external(owner, to.agentId) !== plan.external[i] || !this.port.presence(owner, to.agentId)?.reachable)
-          throw new PartnerError("partner_unavailable");
-        const priorMember = previous[i] && this.store.get<PartnerMessage>(MESSAGES, previous[i]!);
-        if (previous.length && (!priorMember || priorMember.to.agentId !== to.agentId ||
-          !["returned", "returning"].includes(priorMember.status))) throw new PartnerError("discussion_wrong_round");
-        const place = this.place(owner, message.from, to, previous.length ? { session: message.sessionId } : { title: plan.title });
-        if (!!message.sessionId !== !!place || this.store.get(MESSAGES, message.id)) throw new PartnerError("discussion_conflict");
-        return { message, place };
-      });
+      const reservations = this.roundReservations(admission, plan);
+      if (!reservations) return false;
       register?.();
-      for (const reservation of reservations) this.reserve(reservation);
+      for (const reservation of reservations) {
+        reservation.message.createdAt = iso();
+        this.reserve(reservation);
+      }
       return true;
     });
     if (!won) return;
-    await Promise.all(messages.map(async message => {
+    await Promise.all(plan.messages.map(async message => {
       try { await this.submit(message); }
       catch (error) { this.settle(message, { status: "rejected", answer: "", error: code(error, "partner_message_not_sent") }); }
     }));

@@ -89,3 +89,25 @@ it("preflights before reservation, limits retries, and rechecks at the linked Ho
   expect(received.body.input).not.toContain("PRIVATE");
   end(turn, "done");
 }, 60000);
+
+it("rechecks external policy before fork after the original discussion intent was allowed", async () => {
+  const f = await partnersFixture(cleanup, { guardConfig: { outboundGuards: [entry("allow")] } });
+  const participants = ["East", "West"];
+  for (const name of participants) {
+    const created = await f.api("/agents", { name, kind: "external" });
+    await linkComputer(f.base, created.data.pairing.code, cleanup, { partnerSessions: true });
+    await f.until(async () => (await f.api("/agents/" + created.data.agent.id)).data.partnerSessions, "paired");
+  }
+  const end = f.hold();
+  await f.say(f.agent.id, "Review this design");
+  const source = await f.turnOf(f.agent.id);
+  const receipt = await source.call("partners", { discuss: { participants } });
+  expect(receipt.status).toBe("reserved");
+  const blocked = new OutboundGuards(guardConfig.parse({ outboundGuards: [entry("block")] }).outboundGuards);
+  vi.spyOn(f.mau.partners["port"].guards!, "factory").mockImplementation(blocked.factory);
+  end(source);
+  await f.until(async () => (await f.events(f.agent.id)).some(e => e.kind === "notice" && e.text.includes("未能确认交接")), "blocked transfer");
+  expect(f.forks).toHaveLength(0);
+  expect(f.messages()).toHaveLength(0);
+  expect(f.mau.partners.sessions.get(receipt.session)).toBeUndefined();
+}, 45_000);
