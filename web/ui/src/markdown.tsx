@@ -18,6 +18,8 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import {Diagram} from "./diagram";
 import remarkGfm from "remark-gfm";
+import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
+import remarkCjkFriendlyGfmStrikethrough from "remark-cjk-friendly-gfm-strikethrough/parseOnly";
 import { CodeBlock } from "./code-block.js";
 import { useChatLabels } from "./provider.js";
 export interface ChatImagePayload {
@@ -61,7 +63,12 @@ export function ChatMarkdown(
   // Link and image actions can change on every chat update. Parse only when the text changes.
   const content = useMemo(() => (
     <ReactMarkdown
-      remarkPlugins={[remarkGfm,remarkMath]}
+      remarkPlugins={[
+        [remarkGfm, { singleTilde: false }],
+        remarkCjkFriendly,
+        [remarkCjkFriendlyGfmStrikethrough, { singleTilde: false }],
+        remarkMath,
+      ]}
       rehypePlugins={[[rehypeKatex,{trust:false,throwOnError:false,maxExpand:500,maxSize:20}]]}
       components={CHAT_MARKDOWN_COMPONENTS}
       skipHtml

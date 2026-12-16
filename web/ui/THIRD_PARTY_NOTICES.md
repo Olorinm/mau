@@ -129,6 +129,7 @@ Sources:
 
 ## Other runtime dependencies
 
-Markdown rendering uses `react-markdown` and `remark-gfm` (MIT). They remain
-separately declared runtime dependencies with their own license files; they are
-not copied or relicensed as package-owned implementations.
+Markdown rendering uses `react-markdown`, `remark-gfm`, `remark-cjk-friendly`,
+and `remark-cjk-friendly-gfm-strikethrough` (MIT). They remain separately
+declared runtime dependencies with their own license files; they are not copied
+or relicensed as package-owned implementations.

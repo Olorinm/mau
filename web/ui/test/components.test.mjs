@@ -21,6 +21,43 @@ test("standalone Markdown renders tables and code without product services", () 
   assert.doesNotMatch(html, /data-resource-reference/);
 });
 
+test("CJK Markdown avoids single-tilde strikethrough and renders punctuation-adjacent bold and double-tilde strikethrough", () => {
+  const html = renderToStaticMarkup(
+    h(ChatMarkdown, {
+      markdown: [
+        "挂号 600~1,000 + 药几百，做检查会冲到 3,000~5,000 元，混排 ~~删除段~~ 与 1~2 次。",
+        "不同规则对**“谁掏的钱”**和**「商保直付」**要求不同，**众民保（30 万）**是 1 年期。",
+        "保留标准 ~~旧方案~~、中文标点 ~~「已废弃」~~删除线、以及 **~~「双向嵌套」~~**文字。",
+        "变量 foo_bar_baz 与 用户_id_字段 不被误斜体。",
+        "行内代码 `a~b~c **「不解析」**` 与数学 $x \\sim y$ 保持原样。",
+        "~~~txt\n600~1,000 **「围栏内不解析」**\n~~~",
+      ].join("\n\n"),
+    }),
+  );
+  assert.match(html, /600~1,000/);
+  assert.match(html, /3,000~5,000/);
+  assert.match(html, /1~2 次/);
+  assert.doesNotMatch(html, /<del>1,000/);
+  assert.match(html, /<del>删除段<\/del>/);
+  assert.match(html, /<strong>“谁掏的钱”<\/strong>/);
+  assert.match(html, /<strong>「商保直付」<\/strong>/);
+  assert.match(html, /<strong>众民保（30 万）<\/strong>是/);
+  assert.match(html, /<del>旧方案<\/del>/);
+  assert.match(html, /<del>「已废弃」<\/del>删除线/);
+  assert.match(html, /<strong><del>「双向嵌套」<\/del><\/strong>文字/);
+  assert.match(html, /foo_bar_baz/);
+  assert.match(html, /用户_id_字段/);
+  assert.doesNotMatch(html, /<em>bar<\/em>|<em>id<\/em>/);
+  assert.match(html, /<code[^>]*>a~b~c \*\*「不解析」\*\*<\/code>/);
+  assert.match(html, /class="katex"/);
+  assert.match(html, /x \\sim y/);
+  assert.match(html, /600~1,000 \*\*「围栏内不解析」\*\*/);
+  const proseOnly = html
+    .replace(/<pre[\s\S]*?<\/pre>/g, "")
+    .replace(/<code[^>]*>[\s\S]*?<\/code>/g, "");
+  assert.doesNotMatch(proseOnly, /\*\*“|”\*\*|\*\*「|」\*\*|）\*\*/);
+});
+
 test("native approval options and scopes remain exact, including an empty allowed set", () => {
   const render = (choices) =>
     renderToStaticMarkup(

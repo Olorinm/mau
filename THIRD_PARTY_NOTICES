@@ -41,3 +41,12 @@ MingCute Design — chat-4-ai-line
 https://github.com/mingcute-design/mingcute-icons
 The console renders the icon as an inline SVG. Apache License 2.0, included in
 web/public/licenses/mingcute.txt and distributed in web/dist/licenses/mingcute.txt.
+
+--------------------------------------------------------------------------------
+markdown-cjk-friendly (remark-cjk-friendly, remark-cjk-friendly-gfm-strikethrough,
+and micromark-extension-cjk-friendly* packages)
+Source: https://github.com/tats-u/markdown-cjk-friendly
+Bundled into web/dist for CJK-friendly CommonMark emphasis and GFM strikethrough.
+MIT License, Copyright (c) 2025 Tatsunori Uchino <tats.u@live.jp>, based on
+remark-gfm / micromark-extension-gfm-strikethrough (MIT License, Copyright (c)
+Titus Wormer <tituswormer@gmail.com>). Full MIT terms above apply.
