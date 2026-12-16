@@ -131,6 +131,14 @@ it("allows a service token exactly what the scopes of its access token cover, an
   const listed = await call("GET", "/_mau/v1/tokens", human());
   expect(listed.data.data.map((token: any) => token.name)).toEqual(["everything", "manage", "approve", "chat"]);
   expect((await call("GET", "/_mau/v1/tokens", service("full.alice"))).status).toBe(200);
+  // Even an owner-level service token cannot answer a human permission question.
+  for (const headers of [everything, service("full.alice")]) {
+    const browserHeaders = { ...headers, "sec-fetch-site": "same-origin" };
+    expect((await call("POST", "/_mau/v1/onboarding/permission", browserHeaders,
+      { choice: "bypass", version: 1, preferenceVersion: 0, confirmBypass: true })).status).toBe(403);
+    expect((await call("PATCH", "/_mau/v1/preferences", browserHeaders,
+      { changes: { "partners.defaultPermissionMode": "bypass" }, version: 0, confirmBypass: true })).status).toBe(403);
+  }
   expect(JSON.stringify(listed.data)).not.toMatch(/mau_[0-9a-f]{16}_|hash|secret/);
   // A token is marked used when it allowed a request; the one that only ever was refused or shown is not.
   const used = Object.fromEntries(listed.data.data.map((token: any) => [token.name, token.lastUsedAt]));

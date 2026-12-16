@@ -61,6 +61,8 @@ it("resumes the same team on retries, signals one owner input and advances only 
     data: { stage: "welcome", members: { leader: { kernel: "codex" }, engineer: { kernel: "codex" } } },
   });
   expect(Object.keys(first.data.members)).toHaveLength(2);
+  expect(first.data.permissionVersion).toBeUndefined();
+  expect((await choose(f.base, authorize)).status).toBe(409);
   const { leaderId, version } = first.data;
   expect((await f.api("/starter-teams/apply", starter)).data.leaderId).toBe(leaderId);
   const text = "Can the engineer check this?";
@@ -132,3 +134,68 @@ it("keeps a blank room empty and resumes interrupted setup after restarting Mau"
   expect((await f.api("/starter-teams/login", { kernel: "rm -rf /" })).status).toBe(400);
   expect((await f.api("/starter-teams/login", { kernel: "claude" })).status).toBe(403);
 }, 60000);
+
+const bypassHost = { "personal--bypass": { available: true, permissionVariant: { mode: "bypass", baseId: "personal" } } };
+const authorize = { version: 1, preferenceVersion: 0, choice: "bypass", confirmBypass: true };
+const permissionPath = "/onboarding/permission";
+const choose = (base: string, body: unknown) => fetch(base + "/_mau/v1" + permissionPath, {
+  method: "POST", body: JSON.stringify(body),
+  headers: { authorization: "Bearer alice", "content-type": "application/json", origin: base, "sec-fetch-site": "same-origin" },
+});
+
+it("only accepts an explicit owner confirmation and changes just supported starter members, once", async () => {
+  const f = await partnersFixture(cleanup, {
+    runtimes: {
+      ...bypassHost, claude: { kernel: "claude", model: "claude-main" },
+      "personal--ask": { available: true, permissionVariant: { mode: "ask", baseId: "personal" } },
+    },
+    profile: { otherKernels: [{ kernel: "claude", runtimeId: "claude" }] },
+  });
+  const { data } = await f.api("/starter-teams/apply", starter);
+  expect(data.permissionVersion).toBe(0);
+  expect((await f.api(permissionPath, authorize)).status).toBe(403);
+  expect((await choose(f.base, { ...authorize, confirmBypass: undefined })).status).toBe(403);
+  expect((await choose(f.base, { ...authorize, agentId: f.agent.id })).status).toBe(400);
+  expect((await f.api("/onboarding/action", { ...authorize, action: "skip", key: "x" })).status).toBe(400);
+  expect((await f.api("/preferences")).data.data["partners.defaultPermissionMode"]).toBe("default");
+  for (const agent of f.service.agents(alice)) expect(f.mau.environments.permissionMode(agent.id)).toBe("default");
+  await f.mau.environments.setPermissionMode(alice, data.members.engineer.id, "ask");
+  expect((await choose(f.base, authorize)).status).toBe(200);
+  expect((await f.api("/preferences")).data.data["partners.defaultPermissionMode"]).toBe("bypass");
+  expect(f.mau.environments.permissionMode(f.agent.id)).toBe("default");
+  expect(f.mau.environments.permissionMode(data.members.advisor.id)).toBe("default");
+  for (const { id } of [data.members.leader, data.members.engineer]) {
+    expect(f.mau.environments.permissionMode(id)).toBe("bypass");
+    expect(f.mau.router.connections.configuration(f.service.owned(id, alice))?.host?.runtimeId).toBe("personal--bypass");
+  }
+  expect((await choose(f.base, authorize)).status).toBe(409);
+  expect((await f.api("/onboarding/action", { action: "replay", version: 2, key: "repeat" })).data.permissionVersion).toBeUndefined();
+}, 45000);
+
+it("rejects a stale choice after the owner explicitly saves the default", async () => {
+  const f = await partnersFixture(cleanup, { runtimes: bypassHost });
+  expect((await f.api("/starter-teams/apply", starter)).data.permissionVersion).toBe(0);
+  const save = (value: string | null, version: number) =>
+    f.api("/preferences", { version, changes: { "partners.defaultPermissionMode": value } }, "alice", undefined, "PATCH");
+  expect((await save("default", 0)).status).toBe(200);
+  expect((await save(null, 1)).status).toBe(200);
+  expect((await f.api("/onboarding")).data.permissionVersion).toBeUndefined();
+  expect((await choose(f.base, { ...authorize, preferenceVersion: 2 })).status).toBe(409);
+  expect((await f.api("/preferences")).data.data["partners.defaultPermissionMode"]).toBe("default");
+}, 45000);
+
+it("leaves the permission preference and the team unchanged on a failed switch or a default choice", async () => {
+  const f = await partnersFixture(cleanup, { runtimes: bypassHost });
+  const { data } = await f.api("/starter-teams/apply", starter);
+  const env = f.mau.environments, switchMode = env.setPermissionMode.bind(env);
+  const change = vi.spyOn(env, "setPermissionMode").mockImplementation((owner, id, mode) =>
+    id === data.members.engineer.id ? Promise.reject(new Error("switch_failed")) : switchMode(owner, id, mode));
+  expect((await choose(f.base, authorize)).ok).toBe(false);
+  expect(change.mock.calls.map(([, , mode]) => mode)).toEqual(["bypass", "bypass", "default"]);
+  change.mockRestore();
+  expect((await choose(f.base, { version: 1, preferenceVersion: 0, choice: "default" })).status).toBe(200);
+  expect((await choose(f.base, authorize)).status).toBe(409);
+  expect((await f.api("/onboarding")).data.permissionVersion).toBeUndefined();
+  expect((await f.api("/preferences")).data).toMatchObject({ version: 0, data: { "partners.defaultPermissionMode": "default" } });
+  for (const agent of f.service.agents(alice)) expect(env.permissionMode(agent.id)).toBe("default");
+}, 45000);

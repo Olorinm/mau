@@ -1,17 +1,20 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { findCodex } from "./codex.js";
 const run = promisify(execFile);
 export const warnings = ["Native partners run without container isolation and can use your files, credentials and network."];
 export async function preflight() {
   const { availableKernels } = await import("@olorinm/agent-host/server");
-  const installed = await availableKernels();
+  const installed = new Set<string>(await availableKernels());
+  const codex = findCodex();
+  if (codex) installed.add("codex");
   const kernels = await Promise.all(
     [...new Set(["agy", "codex", "claude", ...installed])].map(async (kernel) => {
       let auth = "unknown";
-      if (installed.includes(kernel as (typeof installed)[number])) {
+      if (installed.has(kernel)) {
         try {
           if (kernel === "codex") {
-            await run("codex", ["login", "status"], { timeout: 4000 });
+            await run(codex?.command ?? "codex", ["login", "status"], { timeout: 4000 });
             auth = "authenticated";
           } else if (kernel === "claude") {
             const { stdout } = await run("claude", ["auth", "status", "--json"], { timeout: 4000 });
@@ -23,7 +26,7 @@ export async function preflight() {
           if (/not logged in|"loggedIn"\s*:\s*false/i.test([stdout, stderr].join(" "))) auth = "unauthenticated";
         }
       }
-      return { kernel, installed: installed.some((k) => k === kernel), auth, modelSource: "unknown" };
+      return { kernel, installed: installed.has(kernel), auth, modelSource: "unknown" };
     }),
   );
   const docker = await run("docker", ["info", "--format", "{{.ServerVersion}}"], { timeout: 3000 }).then(

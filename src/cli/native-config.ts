@@ -2,6 +2,7 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findCodex } from "./codex.js";
 import { DeployError } from "../deploy/source.js";
 
 export async function nativeConfig(existing: Map<string, Buffer>, owner: string, workspace?: string, hostFile?: string) {
@@ -12,14 +13,18 @@ export async function nativeConfig(existing: Map<string, Buffer>, owner: string,
   if (!hostFile) {
     // The Host decides which kernels this machine can run; it knows the ones that need no command of their own.
     const { availableKernels } = await import("@olorinm/agent-host/server");
-    const installed = await availableKernels(workspace ? realpathSync(workspace) : process.cwd());
+    const cwd = workspace ? realpathSync(workspace) : process.cwd();
+    const installed = new Set(await availableKernels(cwd));
+    const codex = findCodex({ cwd });
+    if (codex) installed.add("codex");
     // Every start offers the kernels installed by now, in the directory the others work in. A runtime already there
     // stays, also when its command has gone: partners may be bound to its profile, and Host reports the command.
-    const runtimes: Array<{ id: string; kernel: string; cwd: string }> = input.runtimes ??= [];
+    const runtimes: Array<{ id: string; kernel: string; cwd: string; command?: string }> = input.runtimes ??= [];
     const shared = new Set(runtimes.map(runtime => runtime.cwd));
     for (const kernel of installed)
       if (!runtimes.some(runtime => runtime.kernel === kernel || runtime.id === kernel))
-        runtimes.push({ kernel, id: kernel, cwd: shared.size === 1 ? [...shared][0]! : "." });
+        runtimes.push({ kernel, id: kernel, cwd: shared.size === 1 ? [...shared][0]! : ".",
+          ...(kernel === "codex" && codex?.desktop ? { command: codex.command } : {}) });
   }
   if (!input.runtimes?.length) throw new DeployError("native_runtimes_missing", "No Agent Host kernels were found on this machine.", "Install a kernel or use --host-config FILE.");
   const { configSchema } = await import("@olorinm/agent-host/server");

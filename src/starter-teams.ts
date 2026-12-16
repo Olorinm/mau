@@ -5,11 +5,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { RouterError } from "@agent-router/server";
-import { dutySchema, type EnvironmentManager } from "./environments.js";
-import { act, guideView, welcome } from "./onboarding.js";
+import { dutySchema, type EnvironmentManager, type PermissionMode } from "./environments.js";
+import { act, finishPermissionQuestion, guideView, welcome } from "./onboarding.js";
 import type { ModelSettings, ModelOption } from "./model-settings.js";
 import type { DurableStore } from "./store.js";
-import { preferences } from "./preferences.js";
+import { patchPreferences, preferences, unchosenPermissionVersion } from "./preferences.js";
+import { findCodex } from "./cli/codex.js";
 import { preflight } from "./cli/preflight.js";
 
 const spec = z.object({
@@ -27,6 +28,12 @@ const template = () =>
     .length(3)
     .parse(JSON.parse(readFileSync(new URL("../config/starter-teams.json", import.meta.url), "utf8")).starter);
 export const teamInput = z.strictObject({ template: z.enum(["starter", "blank"]), key: z.string().min(1).max(128) });
+export const starterPermissionInput = z.strictObject({
+  version: z.number().int().positive(),
+  preferenceVersion: z.number().int().nonnegative(),
+  choice: z.enum(["default", "bypass"]),
+  confirmBypass: z.literal(true).optional(),
+});
 export const loginInput = z.strictObject({ kernel: z.enum(["agy", "claude", "codex"]) });
 const loginCommands: Record<z.infer<typeof loginInput>["kernel"], string> = {
   agy: "agy login",
@@ -49,6 +56,7 @@ interface Team {
   members: Record<string, Member>;
   complete: boolean;
   appliedKeys?: string[];
+  offerBypass?: boolean;
 }
 interface Agent {
   id: string;
@@ -96,6 +104,7 @@ export function assign(available: string[], existing: Record<string, Member> = {
 }
 export class StarterTeams {
   private pending = new Map<string, { template: string; result: Promise<unknown> }>();
+  private choosing = new Set<string>();
   private probe?: { until: number; result: ReturnType<typeof preflight> };
   constructor(
     private store: DurableStore,
@@ -192,17 +201,78 @@ export class StarterTeams {
     const { kernel } = loginInput.parse(input);
     if (!webOwner) throw new RouterError("human_confirmation_required", 403);
     if (!this.canOpenTerminal()) throw new RouterError("terminal_open_unsupported", 400);
+    const codex = kernel === "codex" ? findCodex() : undefined;
     const command = loginCommands[kernel];
     try {
       await runFile(
         "osascript",
-        ["-e", 'tell application "Terminal" to activate', "-e", `tell application "Terminal" to do script "${command}"`],
+        ["-e", "on run argv", "-e", 'tell application "Terminal" to activate',
+          "-e", 'tell application "Terminal" to do script ((quoted form of item 1 of argv) & " " & item 2 of argv)',
+          "-e", "end run", codex?.desktop ? codex.command : kernel, command.slice(kernel.length + 1)],
         { timeout: 10_000 },
       );
     } catch {
       throw new RouterError("terminal_open_failed", 502);
     }
     return { opened: true, kernel, command };
+  }
+  private permissionVersion(owner: string, team: Team | undefined, guide: ReturnType<typeof guideView>) {
+    if (team?.complete && team.offerBypass && guide.stage === "welcome" && guide.version === 1)
+      return unchosenPermissionVersion(this.store, owner);
+  }
+  // The starter team shares the leader's Host. Ask that Host what it can run, never accept IDs from the client.
+  private async bypassMembers(owner: string, team: Team) {
+    const modes = await this.env.liveModes(owner, team.members.leader!.id);
+    const active = new Set(this.service.agents(owner).map((a) => a.id));
+    return Object.values(team.members).filter(({ id, ready, kernel }) =>
+      ready && active.has(id) && !this.dismissed(id) && this.env.kernel(id) === kernel && modes[kernel]?.includes("bypass"));
+  }
+  async choosePermission(owner: string, input: unknown, webOwner: boolean) {
+    const { version, preferenceVersion, choice, confirmBypass } = starterPermissionInput.parse(input);
+    if (!webOwner || (choice === "bypass" && !confirmBypass))
+      throw new RouterError("human_confirmation_required", 403);
+    const team = this.team(owner);
+    const check = () => {
+      const guide = guideView(this.store, owner);
+      if (guide.version !== version || this.permissionVersion(owner, this.team(owner), guide) !== preferenceVersion)
+        throw new RouterError("onboarding_changed", 409);
+    };
+    if (!team || this.choosing.has(owner) || this.pending.has(owner)) throw new RouterError("onboarding_changed", 409);
+    check();
+    this.choosing.add(owner);
+    const switched: Array<{ id: string; previous: PermissionMode }> = [];
+    try {
+      if (choice === "bypass") {
+        const members = await this.bypassMembers(owner, team);
+        if (!members.length) throw new RouterError("partner_permission_mode_unavailable", 409);
+        // Changes to a shared Host must run serially. Never force an existing session to restart.
+        for (const { id } of members) {
+          check();
+          const previous = this.env.permissionMode(id);
+          if (previous === "bypass") continue;
+          await this.env.setPermissionMode(owner, id, "bypass");
+          switched.push({ id, previous });
+        }
+      }
+      this.store.transaction(() => {
+        check();
+        finishPermissionQuestion(this.store, owner, version);
+        if (choice === "bypass") patchPreferences(this.store, owner, {
+          version: preferenceVersion, changes: { "partners.defaultPermissionMode": choice }, confirmBypass,
+        }, webOwner);
+      });
+    } catch (error) {
+      let restored = true;
+      for (const { id, previous } of switched.reverse()) {
+        if (this.env.permissionMode(id) === "bypass")
+          await this.env.setPermissionMode(owner, id, previous).catch(() => { restored = false; });
+      }
+      if (!restored) throw new RouterError("starter_permission_restore_failed", 409);
+      throw error;
+    } finally {
+      this.choosing.delete(owner);
+    }
+    return this.view(owner);
   }
   view(owner: string) {
     const team = this.team(owner),
@@ -216,6 +286,7 @@ export class StarterTeams {
     const peers = participants.filter((p) => p.id !== guide.leaderId);
     return {
       ...guide,
+      permissionVersion: this.permissionVersion(owner, team, guide),
       teamId: team?.id,
       partial: !!team && !team.complete,
       members: team?.members,
@@ -229,6 +300,7 @@ export class StarterTeams {
   }
   apply(owner: string, input: unknown) {
     const request = teamInput.parse(input);
+    if (this.choosing.has(owner)) throw new RouterError("onboarding_changed", 409);
     const pending = this.pending.get(owner);
     if (pending) {
       if (pending.template !== request.template) throw new RouterError("starter_creation_in_progress", 409);
@@ -311,6 +383,8 @@ export class StarterTeams {
       member.ready = true;
       save();
     }
+    if (guideView(this.store, owner).version === 0 && unchosenPermissionVersion(this.store, owner) !== undefined)
+      team.offerBypass = await this.bypassMembers(owner, team).then((members) => members.length > 0, () => false);
     this.store.transaction(() => {
       team.complete = true;
       team.appliedKeys = [...(team.appliedKeys ?? []), request.key].slice(-32);

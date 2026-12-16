@@ -33,6 +33,10 @@ interface Snapshot {
 }
 let current = defaultPreferences;
 const listeners = new Set<() => void>();
+let reload: (() => Promise<void>) | undefined;
+export function refreshPreferences() {
+  return reload?.();
+}
 let write: ((changes: Record<string, string | boolean | null>) => void) | undefined;
 function render(prefs: Preferences) {
   current = prefs;
@@ -53,6 +57,7 @@ export function connectPreferences(token: string, failed: () => void) {
     request<Snapshot>(endpoint, { token })
       .then(receive)
       .catch(() => undefined);
+  reload = refresh;
   const focus = () => {
     if (!document.hidden) void refresh();
   };
@@ -84,6 +89,7 @@ export function connectPreferences(token: string, failed: () => void) {
     closed = true;
     clearInterval(timer);
     window.removeEventListener("focus", focus);
+    reload = undefined;
     write = undefined;
     render(defaultPreferences);
   };

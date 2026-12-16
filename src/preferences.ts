@@ -39,7 +39,12 @@ export const preferencePatch = z.strictObject({
 });
 const collection = "owner_preferences";
 function saved(store: DurableStore, owner: string) {
-  return store.get<{ version: number; overrides: Partial<Preferences> }>(collection, owner) ?? { version: 0, overrides: {} };
+  return store.get<{ version: number; overrides: Partial<Preferences>; permissionChosen?: boolean }>(collection, owner) ?? { version: 0, overrides: {} };
+}
+// Even an explicit choice of the default removes its override. Remember it across resets.
+export function unchosenPermissionVersion(store: DurableStore, owner: string) {
+  const current = saved(store, owner);
+  if (!current.permissionChosen && current.overrides["partners.defaultPermissionMode"] === undefined) return current.version;
 }
 export function preferences(store: DurableStore, owner: string): Preferences {
   return { ...defaults, ...saved(store, owner).overrides };
@@ -78,7 +83,8 @@ export function patchPreferences(store: DurableStore, owner: string, input: unkn
       if (value === null || value === defaults[key]) delete overrides[key];
       else Object.assign(overrides, { [key]: value });
     }
-    store.set(collection, owner, { version: version + 1, overrides });
+    const permissionChosen = current.permissionChosen || Object.hasOwn(changes, "partners.defaultPermissionMode");
+    store.set(collection, owner, { version: version + 1, overrides, permissionChosen });
     return preferenceView(store, owner);
   });
 }

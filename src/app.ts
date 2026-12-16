@@ -564,19 +564,22 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   });
   const starter = new StarterTeams(businessStore, environments, modelSettings, router.service,
     id => !!partners.dismissedAt(id), options.environments.execution === "native", options.nativeWork.partnerTools);
+  const webOwner = (req: express.Request, res: express.Response) =>
+    !res.locals.principal.operator && res.locals.principal.via !== "edge-service" &&
+    req.get("sec-fetch-site") === "same-origin" && !!req.get("origin");
   product.get("/preferences", (_req,res) => res.json(preferenceView(businessStore,res.locals.owner)));
   product.patch("/preferences", (req,res) => {
-    const webOwner = !res.locals.principal.operator && req.get("sec-fetch-site")==="same-origin" && !!req.get("origin");
-    res.json(patchPreferences(businessStore,res.locals.owner,req.body,webOwner));
+    res.json(patchPreferences(businessStore,res.locals.owner,req.body,webOwner(req,res)));
   });
   product.get("/doctor", async (_req,res) => res.json(await starter.doctor(res.locals.owner)));
   product.get("/starter-teams/plan", async (_req,res) => res.json(await starter.plan(res.locals.owner)));
   product.post("/starter-teams/apply", async (req,res) => res.json(await starter.apply(res.locals.owner,req.body)));
   product.post("/starter-teams/login", async (req,res) => {
-    const webOwner = !res.locals.principal.operator && req.get("sec-fetch-site")==="same-origin" && !!req.get("origin");
-    res.json(await starter.openLoginTerminal(req.body, webOwner));
+    res.json(await starter.openLoginTerminal(req.body, webOwner(req,res)));
   });
   product.get("/onboarding", (_req,res) => res.json(starter.view(res.locals.owner)));
+  product.post("/onboarding/permission", async (req,res) =>
+    res.json(await starter.choosePermission(tokenOwner(res), req.body, webOwner(req,res))));
   product.post("/onboarding/action", (req,res) => res.json(starter.action(res.locals.owner,req.body)));
   product.get("/options", (_req, res) => res.json({
     environments: environments.profiles(res.locals.owner).map(profile =>

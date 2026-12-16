@@ -12,7 +12,11 @@ reaches any file or host the user can; there is no container boundary. Files an 
 the working directory, so a prompt pointing elsewhere is refused. Docker is the default for `mau local`. Both modes
 use the same managed-partner, chat, approval and history APIs.
 
-From a built checkout, with Node.js 24+ and a configured kernel on your PATH:
+On macOS, Mau checks PATH first for `codex`, then looks in ChatGPT.app and Codex.app in `/Applications` and
+`~/Applications`. It uses the bundled executable for `mau doctor` and saves its absolute path when adding a missing
+Codex runtime. It leaves existing runtime commands, PATH and symbolic links alone.
+
+From a built checkout, with Node.js 24+ and a configured kernel:
 
 ```sh
 node dist/cli.js local --mode native

@@ -169,3 +169,46 @@ it.skipIf(!existsSync(webRoot + "index.html")).each([true, false])(
     expect(errors).toEqual([]);
   }, 45_000,
 );
+
+it.skipIf(!existsSync(webRoot + "index.html")).each(["light", "dark"] as const)(
+  "asks for starter permissions only on an explicit click in %s",
+  async (theme) => {
+    const f = await partnersFixture(cleanup, {
+      webRoot,
+      runtimes: { "personal--bypass": { available: true, permissionVariant: { mode: "bypass", baseId: "personal" } } },
+    });
+    await f.service.delete(alice, f.agent.id);
+    const browser = await chromium.launch({ headless: true });
+    cleanup.push(() => browser.close());
+    const page = await browser.newPage({
+      locale: "zh-CN", colorScheme: theme, reducedMotion: "reduce", extraHTTPHeaders: f.edgeHeaders(),
+      viewport: { width: 1320, height: 850 },
+    });
+    const errors: string[] = [], submissions: unknown[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
+    page.on("request", (req) => {
+      if (req.url().endsWith("/onboarding/permission")) submissions.push(req.postDataJSON());
+    });
+    await page.goto(f.base);
+    await page.getByText("带这支小队开工").click();
+    const dock = page.locator(".mau-onb-qdock");
+    await see(dock.getByText(/本机运行没有容器隔离/)).toBeVisible({ timeout: 35000 });
+    await see(dock.locator(".selected")).toHaveCount(0);
+    const mode = async () => (await f.api("/preferences")).data.data["partners.defaultPermissionMode"];
+    expect(await mode()).toBe("default");
+    expect(submissions).toEqual([]);
+    await page.evaluate(() => document.fonts.ready.then(() => true));
+    if (process.env.MAU_SHOTS) {
+      await page.screenshot({ path: process.env.MAU_SHOTS + "/onboarding-" + theme + ".png", animations: "disabled" });
+    }
+    const bypass = theme === "light", choice = bypass ? "bypass" : "default";
+    await dock.getByRole("button", { name: bypass ? /全部跳过审批/ : /保持默认确认/ }).click();
+    await see(dock.getByText("先试哪一招？")).toBeVisible({ timeout: 15000 });
+    expect(submissions).toEqual([{ version: 1, preferenceVersion: 0, choice, ...(bypass ? { confirmBypass: true } : {}) }]);
+    expect(await mode()).toBe(choice);
+    for (const agent of f.service.agents(alice)) expect(f.mau.environments.permissionMode(agent.id)).toBe(choice);
+    expect(f.turns).toHaveLength(0);
+    expect(errors).toEqual([]);
+  }, 60000,
+);
