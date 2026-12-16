@@ -204,8 +204,7 @@ it("continues a session in a new context when it has grown large and cold, and l
   expect(await windows(f, trip.id, session)).toBe(0);
   await quiet(f); cold(f, trip.id, session);
   // The owner comes back to a cold session. It stays in use while the new reply is being written.
-  const path = `/agents/${trip.id}/sessions/${session}/messages`;
-  expect((await f.api(path, { text: "Only hotels with a pool.", key: "k1" })).status).toBe(202);
+  expect((await f.reply(trip.id, session, "Only hotels with a pool.", "k1")).status).toBe(200);
   const pool = await f.turnOf(trip.id, 2);
   await f.mau.partners.retire();
   expect(await windows(f, trip.id, session)).toBe(0);
@@ -239,7 +238,7 @@ it("continues a session in a new context when it has grown large and cold, and l
   end(closest, "The Lotte.");
   await use(f, trip.id, `${session}.w2`, 1);
   expect((await f.thread(trip.id, session)).filter(event => event.kind === "message")).toHaveLength(6);
-  expect((await f.api(path, { text: "And the cheapest?", key: "k2" })).status).toBe(202);
+  expect((await f.reply(trip.id, session, "And the cheapest?", "k2")).status).toBe(200);
   const cheapest = await f.turnOf(trip.id, 4);
   expect(cheapest.body.sessionId).toBe(closest.body.sessionId); 
   // A turn the owner started in a thread can send work to partners, so it is shown who they are.
@@ -263,9 +262,8 @@ it("the owner writes in a session of a partner: a turn of that session, which th
   await f.say(f.agent.id, "Ask trip for hotels");
   const record = await f.until(() => f.messages().find(message => message.status === "returned"), "returned");
   const trip = f.partner("trip"), sessionId = f.record(record.id).sessionId!, first = await f.turnOf(trip.id, 0);
-  const path = `/agents/${trip.id}/sessions/${sessionId}/messages`;
-  const sent = await f.api(path, { text: "Only hotels with a pool.", key: "k1" });
-  expect(sent).toMatchObject({ status: 202, data: { eventId: expect.stringMatching(/^po-[0-9a-f]{32}$/), turnId: expect.any(String) } });
+  const sent = await f.reply(trip.id, sessionId, "Only hotels with a pool.", "k1");
+  expect(sent).toMatchObject({ status: 200, data: { eventId: expect.stringMatching(/^po-[0-9a-f]{32}$/), turnId: expect.any(String) } });
   const reply = await f.turnOf(trip.id, 1);
   // The owner's own words, in the session's context, with the owner's authority.
   expect(reply.text).toBe("Only hotels with a pool."); expect(reply.delivered).toBeUndefined();
@@ -275,14 +273,14 @@ it("the owner writes in a session of a partner: a turn of that session, which th
     ["user", "agent", expect.stringContaining("Find three hotels in Seoul.")], ["assistant", "agent", "Lotte, Shilla, Four Seasons."],
     ["user", "person", "Only hotels with a pool."], ["assistant", "agent", "As you say: Only hotels with a pool."]]);
   // The same key is the same turn; the partner that opened the session gets no turn for it.
-  expect((await f.api(path, { text: "Only hotels with a pool.", key: "k1" })).data).toEqual(sent.data);
+  expect((await f.reply(trip.id, sessionId, "Only hotels with a pool.", "k1")).data).toEqual({ ...sent.data, status: "duplicate" });
   await f.settle(1000);
   expect(f.turns.filter(turn => turn.agentId === trip.id)).toHaveLength(2);
   expect(f.turns.filter(turn => turn.agentId === f.agent.id)).toHaveLength(2);
   expect(await use(f, trip.id, sessionId, 2)).toMatchObject({ turns: 2 });
-  expect((await f.api(`/agents/${trip.id}/sessions/ps-unknown/messages`, { text: "Hello", key: "k2" }))).toMatchObject({ status: 404, data: { error: "partner_session_not_found" } });
-  expect((await f.api(path, { text: "", key: "k3" })).status).toBe(400);
-  expect((await f.api(path, { text: "Hello", key: "k4" }, "bob")).status).toBe(404);
+  expect((await f.reply(trip.id, "ps-unknown", "Hello", "k2")).status).toBe(404);
+  expect((await f.reply(trip.id, sessionId, "", "k3")).status).toBe(422);
+  expect((await f.reply(trip.id, sessionId, "Hello", "k4", "bob")).status).toBe(404);
 }, 60_000);
 
 it("continues a conversation with the owner in a new session when it is large and cold, but not while a reply is on its way to it", async () => {
@@ -340,12 +338,12 @@ it("a partner lists, searches, and reads conversation history with Lark-CLI-styl
   const hub = await ownerTurn(f, f.agent.id);
   await hub.call({ recruit: { name: "trip", duty } });
   const first = await hub.call({ message: { to: "trip", title: "Seoul hotels", text: "Find three hotels in Seoul.\nFive nights in May." } });
-  const trip = f.partner("trip"), session = first.session as string, path = `/agents/${trip.id}/sessions/${session}/messages`;
+  const trip = f.partner("trip"), session = first.session as string;
   const long = `Lotte, Shilla, Four Seasons. ${"The Lotte is by the station. ".repeat(160)}The Shilla has a pool.`;
   end(await f.turnOf(trip.id, 0), long);
   await use(f, trip.id, session, 1);
   for (const [index, [text, answer]] of [["Only hotels with a pool.", "Then the Shilla."], ["What does it cost?", "About 400,000 won a night."], ["Book five nights.", "Booked."]].entries()) {
-    expect((await f.api(path, { text, key: `k${index}` })).status).toBe(202);
+    expect((await f.reply(trip.id, session, text, `k${index}`)).status).toBe(200);
     end(await f.turnOf(trip.id, index + 1), answer);
     await use(f, trip.id, session, index + 2);
   }
@@ -465,7 +463,7 @@ it("archives only idle threads of this partner, preserves history across a resta
   expect((await f.api(archive, { archived: false })).status).toBe(200);
   expect((await f.api(path)).data.active).toMatchObject([{ id: thread, hot: true }]);
   expect((await f.api(archive, { archived: true })).status).toBe(200);
-  expect((await f.api(`${path}/${thread}/messages`, { text: "Book it", key: "book" })).status).toBe(202);
+  expect((await f.reply(id, thread, "Book it", "book")).status).toBe(200);
   const next = await f.turnOf(id, 1);
   expect((await f.api(path)).data.data[0].archived).toBeFalsy();
   end(next, "Booked.");

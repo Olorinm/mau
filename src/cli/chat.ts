@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mau, resolvePartner, router, type Client, type Partner } from "./client.js";
+import { resolvePartner, router, type Client, type Partner } from "./client.js";
 import { CliError, fail, text, type Command } from "./command.js";
 
 // Router's owner ledger (`/_agent-router/v1/web`): chats, their events, turns and cards.
@@ -7,7 +7,7 @@ const web = router + "/web";
 const chatPath = (chatId: string) => `${web}/chats/${encodeURIComponent(chatId)}`;
 const directChat = (partner: Partner) => `dm:${partner.id}`;
 const active = new Set(["queued", "running", "waiting"]);
-const partnerThread = (chatId: string) => /^obs:([^:]+):(ps-[0-9a-f]{32})$/.exec(chatId);
+const partnerThread = (chatId: string) => /^obs:([^:]+):/.exec(chatId);
 function visibleCard(chatId: string, card: any) {
   if (!partnerThread(chatId) || card.source !== "router") return card;
   return { ...card, text: "执行中断，结果未确认。结束本轮后，如需重试，请重新发送。", choices: [{ choiceId: "1", label: "结束本轮" }] };
@@ -167,8 +167,7 @@ export const chatCommands: Command[] = [
       // turn that is over, continues nothing. Read before answering: the turn may end right after.
       const turn = options["no-wait"] || !card.turnId ? undefined : await client().call("GET", `${chatPath(chatId)}/turns/${encodeURIComponent(card.turnId)}`);
       const seq = (await client().get(`${chatPath(chatId)}/events?limit=1`)).lastSeq as number;
-      const thread = partnerThread(chatId);
-      const path = thread ? `${mau}/agents/${encodeURIComponent(thread[1]!)}/sessions/${thread[2]}` : chatPath(chatId);
+      const path = chatPath(chatId);
       const answered = await client().post(`${path}/cards/${encodeURIComponent(cardId)}/answer`,
         { idempotencyKey: randomUUID(), ...(choice ? { choiceId: choice.choiceId } : { text: answer }) });
       if (answered.status === "stale") fail("card_already_answered", { card: answered.card });

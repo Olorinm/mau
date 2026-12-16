@@ -39,18 +39,6 @@ export const apiInput = {
   feishuApplication: z.object({ agentId: z.uuid() }).strict(),
   /** What the owner writes in a session of a partner. The same `key` always submits the same turn. */
   sessionArchive: z.object({ archived: z.boolean() }).strict(),
-  sessionMessage: z.object({ ...threadMessage, text: z.string().max(24_000) }).strict(),
-  sessionAnswer: z.object({
-    idempotencyKey: z.string().regex(/^[A-Za-z0-9_-]{16,128}$/),
-    choiceId: z.string().min(1).max(16).optional(), text: z.string().min(1).max(24_000).optional(), result: z.json().optional(),
-  }).strict().refine(body => [body.choiceId !== undefined, body.text !== undefined, "result" in body].filter(Boolean).length === 1),
-  sessionSteer: z.object({
-    idempotencyKey: z.string().regex(/^[A-Za-z0-9_-]{16,128}$/),
-    text: z.string().min(1).max(24_000),
-  }).strict(),
-  sessionRedact: z.object({
-    idempotencyKey: z.string().regex(/^[A-Za-z0-9_-]{16,128}$/),
-  }).strict(),
   workspace: z.object({runId:z.string().min(1).max(160),path:z.string().min(1).max(4096),
       save:z.object({content:z.string().max(1_000_000),revision:z.string().regex(/^[a-f0-9]{64}$/)}).optional()}).strict(),
   sessionOpen: z.object({ ...threadMessage, text: z.string().max(16_000),
@@ -136,11 +124,6 @@ export const mauApiReference: ApiRoute[] = [
   route("GET", agent + "/sessions", "The sessions the partner works in beside its conversation with the owner, one for each piece of work another partner sent it, with its title, who opened it, its turns and its size: the ones that began last, oldest first, and the ones something happened in last (`active`); query `before` and `limit` page back."),
   route("POST", agent + "/sessions", "Open a thread with text or web upload IDs. An optional quote can reference a message with files in this partner's main chat via eventId. The same key opens the same thread.", apiInput.sessionOpen, "chat"),
   route("POST", agent + "/sessions/:sessionId/archive", "Archive a thread locally and mark existing messages read, or restore it to the list. Running threads and pending cards block archiving. New work restores it.", apiInput.sessionArchive, "chat"),
-  route("POST", agent + "/sessions/:sessionId/messages", "Write text or attach web uploads in one of the partner's sessions. Returns the stored event, turnId and addressed agents. /new, /clear and /thread are unavailable in sessions.", apiInput.sessionMessage, "chat"),
-  route("POST", agent + "/sessions/:sessionId/turns/:turnId/cancel", "Cancel a queued or running turn in a partner thread.", apiInput.empty, "chat"),
-  route("POST", agent + "/sessions/:sessionId/turns/:turnId/steer", "Steer a running turn in a partner thread when safe steering is available. Only unsupported or turn_not_running permits queueing. Never replay an uncertain response.", apiInput.sessionSteer, "chat"),
-  route("POST", agent + "/sessions/:sessionId/events/:eventId/redact", "Withdraw an owner-authored message in a partner thread and cancel its queued turn if not yet started.", apiInput.sessionRedact, "chat"),
-  route("POST", agent + "/sessions/:sessionId/cards/:cardId/answer", "Answer a card in a partner thread. For interrupted turns choice 0 requires canRetry and an unwithdrawn owner input. Choice 1 closes without replay.", apiInput.sessionAnswer, "approve"),
 
   route("GET", "/devices", "The owner's partners that are agents on a computer, each with whether a computer is paired and connected."),
   route("GET", agent + "/device", "The computer paired with a partner that is an agent on it: name, platform, kernel, whether it is connected and when it last was."),

@@ -111,6 +111,7 @@ async function fixture(options: { deadlineMs?: number; files?: boolean; partner?
   const resolved = new Map<string, any>(), steered: string[] = [];
   const http = new class extends ServiceHttp {
     override async request(path: string, request: any = {}): Promise<any> {
+      if (path === "/v1/runs/run") return { id: "run", sessionId: "session", runtimeId: "personal", status: "cancelled", answer: "" };
       if (path === "/v1/runs") return { id: "run", sessionId: request.body.sessionId, runtimeId: "personal", status: "running", answer: "" };
       if (path.endsWith("/calls")) return { calls: pending };
       if (path.endsWith("/steer")) { steered.push(request.body.input); return {}; }
@@ -520,16 +521,26 @@ it("a turn that hands results to their sender asks with a card of its own run, a
   expect(g.readerCalls[0]!.options).toBeUndefined(); expect(g.executed).toEqual([]);
 });
 
-it("an employee schedule asks at the lead desk and a denial never reaches the provider", async () => {
+it("an employee schedule remains read-only even with a lead desk", async () => {
   const lead = desk(), f = await fixture({ employeeDesk: lead.value });
   await f.start(scheduleAdmission);
   f.call("browser__click", { site: "https://work.example", ref: "send" });
   expect(await f.host.calls("run")).toEqual([]);
-  expect(lead.only().card.arguments).toEqual({ site: "https://work.example", ref: "send" });
+  expect(lead.cards.size).toBe(0);
+  expect(f.readerCalls[0]!.options).toBeUndefined();
   expect(f.executed).toEqual([]);
   await expect(f.host.resolve("run", "mau-approval:call-1", { choice: "once" })).rejects.toThrow("approval_not_found");
-  lead.answer("denied");
-  await f.host.calls("run"); await f.host.settled("run");
-  expect(f.text()).toMatchObject({ status: "failed", error: "owner_denied" });
   expect(f.executed).toEqual([]);
+});
+
+it("withdraws a run-bound request on terminal observation without another call poll", async () => {
+  const lead = desk(), f = await fixture({ partner: lead.partner });
+  await f.start(partnerAdmission);
+  f.call("browser__click", { site: "https://shop.example", ref: "buy" });
+  await f.host.calls("run");
+  const id = lead.only().card.id;
+  await Promise.all([f.host.get("run"), f.host.get("run")]);
+  expect(lead.withdrawn).toEqual([id]);
+  expect(f.executed).toEqual([]);
+  expect(f.store.entries("connector_approvals")[0]?.value).toMatchObject({ status: "settled", outcome: { reason: "run_ended" } });
 });

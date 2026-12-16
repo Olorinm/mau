@@ -252,7 +252,7 @@ it("checks a partner's channels and follows connection jobs that need a person",
 it("answers interrupted work in the selected partner thread without offering channel replay", async () => {
   const id = "ps-" + "1".repeat(32), chatId = "obs:a1:" + id, path = "/_agent-router/v1/web/chats/" + encodeURIComponent(chatId);
   const card = { cardId: "c1", agentId: "a1", source: "router", status: "pending", choices: [{ choiceId: "0", label: "重新执行" }, { choiceId: "1", label: "不用了" }] };
-  const answer = `POST /_mau/v1/agents/a1/sessions/${id}/cards/c1/answer`;
+  const answer = `POST ${path}/cards/c1/answer`;
   const s = await stubService({ ...account,
     "GET /_agent-router/v1/web/chats?archived=false": () => ({ data: [{ chatId, agentIds: ["a1"], pendingCards: 1 }], next: null }),
     [`GET ${path}/events?limit=200`]: () => ({ events: [{ kind: "card", card }], olderCursor: null }),

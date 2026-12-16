@@ -61,8 +61,11 @@ export interface PartnerView {
  * A session a partner works in beside its conversation with the owner: a thread. The owner opened it (`startedBy.id`
  * is empty), the partner opened it itself, or another partner sent the work. `chatId` is the chat its events are read from.
  */
+export type LiveRound = import("./ledger").DiscussionRound & { members: (PartnerRef & { messageId: string })[] };
 export interface PartnerThread {
-  discussion?: import("./ledger").DiscussionRound & { members: (PartnerRef & { messageId: string })[] };
+  sourceEventId?: string;
+  discussion?: LiveRound;
+  discussions?: LiveRound[];
   id: string; chatId: string; title: string; startedBy: PartnerRef; createdAt: string; lastAt: string; turns: number; tokens?: number;
   working: boolean; waitingForPartner?: boolean; autoTitle?: boolean;
   /** The owner's last words in it: what the owner remembers it by. */

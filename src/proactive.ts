@@ -1,3 +1,5 @@
+import { transition } from "./owner-questions.js";
+import { turnEnded as workEnded, turnStatus } from "@agent-router/server";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { RouterError } from "@agent-router/server";
@@ -271,12 +273,7 @@ export class ProactiveWork {
     return proposal;
   }
   private moveProposal(id: string, from: RuleProposal["status"], to: RuleProposal["status"], error?: string) {
-    return this.store.transaction(() => {
-      const current = this.store.get<RuleProposal>(PROPOSALS, id);
-      if (current?.status !== from) return undefined;
-      const next = { ...current, status: to, ...(error ? { error } : {}) };
-      this.store.set(PROPOSALS, id, next); return next;
-    });
+    return transition<RuleProposal>(this.store, PROPOSALS, id, from, to, error ? { error } : {});
   }
   private async supersede(proposals: RuleProposal[]) {
     for (const proposal of proposals) if (this.moveProposal(proposal.id, "pending", "superseded")) await this.port.confirmations?.withdraw(proposal).catch(() => undefined);
@@ -292,6 +289,7 @@ export class ProactiveWork {
           const answer = this.port.confirmations ? await this.port.confirmations.answer(proposal).catch(() => "pending" as const) : "expired";
           if (answer === "pending" && !overdue) continue;
           proposal = this.moveProposal(proposal.id, "pending", answer === "pending" ? "expired" : answer);
+          if (proposal?.status === "expired") await this.port.confirmations?.withdraw(proposal).catch(() => undefined);
           if (proposal?.status !== "confirmed") continue;
         }
         if (proposal.kind === "resume") {
@@ -514,7 +512,7 @@ export class ProactiveWork {
     trigger = this.trigger(trigger.id);
     if (["completed", "failed", "cancelled"].includes(trigger.status)) return;
     if (trigger.cancellationRequested && !work) return;
-    if (trigger.cancellationRequested && work && !["completed", "failed", "cancelled", "canceled", "rejected"].includes(work.status)) {
+    if (trigger.cancellationRequested && work && !workEnded(work.status)) {
       await this.port.cancel(trigger.rule, trigger.id); return;
     }
     if (!work && trigger.status === "uncertain") return;
@@ -523,7 +521,7 @@ export class ProactiveWork {
     const deadline = new Date(Date.parse(trigger.createdAt) + trigger.rule.timeoutSeconds * 1000).toISOString();
     if (this.clock().getTime() >= Date.parse(deadline)) {
       if (!work) { this.finishFailure(trigger, "execution_deadline_exceeded"); return; }
-      if (!["completed", "failed", "cancelled", "canceled", "rejected"].includes(work.status)) {
+      if (!workEnded(work.status)) {
         await this.port.cancel(trigger.rule, trigger.id); return;
       }
     }
@@ -573,7 +571,7 @@ export class ProactiveWork {
       }
     }
     trigger = this.trigger(trigger.id);
-    if (trigger.cancellationRequested && !["completed", "failed", "cancelled", "canceled", "rejected"].includes(work.status)) {
+    if (trigger.cancellationRequested && !workEnded(work.status)) {
       await this.port.cancel(trigger.rule, trigger.id); return;
     }
     if (work.outcomeUnknown) {
@@ -583,7 +581,7 @@ export class ProactiveWork {
         this.failureNotice(trigger, "execution_outcome_unknown");
       }); return;
     }
-    if (["failed", "cancelled", "canceled", "rejected"].includes(work.status)) {
+    if (["failed", "canceled", "rejected"].includes(turnStatus(work.status))) {
       this.finishFailure(trigger, work.status, work); return;
     }
     if (work.status !== "completed") { this.store.set("triggers", trigger.id, { ...trigger, status: "running", work }); return; }

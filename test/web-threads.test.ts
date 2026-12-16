@@ -42,9 +42,9 @@ it.skipIf(!built)("keeps cancellation on the stopped turn while the next thread 
   await openChat(page, f, id);
   await row.click();
   await see(panel).toContainText("第一轮");
-  await f.mau.partners.reply("@alice:example.test", id, thread.id, "排队的下一轮", "second");
+  await f.reply(id, thread.id, "排队的下一轮", "second");
   await see(panel).toContainText("排队的下一轮");
-  const stop = await f.api(`/agents/${id}/sessions/${thread.id}/turns/${thread.turnId}/cancel`, {});
+  const stop = await f.workApi(`${f.workChat(id, thread.id)}/turns/${thread.turnId}/cancel`, {});
   expect(stop.status).toBe(200);
   const next = await f.turnOf(id, 2);
   expect(next.text).toBe("排队的下一轮");
@@ -68,7 +68,7 @@ it.skipIf(!built)("docks an interrupted thread above its composer and releases t
   const { id } = (await f.api(path, { text: "只执行一次", key: "restart" })).data;
   await f.until(async () => (await f.thread(f.agent.id, id)).some(e => e.kind === "card"), "interrupted");
   f.respond(async () => "已继续处理");
-  await f.api(`${path}/${id}/messages`, { text: "啥意思？", key: "next" });
+  await f.reply(f.agent.id, id, "啥意思？", "next");
   const { page, errors } = await browser(f);
   await openChat(page, f, f.agent.id);
   const row = page.locator(`[data-thread-row="${id}"]`), panel = page.locator(`[data-thread-page="${id}"]`);
@@ -457,10 +457,10 @@ it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: i
   // Because threads now share the unified LedgerClient outbox, the optimistic bubble settles cleanly once the ledger
   // event arrives over the socket — no duplicate turn and no text pushed back into the composer.
   before = f.turns.length;
-  const ofTrip = (item: Turn) => item.agentId === scene.trip.id, replies = `**/agents/${scene.trip.id}/sessions/${sessionId}/messages`;
+  const ofTrip = (item: Turn) => item.agentId === scene.trip.id, replies = `**${f.workChat(scene.trip.id, sessionId)}/messages`;
   let sent = 0;
   const keys = new Set<string>();
-  await page.route(replies, async (route) => { keys.add(route.request().postDataJSON().key); if (++sent > 1) return route.continue(); await route.fetch(); await route.abort(); });
+  await page.route(replies, async (route) => { keys.add(route.request().postDataJSON().idempotencyKey); if (++sent > 1) return route.continue(); await route.fetch(); await route.abort(); });
   await box.fill("再加一份早餐。"); await box.press("Enter");
   const breakfast = await f.until(() => f.turns.slice(before).find(ofTrip), "the turn of the reply whose answer was lost");
   await see(box).toHaveValue("");
@@ -514,7 +514,7 @@ it.skipIf(!built)("a long thread is read from its first round, and the page load
   const trip = f.partner("trip"), sessionId = f.record(record.id).sessionId!;
   // The owner writes fifteen more rounds in the thread: sixteen in all, more events than one page of a chat holds.
   for (let round = 2; round <= 16; round++)
-    expect((await f.api(`/agents/${trip.id}/sessions/${sessionId}/messages`, { text: `第 ${round} 轮的问题`, key: `round-${round}` })).status).toBe(202);
+    expect((await f.reply(trip.id, sessionId, `第 ${round} 轮的问题`, `round-${round}`)).status).toBe(200);
   // And then talks to the partner itself for a while: the thread began before the part of the conversation a page opens with.
   for (let message = 1; message <= 30; message++) await f.say(trip.id, `消息 ${message}`);
   await f.until(() => f.turns.filter((turn) => turn.agentId === trip.id).length === 46 || undefined, "every turn of trip", 40_000);
@@ -757,8 +757,8 @@ it.skipIf(!built)("sends two pasted images via /thread, retries a file reply and
   await see.poll(() => images.evaluateAll(elements => elements.map(img => (img as HTMLImageElement).naturalWidth))).toEqual([1, 1]);
   const replies: string[] = [];
   let expired = true;
-  await page.route("**/sessions/*/messages", async route => {
-    replies.push(route.request().postDataJSON().key);
+  await page.route("**/chats/obs*/messages", async route => {
+    replies.push(route.request().postDataJSON().idempotencyKey);
     if (expired) return route.fulfill({ status: 401, json: { error: "unauthorized" } });
     await route.continue();
   });
@@ -849,8 +849,9 @@ it.skipIf(!built)("shows thread operations under their own names in the conversa
     await run.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle").first().click();
     await see(run.locator(".thread-activity-row-title")).toHaveText(titles);
   };
-  await inspect(0, ["新建了话题"]);
-  await inspect(1, ["查看了话题进度", "已向话题转达补充"]);
+  await see(page.locator(".mau-dropzone:not([data-thread-page]) .room-chat-stream")).not.toContainText("转到话题处理。");
+  await see(page.locator(`.mau-thread-entry[data-thread="${session}"]`)).toHaveCount(1);
+  await inspect(0, ["查看了话题进度", "已向话题转达补充"]);
   await page.locator(`.mau-thread-entry[data-thread="${session}"]`).click();
   await see(page.locator(`[data-thread-page="${session}"]`)).toContainText("检查完成。");
   await inspect(0, ["重命名了话题"]);
@@ -885,6 +886,10 @@ it.skipIf(!built)("a partner handoff carries the owner's images and older openin
   const { sourceEventId, ...old } = opening.display!.threadOpening!;
   expect(sourceEventId).toBeTruthy();
   ledger.annotate(opening.eventId, { body: { attachmentSource: null, display: { threadOpening: old } } });
+  f.store(store => {
+    const { sourceEventId: _, ...record } = store.get<Record<string, unknown>>("partner_sessions", session)!;
+    store.set("partner_sessions", session, record);
+  });
   await web.send(dm, { text, idempotencyKey: "01JC9Z7Q4M0000000000000002", attachments: [files[2]!.attachmentId] });
   end(await f.turnOf(id, 2), "第二条");
   await page.reload();
@@ -986,9 +991,11 @@ it.skipIf(!built)("shows independent answers, pending peers and the review in a 
   const leader = await f.turnOf(f.agent.id);
   expect(leader.text).toBe(question);
   expect(leader.told.discussion).toContain("discuss operation of partners");
-  const run = page.locator(".mau-run").first();
-  await run.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle").first().click();
-  await see(run.locator(".thread-activity-row-title").last()).toHaveText("发起了一轮讨论");
+  await see(page.locator(".mau-thread-entry")).toHaveCount(1);
+  // The roster may preview the last reply. The transcript shows the handoff under its exact source.
+  const conversation = page.locator(".mau-dropzone:not([data-thread-page]) .room-chat-stream");
+  await see(conversation).not.toContainText("已邀请两位伙伴。");
+  await see(conversation.locator(".mau-thread-entry").locator("..")).toContainText(question.split("\n")[0]!);
   for (const peer of f.turns.filter(turn => turn.agentId !== f.agent.id)) {
     expect(peer.delivered!.message).toContain("用户：" + question);
     expect(peer.delivered!.message).not.toContain("/discuss");
@@ -1364,7 +1371,7 @@ it.skipIf(!built)("steers text, restores ambiguous failures, then queues behind 
   await send("这条补充给当前任务");
   await see.poll(() => f.steers).toEqual([{ runId: a.runId, input: "这条补充给当前任务" }]);
   await see(panel.locator("article.from-user").last()).toContainText("这条补充给当前任务");
-  const route = "**/sessions/*/turns/*/steer";
+  const route = "**/chats/obs*/turns/*/steer";
   let calls = 0;
   await page.route(route, async request => {
     ++calls;
@@ -1376,7 +1383,7 @@ it.skipIf(!built)("steers text, restores ambiguous failures, then queues behind 
   await see(input).toHaveValue(original);
   await page.locator('.toast[data-kind="error"] .toast-close').click();
   await page.unroute(route);
-  await f.mau.partners.reply("@alice:example.test", agent, thread.id, "第二轮", "b");
+  await f.reply(agent, thread.id, "第二轮", "b");
   await see(panel.getByText("排队中", { exact: true })).toBeVisible();
   await send("第三轮");
   await see(panel.getByText("排队中", { exact: true })).toHaveCount(2);

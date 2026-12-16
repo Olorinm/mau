@@ -1,3 +1,4 @@
+import { callPending, Settlements, transition } from "./owner-questions.js";
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 import type { ScheduledMemoryContext } from "./partner-context.js";
@@ -7,7 +8,7 @@ import { FeishuBotReader, feishuBotReaderSchema } from "@olorinm/agent-connector
 import { CloudflareReadClient, cloudflareReadSchema } from "@olorinm/agent-connectors/cloudflare-read-client";
 import { DurableStore } from "./store.js";
 import { ConnectedApps, connectedAppDefinition, connectedAppInput, browserToolName, type ConnectedAppReader } from "./connected-apps.js";
-import { APPROVAL_PREFIX, ConnectorApprovals, type ApprovalDesk, type ApprovalPort } from "./connector-approvals.js";
+import { APPROVAL_PREFIX, closeRunApprovals, ConnectorApprovals, type ApprovalDesk, type ApprovalPort } from "./connector-approvals.js";
 import { IMAGE_ITEMS, RelayError, SITE_CHOICES, agentCatalog, browserTool, finishBrowser, handoffCardInput, prepareBrowser, scrub, siteAnswer, siteCardInput, siteDenied,
   siteRequired, siteUnavailableHere, type Handoff, type SandboxFiles } from "./browser-relay.js";
 import { validAdmission, type RunAdmission, type AdmissionValidator } from "./run-admission.js";
@@ -179,7 +180,7 @@ class SandboxHost extends HttpAgentHost {
 
 export class BusinessHost extends SandboxHost {
   private readonly pending = new Map<string, Promise<void>>();
-  private readonly siteWork = new Map<string, Promise<void>>();
+  private readonly siteWork = new Settlements();
   private readonly approvals?: ConnectorApprovals;
   constructor(http: ServiceHttp, private readonly bot: BotReader | undefined,
     private readonly store: DurableStore, private readonly scope: string, private readonly appReader?: ConnectedAppReader,
@@ -298,6 +299,18 @@ export class BusinessHost extends SandboxHost {
   }
   private async observed(run: Awaited<ReturnType<HostPort["get"]>>) {
     this.partner?.observe?.(run);
+    if (run.status !== "running" && this.apps && this.principal) {
+      const prefix = `${this.scope}:${run.id}:`;
+      const withdraw = async (id: string) => { await this.desk(run.id)?.withdraw(id); };
+      if (this.apps.approvals) await closeRunApprovals(this.store, this.apps.approvals, this.principal.agentId, run.id, withdraw, this.scope);
+      for (const { id, value } of this.store.entriesByStatus<SiteRequest>("browser_site_requests", ["open"])) {
+        if (!id.startsWith(prefix)) continue;
+        if (transition<SiteRequest>(this.store, "browser_site_requests", id, "open", "closed") && value.desk)
+          await withdraw(value.desk).catch(() => undefined);
+      }
+      for (const { id } of this.store.entriesByStatus<Handoff>("browser_handoffs", ["open"]))
+        if (id.startsWith(prefix)) transition<Handoff>(this.store, "browser_handoffs", id, "open", "closed");
+    }
     if (run.status !== "running" && this.partner?.finish) {
       const grant = this.store.get<{ admission?: RunAdmission }>("business_runs", `${this.scope}:${run.id}`);
       if (grant?.admission?.kind === "owner") await this.partner.finish(grant.admission, run.status === "completed" && !run.outcome?.outcomeUnknown);
@@ -372,7 +385,8 @@ export class BusinessHost extends SandboxHost {
             if (!grant || !admission || call.runId !== id) throw new Error("business_tool_not_authorized");
             const productTool = this.partner?.definitions.some(d => sameTool(d, call));
             const kind = call.name === connectedAppDefinition.name ? "connectedApps" : "feishu";
-            if (productTool ? admission.kind === "schedule" : !(admission.kind === "owner" && !admission.toolGrants) && !admission.toolGrants?.[kind]) throw new Error("business_tool_not_authorized");
+            const assigned = kind === "connectedApps" && this.partner?.authority?.(admission);
+            if (productTool ? admission.kind === "schedule" : !assigned && !(admission.kind === "owner" && !admission.toolGrants) && !admission.toolGrants?.[kind]) throw new Error("business_tool_not_authorized");
             if (!productTool && (kind === "connectedApps" ? !this.appReader : !this.bot)) throw new Error("business_tool_not_authorized");
             const receiptKey = `${grantKey}:${call.id}`;
             const hash = createHash("sha256").update(JSON.stringify([call.namespace ?? null, call.name, call.input])).digest("hex");
@@ -447,7 +461,7 @@ export class BusinessHost extends SandboxHost {
   }
   /** Test and shutdown hook: wait for decided approvals of a run to reach Host. */
   async settled(runId: string) {
-    await Promise.all([...this.siteWork].filter(([key]) => key.startsWith(`${this.scope}:${runId}:`)).map(([, work]) => work));
+    await this.siteWork.waitFor(`${this.scope}:${runId}:`);
     await this.approvals?.waitFor(runId);
   }
   private async deliver(runId: string, callId: string, result: unknown, tolerateClosed = false) {
@@ -457,7 +471,7 @@ export class BusinessHost extends SandboxHost {
     const body = result && typeof result === "object" && !Array.isArray(result) ? visible : result;
     let text = JSON.stringify(body);
     if (text.length > 1_000_000) text = JSON.stringify({ isError: true, error: "business_result_too_large", instruction: "Narrow the query." });
-    const value = { success: !(body as any)?.isError && !["failed", "uncertain"].includes((body as any)?.status),
+    const value = { success: !(body as any)?.isError && !["failed", "uncertain", "unconfirmed", "unknown"].includes((body as any)?.status),
       contentItems: [{ type: "inputText" as const, text }, ...images.map(imageUrl => ({ type: "inputImage" as const, imageUrl }))] };
     try { await super.resolve(runId, callId, value); }
     catch (error) {
@@ -481,7 +495,7 @@ export class BusinessHost extends SandboxHost {
     const browser = (apps?.browser() ?? []).filter(id => connections.includes(id));
     // The owner can be asked in the owner's own turn, and for a partner turn that came from one. Schedules keep read-only tokens.
     const desk = this.approvalDesk(admission, partnerTurn);
-    const write = !!this.approvals && (admission.kind === "owner" || !!partnerTurn || (admission.kind === "schedule" && !!desk));
+    const write = !!this.approvals && (admission.kind === "owner" || partnerTurn?.write === true);
     const options = write ? { write: true } : undefined;
     const read = (value: z.infer<typeof connectedAppInput>) => options ? this.appReader!(value, scope, options)
       : scope ? this.appReader!(value, scope) : this.appReader!(value);
@@ -497,7 +511,7 @@ export class BusinessHost extends SandboxHost {
     // Site permissions given "for this task" belong to the conversation of an owner's own turn. Other turns cannot
     // ask the owner about a site and carry no task, so they reach always-allowed sites only.
     const mayAskSite = (admission.kind === "owner" && !partnerTurn) ||
-      (partnerTurn || (admission.kind === "schedule" && desk));
+      partnerTurn?.write === true;
     const session = found && mayAskSite && apps?.sites
       ? this.store.get<{ sessionKey: string }>("business_turn_inputs", `${this.scope}:${call.runId}`)?.sessionKey : undefined;
     const task = session === undefined ? undefined : createHash("sha256").update(session).digest("hex");
@@ -557,8 +571,7 @@ export class BusinessHost extends SandboxHost {
     for (const { id, value } of this.store.entriesByStatus<SiteRequest>("browser_site_requests", ["open", "decided", "running"])) {
       if (!id.startsWith(prefix)) continue;
       if (value.status !== "open") { void this.settleSite(id).catch(() => undefined); continue; }
-      const live = hostCalls.some(call => call.id === value.callId && call.status === "pending");
-      if (!live || Date.parse(value.deadlineAt) <= Date.now()) {
+      if (!callPending(value, hostCalls)) {
         if (value.desk) await this.desk(runId)?.withdraw(value.desk).catch(() => undefined);
         if (this.decideSite(id, "deny")) await this.settleSite(id, "expired").catch(() => undefined);
         continue;
@@ -574,11 +587,7 @@ export class BusinessHost extends SandboxHost {
     return cards;
   }
   private decideSite(id: string, choice: NonNullable<SiteRequest["choice"]>) {
-    return this.store.transaction(() => {
-      const current = this.store.get<SiteRequest>("browser_site_requests", id);
-      if (current?.status !== "open") return false;
-      this.store.set("browser_site_requests", id, { ...current, status: "decided", choice }); return true;
-    });
+    return transition<SiteRequest>(this.store, "browser_site_requests", id, "open", "decided", { choice });
   }
   /** The owner's choice on a site card. Anything but the two allowing choices, a typed line included, is a refusal. */
   private async answerSite(runId: string, callId: string, result: unknown) {
@@ -586,7 +595,7 @@ export class BusinessHost extends SandboxHost {
     if (!record || record.desk || record.status !== "open") return;
     const answer = siteAnswer(result), choice = answer === SITE_CHOICES.task ? "task" : answer === SITE_CHOICES.always ? "always" : "deny";
     // A permission is recorded only for a command that still waits for it.
-    const live = Date.parse(record.deadlineAt) > Date.now() && (await super.calls(runId)).some(call => call.id === callId && call.status === "pending");
+    const live = callPending(record, await super.calls(runId));
     if (!this.decideSite(id, live ? choice : "deny")) return;
     // Recording the permission and running the command again happen outside Router's input handling.
     void this.settleSite(id, live ? undefined : "expired").catch(() => undefined);
@@ -594,12 +603,7 @@ export class BusinessHost extends SandboxHost {
     if (answer && !Object.values(SITE_CHOICES).includes(answer as never)) await super.steer(runId, answer).catch(() => undefined);
   }
   private settleSite(id: string, reason?: string): Promise<void> {
-    let work = this.siteWork.get(id);
-    if (!work) {
-      work = this.settleSiteOnce(id, reason).finally(() => this.siteWork.delete(id));
-      this.siteWork.set(id, work);
-    }
-    return work;
+    return this.siteWork.run(id, () => this.settleSiteOnce(id, reason));
   }
   private async settleSiteOnce(id: string, reason?: string) {
     const record = this.store.transaction(() => {
@@ -645,16 +649,16 @@ export class BusinessHost extends SandboxHost {
     const prefix = `${this.scope}:${runId}:`, cards: HostCall[] = [];
     for (const { id, value } of this.store.entriesByStatus<Handoff>("browser_handoffs", ["open"])) {
       if (!id.startsWith(prefix)) continue;
-      if (Date.parse(value.expiresAt) <= Date.now()) { this.store.set("browser_handoffs", id, { ...value, status: "closed" }); continue; }
+      if (Date.parse(value.expiresAt) <= Date.now()) { transition<Handoff>(this.store, "browser_handoffs", id, "open", "closed"); continue; }
       cards.push({ id: HANDOFF_PREFIX + value.callId, runId, kind: "interaction", name: handoffMethod, status: "pending", deadlineAt: value.expiresAt,
         input: handoffCardInput(value, handoffCancel) });
     }
     return cards;
   }
   private async answerHandoff(runId: string, callId: string, result: unknown) {
-    const key = `${this.scope}:${runId}:${callId}`, handoff = this.store.get<Handoff>("browser_handoffs", key);
-    if (!handoff || handoff.status !== "open") return;
-    this.store.set("browser_handoffs", key, { ...handoff, status: "closed" });
+    const key = `${this.scope}:${runId}:${callId}`;
+    const handoff = transition<Handoff>(this.store, "browser_handoffs", key, "open", "closed");
+    if (!handoff || Date.parse(handoff.expiresAt) <= Date.now()) return;
     const answer = z.object({ answers: z.object({ handoff: z.object({ answers: z.array(z.string()).min(1) }) }) }).safeParse(result).data?.answers.handoff.answers[0];
     if (answer !== handoffCancel) {
       // Router routes the owner's next chat line to an open card; hand that text to the Agent instead of dropping it.

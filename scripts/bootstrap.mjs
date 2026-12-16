@@ -21,6 +21,7 @@ for (const name of Object.keys(components)) {
   if (await integrity(archive(name)) !== pin.integrity[name]) throw new Error(`component_archive_integrity_mismatch: ${name}`);
 }
 if (values.from) await copyFile(join(resolve(values.from), "codex-server.mjs"), hostFixture);
+else if (pin.bundled?.includes("host")) await copyFile(new URL("vendor/agent-kit/host-codex-server.mjs", root), hostFixture);
 else download(fixtureUrl(pin), hostFixture);
 const npm = (args, cwd = root) => execFileSync("npm", args, { cwd, stdio: "inherit" });
 npm(["ci", "--ignore-scripts", "--no-audit", "--no-fund"]);

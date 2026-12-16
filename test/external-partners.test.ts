@@ -222,7 +222,7 @@ it("lets the main partner message a partner on the owner's computer, and brings 
   expect(JSON.parse(input)).toEqual({ from: { partner: "helper" }, ...externalIncoming(message) });
   expect(JSON.parse(input)).toMatchObject({ message: "The owner asks: what is the budget?" });
   expect(computer.refused).toEqual([]);
-  expect(message).toMatchObject({ sentTo: { kernel: "claude", model: null, effort: null }, grants: { connections: [] } });
+  expect(message).toMatchObject({ sentTo: { kernel: "claude", model: null, effort: null }, grants: { write: true } });
   // The reply returns to the conversation the message was sent from, as a turn of the sender.
   expect(await f.until(async () => (await f.answers(f.agent.id)).find(answer => answer.startsWith("Passing on")), "reply")).toContain("The budget file says 20000.");
   const returned = await f.until(() => f.messages().find(item => item.id === said.relay.messageId && item.status === "returned"), "handover recorded");
@@ -538,7 +538,7 @@ it("uses Mau threads, history and rotation only for an opted-in link, with indep
   const ownerTurn = await f.until(() => computer.turns[4], "open topic");
   expect(ownerTurn.body.input).toBe("Direct topic");
   expect(ownerTurn.body.sessionId).not.toBe(rotated.body.sessionId);
-  expect((await f.api(path + "/" + own.data.id + "/messages", { text: "Follow up", key: "reply-one" })).status).toBe(202);
+  expect((await f.reply(id, own.data.id, "Follow up", "reply-one")).status).toBe(200);
   const follow = await f.until(() => computer.turns[5], "continue topic");
   expect(follow.body.sessionId).toBe(ownerTurn.body.sessionId);
   expect(follow.body.input).toBe("Follow up");

@@ -1,4 +1,4 @@
-import { permissionModes, supportedPermissionModes, type NativePermissionMode } from "./host-permission-profiles.js";
+import { kernelProfile, permissionModes, supportedPermissionModes, type NativePermissionMode } from "./host-permission-profiles.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, rmSync, realpathSync } from "node:fs";
 import { dirname, join, posix, resolve, sep } from "node:path";
@@ -875,33 +875,50 @@ export class EnvironmentManager {
     // Provisioning reads this preference. Once bound, the committed Router host is authoritative.
     this.store.set(permissions, agentId, { mode, revision: randomUUID() });
   }
+  private async resumeHost(record: Binding, profile: Profile, provider: EnvironmentProvider, managed: GatewayCredentials, id: string) {
+    const selection = admitted(profile, managed);
+    const options = record.managedProfileKeys && !selection.modelCredentials ? { ...selection, modelCredentials: {} } : selection;
+    if ((await provider.resume(id, profile.lifetimeSeconds, options)).state !== "running")
+      throw new WorkError("environment_resume_pending", 409);
+  }
+  private async ensureHostConfiguration(owner: string, record: Binding, profile: Profile, provider: EnvironmentProvider,
+    managed: GatewayCredentials, id: string, stopWorkers: boolean, requestedId?: string) {
+    const native = this.options.execution === "native", bundled = this.bundle(profile, managed, requestedId);
+    const desired = native ? this.nativeHostConfig(record, bundled) : bundled;
+    const manifest = readyManifest(desired, readFileSync(this.token(record), "utf8"));
+    const directory = native ? await this.environmentDirectory(provider, id) : profile.directory;
+    const configPath = posix.join(directory, "host.json"), readyPath = posix.join(directory, "ready.json");
+    const current = await Promise.all([provider.readFile(id, configPath), provider.readFile(id, readyPath)])
+      .then(([installed, marker]) => Buffer.from(installed).equals(Buffer.from(desired)) && Buffer.from(marker).equals(Buffer.from(manifest)))
+      .catch(() => false);
+    if (record.hostRestartPending || !current) {
+      const refresh = async () => {
+        record.hostRestartPending = true;
+        this.save(record);
+        await provider.writeFile(id, configPath, desired);
+        await provider.writeFile(id, readyPath, manifest);
+        await provider.pause(id);
+        await this.resumeHost(record, profile, provider, managed, id);
+      };
+      if (stopWorkers) await this.withStoppedRuntimes(owner, record.agentId, refresh, async () => {});
+      else await refresh();
+    } else if (requestedId) throw new WorkError("partner_permission_mode_unavailable", 409);
+    await this.ready(record, profile, provider);
+    delete record.hostRestartPending;
+    record.managedProfileKeys = Boolean(managed.github || managed.deepseek || managed.anthropic);
+    this.save(record);
+  }
   private async ensureRuntimeAvailable(owner: string, record: Binding, profile: Profile, runtimeId: string) {
     if (!record.ref) throw new WorkError("environment_not_ready", 409);
     if (runtimes(profile).some(runtime => runtime.runtimeId === runtimeId)) throw new WorkError("partner_permission_mode_unavailable", 409);
     const http = this.http(record.agentId, record.operationId);
-    if (await hostOffersMode(http, runtimeId)) return;
+    if (!record.hostRestartPending && await hostOffersMode(http, runtimeId)) return;
     const id = record.ref.id;
     const provider = await this.provider(record);
     await this.withStoppedRuntimes(owner, record.agentId, async () => {
       this.assertLease();
       const managed = await syncGatewayCredentials(provider, profile);
-      const config = this.bundle(profile, managed, runtimeId);
-      const native = this.options.execution === "native";
-      const desired = native ? this.nativeHostConfig(record, config) : config;
-      const token = readFileSync(this.token(record), "utf8");
-      const directory = native ? await this.environmentDirectory(provider, id) : profile.directory;
-      const installed = await provider.readFile(id, posix.join(directory, "host.json")).catch(() => undefined);
-      if (!record.hostRestartPending && installed && Buffer.from(installed).equals(Buffer.from(desired)))
-        throw new WorkError("partner_permission_mode_unavailable", 409);
-      record.hostRestartPending = true;
-      this.save(record);
-      await provider.writeFile(id, posix.join(directory, "host.json"), desired);
-      await provider.writeFile(id, posix.join(directory, "ready.json"), readyManifest(desired, token));
-      await provider.pause(id);
-      await provider.resume(id, profile.lifetimeSeconds, admitted(profile, managed));
-      await this.ready(record, profile, provider);
-      delete record.hostRestartPending;
-      this.save(record);
+      await this.ensureHostConfiguration(owner, record, profile, provider, managed, id, false, runtimeId);
       if (!await hostOffersMode(http, runtimeId)) throw new WorkError("partner_permission_mode_unavailable", 409);
     }, async () => {});
   }
@@ -1008,12 +1025,8 @@ export class EnvironmentManager {
     for (const runtime of list) {
       if (!offeredIds.has(runtime.id)) continue;
       // The Host intersects these native choices with each model's menu. An explicit owner policy always wins.
-      if (runtime.allowedSettings === undefined) {
-        if (runtime.kernel === "codex") runtime.allowedSettings = { serviceTier: { values: ["default", "priority", "fast", "ultrafast"] } };
-        if (runtime.kernel === "claude") runtime.allowedSettings = { fastMode: { values: [false, true] } };
-        if (runtime.kernel === "hermes") runtime.allowedSettings = { fastMode: { values: ["normal", "fast", "auto", "cold", "ultrafast"] } };
-        if (runtime.kernel === "openclaw") runtime.allowedSettings = { fastMode: { values: [false, true, "auto", "ultrafast"] } };
-      }
+      const speeds = kernelProfile(runtime.kernel).speedSettings;
+      if (!runtime.allowedSettings && speeds) runtime.allowedSettings = speeds;
       const supported = profileModes(runtime, existingIds);
       const ids: Partial<Record<NativePermissionMode, string>> = {};
       for (const mode of permissionModes) {
@@ -1560,15 +1573,7 @@ export class EnvironmentManager {
     delete record.error;
     this.save(record);
     const managed = await syncGatewayCredentials(provider, profile);
-    const selection = admitted(profile, managed);
-    const resumeOptions = record.managedProfileKeys && !selection.modelCredentials
-      ? { ...selection, modelCredentials: {} } : selection;
-    const resume = async () => {
-      if ((await provider.resume(id, profile.lifetimeSeconds, resumeOptions)).state !== "running")
-        throw new WorkError("environment_resume_pending", 409);
-    };
-    await resume();
-    record.managedProfileKeys = Boolean(managed.github || managed.deepseek || managed.anthropic);
+    await this.resumeHost(record, profile, provider, managed, id);
     const config = this.configuration.configuration(
       this.service.agent(agentId),
     );
@@ -1579,30 +1584,7 @@ export class EnvironmentManager {
       // An environment made before the gateway held its Gemini key still has the key in its files: replace it.
       for (const destination of managed.gemini?.destinations ?? [])
         await this.privateUpload(provider, id, destination, GEMINI_KEY_PLACEHOLDER);
-      const native = this.options.execution === "native";
-      const bundled = this.bundle(profile, managed);
-      const desired = native ? this.nativeHostConfig(record, bundled) : bundled;
-      const token = readFileSync(this.token(record), "utf8"), manifest = readyManifest(desired, token);
-      const directory = native ? await this.environmentDirectory(provider, id) : profile.directory;
-      const configPath = posix.join(directory, "host.json"), readyPath = posix.join(directory, "ready.json");
-      const current = await Promise.all([provider.readFile(id, configPath), provider.readFile(id, readyPath)])
-        .then(([installed, marker]) => Buffer.from(installed).equals(Buffer.from(desired)) && Buffer.from(marker).equals(Buffer.from(manifest)))
-        .catch(() => false);
-      if (record.hostRestartPending || !current) {
-        const refresh = async () => {
-          // Persist the restart obligation first. A retry after either atomic file replacement must reload the process.
-          record.hostRestartPending = true;
-          this.save(record);
-          await provider.writeFile(id, configPath, desired);
-          await provider.writeFile(id, readyPath, manifest);
-          await provider.pause(id);
-          await resume();
-        };
-        if (state === "running") await this.withStoppedRuntimes(owner, agentId, refresh, async () => {});
-        else await refresh();
-      }
-      await this.ready(record, profile, provider);
-      delete record.hostRestartPending;
+      await this.ensureHostConfiguration(owner, record, profile, provider, managed, id, state === "running");
       record.phase = "ready";
       delete record.error;
       this.save(record);

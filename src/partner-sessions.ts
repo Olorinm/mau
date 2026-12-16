@@ -29,6 +29,7 @@ export const OWNER_STARTED = { agentId: "", name: "" } as const;
  * new one (`Partners.retire`), and what was said stays one history.
  */
 export interface PartnerSession {
+  sourceEventId?: string | null;
   id: string; owner: string; agentId: string; title: string; autoTitle?:boolean; startedBy: { agentId: string; name: string };
   createdAt: string;
   /** What the owner wrote in it last, and when: the line the owner finds it by, and what keeps it in sight (`HOT_MS`). */

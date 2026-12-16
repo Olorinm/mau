@@ -71,7 +71,7 @@ it("fans out the exact request in isolation, then exchanges only peer answers an
   await f.until(() => seen.replay && seen.history && seen.Green, "participants");
   expect(seen.invalid.error).toBe("partners_invalid_input");
   expect(seen.missing.error).toBe("partner_not_found");
-  expect(seen.open).toMatchObject({ status: "sent", round: 1 });
+  expect(seen.open).toMatchObject({ status: "reserved", round: 1 });
   expect(seen.replay).toEqual(seen.open);
   expect(seen.history.error).toBe("discussion_history_isolated");
   await f.until(() => f.messages().some(m => m.status === "settled"), "early answer");
@@ -84,8 +84,9 @@ it("fans out the exact request in isolation, then exchanges only peer answers an
   expect(f.turns.filter(t => t.delivered?.results)).toHaveLength(0);
   const session = seen.open.session;
   const threads = () => f.mau.partners.threads(owner, f.agent.id).data;
-  expect(threads()[0]).toMatchObject({ id: session, working: true, discussion: { round: 1,
-    members: [{ name: "Blue", messageId: expect.stringMatching(/^pm-/) }, { name: "Green", messageId: expect.stringMatching(/^pm-/) }] } });
+  expect(threads()[0]).toMatchObject({ id: session, working: true, discussions: [{ round: 1,
+    members: [{ name: "Blue", messageId: expect.stringMatching(/^pm-/) }, { name: "Green", messageId: expect.stringMatching(/^pm-/) }] }] });
+  expect(f.forks).toHaveLength(1);
   slow.resolve("Green first");
   await f.until(async () => (await f.thread(f.agent.id, session)).some(e => e.kind === "message" && e.text === "Final decision."), "final");
   for (const invalid of [seen.agenda, seen.fake, seen.bias, seen.more]) expect(invalid.error).toBe("partners_invalid_input");
@@ -110,7 +111,7 @@ it("fans out the exact request in isolation, then exchanges only peer answers an
   expect(second).toContain("Summarize now unless the owner explicitly requested another round");
   expect(second).toContain("unresolved disagreements and missing replies");
   expect(results.every(t => t.delivered.results.length === 2 && t.delivered.ownerAsked === question)).toBe(true);
-  expect(threads()[0]?.discussion).toBeUndefined();
+  expect(threads()[0]?.discussions).toBeUndefined();
   expect(await f.answers(f.agent.id)).toEqual(["Discussing."]);
 }, 30000);
 
@@ -190,3 +191,79 @@ it("leaves the decision to continue to the host and refuses a fourth round", asy
   expect(last.instruction).not.toContain("discuss with only discussionId");
   expect(f.messages()).toHaveLength(6);
 }, 45000);
+
+it("reserves only the handoff until the source completes and cancels the entire round with it", async () => {
+  const f = await partnersFixture(cleanup), end = f.hold();
+  await f.say(f.agent.id, question);
+  const source = await f.turnOf(f.agent.id);
+  await recruit(source);
+  const receipt = await source.call("partners", start);
+  expect(receipt.status).toBe("reserved");
+  expect(f.messages()).toHaveLength(0);
+  expect(f.forks).toHaveLength(0);
+  f.runs.get(source.runId)!.record.status = "cancelled";
+  end(source);
+  await f.say(f.agent.id, "Continue here");
+  const next = await f.turnOf(f.agent.id, 1);
+  expect(next.text).toBe("Continue here");
+  expect(f.messages()).toHaveLength(0);
+  expect(f.forks).toHaveLength(0);
+  expect(f.mau.partners.sessions.get(receipt.session)).toBeUndefined();
+  end(next);
+}, 45_000);
+
+it("keeps earlier leader answers private on quote fallback and waits for the whole round", async () => {
+  const f = await partnersFixture(cleanup);
+  f.native.onFork = async () => Response.json({ error: "native_session_fork_unsupported" }, { status: 500 });
+  const marker = "Earlier preference only the leader may read";
+  const end = f.hold();
+  await f.say(f.agent.id, "prepare");
+  const first = await f.turnOf(f.agent.id);
+  await recruit(first);
+  end(first, marker);
+  await f.until(async () => (await f.answers(f.agent.id)).length === 1, "first answer");
+  await f.until(async () => { await f.mau.completedTurns.tick(); return !f.store(store => store.entriesByStatus("employee_completed_turns", ["queued"]).length); }, "recorded");
+  await f.say(f.agent.id, "/discuss " + question);
+  const source = await f.turnOf(f.agent.id, 1);
+  const receipt = await source.call("partners", start);
+  end(source);
+  const peers = await Promise.all(participants.map(name => f.turnOf(f.partner(name).id)));
+  for (const peer of peers) {
+    expect(peer.delivered.message).toContain(question);
+    expect(JSON.stringify(peer.delivered)).not.toContain(marker);
+    expect(f.record(f.messages().find(m => m.to.name === f.name(peer.agentId))!.id).grants.write).toBe(false);
+    end(peer, "independent answer");
+  }
+  const leader = await f.turnOf(f.agent.id, 2);
+  expect(leader.delivered.results).toHaveLength(2);
+  expect(JSON.stringify(leader.delivered.inherited)).toContain(marker);
+  const session = f.mau.partners.sessions.get(receipt.session);
+  expect(session?.sourceEventId).toBe((await f.events(f.agent.id)).find(e => e.kind === "message" && e.text.includes(question))?.eventId);
+  end(leader);
+}, 45_000);
+
+it("keeps two live discussions in the same owner topic separate, including after a duplicate call", async () => {
+  const f = await partnersFixture(cleanup), end = f.hold();
+  const leader = f.agent.id, topics = () => f.mau.partners.threads(owner, leader).data;
+  await f.say(leader, "prepare");
+  const first = await f.turnOf(leader);
+  await recruit(first);
+  end(first);
+  const thread = await f.mau.partners.open(owner, leader, question, "owner-review");
+  const source = await f.turnOf(leader, 1);
+  const receipt = await source.call("partners", start);
+  expect(await source.call("partners", start)).toEqual(receipt);
+  expect(f.messages()).toHaveLength(2);
+  end(source);
+  await f.reply(leader, thread.id, "另一个问题", "question-2");
+  const second = await f.turnOf(leader, 2);
+  const other = await second.call("partners", { discuss: { participants } });
+  expect(other.status).toBe("sent");
+  expect(other.discussionId).not.toBe(receipt.discussionId);
+  const live = topics().find(t => t.id === thread.id)!.discussions!;
+  expect(live.map(d => d.discussionId).sort()).toEqual([receipt.discussionId, other.discussionId].sort());
+  expect(live.map(d => d.members.length)).toEqual([2, 2]);
+  expect(new Set(live.flatMap(d => d.members.map(m => m.messageId))).size).toBe(4);
+  expect(f.forks).toHaveLength(0);
+  end(second);
+}, 60_000);

@@ -150,7 +150,11 @@ export async function partnersFixture(cleanup: Array<() => unknown>, options: { 
   const events = async (agentId: string) => (await web().events(chat(agentId), { limit: 200 })).events;
   /** What stands in one of a partner's task sessions, which the console reads as a chat of its own. */
   const thread = async (agentId: string, sessionId: string) => (await web().events(`obs:${agentId}:${sessionId}`, { limit: 200 })).events;
-  return { ...f, get mau() { return f.mau; }, get service() { return f.service; }, get base() { return f.base; }, ...scripted, until, events, thread, web, chat,
+  const workChat = (agent: string, session: string) => "/chats/" + encodeURIComponent("obs:" + agent + ":" + session);
+  const workApi = (path: string, body: unknown, owner = "alice") => f.api(path, body, owner, "/_agent-router/v1/web");
+  const reply = (agent: string, session: string, text: string, key: string, owner = "alice") =>
+    workApi(workChat(agent, session) + "/messages", { text, idempotencyKey: "thread-message--" + key }, owner);
+  return { ...f, workApi, workChat, reply, get mau() { return f.mau; }, get service() { return f.service; }, get base() { return f.base; }, ...scripted, until, events, thread, web, chat,
     /** The owner writes to a partner in the web chat. */
     say: async (agentId: string, text: string) => { await web().openDm(agentId); return web().send(chat(agentId), { idempotencyKey: newIdempotencyKey(), text }); },
     name: (agentId: string) => f.service.agent(agentId).name,

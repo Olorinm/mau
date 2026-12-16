@@ -60,6 +60,10 @@ test("each action of the partners tool is one readable line that names its partn
     assert.equal(title.name, name);
     assert.equal(title.before + title.name + title.after, chinese);
   }
+  for (const [model, title] of [[zh, "补充是否送达尚未确认，请核对话题"], [en, "Update delivery unconfirmed. Check the thread."]]) {
+    const item = call(model, { steer: "thread" }, { status: "unconfirmed" }, { tool: "threads" }).item;
+    assert.equal(model.activityItemTitle(item), title);
+  }
   // A tool of another name is not a partner action, whatever its arguments.
   const other = call(zh, { action: "recruit", name: "korea-trip" }, { status: "recruited" }, { tool: "work_sessions" }).item;
   assert.equal(zh.activityItemKind(other), "tool");

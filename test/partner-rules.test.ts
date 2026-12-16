@@ -320,7 +320,7 @@ it("stops a line of messages that results keep extending without the owner", asy
   await f.until(async () => (await f.answers(f.agent.id)).some(answer => answer.includes('"status":"sent"')), "new line");
 }, 90_000);
 
-it("gives a partner's turn what the sending turn could use within the partner's own connections, never the owner's personal identity", async () => {
+it("gives a partner's turn its own assigned connections, never the owner's personal identity", async () => {
   const f = await partnersFixture(cleanup), key = await generateSigningKey("caller");
   privateFile(join(f.directory, "caller.json"), key.privateJwk);
   const end = f.hold();
@@ -361,9 +361,9 @@ it("gives a partner's turn what the sending turn could use within the partner's 
   await f.say(f.agent.id, "Ask trip and plain");
   await f.until(() => f.messages().length === 2 && f.messages().every(message => f.record(message.id).status === "returned"), "both returned", 2000);
   const records = Object.fromEntries(f.messages().map(message => [message.to.name, f.record(message.id)]));
-  expect(records.trip).toMatchObject({ sender: { feishu: true, connections: ["alice-mail", "alice-calendar", "alice-feishu"], write: true },
-    grants: { feishu: true, connections: ["alice-calendar", "alice-feishu"], write: true } });
-  expect(records.plain!.grants.connections).toEqual([]);
+  expect(records.trip).toMatchObject({ sender: { feishu: true, write: true },
+    grants: { feishu: true, write: true } });
+  expect(records.plain!.grants).not.toHaveProperty("connections");
   for (const record of Object.values(records)) { expect(record!.sender).not.toHaveProperty("ownerPrivate"); expect(record!.grants).not.toHaveProperty("ownerPrivate"); }
   // The connection that acts as the owner's personal identity works in the turn the owner started and nowhere else:
   // not in a turn that handles a partner's message, and not in the turn that brings the results back.
@@ -381,7 +381,7 @@ it("gives a partner's turn what the sending turn could use within the partner's 
   expect(call).toHaveBeenCalledWith({ agentId: trip.id, owner: alice, connections: ["alice-calendar", "trip-browser"] }, "trip_browser__open", {});
   // The turn that hands the results over acts within what both sending turns could use.
   const batch = f.store(store => store.entries<{ authorization: unknown; origin: unknown }>("partner_returns"))[0]!.value;
-  expect(batch.authorization).toEqual({ feishu: true, connections: ["alice-mail", "alice-calendar", "alice-feishu"], write: true });
+  expect(batch.authorization).toEqual({ feishu: true, write: true });
   await f.say(trip.id, "Read my document");
   await f.until(() => seen.get("trip owner"), "trip's own owner turn");
   expect(seen.get("trip owner")![1]).toMatchObject({ status: "completed" });

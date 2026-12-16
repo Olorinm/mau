@@ -24,7 +24,7 @@ export type PartnerIntent = "relay" | "ask";
 /** One partner's result, handed back in the conversation its message was sent from. */
 export interface PartnerResult {
   messageId: string; partner: PartnerRef; intent: PartnerIntent;
-  status: "completed" | "failed" | "cancelled" | "rejected" | "unknown";
+  status: "completed" | "failed" | "cancelled" | "canceled" | "rejected" | "unknown";
   /** Why it is not completed: a code (`no_answer_after_48_hours`) or the partner runtime's own words. */
   error?: string;
   /** The partner's answer; empty when it gave none. */
@@ -140,7 +140,7 @@ export interface AnswerResponse { status: "accepted" | "duplicate" | "stale"; ca
 export interface ResetResponse { window: number; event: ChatEvent }
 export interface PurgeResponse { generation: number; purgedEvents: number; window: number }
 export type CancelResponse = { status: "accepted" } | { status: "already_finished"; state: string };
-export type SteerResponse = { status: "accepted"; event: ChatEvent } | { status: "unsupported" };
+export type SteerResponse = { status: "accepted"; event: ChatEvent } | { status: "unsupported" | "busy" | "not-applied" };
 export interface LedgerMe {
   person: { id: string; name: string }; ownerId: string; identities: unknown[];
   /** Request and attachment limits (`attachmentLimits`). */
@@ -190,22 +190,11 @@ export function ledgerApi(token: string, base = ledgerBase) {
     },
     send: (chatId: string, body: SendRequest) => {
       if (!keyPattern.test(body.idempotencyKey)) throw new ApiError("invalid_idempotency_key", 0);
-      const thread = partnerThreadChat(chatId);
-      if (thread) {
-        const path = base.replace(/\/_agent-router\/v1\/web$/, "/_mau/v1") + "/agents/" + encodeURIComponent(thread[1]!) + "/sessions/" + thread[2];
-        return request<SendResponse>(path + "/messages", {
-          token, replay: true,
-          body: { text: body.text, key: body.idempotencyKey, ...(body.attachments?.length ? { attachments: body.attachments } : {}) },
-        });
-      }
       return request<SendResponse>(chat(chatId) + "/messages", { token, body, replay: true });
     },
     redact: (chatId: string, eventId: string, idempotencyKey: string) => {
       if (!keyPattern.test(idempotencyKey)) throw new ApiError("invalid_idempotency_key", 0);
-      const thread = partnerThreadChat(chatId);
-      const path = thread
-        ? base.replace(/\/_agent-router\/v1\/web$/, "/_mau/v1") + "/agents/" + encodeURIComponent(thread[1]!) + "/sessions/" + thread[2]
-        : chat(chatId);
+      const path = chat(chatId);
       return request<RedactResponse>(path + "/events/" + encodeURIComponent(eventId) + "/redact", { token, body: { idempotencyKey } });
     },
     /** "新对话": 409 `session_busy` while a turn runs, unless `cancelActive` (ADR 0005 16.3). */
@@ -219,25 +208,16 @@ export function ledgerApi(token: string, base = ledgerBase) {
     read: (chatId: string, seq: number) => request<{ readSeq: number; unread: number }>(chat(chatId) + "/read", { token, body: { seq } }),
     turn: (chatId: string, turnId: string, signal?: AbortSignal) => request<TurnDetail>(chat(chatId) + "/turns/" + encodeURIComponent(turnId), { token, ...signalOf(signal) }),
     cancelTurn: (chatId: string, turnId: string) => {
-      const thread = partnerThreadChat(chatId);
-      const path = thread
-        ? base.replace(/\/_agent-router\/v1\/web$/, "/_mau/v1") + "/agents/" + encodeURIComponent(thread[1]!) + "/sessions/" + thread[2]
-        : chat(chatId);
+      const path = chat(chatId);
       return request<CancelResponse>(path + "/turns/" + encodeURIComponent(turnId) + "/cancel", { token, body: {} });
     },
     steer: (chatId: string, turnId: string, text: string, idempotencyKey = newIdempotencyKey()) => {
-      const thread = partnerThreadChat(chatId);
-      const path = thread
-        ? base.replace(/\/_agent-router\/v1\/web$/, "/_mau/v1") + "/agents/" + encodeURIComponent(thread[1]!) + "/sessions/" + thread[2]
-        : chat(chatId);
+      const path = chat(chatId);
       return request<SteerResponse>(path + "/turns/" + encodeURIComponent(turnId) + "/steer", { token, body: { idempotencyKey, text } });
     },
     answerCard: (chatId: string, cardId: string, answer: AnswerRequest) => {
       if (!keyPattern.test(answer.idempotencyKey)) throw new ApiError("invalid_idempotency_key", 0);
-      const thread = partnerThreadChat(chatId);
-      const path = thread
-        ? base.replace(/\/_agent-router\/v1\/web$/, "/_mau/v1") + "/agents/" + encodeURIComponent(thread[1]!) + "/sessions/" + thread[2]
-        : chat(chatId);
+      const path = chat(chatId);
       return request<AnswerResponse>(path + "/cards/" + encodeURIComponent(cardId) + "/answer", { token, body: answer });
     },
     createGroup: (title: string, agentIds: string[], idempotencyKey = newIdempotencyKey()) =>

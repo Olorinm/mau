@@ -1,3 +1,4 @@
+import { composeTimeline, liveDiscussions } from "./ledger-timeline";
 import { recovery, sendingBlocked } from "../api/recovery";
 import { ConnectionNotice } from "./connection-notice";
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type DragEvent } from "react";
@@ -823,7 +824,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const resultNote = (result: PartnerResult) => {
     const cut = result.cut ? t("partners.result.cut", { name: result.partner.name }) : "";
     if (result.status === "completed") return { failed: false, text: cut };
-    const status = t(`partners.result.${result.status}`), reason = result.error;
+    const status = t(`partners.result.${result.status === "canceled" ? "cancelled" : result.status}`), reason = result.error;
     // A reason that is a code has a sentence here, or stays behind the status as its tooltip; the runtime's own words are shown.
     const code = reason && /^[A-Za-z0-9_.:-]+$/.test(reason) ? reason : undefined;
     const said = code ? errorSentence(t, code) : reason;
@@ -901,28 +902,6 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       ...(source?.attachments.length ? { eventId: source.eventId, files: source.attachments } : {}) }),
   });
   const mainFold = fold;
-  // Older partner openings have no sourceEventId. Reconstruct the exact link using Partners.threadId,
-  // never the text or time of a nearby message. Only the currently opened thread needs this lookup.
-  const firstOpening = target ? foldOnce(client.view(target.chatId)).items[0]?.display?.threadOpening : undefined;
-  const legacySources = useMemo(() => {
-    if (!mainFold || !firstOpening?.by || firstOpening.sourceEventId) return [];
-    const turns = new Map([...mainFold.turns.values()].flatMap(turn => turn.inputEventIds.map(id => [id, turn.turnId] as const)));
-    return mainFold.items.flatMap(item => {
-      const turn = item.turnId ?? turns.get(item.eventId);
-      return turn && item.role === "user" && item.attachments.length && !item.redacted ? [{ event: item.eventId, turn }] : [];
-    });
-  }, [mainFold, firstOpening]);
-  const legacySource = useQuery({
-    queryKey: ["thread-source", session.owner, threadAgent, openThreadId, legacySources], enabled: legacySources.length > 0, staleTime: Infinity,
-    queryFn: async () => {
-      for (const { event, turn } of legacySources) {
-        const data = new TextEncoder().encode(JSON.stringify([session.owner, threadAgent, turn, "own"]));
-        const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
-        if ("ps-" + Array.from(hash.slice(0, 16), byte => byte.toString(16).padStart(2, "0")).join("") === openThreadId) return event;
-      }
-      return null;
-    },
-  });
   const turnRenderer = (chatId: string, view: LedgerChatView, fold: LedgerFold, branch = false, writable = false) => {
     const blocked = [...fold.cards.values()].some(card => card.status === "pending" && card.source === "router");
     const answersByTurn = new Map(fold.items.flatMap(item => item.kind === "message" && item.turnId && item.role === "assistant" ? [[item.turnId, item] as const] : []));
@@ -968,8 +947,10 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const hotPage = target ? hotLists[withThreads.findIndex(item => item.agent.id === target.agentId)]?.data : undefined;
   const hostThread = target && (threadList.find(item => item.chatId === target.chatId)
     ?? hotPage?.active?.find(item => item.chatId === target.chatId) ?? hotPage?.data.find(item => item.chatId === target.chatId) ?? target.seed);
-  const discussionMembers = new Map<string, PartnerRef>(hostThread?.discussion?.members.map(m => [m.messageId, m]));
-  const participants = new Set(hostThread?.discussion?.members.map(m => m.id));
+  const liveRounds = liveDiscussions(hostThread, hostThread && foldOnce(client.view(hostThread.chatId)));
+  const members = liveRounds.flatMap(round => round.members);
+  const discussionMembers = new Map<string, PartnerRef>(members.map(m => [m.messageId, m]));
+  const participants = new Set(members.map(m => m.id));
   if (hostThread) for (const item of foldOnce(client.view(hostThread.chatId)).items) {
     if (item.redacted || !item.display?.discussion) continue;
     for (const result of item.display.partnerResults ?? []) {
@@ -1099,7 +1080,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       const opening = item.kind === "message" && item.role === "user" && !item.redacted ? item.display?.threadOpening : undefined;
       if (opening) {
         const who = (by: string) => by === "owner" ? t("threads.you") : by === "you" ? opening.by?.name ?? names.get(current.agentIds[0] ?? "") ?? current.title : by;
-        const sourceId = opening.sourceEventId ?? (opening.by && thread?.panel ? legacySource.data : undefined);
+        const sourceId = opening.sourceEventId ?? (opening.by && thread?.panel ? hostThread?.sourceEventId : undefined);
         const original = sourceId && mainFold?.items.find(message => message.eventId === sourceId);
         const files = original ? original.attachments : item.quotedAttachments ?? [];
         const quotes = opening.by ? [...opening.quotes, { by: "owner", text: opening.asked }] : opening.quotes;
@@ -1218,7 +1199,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     );
     const index = views.length - 1;
     if (index >= 0) views[index] = views[index]!.body ? { ...views[index]!, body: <>{views[index]!.body}{entry}</> } : { ...views[index]!, actions: entry };
-    return { at: item.at, views, ...(own ? { entry } : {}) };
+    const source = item.thread.sourceEventId ?? item.fold.items[0]?.display?.threadOpening?.sourceEventId;
+    return { at: item.at, views, ...(own ? { entry, source, id: item.thread.id } : {}) };
   });
   // Pending partner/operation approvals of the active chat (main chat or thread) sit in one focused bottom dock above the composer.
   const activeApprovalFold = target ? targetFold : fold;
@@ -1231,30 +1213,14 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   // The page: the conversation, and each thread where it began.
   const timeline = showingMain ? fold : undefined;
   const conversation = current && view && timeline ? transcript(current, view, timeline) : [];
-  const times = new Map<string, string>();
-  for (const item of timeline?.items ?? []) { times.set(item.eventId, item.at); times.set("approvals:" + item.eventId, item.at); if (item.turnId && !times.has("turn:" + item.turnId)) times.set("turn:" + item.turnId, item.at); }
-  for (const turn of timeline?.turns.values() ?? []) { const at = turn.inputEventIds.map((id) => times.get(id)).find(Boolean); if (at) times.set("turn:" + turn.turnId, at); }
-  let latest = "";
-  const timed = conversation.map((message) => {
-    const at = /^(pending|inflight):/.test(message.id) ? "\uffff" : times.get(message.id) ?? times.get(message.id.split(":")[0]!) ?? "";
-    if (at > latest) latest = at;
-    return { at: latest, message };
-  });
-  for (const root of roots) {
-    if (!root.entry) continue;
-    const host = timed.findLast((item) => item.at <= root.at && item.message.role === "user");
-    if (host) host.message = host.message.body ? { ...host.message, body: <>{host.message.body}{root.entry}</> } : { ...host.message, actions: <>{host.message.actions}{root.entry}</> };
-  }
-  // The page shows the conversation and its threads from one moment on, and what is before it once the reader comes
-  // to the top: the oldest message read so far while the conversation has earlier ones, and after that the threads
-  // that are open. A thread that began within what is read of the conversation is opened without being asked for.
-  const oldest = timed[0]?.at;
+  const { oldest, rows } = composeTimeline(timeline, conversation, roots, !!view?.hasOlder, threadsFrom);
   const behind = !!view?.hasOlder && earlierThreads && oldest !== undefined && threadsFrom > oldest;
   useEffect(() => { if (behind) void moreThreads().catch(() => undefined); }, [behind, book?.earlier]);
-  const since = view?.hasOlder ? oldest : threadsFrom;
-  const messages = grouped([...timed.filter((item) => view?.hasOlder || item.at >= threadsFrom), ...roots.filter((root) => since !== undefined && root.at >= since)
-    .flatMap((root) => root.views.map((message) => ({ at: root.at, message })))]
-    .sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0).map((item) => item.message));
+  const messages = grouped(rows.map(({ message, entries }) => {
+    if (!entries.length) return message;
+    return message.body ? { ...message, body: <>{message.body}{entries}</> }
+      : { ...message, actions: <>{message.actions}{entries}</> };
+  }));
   // What the top of the page loads next: earlier messages of the conversation, then earlier threads. Not while threads are being read.
   const pageEarlier = !current || threadsLoading ? undefined : view?.hasOlder ? () => client.loadOlder(current.chatId).catch((failed: unknown) => { setUploadError(failed); throw failed; })
     : earlierThreads ? moreThreads : undefined;
@@ -1266,9 +1232,10 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     return { chat, view, fold, rounds };
   })();
   const panelMessages = opened ? transcript(opened.chat, opened.view, opened.fold, { panel: true, rounds: opened.rounds }) : [];
-  const liveRound = hostThread?.discussion;
-  if (liveRound && !opened?.fold.items.some(item => item.display?.discussion?.discussionId === liveRound.discussionId && item.display.discussion.round >= liveRound.round)) {
-    panelMessages.push(...hostContext(liveRound));
+  for (const [index, liveRound] of liveRounds.entries()) {
+    const group = zh ? `讨论 ${index + 1} · 第 ${liveRound.round} 轮` : `Discussion ${index + 1} · Round ${liveRound.round}`;
+    panelMessages.push(...hostContext(liveRounds.length > 1
+      ? { ...liveRound, background: [group, liveRound.background].filter(Boolean).join("\n\n") } : liveRound));
     for (const member of liveRound.members) panelMessages.push(peerTurns.get(member.messageId) ?? {
       id: "peer:" + member.messageId, role: "assistant", ...partnerAuthor(member), body: <WorkingSurface />,
     });
@@ -1515,7 +1482,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       void client.steer(chatId, steerableTurn.turnId, text.trim()).then(
         ({ status }) => {
           inFlightSteers.current.delete(chatId);
-          if (status === "unsupported") asMessage();
+          if (status !== "accepted") asMessage();
           else afterSend();
         },
         (err) => {

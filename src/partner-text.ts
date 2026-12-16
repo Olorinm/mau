@@ -220,14 +220,22 @@ export function roundView(messages: PartnerMessage[]) {
   return d && { discussionId: d.id, round: d.round, ...(d.background ? { background: d.background } : {}) };
 }
 /** What a sender reads when results come back, beside Router's `from`. The answers share what is left of the size Router admits for one input. */
-export function returned(messages: PartnerMessage[]) {
+export function returned(messages: PartnerMessage[], context?: unknown) {
+  // Quote fallback is private to the leader. Reserve space for every answer.
+  const inherited: { inherited?: unknown } = {};
+  if (context) inherited.inherited = context;
   const round = roundView(messages);
   const render = (bytes: number) => ({
+    ...inherited,
     ...(round ? { ...round, ownerAsked: messages[0]!.ownerAsked,
       instruction: discussionInstruction(round.round) } : {}),
     results: messages.map(message => resultView(message, bytes)),
   });
   // Each answer may use an equal share of the room left. Escaping makes some answers longer, so the share shrinks until the whole fits.
+  if (context && Buffer.byteLength(JSON.stringify(render(0))) > RETURN_BYTES - messages.length * 800) {
+    inherited.inherited = clip(JSON.stringify(context), 1200, "see the source session for earlier context");
+    if (Buffer.byteLength(JSON.stringify(render(0))) > RETURN_BYTES - messages.length * 800) delete inherited.inherited;
+  }
   let share = Math.max(200, Math.floor((RETURN_BYTES - Buffer.byteLength(JSON.stringify(render(0)))) / messages.length) - 120), result = render(share);
   while (share > 200 && Buffer.byteLength(JSON.stringify(result)) > RETURN_BYTES) result = render(share = Math.max(200, Math.floor(share * 0.8)));
   return result;

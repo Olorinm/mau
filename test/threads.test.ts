@@ -20,21 +20,21 @@ it("scopes interrupted thread decisions to an owned session and closes the turn 
     return item?.kind === "card" && item.card;
   }, "interrupted card");
   const next = f.hold(), other = (await f.api(path, { key: "other", text: "Separate" })).data;
-  const answer = (id: string) => `${path}/${id}/cards/${card.cardId}/answer`;
+  const answer = (id: string) => `${f.workChat(f.agent.id, id)}/cards/${card.cardId}/answer`;
   const body = { idempotencyKey: "interrupted-turn-1", choiceId: "1" };
-  expect((await f.api(answer(opened.id), body, "bob")).status).toBe(404);
-  expect((await f.api(answer(other.id), body)).status).toBe(404);
+  expect((await f.workApi(answer(opened.id), body, "bob")).status).toBe(404);
+  expect((await f.workApi(answer(other.id), body)).status).toBe(404);
   expect(card.canRetry).toBe(true);
   const original = (await f.thread(f.agent.id, opened.id)).find(event => event.kind === "message" && event.turnId === opened.turnId)!;
   await f.web().redact(opened.chatId, original.eventId, "withdraw-original-turn");
-  expect((await f.api(answer(opened.id), { ...body, choiceId: "0" })).status).toBe(422);
-  expect((await f.api(answer(opened.id), { ...body, text: "skip" })).status).toBe(400);
-  expect((await f.api(answer(opened.id), { ...body, result: {}, choiceId: undefined })).status).toBe(422);
-  await f.api(`${path}/${opened.id}/messages`, { key: "after", text: "Continue once" });
+  expect((await f.workApi(answer(opened.id), { ...body, choiceId: "0" })).status).toBe(422);
+  expect((await f.workApi(answer(opened.id), { ...body, text: "skip" })).status).toBe(400);
+  expect((await f.workApi(answer(opened.id), { ...body, result: {}, choiceId: undefined })).status).toBe(422);
+  await f.reply(f.agent.id, opened.id, "Continue once", "after");
   const reply = await f.web().answerCard(opened.chatId, card.cardId, body);
   expect(reply).toMatchObject({ status: "accepted", card: { status: "answered" } });
   expect((await f.web().answerCard(opened.chatId, card.cardId, body)).status).toBe("duplicate");
-  expect((await f.api(answer(opened.id), { ...body, idempotencyKey: "interrupted-turn-2" })).data.status).toBe("stale");
+  expect((await f.workApi(answer(opened.id), { ...body, idempotencyKey: "interrupted-turn-2" })).data.status).toBe("stale");
   await f.until(() => f.turns.length === 3, "queued turn starts");
   expect(f.turns.filter(turn => turn.text === "Continue once")).toHaveLength(1);
   for (const turn of f.turns.slice(1)) next(turn);
@@ -89,7 +89,7 @@ it("the owner opens a thread with a partner, which names it, sends work out of i
   expect(theirs).toMatchObject({ id: sent.session, parent: { agentId: f.agent.id, sessionId: id, chatId: `obs:${f.agent.id}:${id}` } });
   // The owner goes on in it, with a text as long as a message may be; two hours after the owner's last words it is out of sight.
   const long = "Now by week. " + "x".repeat(20_000);
-  expect((await f.api(`${path}/${id}/messages`, { text: long, key: "k2" })).status).toBe(202);
+  expect((await f.reply(f.agent.id, id, long, "k2")).status).toBe(200);
   const more = await f.turnOf(f.agent.id, 2);
   expect(more.text).toBe(long); end(more, "Done.");
   await f.until(async () => messages(await f.thread(f.agent.id, id)).length === 6 || undefined, "the answer");
@@ -239,7 +239,7 @@ it("lets a new recipient resolve a short selection from the prior reply in the s
   }, "source turn indexed");
 
   const choice = "选方案 1。";
-  await f.api(`${path}/${id}/messages`, { text: choice, key: "choice" });
+  await f.reply(f.agent.id, id, choice, "choice");
   const lead = await f.turnOf(f.agent.id, 1);
   const sent = await lead.call("partners", { message: { to: "dev" } });
   expect(sent.status).toBe("sent");
@@ -269,7 +269,7 @@ it("opens one thread for a full-sized owner message and reads the whole question
   expect(first.text).toContain("Continue the owner's task");
   end(first, answered);
   await f.until(async () => { await f.mau.completedTurns.tick(); return (await f.api(`/agents/${f.agent.id}/sessions`)).data.active[0]?.turns === 1; }, "indexed");
-  await f.api(`/agents/${f.agent.id}/sessions/${thread.session}/messages`, { key: "read", text: "Read it" });
+  await f.reply(f.agent.id, thread.session, "Read it", "read");
   const next = await f.turnOf(f.agent.id, 2);
   for (const [part, original] of [["asked", asked], ["answered", answered]] as const) {
     let cursor = 0, text = "";

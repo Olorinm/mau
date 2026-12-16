@@ -1,42 +1,9 @@
-import { mkdirSync, chmodSync } from "node:fs";
-import { dirname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { StoreLease } from "@agent-router/server";
+import { DurableStore as Store } from "@agent-router/server";
 
-/** Durable identity-scoped state. Network calls never run inside a transaction. */
-export class DurableStore {
-  readonly db: DatabaseSync;
-  readonly lease: StoreLease;
+/** Product queries over Router's identity-scoped document store. */
+export class DurableStore extends Store {
   constructor(path: string, identity: string) {
-    if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    this.db = new DatabaseSync(path);
-    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;
-      CREATE TABLE IF NOT EXISTS documents(collection TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL,
-      PRIMARY KEY(collection,id));
-      CREATE INDEX IF NOT EXISTS document_status ON documents(collection,json_extract(value,'$.status'));`);
-    if (path !== ":memory:") chmodSync(path, 0o600);
-    const previous = this.get<string>("meta", "identity");
-    if (previous && previous !== identity) { this.db.close(); throw new Error("store_identity_mismatch"); }
-    if (!previous) this.set("meta", "identity", identity);
-    this.lease = new StoreLease(this.db, path, "environment_coordinator_already_running");
-  }
-  get<T>(collection: string, id: string): T | undefined {
-    const row = this.db.prepare("SELECT value FROM documents WHERE collection=? AND id=?").get(collection, id);
-    return row ? JSON.parse(row.value as string) as T : undefined;
-  }
-  set(collection: string, id: string, value: unknown): void {
-    this.db.prepare("INSERT INTO documents VALUES(?,?,?) ON CONFLICT(collection,id) DO UPDATE SET value=excluded.value")
-      .run(collection, id, JSON.stringify(value));
-  }
-  insert(collection: string, id: string, value: unknown): boolean {
-    return this.db.prepare("INSERT OR IGNORE INTO documents VALUES(?,?,?)").run(collection, id, JSON.stringify(value)).changes === 1;
-  }
-  delete(collection: string, id: string): void {
-    this.db.prepare("DELETE FROM documents WHERE collection=? AND id=?").run(collection, id);
-  }
-  entries<T>(collection: string): Array<{ id: string; value: T }> {
-    return this.db.prepare("SELECT id,value FROM documents WHERE collection=? ORDER BY rowid").all(collection)
-      .map((row) => ({ id: row.id as string, value: JSON.parse(row.value as string) as T }));
+    super(path, identity, "environment_coordinator_already_running");
   }
   entriesByStatus<T>(collection: string, statuses: string[]): Array<{ id: string; value: T }> {
     if (!statuses.length) return [];
@@ -65,20 +32,4 @@ export class DurableStore {
     return Number(this.db.prepare(`DELETE FROM documents WHERE collection=? AND json_extract(value,'$.status') IN (${statuses.map(() => "?").join(",")})
       AND json_extract(value,'$.createdAt')<?`).run(collection, ...statuses, createdBefore).changes);
   }
-  /** All of `work` or none of it. Work that is already inside a transaction joins it. */
-  transaction<T>(work: () => T): T {
-    if (this.db.isTransaction) return work();
-    this.db.exec("BEGIN IMMEDIATE");
-    try { const result = work(); this.db.exec("COMMIT"); return result; }
-    catch (error) { this.db.exec("ROLLBACK"); throw error; }
-  }
-  /**
-   * Take or keep the 30-second coordination lease. A lease this owner already holds is written again only in its
-   * second half, so a coordinator may ask every second without writing every second.
-   */
-  acquireLease(owner: string, now = Date.now()): void {
-    this.transaction(() => this.lease.acquire(owner, now));
-  }
-  releaseLease(owner: string): void { this.lease.release(owner); }
-  close(): void { this.db.close(); }
 }

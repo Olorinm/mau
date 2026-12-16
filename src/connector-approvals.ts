@@ -1,3 +1,5 @@
+import { callPending, Settlements, transition, type ApprovalDesk } from "./owner-questions.js";
+export type { ApprovalDesk } from "./owner-questions.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { HostCall } from "@agent-router/server";
@@ -10,20 +12,6 @@ export interface ApprovalPort {
   operation(id: string): Promise<OperationView | undefined>;
   approve(owner: string, id: string, digest: string): Promise<{ outcome?: Record<string, unknown>; refused?: string }>;
   deny(id: string): Promise<{ refused?: string }>;
-}
-/**
- * Where the owner is asked when the run that needs the approval has no owner conversation of its own: a card in
- * another conversation, which belongs to no run. `open` throws when there is nowhere to ask.
- */
-export interface ApprovalDesk {
-  /**
-   * `connection` and `arguments` belong to a connector operation; a card that passes on what a partner's kernel asks
-   * has only its text. `choices` are the answers offered when they are not the desk's own approve and deny.
-   */
-  open(card: { id: string; summary: string; command?: string; deadlineAt: string; connection?: string; arguments?: unknown; choices?: Array<{ id: string; label: string; outcome?: "approved" | "rejected" | "answered" }> }): Promise<void>;
-  choice?(id: string): Promise<string | undefined>;
-  status(id: string): Promise<"pending" | "approved" | "denied" | "expired">;
-  withdraw(id: string): Promise<void>;
 }
 export const APPROVAL_PREFIX = "mau-approval:";
 const collection = "connector_approvals";
@@ -71,21 +59,18 @@ const deskId = (key: string) => `partner-approval-${createHash("sha256").update(
  * A run ended: the desk cards it left unanswered are withdrawn and their operations denied. A card of a run needs
  * no such step, because Router closes the cards of a run that ended.
  */
-export async function closeRunApprovals(store: DurableStore, port: ApprovalPort, agentId: string, runId: string, withdraw: (deskId: string) => Promise<void>) {
+export async function closeRunApprovals(store: DurableStore, port: ApprovalPort, agentId: string, runId: string, withdraw: (deskId: string) => Promise<void>, scope?: string) {
   for (const { id, value } of store.entriesByStatus<ApprovalRecord>(collection, ["pending"])) {
-    if (value.agentId !== agentId || value.runId !== runId || !value.desk) continue;
-    const closed = store.transaction(() => {
-      if (store.get<ApprovalRecord>(collection, id)?.status !== "pending") return false;
-      store.set(collection, id, { ...value, status: "settled", outcome: denied(value, "run_ended") }); return true;
-    });
+    if (value.agentId !== agentId || value.runId !== runId || (scope ? !id.startsWith(`${scope}:${runId}:`) : !value.desk)) continue;
+    const closed = transition<ApprovalRecord>(store, collection, id, "pending", "settled", { outcome: denied(value, "run_ended") });
     if (!closed) continue;
-    await withdraw(value.desk).catch(() => undefined);
+    if (value.desk) await withdraw(value.desk).catch(() => undefined);
     await port.deny(value.operationId).catch(() => undefined);
   }
 }
 
 export class ConnectorApprovals {
-  private readonly settling = new Map<string, Promise<void>>();
+  private readonly settling = new Settlements();
   constructor(private readonly store: DurableStore, private readonly scope: string, private readonly port: ApprovalPort,
     private readonly finish: (record: ApprovalRecord, outcome: unknown) => Promise<void>) {}
   private key(runId: string, callId: string) { return `${this.scope}:${runId}:${callId}`; }
@@ -146,8 +131,7 @@ export class ConnectorApprovals {
     for (const { id, value } of this.records(runId)) {
       let record = value;
       if (record.status === "pending") {
-        const live = hostCalls.some(call => call.id === record.callId && call.status === "pending");
-        if (!live || Date.parse(record.deadlineAt) <= Date.now()) {
+        if (!callPending(record, hostCalls)) {
           record = this.transition(id, "pending", "expired") ?? this.store.get<ApprovalRecord>(collection, id)!;
           if (record.desk && record.status === "expired") await desk?.withdraw(record.desk).catch(() => undefined);
         } else if (record.desk) {
@@ -178,27 +162,11 @@ export class ConnectorApprovals {
     // Settlement runs outside Router's input handling; calls() awaits it on the next poll.
     void this.settle(id).catch(() => undefined);
   }
-  async waitFor(runId: string) {
-    const prefix = `${this.scope}:${runId}:`;
-    await Promise.all([...this.settling].filter(([id]) => id.startsWith(prefix)).map(([, work]) => work));
-  }
+  waitFor(runId: string) { return this.settling.waitFor(`${this.scope}:${runId}:`); }
   private transition(id: string, from: Phase, to: Phase, patch: Partial<ApprovalRecord> = {}) {
-    return this.store.transaction(() => {
-      const current = this.store.get<ApprovalRecord>(collection, id);
-      if (current?.status !== from) return undefined;
-      const next = { ...current, ...patch, status: to };
-      this.store.set(collection, id, next);
-      return next;
-    });
+    return transition<ApprovalRecord>(this.store, collection, id, from, to, patch);
   }
-  private settle(id: string): Promise<void> {
-    let work = this.settling.get(id);
-    if (!work) {
-      work = this.settleOnce(id).finally(() => this.settling.delete(id));
-      this.settling.set(id, work);
-    }
-    return work;
-  }
+  private settle(id: string) { return this.settling.run(id, () => this.settleOnce(id)); }
   private async settleOnce(id: string) {
     let record = this.store.get<ApprovalRecord>(collection, id);
     if (!record || record.status === "pending" || record.status === "settled") return;

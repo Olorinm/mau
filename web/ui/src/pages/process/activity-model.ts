@@ -1238,6 +1238,13 @@ function partnerActivityTitle(item: ActivityItem): PartnerActivityTitle | null {
   const call = partnerCall(item);
   if (!call) return null;
   const status = activityItemStatus(item).toLowerCase();
+  if (call.action === "steer" && item.type === "tool") {
+    const outcome = productToolResult(item.result?.result ?? item.call?.result).status;
+    if (["unconfirmed", "uncertain", "unknown"].includes(String(outcome))) {
+      const text = translate("activity.threadSteerUnknown");
+      return { text, before: text, after: "", name: "" };
+    }
+  }
   const labels = PARTNER_ACTION_LABELS[call.action] ?? PARTNER_ACTION_LABELS.roster!;
   const running = status === "running";
   const failed = ["blocked", "incomplete", "rejected", "failed", "error"].includes(status);
