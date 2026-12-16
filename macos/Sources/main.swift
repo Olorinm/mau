@@ -600,7 +600,7 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
                 serviceStatusMenuItem?.title = "后台服务：任务结束后重启"
             } catch {
                 serviceStatusMenuItem?.title = "后台服务：重启请求未确认"
-                showFailure("无法确认安全重启请求，请在「设置 → 通用」检查重启回执。")
+                showFailure("无法确认安全重启请求，请从 Mau 菜单选择「查看服务日志」。")
             }
         }
     }
