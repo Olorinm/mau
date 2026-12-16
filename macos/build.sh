@@ -74,7 +74,7 @@ cp "$MACOS_DIR/Info.plist" "$PLIST"
 # Stamp version and local checkout defaults into Info.plist (no hardcoded user paths in source).
 VERSION="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).version)' "$REPO_ROOT/package.json" 2>/dev/null || echo "0.1.0")"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$PLIST" >/dev/null
-if [[ "${MAU_PORTABLE_BUILD:-}" != 1 ]]; then
+if [[ "${MAU_PORTABLE_BUILD:-}" != 1 && "${MAU_INCLUDE_REPO_ROOT:-}" == 1 ]]; then
   /usr/libexec/PlistBuddy -c "Add :MauRepoRoot string $REPO_ROOT" "$PLIST" >/dev/null
 fi
 /usr/libexec/PlistBuddy -c "Add :MauDefaultURL string $DEFAULT_URL" "$PLIST" >/dev/null

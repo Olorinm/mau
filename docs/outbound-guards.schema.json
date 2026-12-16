@@ -2,10 +2,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Mau outbound guards v1",
   "type": "object",
-  "additionalProperties": false,
+  "additionalProperties": true,
   "required": ["outboundGuards"],
   "properties": {
-    "adapterAgentId": { "$ref": "#/$defs/id" },
     "outboundGuards": {
       "type": "array",
       "maxItems": 8,

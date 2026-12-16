@@ -6,6 +6,7 @@
     "test/deploy-units.test.ts"
   ],
   "766d717b78e1dd33cd5e859846cc6d34e0fd19c3b2bd096fef62d83c671b158f": [
+    "test/employee-memory.test.ts",
     "test/partner-memory.test.ts"
   ],
   "84f69cb2ff2a985b0d09bf6513385a6386d46ee049fcc30c6bc3f07d9b79b187": [

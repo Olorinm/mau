@@ -103,7 +103,10 @@ try {
     "node_modules/@olorinm/agent-host/dist/service/cli.js",
   ])
     if (!existsSync(entry)) throw Error("Missing " + entry);
-  execFileSync("tar", ["-czf", destination, ...files, "-C", stage, "bin", "LICENSE.node", ...(desktop ? ["macos/Mau.app"] : [])], {
+  const ownerArgs = desktop
+    ? ["--uid", "0", "--gid", "0", "--uname", "", "--gname", ""]
+    : ["--owner=0", "--group=0", "--numeric-owner"];
+  execFileSync("tar", [...ownerArgs, "-czf", destination, ...files, "-C", stage, "bin", "LICENSE.node", ...(desktop ? ["macos/Mau.app"] : [])], {
     env: { ...process.env, COPYFILE_DISABLE: "1" },
     stdio: "inherit",
   });

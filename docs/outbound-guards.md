@@ -4,7 +4,6 @@ Mau reads `outbound-guards.json` beside the service's `mau.json` at startup. The
 
 ```json
 {
-  "adapterAgentId": "5c06ee8e-d48a-4e2d-a4e8-f1d48d50ecda",
   "outboundGuards": [
     {
       "match": { "external": true },
@@ -16,7 +15,7 @@ Mau reads `outbound-guards.json` beside the service's `mau.json` at startup. The
 }
 ```
 
-Use a real stable agent UUID for `adapterAgentId` and for a per-agent selector such as `{"agentId":"5c06ee8e-d48a-4e2d-a4e8-f1d48d50ecda"}`. Selectors are exclusive within a rule. Every matching command must allow the operation, in file order. The first rejection or fault stops that check. The list defaults to no protection if the file is absent. An invalid file fails startup. V1 rejects installation on managed or plain HTTP Hosts. A guide path is shown to sending agents. Give them read access to that guide only. Editing the configuration requires restarting Mau. The next eligible roster includes the new hint when its text changes.
+Mau ignores unknown top-level adapter settings. Rules and their selectors reject unknown fields. Use a stable agent UUID for a per-agent selector such as `{"agentId":"5c06ee8e-d48a-4e2d-a4e8-f1d48d50ecda"}`. Selectors are exclusive within a rule. Every matching command must allow the operation, in file order. The first rejection or fault stops that check. The list defaults to no protection if the file is absent. An invalid file fails startup. V1 rejects installation on managed or plain HTTP Hosts. A guide path is shown to sending agents. Give them read access to that guide only. Editing the configuration requires restarting Mau. The next eligible roster includes the new hint when its text changes.
 
 ## Process protocol
 
@@ -47,7 +46,7 @@ The second invocation receives a check. For example, this is a preview with synt
 * `agent.message` checks known partner content at preflight, including the assembled recipient-specific discussion and previous answers. Owner work submissions can include uploaded and quoted attachments. Preflight does not reserve files, claim tasks or predict request keys. All actual linked starts are checked again at `dispatch`, including web and channel turns, offline deliveries and recovered checks. The target then includes the binding. The payload contains the final Host request, including input, context, settings, runtimeId, sessionId, requestKey and other supplied fields. A delegated input is JSON encoded as a string. Check all outgoing fields, including sender data. Local admission grants are removed before dispatch. Source is owner, delegation, schedule or channel.
 * Each attachment keeps its metadata. Base64 data is replaced in the hook input by an absolute `path`, `bytes` and lowercase hexadecimal `sha256`. Read the private snapshot during the invocation. The transport sends the corresponding retained original bytes. Do not depend on snapshot names, modify files or retain their contents.
 * `agent.steer` gets `{runId,input}` and `agent.resolve` gets `{runId,callId,result}` at dispatch with source `unknown`. A refused answer is withdrawn locally and the run is scheduled for cancellation. Remote confirmation is asynchronous.
-* `file.upload` checks the whole batch at dispatch before any remote path operation. The optional local file adapter reads the native default file on each batch. Set `adapterAgentId` when using any per-agent selector. The source is `local`, target is `{external:true,transport:"local",agentId?}`. The payload has `directories` (destination paths) and `files` (each has name, absolute source, destination, path, bytes, sha256 and executable). Check every path and the content of every file. One refusal stops the whole batch. A later network failure can still interrupt an approved transfer.
+* `file.upload` checks the whole batch at dispatch before any remote path operation. The optional local file adapter reads the native default file on each batch. Configure the adapter with the target agent UUID when using a per-agent selector. The source is `local`. The target includes `external: true`, the adapter transport and the agent ID when available. The payload has `directories` (destination paths) and `files` (each has name, absolute source, destination, path, bytes, sha256 and executable). Check every path and the content of every file. One refusal stops the whole batch. A later network failure can still interrupt an approved transfer.
 
 The two valid responses are illustrated below. Free-form reason (160 characters) and hint (240 characters) are optional. The rule code uses the same syntax as policyVersion. Mau generates safe feedback locally and never forwards hook text or stderr.
 

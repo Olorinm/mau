@@ -34,6 +34,27 @@ const entry = (mode: string) => ({ match: { external: true }, timeoutMs: 5000, c
 const check = { phase: "dispatch", operation: "agent.message", source: "delegation",
   payload: { input: "ok", attachments: [{ name: "a", mediaType: "text/plain", data: "YQ==" }] } } as const;
 
+it("ignores adapter settings only at the top level and enforces the configured guard", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "guard-extension-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "outbound-guards.json");
+  const rule = entry("block");
+  const config = { adapterAgentId: target.agentId, outboundGuards: [rule] };
+  expect(guardConfig.parse(config)).toEqual({ outboundGuards: [rule] });
+  writeFileSync(file, JSON.stringify(config), { mode: 0o600 });
+  await expect(readGuards(dir).factory(target)!(check)).rejects.toThrow("policy_block");
+  for (const invalid of [
+    { adapterAgentId: target.agentId },
+    { ...config, outboundGuards: [{ ...rule, bypass: true }] },
+    { ...config, outboundGuards: [{ ...rule, match: { external: true, extra: true } }] },
+    { ...config, outboundGuards: [{ ...rule, match: { agentId: target.agentId, extra: true } }] },
+    { ...config, outboundGuards: Array(9).fill(rule) },
+  ]) {
+    writeFileSync(file, JSON.stringify(invalid));
+    expect(() => readGuards(dir)).toThrow("invalid_outbound_guards_config");
+  }
+});
+
 it("applies every matching rule in order and never permits incomplete checks", async () => {
   const rules = (...modes: string[]) => new OutboundGuards(guardConfig.parse({ outboundGuards: modes.map(entry) }).outboundGuards);
   expect(rules("allow").factory({ ...target, external: false })).toBeUndefined();

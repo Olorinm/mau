@@ -15,7 +15,10 @@ const rule = z.strictObject({
   timeoutMs: z.number().int().min(100).max(10000),
   rulesFile: path.max(256).optional(),
 });
-export const guardConfig = z.strictObject({ outboundGuards: z.array(rule).max(8), adapterAgentId: id.optional() });
+export const guardConfig = z.object({
+  // Local adapters can extend the envelope. Only validated rules reach the dispatcher.
+  outboundGuards: z.array(rule).max(8),
+});
 type Rule = z.infer<typeof rule>;
 const version = z.literal(1);
 const tag = z.string().regex(/^[A-Za-z0-9_.-]{1,48}$/);
