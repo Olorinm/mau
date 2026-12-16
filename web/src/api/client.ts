@@ -57,6 +57,13 @@ export interface PartnerView {
   waiting: { messages: number; approvals: number };
   sharesEnvironmentOf?: string; recruitedBy?: PartnerRef; recruitedAt?: string; dismissedAt?: string;
 }
+export interface UsageReport {
+  now: number; local: boolean;
+  total: SessionUsage & { turns: number };
+  buckets: { at: number; input: number }[];
+  agents: { agentId: string; name?: string; measured: boolean; input: number; cached: number; output: number }[];
+  topics: { agentId: string; name?: string; title?: string; main: boolean; peak: number }[];
+}
 export interface SessionUsage {
   input: number; cached: number; output: number; durationMs: number;
   context?: number; capacity?: number; measured: boolean;
@@ -172,6 +179,8 @@ const agent = (id: string) => `/agents/${encodeURIComponent(id)}`;
 
 export function mauApi(token: string) {
   return {
+    usage: (range: "24h" | "7d", scope: "mau" | "all") =>
+      request<UsageReport>(mau + "/usage?range=" + range + "&scope=" + scope, { token, timeoutMs: 120_000 }),
     account: () => request<{ owner: string }>(mau + "/account", { token }),
     /** The owner's apps. `configured` is false while the deployment has no app service. */
     apps: () => request<{ configured: boolean; data: AppSummary[] }>(mau + "/apps", { token }),

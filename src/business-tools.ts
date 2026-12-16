@@ -122,7 +122,7 @@ export class BusinessTools {
     return host;
   }
 }
-export interface CompletedPartnerTurn { admission: RunAdmission; runId: string; sessionId: string; sessionKey: string; input: string; inputRole?: "user" | "tool"; answer: string; }
+export interface CompletedPartnerTurn { createdAt?: number; finishedAt?: number; admission: RunAdmission; runId: string; sessionId: string; sessionKey: string; input: string; inputRole?: "user" | "tool"; answer: string; }
 /** Records a site the owner allowed for a browser connection: always, or with `task` for that conversation only. */
 export interface SitePort { allowSite(owner: string, connection: string, site: string, task?: string): Promise<void>; }
 /**
@@ -312,7 +312,9 @@ export class BusinessHost extends SandboxHost {
     if (!grant?.admission || !turn || this.store.get("business_turn_observed", key)) return;
     // The observer only enqueues local work; no model or remote calls on the foreground path.
     try {
-      this.completed({ ...turn, admission: grant.admission, runId: run.id, answer: run.answer });
+      this.completed({ ...turn, admission: grant.admission, runId: run.id, answer: run.answer,
+        ...(typeof run.createdAt === "string" && { createdAt: Date.parse(run.createdAt) }),
+        ...(typeof run.finishedAt === "string" && { finishedAt: Date.parse(run.finishedAt) }) });
       this.store.set("business_turn_observed", key, true);
       this.store.delete("business_observation_errors", key);
     } catch {
