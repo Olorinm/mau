@@ -57,6 +57,17 @@ export interface PartnerView {
   waiting: { messages: number; approvals: number };
   sharesEnvironmentOf?: string; recruitedBy?: PartnerRef; recruitedAt?: string; dismissedAt?: string;
 }
+export interface UsageReport {
+  now: number; local: boolean;
+  total: SessionUsage & { turns: number };
+  buckets: { at: number; input: number }[];
+  agents: { agentId: string; name?: string; measured: boolean; input: number; cached: number; output: number }[];
+  topics: { agentId: string; name?: string; title?: string; main: boolean; peak: number }[];
+}
+export interface SessionUsage {
+  input: number; cached: number; output: number; durationMs: number;
+  context?: number; capacity?: number; measured: boolean;
+}
 /**
  * A session a partner works in beside its conversation with the owner: a thread. The owner opened it (`startedBy.id`
  * is empty), the partner opened it itself, or another partner sent the work. `chatId` is the chat its events are read from.
@@ -66,6 +77,7 @@ export interface PartnerThread {
   sourceEventId?: string;
   discussion?: LiveRound;
   discussions?: LiveRound[];
+  usage?: SessionUsage;
   id: string; chatId: string; title: string; startedBy: PartnerRef; createdAt: string; lastAt: string; turns: number; tokens?: number;
   working: boolean; waitingForPartner?: boolean; autoTitle?: boolean;
   /** The owner's last words in it: what the owner remembers it by. */
@@ -74,7 +86,7 @@ export interface PartnerThread {
   hot?: boolean;
   archived?: boolean;
   /** The threads this one sent work to, and the one it was sent from. */
-  delegated?: Array<{ agentId: string; sessionId: string; chatId: string }>;
+  delegated?: Array<{ active?: { messageId: string; createdAt: string }[]; agentId: string; sessionId: string; chatId: string }>;
   parent?: { agentId: string; sessionId: string; chatId: string };
 }
 /** Where a new partner runs: in an environment of its own, in another partner's (on its main kernel unless one is named), or on the owner's computer. */
@@ -170,6 +182,8 @@ const agent = (id: string) => `/agents/${encodeURIComponent(id)}`;
 
 export function mauApi(token: string) {
   return {
+    usage: (range: "24h" | "7d", scope: "mau" | "all") =>
+      request<UsageReport>(mau + "/usage?range=" + range + "&scope=" + scope, { token, timeoutMs: 120_000 }),
     account: () => request<{ owner: string }>(mau + "/account", { token }),
     /** The owner's apps. `configured` is false while the deployment has no app service. */
     apps: () => request<{ configured: boolean; data: AppSummary[] }>(mau + "/apps", { token }),
@@ -220,7 +234,7 @@ export function mauApi(token: string) {
      * or with `before` the ones that began before that thread. `earlier`: the thread to ask before for the page before this one.
      */
     sessions: (id: string, page: { before?: string; limit?: number } = {}) =>
-      request<{ data: PartnerThread[]; earlier: string | null; active?: PartnerThread[] }>(mau + agent(id) + "/sessions"
+      request<{ mainUsage?: SessionUsage; data: PartnerThread[]; earlier: string | null; active?: PartnerThread[] }>(mau + agent(id) + "/sessions"
         + (page.before ? `?before=${encodeURIComponent(page.before)}${page.limit ? `&limit=${page.limit}` : ""}` : ""), { token }),
     /** Open a thread with a partner as the owner, on a message when `quote` carries one. The same key is the same thread. */
     openSession: (id: string, body: { text: string; key: string; attachments?: string[]; quote?: { by: string; text: string; eventId?: string } }) =>

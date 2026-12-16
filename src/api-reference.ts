@@ -102,6 +102,7 @@ export const mauApiReference: ApiRoute[] = [
   { ...route("GET", "/tokens", "The owner's access tokens, newest first, without their secrets; for the signed-in owner only."), scope: "owner" },
   route("POST", "/tokens", "Create an access token that lets an Access service token of the owner do more than read; the answer has the token, once.", apiInput.newToken, "owner"),
   route("DELETE", "/tokens/:id", "Revoke an access token.", undefined, "owner"),
+  { ...route("GET", "/usage", "Summarize usage and time over range=24h or 7d. Only scope=all on a native local installation includes local tool logs. The default scope is mau."), scope: "owner" },
   { ...route("GET", "/local/idle", "Check for running turns and pending inputs across the owner's conversations."), scope: "owner" },
   route("POST", "/local/restart", "Ask the local macOS LaunchAgent to restart once active conversations are idle.", apiInput.restart, "owner"),
 

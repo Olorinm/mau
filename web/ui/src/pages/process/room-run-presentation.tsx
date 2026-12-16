@@ -550,7 +550,7 @@ function RoomRunDetailsBlock(props: {
   const summaryText = live
     ? incoming.length && !items.length && !total
       ? [...origin, ...(props.agentPresentation?.label === (zh ? "正在执行" : "Running") ? [liveSummary] : [])].join(" · ")
-      : liveSummary
+      : [liveSummary, props.duration].filter(Boolean).join(" · ")
     : props.placeholder?.label || [
       ...origin,
       settled ? "" : statusLabel,

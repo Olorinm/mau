@@ -1489,3 +1489,95 @@ it.skipIf(!built)("resumes a long running thread without painting a partial back
     later.resolve();
   }
 }, 45000);
+
+it.skipIf(!built)("folds long pastes per thread and sends the original text, with a read-only live delegation", async () => {
+  const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id, end = f.hold();
+  const owner = "@alice:example.test";
+  const thread = await f.mau.partners.open(owner, id, "核对本周进展", "review");
+  const first = await f.turnOf(id);
+  await first.call("partners", { recruit: { name: "数据分析师", duty: "检查数据" } });
+  await first.call("partners", { message: { to: "数据分析师", title: "数据检查", text: "核对本周数据" } });
+  const child = await f.turnOf(f.partner("数据分析师").id);
+  expect(f.mau.partners.threads(owner, id).data[0]?.delegated?.[0]?.active).toHaveLength(1);
+  end(first, "已请数据分析师核对本周数据。");
+  const { page, errors } = await browser(f);
+  await openChat(page, f, id);
+  await page.locator(`[data-thread-row="${thread.id}"]`).click();
+  const panel = page.locator(`[data-thread-page="${thread.id}"]`), editor = panel.locator("textarea");
+  await see(panel.locator(".mau-run[data-run-id]")).toHaveCount(2);
+  await see(panel.getByRole("button", { name: "停止运行", exact: true })).toHaveCount(0);
+  const paste = (text: string) => editor.evaluate((node, value) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", value);
+    return node.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  }, text);
+  expect(await paste("🙂".repeat(200))).toBe(true);
+  expect(await paste("行\n".repeat(3))).toBe(true);
+  expect(await paste("字".repeat(201))).toBe(false);
+  const card = panel.locator("[data-clip]");
+  await see(card).toHaveCSS("height", "54px");
+  await card.locator(".opengrove-attachment-remove").click();
+  await see(card).toHaveCount(0);
+  const text = "第一行\n第二行\n第三行\n第四行\n第五行";
+  expect(await paste(text)).toBe(false);
+  await card.locator(".mau-clip-view").click();
+  await see(page.locator(".mau-preview-text")).toHaveText(text);
+  await page.keyboard.press("Escape");
+  await editor.fill("请补充以下内容");
+  await editor.press("Enter");
+  const followup = await f.turnOf(id, 1);
+  expect(followup.text).toBe("请补充以下内容\n\n" + text);
+  await see(card).toHaveCount(0);
+  end(followup);
+  end(child);
+  expect(errors).toEqual([]);
+}, 60000);
+
+it.skipIf(!built)("reads real completed-turn usage in the composer and switches settings filters without polling", async () => {
+  const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id, end = f.hold();
+  const thread = await f.mau.partners.open("@alice:example.test",id, "核对周报中的数据", "usage");
+  const first = await f.turnOf(id);
+  const run = f.runs.get(first.runId)!;
+  const at = Date.now();
+  Object.assign(run.record, { createdAt: new Date(at-1938000).toISOString(), finishedAt: new Date(at).toISOString() });
+  run.events.push({ type: "session.bound", threadId: "weekly" },
+    {type:"usage", scope:"session", threadId:"weekly", contextUsed:228000, contextSize:400000},
+    {type:"usage", scope:"turn", inputTokens:172000, cachedInputTokens:3828000, outputTokens:309040});
+  end(first,"已核对各项数据。");
+  await f.until(async () => {
+    await f.mau.completedTurns.tick();
+    return f.store(store => store.get<SessionUse>("partner_session_use", id + ":" + thread.id));
+  }, "completed usage");
+  expect((await f.api("/usage?scope=mau&range=24h")).data.total).toMatchObject({ measured: true, durationMs: 1938000 });
+  expect((await f.api("/usage?range=bad")).status).toBe(400);
+  const { page, errors } = await browser(f);
+  const requests: string[] = [];
+  page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text()); });
+  page.on("request", req => { if (req.url().includes("/usage?")) requests.push(new URL(req.url()).search); });
+  await page.emulateMedia({ colorScheme: "light" });
+  await openChat(page, f, id);
+  await page.locator(`[data-thread-row="${thread.id}"]`).click();
+  const meter = page.locator(".mau-meter");
+  await meter.hover();
+  const readout = page.locator(".mau-readout");
+  await see(readout.locator("div span:last-child")).toHaveText(["228K / 400K","95.7%","32m 18s","$4.20"]);
+  await meter.click();
+  await page.mouse.move(0,0);
+  await see(readout).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => { location.hash = "#/settings/usage"; });
+  const settings = page.locator(".mau-usage");
+  await see(settings.locator(".mau-stick")).toHaveCount(24);
+  await see(settings).toContainText("示例费率估算");
+  await see(settings).toContainText("核对周报中的数据");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await see(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await settings.getByText("仅 Mau 团队",{exact:true}).click();
+  await page.getByRole("option",{name:"全部本机工具"}).click();
+  await see(settings.locator(".mau-stick")).toHaveCount(24);
+  await settings.getByText("过去 24 小时",{exact:true}).click();
+  await page.getByRole("option",{name:"近 7 天"}).click();
+  await see(settings.locator(".mau-stick")).toHaveCount(7);
+  expect(requests).toEqual(["?range=24h&scope=mau","?range=24h&scope=all","?range=7d&scope=all"]);
+  expect(errors).toEqual([]);
+}, 60000);

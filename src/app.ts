@@ -25,7 +25,10 @@ import { ProactiveWork, confirmationCard, confirmationEvent, type ProactivePort 
 import { NativePartnerTools } from "./native-work.js";
 import { PARTNERS_DESCRIPTION } from "./partner-text.js";
 import { Partners, PartnerError, environmentPresence } from "./partners.js";
-import { runContextTokens } from "./context-size.js";
+import { homedir } from "node:os";
+import { localOwner } from "./local-login.js";
+import { UsageStore, type Measurement } from "./usage.js";
+import { emptyMeasurement, runContextTokens } from "./context-size.js";
 import { ExternalPartners } from "./external-partners.js";
 import { closeRunApprovals } from "./connector-approvals.js";
 import { SessionHistory, historyQuery } from "./session-history.js";
@@ -102,6 +105,8 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   // local mode (`src/local-login.ts`). The console's chat source is Router's ledger, which Router always serves.
   if (!edgeIdentity && !dependencies.router?.authenticate) throw new Error("edge_identity_required");
   const tokens = new AccessTokens(businessStore);
+  const usage = new UsageStore(join(config.stateDir, "usage.sqlite"),
+    options.environments.execution === "native" && !edgeIdentity ? homedir() : undefined);
   const routerConfig: ServiceConfig = { ...config, stateDir: join(config.stateDir, "router"), ...(edgeIdentity ? { edgeIdentity } : {}) };
   const router = createRouter(routerConfig, {
     dependencies: {
@@ -248,18 +253,24 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   };
   const proactive = new ProactiveWork(proactiveStore, proactivePort);
   /** How full a session's context was after a run, read from the run's events at the partner's Host without waking it. */
-  const contextAfter = async (agentId: string, runId: string, title:(text:string)=>void) => {
+  const contextAfter = async (agentId: string, runId: string, title:(text:string)=>void, collect: (data: Measurement) => void) => {
     const external = router.hostLinks.get(agentId);
     if (external && externals.supportsSessions(agentId)) {
       const binding = hostOf(router.service.agent(agentId).owner, agentId)?.binding;
       if (!binding || !external.online) return undefined;
-      return runContextTokens(new HttpAgentHost(router.hostLinks.http(agentId, binding)), runId,title);
+      return runContextTokens(new HttpAgentHost(router.hostLinks.http(agentId, binding)), runId,title,collect);
     }
     const binding = environments.readyBindings().find(item => item.agentId === agentId);
-    return binding ? runContextTokens(new HttpAgentHost(environments.http(agentId, binding.operationId, false, { activity: false })), runId,title) : undefined;
+    return binding ? runContextTokens(new HttpAgentHost(environments.http(agentId, binding.operationId, false, { activity: false })), runId,title,collect) : undefined;
   };
   const completedTurns = new CompletedTurns(businessStore, history, sessions,
-    async (owner, agentId, sessionId, runId) => partners.sessions.used(owner, agentId, sessionId, await contextAfter(agentId, runId,text=>partners.sessions.suggestTitle(sessionId,owner,agentId,text)).catch(() => undefined)),
+    async (owner, agentId, sessionId, runId, timing) => {
+      let data = emptyMeasurement();
+      const size = await contextAfter(agentId, runId, text => partners.sessions.suggestTitle(sessionId,owner,agentId,text),
+        measured => { data = measured; }).catch(() => undefined);
+      partners.sessions.used(owner, agentId, sessionId, size);
+      usage.record({ owner, agentId, sessionId, runId, ...timing, ...data });
+    },
     async (agentId, sessionId, reference) => {
       const ledger = (await routerOf(agentId))?.communication?.ledger;
       const display = ledger?.eventByKey(sessionId, "work:" + reference)?.body.display as { threadOpening?: { asked?: string } } | undefined;
@@ -407,6 +418,20 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   };
   const ownerLedgers = (owner: string) => router.service.agents(owner).map(({ id }) => router.service.hubs.hub(owner).resolve(`dm:${id}`));
   const restart = serving.restart && new LocalRestart(businessStore, serving.restart, ownerLedgers);
+  product.get("/usage", async (req,res) => {
+    const owner = tokenOwner(res);
+    const { scope, range } = z.object({ scope: z.enum(["mau","all"]).default("mau"),
+      range: z.enum(["24h","7d"]).default("24h") }).parse(req.query);
+    const report = await usage.report(owner, range, owner === localOwner(config.serverName) ? scope : "mau");
+    const names = new Map(router.service.agents(owner).map(agent => [agent.id,agent.name]));
+    res.set("Cache-Control","no-store").json({ ...report,
+      agents: report.agents.map(agent => ({ ...agent, name: names.get(agent.agentId) })),
+      topics: report.topics.map(({ agentId, sessionId, peak, main }) => {
+        const session = partners.sessions.get(String(sessionId));
+        const title = session?.owner === owner && session.agentId === agentId ? session.title : undefined;
+        return { agentId, peak, main: !!main, title, name: names.get(String(agentId)) };
+      }) });
+  });
   product.get("/local/idle", (_req,res) => {
     const idle = ownerLedgers(tokenOwner(res)).every(({ledger}) => ledger.sessions().every(({sessionKey}) => {
       const { queuedInputs, activeTurns } = ledger.busy(sessionKey);
@@ -680,7 +705,11 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   product.get("/agents/:id/sessions", (req, res) => {
     const owner = res.locals.owner as string;
     const page = z.object({ before: z.string().max(160).optional(), limit: z.coerce.number().int().min(1).max(200).optional() }).parse(req.query);
-    res.json(partners.threads(owner, router.service.owned(String(req.params.id), owner).id, page));
+    const id = router.service.owned(String(req.params.id), owner).id;
+    const threads = partners.threads(owner, id, page);
+    const withUsage = (thread: typeof threads.data[number]) => ({ ...thread, usage: usage.session(owner,id,thread.id) });
+    res.json({ ...threads, data: threads.data.map(withUsage), active: threads.active?.map(withUsage),
+      mainUsage: usage.session(owner,id) });
   });
   product.post("/agents/:id/sessions", async (req, res) => {
     const { text, key, quote, attachments } = apiInput.sessionOpen.parse(req.body);
@@ -775,7 +804,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     attach: (server: Server) => { sshServers.add(attachSsh(server, async req => (await authenticateRequest(req)).ownerId,
       (owner, agentId, keyId) => environments.connectSsh(owner, agentId, keyId),
       (req, socket, head) => router.upgrade(req, socket, head))); },
-    close: async () => { restart?.close(); for (const close of sshServers) close(); await proactive.close(); await partners.close(); await completedTurns.close(); await nativeRelay.close(); await environments.close(); externals.close(); await router.close(); await connectorRuntime?.close(); proactiveStore.close(); businessStore.close(); } };
+    close: async () => { restart?.close(); for (const close of sshServers) close(); await proactive.close(); await partners.close(); await completedTurns.close(); await usage.close(); await nativeRelay.close(); await environments.close(); externals.close(); await router.close(); await connectorRuntime?.close(); proactiveStore.close(); businessStore.close(); } };
 }
 
 function assertThreadText(text: string) {

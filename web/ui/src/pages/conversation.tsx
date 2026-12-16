@@ -68,8 +68,11 @@ export interface ComposerCommand {
   /** Only local commands intercept submission. Native commands go to the partner as plain text. */
   onSubmit?(args: string): void;
 }
-export type ConversationComposer = ComponentProps<typeof ChatComposer> & {
+export type ConversationComposer = Omit<ComponentProps<typeof ChatComposer>, "attachments"> & {
   sendDisabled?: boolean;
+  footerMeter?: ReactNode;
+  onPreviewClip?(id: string): void;
+  onLongText?(text: string): void;
   onAttachmentClick?(): void;
   onFiles?(files: File[]): void;
   attachments?: readonly ComposerAttachment[];
@@ -263,6 +266,8 @@ export function Conversation({
           roomTitle: "",
           placeholder: composer.placeholder,
           draft,
+          footerMeter: composer.footerMeter,
+          onPreviewClip: composer.onPreviewClip,
           selectedCommand: selected?.name,
           onRemoveCommand: removeCommand,
           disabled: composer.disabled,
@@ -321,6 +326,13 @@ export function Conversation({
             composer.attachments?.find((item) => item.id === id)?.onRemove(),
           onCancelReply: () => composer.reply?.onCancel(),
           onPaste: (event) => {
+            const text = event.clipboardData.getData("text/plain");
+            if (composer.onLongText && !composer.disabled && !event.clipboardData.files.length
+                && (text.split(/\r\n?|\n/, 5).length >= 5 || Array.from(text.slice(0, 402)).length > 200)) {
+              event.preventDefault();
+              composer.onLongText(text);
+              return;
+            }
             const files = Array.from(event.clipboardData.files);
             if (files.length && composer.onFiles && !composer.disabled) {
               event.preventDefault();

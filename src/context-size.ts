@@ -7,6 +7,8 @@
  * size in their events), or what it reported cannot be told to be the session's own or its last. A size that is not
  * known is never acted on; a wrong one would be.
  */
+import type { Measurement } from "./usage.js";
+
 const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const sum = (...values: unknown[]) => {
   const numbers = values.filter((value): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0);
@@ -49,6 +51,53 @@ export function contextTokens(event: Record<string, unknown>, thread?: string): 
   return undefined;
 }
 
+export const emptyMeasurement = (): Measurement => ({ input: 0, cached: 0, output: 0, peak: 0, measured: false });
+
+// A Codex session total includes previous turns. Its last request is incremental,
+// with the cache already included. ACP, Pi and Claude report cache separately.
+function measureRun() {
+  const result = emptyMeasurement();
+  let previousTotal: number | undefined;
+  const add = (input: unknown, cached: unknown, output: unknown, replace = false) => {
+    if (sum(input, cached, output) === undefined) return;
+    if (replace) result.input = result.cached = result.output = 0;
+    result.measured = true;
+    result.input += sum(input) ?? 0;
+    result.cached += sum(cached) ?? 0;
+    result.output += sum(output) ?? 0;
+  };
+  return { result, observe(event: Record<string, unknown>, thread: string | undefined, tokens: number | undefined) {
+    if (thread) result.thread = thread;
+    if (tokens !== undefined) {
+      result.context = tokens;
+      result.peak = Math.max(result.peak, tokens);
+    }
+    if (event.parentCallId || thread && event.threadId && event.threadId !== thread) return;
+    if (event.type === "usage") {
+      const capacity = sum(event.contextSize);
+      if (capacity) result.capacity = capacity;
+      if (event.scope === "turn" || event.scope === "native" || event.scope === "response")
+        add(event.inputTokens, event.cachedInputTokens, event.outputTokens, event.scope !== "response");
+      return;
+    }
+    if (event.type !== "native.notification" || tokens === undefined) return;
+    const notification = object(event.notification), params = object(notification.params);
+    if (notification.method === "thread/tokenUsage/updated") {
+      const usage = object(params.tokenUsage), last = object(usage.last), total = object(usage.total);
+      const capacity = sum(usage.modelContextWindow);
+      if (capacity) result.capacity = capacity;
+      const counter = sum(total.totalTokens) ?? sum(total.inputTokens, total.outputTokens);
+      if (counter !== undefined && counter === previousTotal) return;
+      previousTotal = counter;
+      const cached = Math.min(tokens, sum(last.cachedInputTokens) ?? 0);
+      add(tokens - cached, cached, last.outputTokens);
+    } else if (notification.method === "session/update") {
+      const capacity = sum(object(params.update).size);
+      if (capacity) result.capacity = capacity;
+    }
+  } };
+}
+
 /** The events of one run, as a Host serves them. */
 export interface RunEvents { events(runId: string, after: number, limit?: number): Promise<{ events: Array<{ event: Record<string, unknown> }>; cursor: number; hasMore: boolean }> }
 
@@ -58,16 +107,19 @@ const EVENT_PAGES = 200;
  * The context size after a run: what the last event of its own thread that states one says. Only a run whose events
  * were read to the last one says so: a size from the middle of a run is an earlier size.
  */
-export async function runContextTokens(host: RunEvents, runId: string, onTitle?:(title:string)=>void): Promise<number | undefined> {
+export async function runContextTokens(host: RunEvents, runId: string, onTitle?:(title:string)=>void, onUsage?: (data: Measurement) => void): Promise<number | undefined> {
+  const usage = measureRun();
   let tokens: number | undefined, thread: string | undefined, after = 0;
   for (let pages = 0; pages < EVENT_PAGES; pages++) {
     const page = await host.events(runId, after, 500);
     for (const { event } of page.events) {
       if (event.type === "session.bound" && typeof event.threadId === "string") thread = event.threadId;
       else if(event.type==="session_info" && !event.parentCallId && typeof event.title==="string" && thread && event.threadId===thread) onTitle?.(event.title);
-      else tokens = contextTokens(event, thread) ?? tokens;
+      const current = contextTokens(event, thread);
+      usage.observe(event, thread, current);
+      tokens = current ?? tokens;
     }
-    if (!page.hasMore) return tokens;
+    if (!page.hasMore) { onUsage?.(usage.result); return tokens; }
     if (page.cursor === after) return undefined;
     after = page.cursor;
   }

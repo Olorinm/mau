@@ -134,7 +134,8 @@ export const partnersInput = oneOperation({
 });
 const openingInput = z.object({
   title: z.string().trim().min(1).max(200).describe("Short title for the new thread."),
-  quote: z.number().int().min(1).max(QUOTED_ROUNDS).optional().describe("Number of earlier rounds to carry along verbatim."),
+  context: z.enum(["fresh", "quote", "fork"]).optional().describe("Default fresh. Supplying quote implies quote mode unless context is explicit. Use fork only to inherit a full debugging session with tool results."),
+  quote: z.number().int().min(1).max(QUOTED_ROUNDS).optional().describe("Earlier rounds to carry verbatim (default one in quote mode, ignored in fresh mode)."),
   progress: z.string().max(500).optional().describe("Essential checkpoint or job IDs only, if needed. No summary required."),
 }).strict();
 const threadId = z.string().min(1).max(160);
@@ -929,19 +930,21 @@ export class Partners {
     if (asked === undefined || (!asked && !sourceWithFiles(core.ledger, admission.reference))) throw place;
     const { owner, agentId } = admission, self = this.self(admission);
     const id = this.threadId(admission), source = core.ledger.contextFor(origin.sessionId);
-    const quotes = !input.quote ? [] : this.quoted((this.port.rounds?.(owner, agentId, source, input.quote) ?? [])
+    const context = input.context ?? (input.quote ? "quote" : "fresh");
+    const count = context === "fresh" ? 0 : input.quote ?? (context === "quote" ? 1 : 0);
+    const quotes = !count ? [] : this.quoted((this.port.rounds?.(owner, agentId, source, count) ?? [])
       .flatMap(round => [{ by: round.by, text: round.asked }, { by: "you", text: round.answered }]), asked);
     // These ACP adapters share the source's live tool connection across native
     // forks. A fresh thread keeps both conversations usable at the same time.
     const kernel = this.port.kernel(agentId);
     const plan: Transfer = { title, source, asked: intent.kind === "discussion" ? intent.plan.messages[0]!.ownerAsked! : asked, quotes, intent, by: { id: agentId, name: self.name },
       ...(input.progress?.trim() ? { progress: input.progress.trim() } : {}),
-      status: kernelProfile(kernel).independentFork ? "waiting" : "quoted" };
+      status: context === "fork" && kernelProfile(kernel).independentFork ? "waiting" : "quoted" };
     this.store.insert(TRANSFERS, id, plan);
     const saved = this.store.get<Transfer>(TRANSFERS, id)!;
     if ((saved.intent?.kind ?? "task") !== intent.kind) throw new PartnerError("thread_handoff_reserved");
     return { status: "opened", session: id, title: saved.title,
-      ...(input.quote ? { quotedRounds: Math.ceil(saved.quotes.length / 2) } : {}), next: THREAD_OPENED };
+      ...(count ? { quotedRounds: Math.ceil(saved.quotes.length / 2) } : {}), next: THREAD_OPENED };
   }
 
   private readonly transferring = new Map<string, Promise<void>>();
@@ -1185,7 +1188,7 @@ export class Partners {
       messages: prepared.map(({ message }) => ({ ...message, discussion, grants: { ...message.grants, write: false } })) };
     await this.checkRound(admission, plan);
     if (handoff) {
-      await this.openOwn(admission, turn, { title, quote: QUOTED_ROUNDS }, { kind: "discussion", plan });
+      await this.openOwn(admission, turn, { title, context: "fork", quote: QUOTED_ROUNDS }, { kind: "discussion", plan });
     } else await this.commitRound(admission, plan);
     return receipt(discussion);
   }
@@ -1612,8 +1615,13 @@ export class Partners {
     // Live state is owner-only. The leader sees nothing until submitBatch records the complete round.
     const waitingFor = new Set<string>();
     const pending = new Map<string, Map<string, PartnerMessage[]>>();
+    const delegated = new Map<string, { messageId: string; createdAt: string }[]>();
     for (const m of this.outstanding(owner, ["sending", "running", "settled"])) {
       if(m.from.agentId===agentId && m.status!=="settled") waitingFor.add(sessionOf(m.origin.sessionId));
+      if (!m.discussion && m.from.agentId === agentId && m.status !== "settled" && m.sessionId) {
+        const key = sessionOf(m.origin.sessionId) + ":" + m.sessionId;
+        delegated.set(key, [...delegated.get(key) ?? [], { messageId: m.id, createdAt: m.createdAt }]);
+      }
       if (!m.discussion || m.from.agentId !== agentId) continue;
       const session = sessionOf(m.origin.sessionId);
       working.add(session);
@@ -1657,7 +1665,10 @@ export class Partners {
       hot: working.has(session.id) || visibleThread(session, now, prefs, usage.lastAt),
       ...(session.ownerLast ? { ownerLast: session.ownerLast.text } : {}),
       ...(session.from && names.has(session.from.agentId) ? { parent: other(session.from) } : {}),
-      ...(session.sent?.some(link => names.has(link.agentId)) ? { delegated: session.sent.filter(link => names.has(link.agentId)).map(other) } : {}) };
+      ...(session.sent?.some(link => names.has(link.agentId)) ? { delegated: session.sent.filter(link => names.has(link.agentId)).map(link => {
+        const active = delegated.get(session.id + ":" + link.sessionId);
+        return { ...other(link), ...(active && { active }) };
+      }) } : {}) };
     };
     const began = this.sessions.began(owner, agentId, limit + 1, { before: page.before }), data = began.slice(0, limit).reverse();
     if (page.before !== undefined) return { data: data.map(view), earlier: began.length > limit ? data[0]!.id : null };

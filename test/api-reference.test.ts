@@ -29,7 +29,7 @@ it("lists exactly the routes the service registers", async () => {
   // settings and a browser connection's site access. A token that could change those could approve for itself.
   const scopes = ["read", "chat", "approve", "manage", "owner"];
   for (const route of mauApiReference) expect(scopes, `${route.method} ${route.path}`).toContain(route.scope);
-  const ownerRoutes = ["POST /_mau/v1/starter-teams/login", "GET /_mau/v1/tokens", "POST /_mau/v1/tokens", "DELETE /_mau/v1/tokens/:id", "GET /_mau/v1/local/idle", "POST /_mau/v1/local/restart", "PUT /_mau/v1/connector-accounts/:id/policy",
+  const ownerRoutes = ["POST /_mau/v1/starter-teams/login", "GET /_mau/v1/tokens", "POST /_mau/v1/tokens", "DELETE /_mau/v1/tokens/:id", "GET /_mau/v1/usage", "GET /_mau/v1/local/idle", "POST /_mau/v1/local/restart", "PUT /_mau/v1/connector-accounts/:id/policy",
     "POST /_mau/v1/connector-accounts/:id/policy/reset", "PUT /_mau/v1/connector-accounts/:id/access"];
   expect(mauApiReference.filter(route => route.scope === "owner").map(route => `${route.method} ${route.path}`)).toEqual(ownerRoutes);
   for (const route of mauApiReference) if (route.method === "GET" && route.scope !== "owner") expect(route.scope, route.path).toBe("read");

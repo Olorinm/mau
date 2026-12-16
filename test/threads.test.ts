@@ -122,10 +122,10 @@ it("a partner takes work out of its conversation into a thread of its own, with 
   end(asked, "On it, in the thread Channel drop.");
   const work = await f.turnOf(f.agent.id, 2);
   expect(work.body.sessionId).not.toBe(asked.body.sessionId); expect(work.delivered).toBeUndefined();
-  expect(f.forks).toEqual([expect.objectContaining({ sessionId: asked.body.sessionId, targetSessionId: work.body.sessionId })]);
-  expect(work.text).toContain("Continue the owner's task");
-  expect(work.text).not.toContain("508 against 529");
-  expect(work.text).toContain('You are now in the task thread "Channel drop"');
+  expect(f.forks).toHaveLength(0);
+  expect(work.text).toContain("Find out which channel dropped, and why.");
+  expect(work.text).toContain("508 against 529");
+  expect(work.text).toContain('first turn of the thread "Channel drop"');
   expect(work.body.context).toBeUndefined();
   // In the thread it works as in a turn of the owner's: it can send work to partners, and name the thread.
   expect(await work.call("threads", { rename: "Referral drop" })).toMatchObject({ status: "renamed", title: "Referral drop" });
@@ -265,8 +265,8 @@ it("opens one thread for a full-sized owner message and reads the whole question
   expect((await f.api(`/agents/${f.agent.id}/sessions`)).data.data).toEqual([]);
   end(owner);
   const first = await f.turnOf(f.agent.id, 1);
-  expect(first.text).not.toContain(asked);
-  expect(first.text).toContain("Continue the owner's task");
+  expect(first.text).toBe(asked);
+  expect(f.forks).toHaveLength(0);
   end(first, answered);
   await f.until(async () => { await f.mau.completedTurns.tick(); return (await f.api(`/agents/${f.agent.id}/sessions`)).data.active[0]?.turns === 1; }, "indexed");
   await f.reply(f.agent.id, thread.session, "Read it", "read");

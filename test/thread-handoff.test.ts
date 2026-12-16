@@ -8,15 +8,41 @@ afterEach(async () => {
 });
 const task = "Run five variants, five samples each.";
 const move = { open: { title: "Variants", progress: "Submitted codes 1-4, receipt Q7." } };
+const fork = { open: { ...move.open, context: "fork" } };
 const extra = "Add five unchanged controls.";
+
+it.each([
+  [ "default", {}, false ],
+  [ "fresh", { context: "fresh", quote: 1 }, false ],
+  [ "quote", { context: "quote" }, true ],
+] as const)("opens %s without forking a capable kernel", async (_, options, quoted) => {
+  const f = await partnersFixture(cleanup), end = f.hold(), id = f.agent.id;
+  await f.say(id, "Private earlier request");
+  end(await f.turnOf(id), "Earlier answer");
+  await f.until(async () => (await f.answers(id)).length === 1, "answer");
+  await f.until(async () => { await f.mau.completedTurns.tick(); return !f.store(s => s.entriesByStatus("employee_completed_turns", ["queued"]).length); }, "recorded");
+  await f.say(id, task);
+  const source = await f.turnOf(id, 1);
+  expect(await source.call("threads", { open: { ...move.open, context: "unknown" } })).toMatchObject({ isError: true });
+  expect(await source.call("threads", { open: { ...move.open, ...options } })).toMatchObject({ status: "opened" });
+  end(source);
+  const job = await f.turnOf(id, 2);
+  expect(f.forks).toHaveLength(0);
+  expect(job.body.sessionId).not.toEqual(source.body.sessionId);
+  expect(job.text).toContain(task);
+  expect(job.text).toContain("receipt Q7");
+  expect(job.text.includes("Private earlier request")).toBe(quoted);
+  expect(job.text.includes("Earlier answer")).toBe(quoted);
+  end(job);
+}, 45_000);
 
 it("forks once after the tool result, keeps main free, and routes only explicit updates into the running task", async () => {
   const f = await partnersFixture(cleanup), end = f.hold(), id = f.agent.id;
   await f.say(id, task);
-  const first = await f.turnOf(id), opened = await first.call("threads", move);
+  const first = await f.turnOf(id), opened = await first.call("threads", fork);
   expect(first.body.context).toBeUndefined();
   expect(first.body.instructions).toContain("threads(open=");
-  expect(await first.call("threads", move)).toMatchObject({ session: opened.session });
+  expect(await first.call("threads", fork)).toMatchObject({ session: opened.session });
   expect(f.forks).toHaveLength(0);
   end(first, "Moved");
   const job = await f.turnOf(id, 1);
@@ -63,8 +89,8 @@ it("keeps the combined calls usable for a conversation that still has its pre-sp
   expect(opened).toMatchObject({ status: "opened", title: move.open.title });
   end(source, "Moved");
   const job = await f.turnOf(id, 1);
-  expect(job.body.tools.map((tool: { name: string }) => tool.name)).not.toContain("threads");
-  expect(await job.call("partners", { action: "rename", title: "Updated" })).toMatchObject({ status: "renamed", session: opened.session });
+  expect(job.body.tools.map((tool: { name: string }) => tool.name)).toContain("threads");
+  expect(await job.call("threads", { rename: "Updated" })).toMatchObject({ status: "renamed", session: opened.session });
   await f.say(id, extra);
   const main = await f.turnOf(id, 2);
   expect(await main.call("partners", { action: "status", session: opened.session })).toMatchObject({ status: "running", title: "Updated" });
@@ -95,7 +121,7 @@ it("queues once in the same session on unsupported steering and when idle", asyn
   const idle = await f.turnOf(id, 5);
   expect(idle.body.sessionId).toBe(job.body.sessionId);
   expect(idle.text).toBe("Compare them");
-  expect(f.forks).toHaveLength(1);
+  expect(f.forks).toHaveLength(0);
   end(idle); end(follow);
 }, 60_000);
 
@@ -128,7 +154,7 @@ it("a kernel without fork receives the original, in-turn supplements and receipt
   await f.say(id, task);
   const source = await f.turnOf(id), admission = await f.admission(source);
   await f.web().steer(f.chat(id), admission.reference, extra);
-  const { session } = await source.call("threads", move);
+  const { session } = await source.call("threads", fork);
   end(source);
   const job = await f.turnOf(id, 1);
   expect(job.text).toContain(task);
@@ -147,7 +173,7 @@ it("does not start a second execution after an uncertain native fork", async () 
   f.native.onFork = async () => Response.json({ error: "unavailable" }, { status: 502 });
   await f.say(id, task);
   const source = await f.turnOf(id);
-  await source.call("threads", move);
+  await source.call("threads", fork);
   end(source);
   await f.until(async () => f.forks.length === 1 && (await f.events(id)).some(e => e.kind === "notice" && e.text.includes("未能确认交接")), "failure visible");
   expect(f.turns).toHaveLength(1);
@@ -182,7 +208,7 @@ it("forks before the next main message can change the source conversation", asyn
   };
   await f.say(id, task);
   const source = await f.turnOf(id);
-  await source.call("threads", move);
+  await source.call("threads", fork);
   end(source);
   await f.until(async () => f.forks.length === 1, "fork started");
   try {
@@ -221,7 +247,7 @@ it("reports an unconfirmed first submission without running the job again", asyn
   const f = await partnersFixture(cleanup), end = f.hold(), id = f.agent.id;
   await f.say(id, task);
   const source = await f.turnOf(id);
-  await source.call("threads", move);
+  await source.call("threads", fork);
   const work = (await f.service.runtime(id)).extension!.sessions!;
   const submit = vi.spyOn(work, "submit").mockRejectedValueOnce(new Error("lost acknowledgement"));
   end(source);
@@ -239,7 +265,7 @@ it("avoids a shared Hermes tool connection and keeps a checkpoint even at the in
   const long = "文".repeat(8000);
   await f.say(id, long);
   const source = await f.turnOf(id);
-  const { session } = await source.call("threads", move);
+  const { session } = await source.call("threads", fork);
   end(source);
   const job = await f.turnOf(id, 1);
   expect(f.forks).toHaveLength(0);

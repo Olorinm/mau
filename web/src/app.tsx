@@ -1,3 +1,4 @@
+import "./upgrade.css";
 import { useThemePreference } from "./theme";
 import { MauMark } from "./mau-mark";
 import { connectPreferences } from "./settings/preferences";

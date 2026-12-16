@@ -1,3 +1,5 @@
+import { Usage } from "../usage";
+import { ChartNoAxesColumn } from "lucide-react";
 import { useState } from "react";
 import { ProductIcon, SettingsDialog, useSettingsPageLayout, type SettingsNavItem } from "@olorinm/agent-ui/app";
 import type { Session } from "../api/session";
@@ -14,6 +16,7 @@ export function SettingsModal({ session, route, onSignOut }: { session: Session;
   const items: SettingsNavItem[] = [
     { id: "general", label: zh ? "通用" : "General", icon: <ProductIcon name="settings" /> },
     { id: "collaboration", label: zh ? "对话与协作" : "Conversations", icon: <ProductIcon name="rooms" /> },
+    { id: "usage", label: zh ? "用量与耗时" : "Usage and time", icon: <ChartNoAxesColumn /> },
     { id: "connectors", label: zh ? "连接器" : "Connectors", icon: <ProductIcon name="apps" /> },
     { id: "channels", label: zh ? "消息渠道" : "Messaging", icon: <ProductIcon name="chat" /> },
     { id: "identity", label: zh ? "身份与配对" : "Identities and pairing", icon: <ProductIcon name="identity" /> },
@@ -27,6 +30,7 @@ export function SettingsModal({ session, route, onSignOut }: { session: Session;
     switch (section) {
       case "general": return <GeneralPage />;
       case "collaboration": return <CollaborationPage />;
+      case "usage": return <Usage session={session} zh={zh} />;
       case "connectors": return <ConnectorsPage session={session} {...(route.item ? { item: route.item } : {})} />;
       case "channels": return <ChannelsPage session={session} />;
       case "identity": return <IdentitySettings session={session} />;
