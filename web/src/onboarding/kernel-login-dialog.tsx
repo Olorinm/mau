@@ -30,7 +30,7 @@ export function KernelLoginDialog({ kernel, seat, onRun, onClose }: {
     setOpening(true);
     try {
       await onRun();
-      toast({ kind: "success", title: zh ? "已打开终端，登录后请刷新页面" : "Terminal opened. Refresh after signing in." });
+      toast({ kind: "success", title: zh ? "已打开终端" : "Terminal opened." });
       onClose();
     } catch (error) {
       if (error instanceof ApiError && error.code === "kernel_installation_changed") {
@@ -54,10 +54,6 @@ export function KernelLoginDialog({ kernel, seat, onRun, onClose }: {
           <code>{command}</code>
           <span>{zh ? "复制" : "Copy"}</span>
         </button>
-        <p className="mau-onb-login-note">
-          {onRun ? (zh ? "在终端完成登录后，刷新此页。" : "Finish signing in, then refresh this page.")
-            : (zh ? "复制命令到终端运行，登录后刷新此页。" : "Run the copied command in a terminal, then refresh this page.")}
-        </p>
         <div className="modal-actions">
           {onRun ? (
             <>

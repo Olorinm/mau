@@ -150,8 +150,13 @@ export class StarterTeams {
         kernels: offered.map((kernel) => describe({ kernel, installed: true, auth: "managed", modelSource: "unknown" })),
         warnings: [],
       };
-    if (!this.probe || this.probe.until < Date.now()) this.probe = { until: Date.now() + 30_000, result: preflight() };
-    const result = await this.probe.result;
+    // Coalesce overlapping probes across tabs without hiding a completed login for the next poll.
+    let probe = this.probe;
+    if (!probe || probe.until <= Date.now()) {
+      const next = { until: Infinity, result: preflight().finally(() => { next.until = Date.now() + 1000; }) };
+      this.probe = probe = next;
+    }
+    const result = await probe.result;
     return { ...result, kernels: result.kernels.map(describe) };
   }
   async plan(owner: string) {

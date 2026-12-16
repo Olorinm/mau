@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { backgroundRead } from "../api/read-retry";
 import type { Session } from "../api/session";
@@ -61,13 +62,26 @@ export function useTeam({ token, owner }: Session, empty: boolean) {
     refetchInterval: (q) => (q.state.data?.stage === "welcome" ? 3500 : 30000),
   });
   const single = !!guide.data?.members && Object.keys(guide.data.members).length === 2;
+  const showPlan = single || (guide.data?.stage !== "done" && !!guide.data?.partial) ||
+    (empty && guide.data?.stage === "pending");
   const plan = useQuery({
     queryKey: ["starter-plan", owner],
     queryFn: () => request<Plan>(root + "/starter-teams/plan", { token }),
-    enabled: empty || single || !!guide.data?.partial,
+    enabled: showPlan,
     ...backgroundRead,
-    refetchInterval: single ? 30000 : false,
+    refetchInterval: q => showPlan && q.state.data?.enabled && q.state.data.seats.some(seat =>
+      single ? !guide.data?.members?.[seat.role] && !seat.kernel : seat.state !== "active"
+    ) ? 4000 : false,
+    refetchIntervalInBackground: false,
   });
+  // TanStack observes visibility changes. Returning from Terminal may only fire a window focus event.
+  const { refetch, isEnabled } = plan;
+  useEffect(() => {
+    if (!isEnabled) return;
+    const resume = () => { if (!document.hidden) void refetch({ cancelRefetch: false }); };
+    window.addEventListener("focus", resume);
+    return () => window.removeEventListener("focus", resume);
+  }, [isEnabled, refetch]);
   const apply = useMutation({
     mutationFn: (template: "starter" | "blank") =>
       request<Guide>(root + "/starter-teams/apply", {

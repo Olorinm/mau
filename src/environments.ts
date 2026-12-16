@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { RouterError as WorkError, ServiceHttp, HttpAgentHost, type ConnectionConfiguration, type ManagedService } from "@agent-router/server";
 import type { EnvironmentProvider as ComponentProvider, EnvironmentRef as Ref, ModelCredentialInput } from "@olorinm/agent-environment";
+import { findOnPath } from "./cli/codex.js";
 import { DurableStore } from "./store.js";
 import { DEFAULT_AGENTS_MD } from "./partner-text.js";
 import { privateFile } from "./files.js";
@@ -41,6 +42,7 @@ const anthropicBaseUrl = z.string().max(512).transform(value => value.replace(/\
 export const environmentOptionsSchema = z
   .object({
     execution: z.literal("native").optional(),
+    standby: z.array(z.enum(["agy", "codex"])).optional(),
     configFile: z.string().min(1),
     modulePath: z.string().min(1).optional(),
     profiles: z
@@ -638,9 +640,12 @@ export class EnvironmentManager {
     return module.loadConfiguration(this.options.configFile);
   }
   profiles(owner: string) {
-    return this.options.profiles.filter(
-      (p) => p.owners.includes(owner) || p.owners.includes("*"),
-    );
+    const profiles = this.options.profiles.filter(p => p.owners.includes(owner) || p.owners.includes("*"));
+    if (this.options.execution !== "native" || !this.options.standby?.length) return profiles;
+    const missing = new Set<string>(this.options.standby.filter(kernel => !findOnPath(kernel)));
+    return profiles.filter(p => !missing.has(p.runtimeId)).map(p => ({
+      ...p, otherKernels: p.otherKernels.filter(k => !missing.has(k.runtimeId)),
+    }));
   }
   /** Use the packaged Host implementation when planning a new environment. */
   plannedModes(profile: Profile): Record<string, NativePermissionMode[]> {

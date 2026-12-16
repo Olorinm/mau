@@ -62,3 +62,33 @@ it("checks login through the desktop executable, writes it only for a missing ru
   expect((await start([]))[0]).not.toHaveProperty("command");
   expect(process.env.PATH).toBe(bin);
 });
+
+it("picks up a newly installed starter CLI and its login without recreating the local environment", async () => {
+  const { EnvironmentManager, environmentOptionsSchema } = await import("../src/environments.js");
+  const { StarterTeams } = await import("../src/starter-teams.js");
+  const { bin, install } = setup();
+  const root = dirname(bin);
+  mkdirSync(bin);
+  vi.stubEnv("PATH", bin);
+  vi.spyOn(discovery, "findCodex").mockReturnValue(undefined);
+  const { mau, files } = await nativeConfig(new Map(), "owner", root);
+  for (const [file, content] of files) writeFileSync(join(root, file), content);
+  const service = { config: { serverName: "localhost" }, agents: () => [], create: vi.fn() };
+  const env = new EnvironmentManager({} as never, service as never, environmentOptionsSchema.parse(mau.environments), root, root);
+  const starter = new StarterTeams({ get: () => undefined } as never, env, {} as never, service, () => false, true, true, "owner");
+  try {
+    const before = await starter.plan("owner");
+    expect(before.kernels).toEqual([]);
+    expect(before.report.kernels.filter(k => ["agy", "claude", "codex"].includes(k.kernel)).every(k => !k.installed)).toBe(true);
+    expect(env.profiles("owner").some(p => p.kernel === "agy")).toBe(false);
+    const agy = install(join(bin, "agy"));
+    writeFileSync(agy, "#!/bin/sh\nexit 1\n");
+    expect((await preflight()).kernels.find(k => k.kernel === "agy")?.auth).toBe("unauthenticated");
+    writeFileSync(agy, '#!/bin/sh\n[ "$*" = "login --status" ] || exit 1\n');
+    install(join(bin, "codex"));
+    await expect.poll(async () => (await starter.plan("owner")).kernels, { timeout: 6000 }).toEqual(expect.arrayContaining(["agy", "codex"]));
+    expect((await starter.plan("owner")).seats[0]).toMatchObject({ kernel: "agy", state: "active" });
+  } finally {
+    await env.close();
+  }
+}, 20000);

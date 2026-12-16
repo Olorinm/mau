@@ -171,7 +171,7 @@
 .mau-onb-command code { text-align: left; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: var(--fs-body); user-select: all; }
 .mau-onb-command span { flex-shrink: 0; color: var(--c-text-tertiary); font-size: var(--fs-caption); }
 .mau-onb-command:hover span { color: var(--c-text); }
-.mau-onb-login-note { margin: 0; color: var(--c-text-tertiary); font-size: var(--fs-caption); line-height: 1.6; }
+
 
 /* ---- The Leader's opening, a message of the conversation: two lines and the three moves between them ---- */
 .mau-onb-guide { display: grid; gap: var(--sp-2); max-width: 30em; }

@@ -11,6 +11,14 @@ function executable(file: string) {
   }
 }
 
+export function findOnPath(name: string, path = process.env.PATH ?? "", cwd = process.cwd()) {
+  for (const directory of path.split(delimiter)) {
+    if (!directory) continue;
+    const command = resolve(cwd, directory, name);
+    if (executable(command)) return command;
+  }
+}
+
 // Keep discovery local to Mau. Desktop launches often inherit a minimal PATH.
 export function findCodex({
   path = process.env.PATH ?? "",
@@ -18,11 +26,8 @@ export function findCodex({
   applications = ["/Applications", resolve(homedir(), "Applications")],
   cwd = process.cwd(),
 } = {}) {
-  for (const directory of path.split(delimiter)) {
-    if (!directory) continue;
-    const command = resolve(cwd, directory, "codex");
-    if (executable(command)) return { command, desktop: false };
-  }
+  const executablePath = findOnPath("codex", path, cwd);
+  if (executablePath) return { command: executablePath, desktop: false };
   if (platform !== "darwin") return;
   for (const binary of [
     "ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",

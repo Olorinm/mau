@@ -193,7 +193,7 @@ it.skipIf(!existsSync(webRoot + "index.html")).each(["light", "dark"] as const)(
     await page.goto(f.base);
     await page.getByText("带这支小队开工").click();
     const dock = page.locator(".mau-onb-qdock");
-    await see(dock.getByText(/本机运行没有容器隔离/)).toBeVisible({ timeout: 35000 });
+    await see(dock.getByText(/本机模式无隔离/)).toBeVisible({ timeout: 35000 });
     await see(dock.locator(".selected")).toHaveCount(0);
     const mode = async () => (await f.api("/preferences")).data.data["partners.defaultPermissionMode"];
     expect(await mode()).toBe("default");
@@ -203,7 +203,7 @@ it.skipIf(!existsSync(webRoot + "index.html")).each(["light", "dark"] as const)(
       await page.screenshot({ path: process.env.MAU_SHOTS + "/onboarding-" + theme + ".png", animations: "disabled" });
     }
     const bypass = theme === "light", choice = bypass ? "bypass" : "default";
-    await dock.getByRole("button", { name: bypass ? /全部跳过审批/ : /沿用运行环境的审批策略/ }).click();
+    await dock.getByRole("button", { name: bypass ? /全部跳过审批（更流畅）· 推荐/ : /按需询问/ }).click();
     await see(dock.getByText("先试哪一招？")).toBeVisible({ timeout: 15000 });
     expect(submissions).toEqual([{ version: 1, preferenceVersion: 0, choice, ...(bypass ? { confirmBypass: true } : {}) }]);
     expect(await mode()).toBe(choice);
@@ -225,20 +225,23 @@ it.skipIf(!existsSync(webRoot + "index.html"))("lets the owner copy installation
     codex: "npm install -g @openai/codex && codex login",
   };
   const actions: unknown[] = [];
-  let local = true, installed = false;
+  let local = true, installed = false, ready = false, plans = 0;
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "clipboard", { value: {
       writeText: async (value: string) => sessionStorage.setItem("test-copy", value),
     } });
   });
-  await page.route("**/starter-teams/plan", route => route.fulfill({ json: {
-    enabled: true, canOpenTerminal: local, kernels: [],
+  await page.route("**/starter-teams/plan", route => {
+    plans++;
+    return route.fulfill({ json: {
+    enabled: true, canOpenTerminal: local, kernels: ready ? Object.keys(commands) : [],
     report: { kernels: ["agy", "claude", "codex"].map(kernel => ({
-      kernel, installed, auth: kernel === "agy" ? "unknown" : "unauthenticated", installCommand: installed ? undefined : commands[kernel as keyof typeof commands],
+      kernel, installed, auth: ready ? "authenticated" : kernel === "agy" ? "unknown" : "unauthenticated", installCommand: installed ? undefined : commands[kernel as keyof typeof commands],
     })) },
     seats: ["leader", "advisor", "engineer"].map((role, i) =>
-      ({ role, preferred: ["agy", "claude", "codex"][i], state: "waiting", duty: role })),
-  } }));
+      ({ role, preferred: Object.keys(commands)[i], ...(ready ? { kernel: Object.keys(commands)[i] } : {}), state: ready ? "active" : "waiting", duty: role })),
+    } });
+  });
   await page.route("**/starter-teams/login", route => {
     actions.push(route.request().postDataJSON());
     return route.fulfill({ json: { opened: true } });
@@ -249,10 +252,12 @@ it.skipIf(!existsSync(webRoot + "index.html"))("lets the owner copy installation
   for (const loginOnly of [false, true]) {
     if (loginOnly) {
       installed = true;
-      await page.reload();
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await see(page.locator(".mau-onb-seat-wait").first()).toHaveText("Antigravity · 登录", { timeout: 2500 });
     }
     for (const [index, [kernel, command]] of Object.entries(commands).entries()) {
       await page.locator(".mau-onb-seat-main").nth(index).click();
+      await see(modal).not.toContainText("刷新");
       await modal.locator(".mau-onb-command").click();
       expect(await page.evaluate(() => sessionStorage.getItem("test-copy"))).toBe(loginOnly ? command.split(" && ")[1] : command);
       expect(actions).toHaveLength(index + (loginOnly ? 3 : 0));
@@ -261,7 +266,12 @@ it.skipIf(!existsSync(webRoot + "index.html"))("lets the owner copy installation
       expect(actions.at(-1)).toEqual(loginOnly ? { kernel } : { kernel, install: true });
     }
   }
-  installed = false;
+  ready = true;
+  await see(page.locator('.mau-onb-seat[data-state="active"]')).toHaveCount(3, { timeout: 8500 });
+  const settled = plans;
+  await page.waitForTimeout(4500);
+  expect(plans).toBe(settled);
+  ready = installed = false;
   local = false;
   await page.reload();
   await page.locator(".mau-onb-seat-main").nth(1).click();

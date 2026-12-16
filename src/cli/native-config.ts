@@ -10,21 +10,30 @@ export async function nativeConfig(existing: Map<string, Buffer>, owner: string,
   const previousHost = existing.get("native-host.json");
   const input = hostFile ? JSON.parse(readFileSync(hostFile, "utf8")) : previousHost ? JSON.parse(previousHost.toString()) :
     { workspaceFiles: true, interactionTimeoutMs: 600_000, runtimes: [] };
+  const standby: string[] = [];
   if (!hostFile) {
     // The Host decides which kernels this machine can run; it knows the ones that need no command of their own.
     const { availableKernels } = await import("@olorinm/agent-host/server");
     const cwd = workspace ? realpathSync(workspace) : process.cwd();
-    const installed = new Set(await availableKernels(cwd));
+    const installed = new Set<string>(await availableKernels(cwd));
     const codex = findCodex({ cwd });
     if (codex) installed.add("codex");
     // Every start offers the kernels installed by now, in the directory the others work in. A runtime already there
     // stays, also when its command has gone: partners may be bound to its profile, and Host reports the command.
     const runtimes: Array<{ id: string; kernel: string; cwd: string; command?: string }> = input.runtimes ??= [];
     const shared = new Set(runtimes.map(runtime => runtime.cwd));
-    for (const kernel of installed)
-      if (!runtimes.some(runtime => runtime.kernel === kernel || runtime.id === kernel))
+    // Reserve lazy Host entries for tools installed while the starter page is open.
+    // Only the auto-configured local Host can add these, never an explicit --host-config.
+    const priorStandby: string[] = previous ? JSON.parse(previous.toString()).environments?.standby ?? [] : [];
+    for (const kernel of new Set([...installed, "agy", "codex"])) {
+      const existing = runtimes.find(runtime => runtime.kernel === kernel || runtime.id === kernel);
+      if (!installed.has(kernel) && (!existing || priorStandby.includes(kernel))) standby.push(kernel);
+      if (existing && priorStandby.includes(kernel) && kernel === "codex" && codex?.desktop && !existing.command)
+        existing.command = codex.command;
+      if (!existing)
         runtimes.push({ kernel, id: kernel, cwd: shared.size === 1 ? [...shared][0]! : ".",
           ...(kernel === "codex" && codex?.desktop ? { command: codex.command } : {}) });
+    }
   }
   if (!input.runtimes?.length) throw new DeployError("native_runtimes_missing", "No Agent Host kernels were found on this machine.", "Install a kernel or use --host-config FILE.");
   const { configSchema } = await import("@olorinm/agent-host/server");
@@ -58,7 +67,7 @@ export async function nativeConfig(existing: Map<string, Buffer>, owner: string,
   const mau = previous ? JSON.parse(previous.toString()) : { nativeWork: { partnerTools: true } };
   // The runtimes decide which profiles there are and what they run. What the owner changed in a profile stays.
   const kept = new Map<string, object>((mau.environments?.profiles ?? []).map((profile: { id: string }) => [profile.id, profile]));
-  mau.environments = { execution: "native", configFile: "providers.json", profiles: profiles.map(profile =>
+  mau.environments = { execution: "native", ...(standby.length ? { standby } : {}), configFile: "providers.json", profiles: profiles.map(profile =>
     ({ ...profile, ...kept.get(profile.id), kernel: profile.kernel, runtimeId: profile.runtimeId, otherKernels: profile.otherKernels })) };
   return { mau, files: [["native-host.json", Buffer.from(JSON.stringify(config, null, 2) + "\n")],
     ["providers.json", Buffer.from(JSON.stringify(providers, null, 2) + "\n")]] as Array<[string, Buffer]> };

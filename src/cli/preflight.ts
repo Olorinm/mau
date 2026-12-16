@@ -1,11 +1,13 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { findCodex } from "./codex.js";
+import { findCodex, findOnPath } from "./codex.js";
 const run = promisify(execFile);
 export const warnings = ["Native partners run without container isolation and can use your files, credentials and network."];
 export async function installedKernels() {
   const { availableKernels } = await import("@olorinm/agent-host/server");
   const installed = new Set<string>(await availableKernels());
+  // Host can run Claude through its SDK even when the CLI used to sign in is absent.
+  if (process.platform !== "win32" && !findOnPath("claude")) installed.delete("claude");
   const codex = findCodex();
   if (codex) installed.add("codex");
   return { installed, codex };
@@ -17,7 +19,10 @@ export async function preflight() {
       let auth = "unknown";
       if (installed.has(kernel)) {
         try {
-          if (kernel === "codex") {
+          if (kernel === "agy") {
+            await run("agy", ["login", "--status"], { timeout: 4000 });
+            auth = "authenticated";
+          } else if (kernel === "codex") {
             await run(codex?.command ?? "codex", ["login", "status"], { timeout: 4000 });
             auth = "authenticated";
           } else if (kernel === "claude") {
@@ -26,7 +31,8 @@ export async function preflight() {
             if (typeof loggedIn === "boolean") auth = loggedIn ? "authenticated" : "unauthenticated";
           }
         } catch (error) {
-          const { stdout, stderr } = error as { stdout?: string; stderr?: string };
+          const { stdout, stderr, code } = error as { stdout?: string; stderr?: string; code?: number | string };
+          if (kernel === "agy" && code === 1) auth = "unauthenticated";
           if (/not logged in|"loggedIn"\s*:\s*false/i.test([stdout, stderr].join(" "))) auth = "unauthenticated";
         }
       }
