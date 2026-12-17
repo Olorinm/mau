@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { buildManifest, getRelease, manifestURL, parseManifest, platforms, archive as filename } from "../src/cli/release-manifest.js";
 import { activateRuntime, compareVersions, SelfUpdate } from "../src/cli/self-update.js";
 
 const cleanup: (() => void)[] = [];
@@ -16,7 +17,7 @@ afterEach(() => {
 });
 const file = `mau-${process.platform}-${process.arch}.tar.gz`;
 const repo = "https://github.com/Olorinm/mau/releases/download/";
-const api = "https://api.github.com/repos/Olorinm/mau/releases?per_page=20";
+const api = "https://api.github.com/repos/Olorinm/mau/releases?per_page=100";
 const tag = "v0.1.0-alpha.100";
 function release(version: string) {
   return { tag_name: version, draft: false, prerelease: true, body: 'quoted "draft":false { [ ] }',
@@ -64,12 +65,13 @@ async function fixture() {
   const records = [{ ...release("v4.0.0"), draft: true }, { ...release("v3.0.0"), assets: release(tag).assets.slice(1) },
     invalid, release(tag), release("v0.1.0-alpha.91")];
   const calls: string[] = [];
-  const mock = { checksum: hash, records };
+  const mock = { checksum: hash, records, manifest:"", token: "" };
   const server = createServer((req, res) => {
     const url = req.url!.slice(1);
     calls.push(url);
-    if (url === api) res.end(JSON.stringify(mock.records.slice(0, 20)));
-    else if (url === api + "&page=2") res.end(JSON.stringify(mock.records.slice(20)));
+    if (url === manifestURL && mock.manifest) res.end(mock.manifest);
+    else if (url === api) { mock.token=req.headers.authorization ?? ""; res.end(JSON.stringify(mock.records.slice(0, 100))); }
+    else if (url === api + "&page=2") res.end(JSON.stringify(mock.records.slice(100)));
     else if (url === repo + tag + "/" + file) res.end(archive);
     else if (url === repo + tag + "/" + file + ".sha256") res.end(mock.checksum + "  " + file);
     else res.writeHead(404).end();
@@ -122,7 +124,7 @@ it("consults the live preference after startup and every six hours until closed"
 it("checks without staging, rejects bad checksums, switches only verified releases and never rolls back", async () => {
   const { mock, updater, calls, hash, link, root, prefix } = await fixture();
   expect(await updater.update(true)).toMatchObject({ status: "available", targetVersion: tag.slice(1) });
-  expect(calls).toEqual([api]);
+  expect(calls).toEqual([manifestURL,api]);
   mock.checksum = "f".repeat(64);
   await expect(updater.update()).rejects.toThrow("runtime_checksum_mismatch");
   expect(realpathSync(link)).toBe(root);
@@ -152,24 +154,42 @@ exec /usr/bin/curl -fsS "${base}$url" -o "$out"
   const install = (version: string) => promisify(execFile)("sh", ["scripts/install.sh"], { env: {
     PATH: bin + ":/usr/bin:/bin", HOME: prefix, MAU_VERSION: version, TEST_NODE: process.execPath,
   } });
-  mock.records = [...mock.records.slice(0, 3), ...Array.from({length: 17}, () => release("v0.1.0-alpha.99")), ...mock.records.slice(3)];
+  mock.manifest = JSON.stringify(manifest("f".repeat(64)));
+  await expect(install("")).rejects.toThrow("manifest checksum mismatch");
+  expect(calls.splice(0)).toEqual([manifestURL,repo+tag+"/"+file+".sha256"]);
+  mock.manifest = JSON.stringify(manifest(mock.checksum),null,2);
   await install("");
-  const assets = [repo + tag + "/" + file, repo + tag + "/" + file + ".sha256"];
-  expect(calls.splice(0)).toEqual([api, api + "&page=2", ...assets]);
+  expect(calls.splice(0)).toEqual([manifestURL,repo+tag+"/"+file+".sha256",repo+tag+"/"+file]);
+  mock.manifest = "";
+  mock.records = [...mock.records.slice(0, 3), ...Array.from({length: 97}, () => release("v0.1.0")), ...mock.records.slice(3)];
+  await install("");
+  const assets = [repo + tag + "/" + file + ".sha256", repo + tag + "/" + file];
+  expect(calls.splice(0)).toEqual([manifestURL,api, api + "&page=2"]);
   await install(tag);
   expect(calls.splice(0)).toEqual(assets);
+  mock.manifest = JSON.stringify(manifest(mock.checksum));
+  await install("");
+  expect(calls.splice(0)).toEqual([manifestURL]);
+  mock.manifest = JSON.stringify(manifest(mock.checksum,"0.1.0-alpha.9"));
+  await expect(install("")).rejects.toThrow("Refusing Mau downgrade");
+  expect(calls.splice(0)).toEqual([manifestURL]);
+  await expect(install("v0.1.0-alpha.10")).rejects.toThrow("Refusing Mau downgrade");
+  mock.manifest = JSON.stringify(manifest("f".repeat(64),"0.1.0-alpha.101"));
+  await expect(install("")).rejects.toThrow();
+  expect(calls.splice(0)).toEqual([manifestURL,...assets.slice(0,1).map(url=>url.replace(tag,"v0.1.0-alpha.101"))]);
+  mock.manifest = JSON.stringify({...manifest(mock.checksum), v:2});
   mock.records = mock.records.slice(0, 3);
   await expect(install("")).rejects.toThrow("No complete Mau release");
-  expect(calls).toEqual([api]);
+  expect(calls).toEqual([manifestURL,api]);
 }, 30_000);
 
 it("isolates stable and preview tracks across pages and excludes releases marked as previews from stable", async () => {
   const {root} = installed();
   const stable = { ...release("v0.2.0"), prerelease: false };
   const request = async (url: string | URL | Request) => Response.json(String(url) === api
-    ? Array.from({length: 20}, () => release("v0.5.0-rc.1"))
+    ? Array.from({length: 100}, () => release("v0.5.0-rc.1"))
     : [release("v2.0.0"), stable, release("v0.5.0-rc.10")]);
-  expect(await new SelfUpdate(root, request).update(true)).toMatchObject({targetVersion:"0.5.0-rc.10"});
+  expect(await new SelfUpdate(root, request).update(true)).toMatchObject({targetVersion:"0.5.0-rc.1"});
   runtime(root, "0.1.0");
   expect(await new SelfUpdate(root, request).update(true)).toMatchObject({targetVersion:"0.2.0"});
 });
@@ -181,4 +201,50 @@ it("keeps version lookup failures visible and never selects a track by guessing"
   const updater = new SelfUpdate(root, request);
   expect(await updater.update()).toMatchObject({status:"unavailable"});
   expect(request).not.toHaveBeenCalled();
+});
+
+function manifest(hash:string,version=tag.slice(1)) {
+  return {v:1,generatedAt:new Date().toISOString(),stable:null,preview:{version,
+    platforms:Object.fromEntries(platforms.map(platform=>[platform,{file:filename(platform),sha256:hash}]))}};
+}
+it("publishes only complete, public tracks with no URLs or draft contents", async()=>{
+  const complete = (version:string) => ({...release(version),prerelease:false,assets:platforms.flatMap(p=>
+    [filename(p),filename(p)+".sha256"].map(name=>({name,browser_download_url:repo+version+"/"+name})))});
+  const fetcher=vi.fn(async()=>new Response("a".repeat(64)));
+  const result=await buildManifest([{...complete("v8.0.0"),draft:true},complete("v1.0.0"),complete("manifest"),
+    {...complete("v7.0.0"),prerelease:true},release("v2.0.0"),complete("v3.0.0-rc.9"),complete("v3.0.0-rc.11")],fetcher);
+  expect(result.preview?.version).toBe("3.0.0-rc.11");
+  expect(result.stable?.version).toBe("1.0.0");
+  expect(JSON.stringify(result)).not.toMatch(/https|8\.0\.0/);
+  expect(fetcher).toHaveBeenCalledTimes(4);
+  expect(()=>parseManifest({...result,stable:{...result.stable,url:"https://example.org"}})).toThrow();
+  expect(()=>parseManifest({...result,stable:{...result.stable,version:"1.2.3-a.01"}})).toThrow();
+});
+it("never uses API on a valid manifest, even when current, older, empty or checksums disagree",async()=>{
+  const {mock,updater,calls,hash}=await fixture();
+  for(const version of ["0.1.0-alpha.90","0.1.0-alpha.9",undefined]){
+    mock.manifest=JSON.stringify(version?manifest(hash,version):{...manifest(hash),preview:null});
+    expect(await updater.update()).toMatchObject({status:"current"});
+    expect(calls.splice(0)).toEqual([manifestURL]);
+  }
+  mock.manifest=JSON.stringify(manifest("f".repeat(64)));
+  await expect(updater.update()).rejects.toThrow("runtime_checksum_mismatch");
+  expect(calls.splice(0)).toEqual([manifestURL,repo+tag+"/"+file+".sha256"]);
+  mock.manifest=JSON.stringify(manifest(hash));
+  expect(await updater.update()).toMatchObject({status:"ready"});
+  expect(calls).not.toContain(api);
+},30000);
+it("limits metadata, authenticates only the API fallback and forbids insecure redirects",async()=>{
+  const {mock,updater,calls,hash}=await fixture();
+  vi.stubEnv("GITHUB_TOKEN","fixture-token");
+  for(const invalid of [""," ".repeat(65537),"{",JSON.stringify(manifest(hash,"0.1.0-a.01")),
+    JSON.stringify(manifest(hash)).replace(file,"../unsafe")]){
+    mock.manifest=invalid;
+    expect(await updater.update(true)).toMatchObject({status:"available"});
+    expect(calls.splice(0)).toEqual([manifestURL,api]);
+    expect(mock.token).toBe("Bearer fixture-token");
+  }
+  const redirect=vi.fn(async()=>Response.redirect("http://example.org/unsafe"));
+  await expect(getRelease(redirect,manifestURL,AbortSignal.timeout(500))).rejects.toThrow("insecure_release_url");
+  expect(redirect).toHaveBeenCalledOnce();
 });

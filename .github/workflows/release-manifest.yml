@@ -1,0 +1,36 @@
+name: Refresh release manifest
+on:
+  release:
+    types: [published, edited, deleted]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: mau-release-manifest
+  cancel-in-progress: false
+
+jobs:
+  manifest:
+    if: github.event.release.tag_name != 'manifest'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Resolve published releases and replace the static asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp 'repos/{owner}/{repo}/releases?per_page=100' | node scripts/release-manifest.mjs
+          if gh release view manifest >/dev/null 2>&1; then
+            gh release upload manifest manifest.json --clobber
+          else
+            gh release create manifest --prerelease --latest=false --title 'Mau update manifest' --notes 'Rolling metadata for Mau updates.' manifest.json
+          fi

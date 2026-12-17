@@ -13,38 +13,13 @@ import { promisify } from "node:util";
 import { privateFile } from "../files.js";
 import { installMauBundle } from "./macos-bundle.js";
 import { webBuild } from "./restart-probe.js";
-
+import { base, boundedText, compareVersions, getRelease, manifestURL, newest, parseManifest, parts, type Manifest } from "./release-manifest.js";
+export { compareVersions } from "./release-manifest.js";
 const repository = "Olorinm/mau";
-const releases = "https://api.github.com/repos/" + repository + "/releases?per_page=20";
+const releases = "https://api.github.com/repos/" + repository + "/releases?per_page=100";
 const digest = /^[a-f0-9]{64}$/;
 const runtimeRoot = fileURLToPath(new URL("../../", import.meta.url));
 const file = "mau-" + process.platform + "-" + process.arch + ".tar.gz";
-
-function parts(version: string) {
-  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version);
-  const pre = match?.[4]?.split(".") ?? [];
-  if (!match || pre.some(id => /^0\d+$/.test(id))) return;
-  return { core: match.slice(1, 4), pre };
-}
-
-// Numeric identifiers compare by magnitude even beyond Number.MAX_SAFE_INTEGER.
-export function compareVersions(a: string, b: string) {
-  const left = parts(a), right = parts(b);
-  if (!left || !right) throw Error("invalid_runtime_version");
-  function compare(x: string[], y: string[]) {
-    for (let i = 0; i < Math.min(x.length, y.length); i++) {
-      const l = x[i]!, r = y[i]!;
-      if (l === r) continue;
-      const numeric = /^\d+$/.test(l), other = /^\d+$/.test(r);
-      if (numeric !== other) return numeric ? -1 : 1;
-      if (numeric && l.length !== r.length) return l.length - r.length;
-      return l < r ? -1 : 1;
-    }
-    return x.length - y.length;
-  }
-  return compare(left.core, right.core) || (left.pre.length && right.pre.length
-    ? compare(left.pre, right.pre) : Number(!left.pre.length) - Number(!right.pre.length));
-}
 
 function version(root: string): string {
   const value = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
@@ -97,23 +72,6 @@ export function activateRuntime(prefix: string, dest: string, upgrade = false) {
   }
 }
 
-type Release = { tag_name: string; draft: boolean; prerelease?: boolean; assets: { name: string; browser_download_url: string }[] };
-function newest(records: Release[], preview: boolean) {
-  let latest: { targetVersion: string; url: string } | undefined;
-  for (const record of records) {
-    if (record.draft !== false || !record.tag_name?.startsWith("v") || !Array.isArray(record.assets)) continue;
-    const targetVersion = record.tag_name.slice(1);
-    const parsed = parts(targetVersion);
-    if (!parsed || !!parsed.pre.length !== preview || (!preview && record.prerelease) || (latest && compareVersions(targetVersion, latest.targetVersion) <= 0)) continue;
-    const base = "https://github.com/" + repository + "/releases/download/" + record.tag_name + "/";
-    if ([file, file + ".sha256"].every(name =>
-      record.assets.some(asset => asset.name === name && asset.browser_download_url === base + name)))
-      latest = { targetVersion, url: base + file };
-  }
-  if (!latest) throw Error("runtime_release_unavailable");
-  return latest;
-}
-
 export class SelfUpdate {
   readonly prefix;
   readonly currentVersion;
@@ -161,26 +119,39 @@ export class SelfUpdate {
   private async prepare(checkOnly: boolean, signal: AbortSignal, downloading: () => void) {
     const prefix = this.prefix;
     if (!prefix || !this.currentVersion) return this.readStatus();
-    const get = async (url: string, timeout = 30_000) => {
-      const response = await this.request(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]) });
-      if (!response.ok || !response.body) throw Error("runtime_download_failed_" + response.status);
-      return response;
-    };
-    const records: Release[] = [];
-    for (let page = 1; ; page++) {
-      if (page > 50) throw Error("runtime_release_page_limit");
-      const rows = await (await get(page === 1 ? releases : releases + "&page=" + page)).json();
-      if (!Array.isArray(rows)) throw Error("invalid_release_list");
-      records.push(...rows);
-      if (rows.length < 20) break;
+    const get = (url:string, timeout=30000, api=false) =>
+      getRelease(this.request,url,AbortSignal.any([signal,AbortSignal.timeout(timeout)]),api);
+    const state = this.readStatus(), preview = !!parts(this.currentVersion)!.pre.length;
+    const platform = process.platform+"-"+process.arch;
+    let manifest:Manifest|undefined;
+    try {
+      manifest = parseManifest(JSON.parse(await boundedText(await get(manifestURL,10000))));
+    } catch { signal.throwIfAborted(); }
+    let targetVersion:string, sha256:string|undefined;
+    if (manifest) {
+      const track = preview ? manifest.preview : manifest.stable;
+      if (!track) return state;
+      const asset = track.platforms[platform];
+      if (!asset) throw Error("runtime_release_unavailable");
+      targetVersion = track.version;
+      sha256 = asset.sha256;
+    } else {
+      for (let page=1; ; page++) {
+        if (page>50) throw Error("runtime_release_page_limit");
+        const rows = await (await get(page===1 ? releases : releases+"&page="+page,30000,true)).json();
+        if (!Array.isArray(rows)) throw Error("invalid_release_list");
+        const release = newest(rows,preview,[platform]);
+        if (release) { targetVersion = release.tag_name.slice(1); break; }
+        if (rows.length<100) throw Error("runtime_release_unavailable");
+      }
     }
-    const { targetVersion, url } = newest(records, !!parts(this.currentVersion)!.pre.length);
-    const state = this.readStatus();
+    const url = base+"v"+targetVersion+"/"+file;
     if (compareVersions(targetVersion, state.targetVersion ?? state.currentVersion) <= 0) return state;
     if (checkOnly) return { status: "available", currentVersion: this.currentVersion, targetVersion } as const;
     downloading();
-    const expected = (await (await get(url + ".sha256")).text()).trim().split(/\s+/)[0]!;
+    const expected = (await boundedText(await get(url + ".sha256"),4096)).trim().split(/\s+/)[0]!;
     if (!digest.test(expected)) throw Error("invalid_runtime_checksum");
+    if (sha256 && sha256 !== expected) throw Error("runtime_checksum_mismatch");
     const stage = mkdtempSync(join(prefix, ".update-"));
     try {
       const archive = join(stage, file), extracted = join(stage, "runtime");
