@@ -126,7 +126,7 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
     private var config = MauRuntimeConfig.resolve()
     private lazy var telemetry = Telemetry(root: config.mauDir)
     private var window: NSWindow!
-    private var webView: WKWebView!
+    private var webView: MauWebView!
     private var updateAccessory: (controller: NSTitlebarAccessoryViewController, button: NSButton)?
     private var statusItem: NSStatusItem?
     private var serviceStatusMenuItem: NSMenuItem?
@@ -167,6 +167,7 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        webView?.stopPresses()
         telemetry.stop()
         healthTimer?.invalidate()
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "mauNative")
@@ -202,7 +203,7 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         webConfig.defaultWebpagePreferences.allowsContentJavaScript = true
         webConfig.userContentController.add(self, name: "mauNative")
 
-        webView = WKWebView(frame: window.contentView!.bounds, configuration: webConfig)
+        webView = MauWebView(frame: window.contentView!.bounds, configuration: webConfig)
         webView.autoresizingMask = [.width, .height]
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -211,13 +212,15 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
             webView.isInspectable = true
         }
         window.contentView?.addSubview(webView)
+        webView.diagnostics = telemetry
+        webView.observePresses()
         telemetry.attach(window)
         telemetry.notify = { [weak self] incident in self?.publishDiagnostics(incident) }
         publishDiagnostics(nil)
     }
 
     func windowDidBecomeKey(_ notification: Notification) { telemetry.lifecycle("window_focus") }
-    func windowDidResignKey(_ notification: Notification) { telemetry.lifecycle("window_blur") }
+    func windowDidResignKey(_ notification: Notification) { webView?.cancelPress(); telemetry.lifecycle("window_blur") }
 
     private func publishDiagnostics(_ incident: String?) {
         let scripts = webView.configuration.userContentController
@@ -765,8 +768,13 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
             return
         }
         switch action {
+        case "releaseDown", "releaseEnd":
+            guard issued != nil, body["boot"] as? String == telemetry.boot, message.webView === webView else { return }
+            webView.receiveRelease(body)
         case "telemetryBatch", "telemetryAck":
             guard issued != nil else { return }
+            if action == "telemetryAck", body["releasePage"] != nil, message.webView === webView,
+               body["boot"] as? String == telemetry.boot { webView.receiveRelease(body) }
             telemetry.receive(body)
         case "updateState":
             guard issued != nil else { return }
@@ -851,6 +859,7 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        self.webView.cancelPress()
         showUpdate(version: nil)
     }
 

@@ -27,6 +27,17 @@ import Foundation
                                 "decision":"secret","source":"https://secret","used":true]) { a,_ in a }
         let raw = String(decoding:try JSONSerialization.data(withJSONObject:row),as:UTF8.self)
         app.receive(base.merging(["action":"telemetryBatch","lines":raw]) { a,_ in a })
+        for event in ["orphan_mouseup","mousedown","mouseup","pointermove","recovery_open"] {
+            var sample = row
+            sample["ev"] = event
+            sample["editable_focus"] = true
+            sample["input_source"] = "secret"
+            sample["step"] = event == "recovery_open" ? "fallback" : "secret"
+            let text = String(decoding:try JSONSerialization.data(withJSONObject:sample),as:UTF8.self)
+            let cleaned = WebRecord.clean(Substring(text),boot:app.boot,page:page)!
+            precondition(cleaned["input_source"] == nil && cleaned["editable_focus"] as? Bool == true)
+            precondition(cleaned["step"] as? String == (event == "recovery_open" ? "fallback" : nil))
+        }
         app.mouseDown(ts:ts,x:10)
         app.mouseDown(ts:ts+30,x:80)
         app.receive(base.merging(["action":"telemetryAck","ts":ts+30,"ix":2,"x":80.0]) { a,_ in a })

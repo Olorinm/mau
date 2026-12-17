@@ -44,6 +44,9 @@ import {
 import { startRecorder } from "./telemetry";
 import { install } from "./interaction-diagnostics";
 
+import { installRelease } from "./roster-release";
+
+installRelease();
 startRecorder(__MAU_BUILD_ID__, install);
 
 function BuildNotice() {

@@ -53,8 +53,9 @@ final class TelemetryFiles {
 
 // The script bridge is an input boundary too. Never copy arbitrary fields or error text.
 enum WebRecord {
-    static let numbers = Set("ts seq original_seq ix thread_events roster_rows streaming input_delay_ms move_px scroll_delta_px press_ms paint_ms previous_ix previous_paint_ms previous_delay_ms duration_ms gap_ms prev_dwell_ms active_ms wait_ms dwell_ms attachments status width_bucket height_bucket roster_width ctx used focused dark collapsed opened open_called clicked moved superseded composing down_connected was_current cancelled has_focus page_changed selected_changed selected_changed_0 page_changed_0 previous_open previous_changed has_quote is_steer".split(separator: " ").map(String.init))
+    static let numbers = Set("ts event_ts editable_focus button buttons trusted seq original_seq ix thread_events roster_rows streaming input_delay_ms move_px scroll_delta_px press_ms paint_ms previous_ix previous_paint_ms previous_delay_ms duration_ms gap_ms prev_dwell_ms active_ms wait_ms dwell_ms attachments status width_bucket height_bucket roster_width ctx used focused dark collapsed opened open_called clicked moved superseded composing down_connected was_current cancelled has_focus page_changed selected_changed selected_changed_0 page_changed_0 previous_open previous_changed has_quote is_steer".split(separator: " ").map(String.init))
     static let vocabulary = Set("""
+    mousedown mouseup orphan_mouseup orphan_pointerup pointermove recovery_open
     pointerdown pointerup pointercancel click nav_click press_without_click click_no_change slow_commit repeat_click rage_click dead_click ui_hitch ui_timing js_error ws_state api_error nav_switch feature_action msg_send layout_change app_visibility
     thread_new thread_restore thread_archive approval_decide stop_turn side_view_open side_view_close search_close menu_close context_menu_close slash_menu_close
     dm thread subthread group profile settings apps other roster inline_card header_parent header_children back search partner_link rail header menu composer stream children add
@@ -78,6 +79,7 @@ enum WebRecord {
                  "agent" where s.range(of: #"^[A-Za-z0-9_-]{1,80}$"#, options:.regularExpression) != nil,
                  "agent_name" where s.range(of: #"^[\p{L}\p{M}\p{N} _.-]{1,64}$"#, options:.regularExpression) != nil:
                 if s.range(of: #"^(?:[a-f0-9]{48,}|sk-|gh[pousr]_|Bearer )"#, options: [.regularExpression,.caseInsensitive]) == nil { out[key] = s }
+            case "step": if s == "replay" || s == "fallback" { out[key] = s }
             case "thread": if s.range(of: #"^ps-[a-f0-9]{32}$"#, options:.regularExpression) != nil { out[key] = s }
             case "incident": if UUID(uuidString:s) != nil { out[key] = s }
             case "down_rect", "up_rect":
@@ -114,7 +116,11 @@ final class Telemetry {
     init(root: URL) {
         files = TelemetryFiles(directory: root.appendingPathComponent("telemetry", isDirectory: true))
         writing = enabled
-        queue.async { if self.writing { try? self.files.append(); self.write("app_boot") } }
+        let version = Bundle(for: WKWebView.self).infoDictionary?["CFBundleVersion"] as? String ?? "unknown"
+        queue.async { if self.writing {
+            try? self.files.append()
+            self.write("app_boot",["macos":ProcessInfo.processInfo.operatingSystemVersionString,"webkit":version])
+        } }
     }
     func stop() {
         if let monitor { NSEvent.removeMonitor(monitor) }
@@ -141,6 +147,22 @@ final class Telemetry {
         if ev == "window_focus" { keyTime = ProcessInfo.processInfo.systemUptime }
         guard enabled else { return }
         queue.async { self.write(ev) }
+    }
+    func recovery(_ fields:[String:Any]) {
+        guard enabled else { return }
+        queue.async { self.raise("click_recovered",fields) }
+    }
+    func dispatchInfo(_ phase:String,_ number:Int,_ start:Double,_ end:Double,_ source:String,_ context:Bool) {
+        guard enabled else { return }
+        let fields:Row = [phase+"_event":number,phase+"_start_ms":Int(start*1000),
+                          phase+"_us":Int((end-start)*1e6),phase+"_input_source":source,phase+"_input_context":context]
+        queue.async {
+            let id = self.down
+            if self.pending[id] != nil { self.pending[id]?.merge(fields) { _,v in v } }
+            else if let i = self.recent.lastIndex(where: { $0["native_ix"] as? Int == id }) {
+                self.recent[i].merge(fields) { _,v in v }
+            }
+        }
     }
     func mark() {
         guard enabled else { return }

@@ -192,3 +192,15 @@ A stationary press released over another control suggests a hit-test change. Che
 `open_called`, `was_current`, and the immediate and 500 ms selection snapshots. `paint_ms` estimates the first
 frame after a click. Repeats and apparent dead clicks are investigation signals. A single interaction can produce
 multiple signals. Message counts measure send attempts, and dwell time covers completed visits.
+
+On macOS, sidebar threads and direct chats keep a short-lived press token even with recording disabled.
+A matching release normally clears it without a JavaScript query. After a missing release, the shell
+checks the original target before replaying the original mouse-up once. If the replay also fails,
+the page checks again before opening the same button. A new press, loss of focus, scrolling or a
+changed target cancels recovery. No recovery events are written with diagnostics off.
+
+With recording enabled, compare the native down/up event numbers, dispatch times and input source IDs
+with the raw mouse event timestamps. An orphan release followed by an earlier-timestamped press
+suggests reordering. A missing event alone cannot locate the loss. The report separates
+`click_recovered` attempts from `recovery_open` confirmations by the navigation handler.
+Run `bash scripts/test-roster-release.sh` in a logged-in macOS desktop session to test WebKit dispatch.

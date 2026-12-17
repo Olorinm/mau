@@ -1,3 +1,4 @@
+import { acknowledged, editable, interactionId, releaseOpened } from "./roster-release";
 import { feature, flush, incident, ms, navigating, post, record, revision, navigationVersion, type Fields } from "./telemetry";
 
 const rosterButton = ".mau-roster-thread,.mau-roster-row:not(.mau-roster-seat .mau-roster-row)";
@@ -31,6 +32,7 @@ let current: Press | undefined, dispatching: Press | undefined;
 let load = { streaming: 0, roster_rows: 0 };
 export function rosterLoad(streaming: number, roster_rows: number) { load = { streaming, roster_rows }; }
 export function rosterOpen(thread_events = 0) {
+  releaseOpened();
   if (dispatching) {
     dispatching.opened = true;
     dispatching.data.thread_events = thread_events;
@@ -99,7 +101,7 @@ function monitorFrames(signal: AbortSignal) {
     if (!frame) { last = now; frame = requestAnimationFrame(tick); }
   };
 }
-let next = 0;
+
 export function install(signal: AbortSignal) {
   const opts = { passive: true, capture: true, signal };
   const frames = monitorFrames(signal);
@@ -149,7 +151,7 @@ export function install(signal: AbortSignal) {
   resize();
 
   function begin(e: MouseEvent, target: Element): Press {
-    const ix = ++next, now = performance.now();
+    const ix = interactionId(e), now = performance.now();
     if (current) current.superseded = true;
     const button = target.closest(selector);
     const roster = target.closest(".mau-roster") ?? (band && e.clientX >= band.left && e.clientX < band.right ? q(".mau-roster") : null);
@@ -157,7 +159,7 @@ export function install(signal: AbortSignal) {
     const start = roster || rect ? state() : { revision, navigationVersion, page:null, selected:null };
     return current = { ix, x:e.clientX, y:e.clientY, time:e.timeStamp, button, target, roster, rect, start,
       clicked:false, opened:false, scroll: roster?.scrollTop ?? 0,
-      data: { ix, ...load, area:scope(target), target:label(button ?? target), down:label(target), has_focus:document.hasFocus(), composing,
+      data: { ix, editable_focus:editable(), ...load, area:scope(target), target:label(button ?? target), down:label(target), has_focus:document.hasFocus(), composing,
         was_current: !!button?.hasAttribute("aria-current"), input_delay_ms: ms(now-e.timeStamp), thread_events: 0 } };
   }
   function finish(p: Press) {
@@ -180,10 +182,32 @@ export function install(signal: AbortSignal) {
       for (const reason of classify(d)) incident(reason, d);
     }, 500);
   }
+  let mouse = false;
+  const raw = (e: MouseEvent) => ({
+    event_ts:Math.round(performance.timeOrigin+e.timeStamp), button:e.button, buttons:e.buttons,
+    trusted:e.isTrusted, editable_focus:editable(), target:label(e.target instanceof Element ? e.target : null),
+  });
+  window.addEventListener("mousedown", e => {
+    if (e.button===0) {
+      mouse = true;
+      // A second mousedown without its own pointerdown must never inherit an old press.
+      if (current && Math.abs(e.timeStamp-current.time)>2) { current.superseded = true; current = undefined; }
+    }
+    record("mousedown",raw(e),true);
+  },opts);
+  window.addEventListener("mouseup", e => {
+    const orphan = !mouse && e.button===0;
+    if (e.button===0) mouse = false;
+    record("mouseup",raw(e),true);
+    if (orphan) incident("orphan_mouseup",raw(e));
+  },opts);
+  window.addEventListener("pointermove", e => {
+    if (e.pointerType==="mouse" && e.button!==-1) record("pointermove",raw(e),true);
+  },opts);
   window.addEventListener("pointerdown", e => {
     if (!e.isPrimary || e.button !== 0 || !(e.target instanceof Element)) return;
     const p = begin(e, e.target);
-    post("telemetryAck", { ix:p.ix, ts:Math.round(performance.timeOrigin+e.timeStamp), x:e.clientX, y:e.clientY });
+    if (p.ix !== acknowledged) post("telemetryAck", { ix:p.ix, ts:Math.round(performance.timeOrigin+e.timeStamp), x:e.clientX, y:e.clientY });
     frames(p.ix);
     record("pointerdown", p.data, true);
   }, opts);
@@ -193,7 +217,10 @@ export function install(signal: AbortSignal) {
   }, opts);
   window.addEventListener("pointerup", e => {
     const p = current;
-    if (!p || !e.isPrimary || e.button !== 0 || !(e.target instanceof Element)) return;
+    if (!p || !e.isPrimary || e.button !== 0 || !(e.target instanceof Element)) {
+      record("orphan_pointerup",raw(e),true);
+      return;
+    }
     const up = e.target.closest(selector);
     const row = p.button?.matches(rosterButton) || up?.matches(rosterButton);
     const layers = p.roster ? document.elementsFromPoint(e.clientX,e.clientY) : [];

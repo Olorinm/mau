@@ -41,6 +41,10 @@ it("links incidents without counting context copies in usage or latency", async 
       {ev:"nav_click",paint_ms:10,input_delay_ms:2,page_changed:true},
       {ev:"nav_click",paint_ms:900,incident:"abc",ctx:true},
       {ev:"nav_switch",dest:"thread",source:"roster"},
+      {ev:"click_recovered",step:"replay"},
+      {ev:"click_recovered",step:"fallback"},
+      {ev:"recovery_open",step:"fallback"},
+      {ev:"recovery_open",step:"fallback",ctx:true},
       {ev:"msg_send",agent_name:"伙伴A"},
       {ev:"msg_send",agent_name:"伙伴A",incident:"abc",ctx:true},
       {ev:"repeat_click",incident:"abc",area:"roster"},
@@ -49,7 +53,7 @@ it("links incidents without counting context copies in usage or latency", async 
     ];
     await writeFile(join(dir,"2026-12-17.jsonl"),data.map((r,i)=>JSON.stringify({v:1,src:"web",ts:i+1,...r})).join("\n")+'\n{"v":');
     const output = await report(dir);
-    for (const part of ["1 组现场","损坏行 1","P95 10ms","伙伴A 1","repeat_click  abc","未使用 50%","roster 1 (100%)"]) expect(output).toContain(part);
+    for (const part of ["已确认打开  fallback 1","点击自愈触发  replay 1，fallback 1","1 组现场","损坏行 1","P95 10ms","伙伴A 1","repeat_click  abc","未使用 50%","roster 1 (100%)"]) expect(output).toContain(part);
     expect(distribution(Array.from({length:100},(_,i)=>100-i))).toContain("P50 50ms  P95 95ms");
   } finally { await rm(dir,{recursive:true,force:true}); }
 });

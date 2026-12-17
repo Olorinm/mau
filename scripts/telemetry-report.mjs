@@ -21,6 +21,7 @@ export async function report(dir, since = 0) {
   });
   const groups = new Map(), friction = new Map(), partners = new Map(), sources = new Map();
   const actions = new Map(), unused = new Map(), dwell = new Map(), destinations = new Map();
+  const attempts = new Map(), recovered = new Map();
   const delays = [], paints = [], switches = [];
   let malformed = 0, rows = 0, active = 0, navs = 0;
   const add = (map, key, n = 1) => map.set(key, (map.get(key) ?? 0) + n);
@@ -39,6 +40,10 @@ export async function report(dir, since = 0) {
       }
       if (r.ctx) continue;
       rows++;
+      if (r.step === "fallback" || r.step === "replay") {
+        if (r.ev === "click_recovered") add(attempts,r.step);
+        if (r.ev === "recovery_open") add(recovered,r.step);
+      }
       if (r.ev === "nav_click") {
         if (Number.isFinite(r.input_delay_ms)) delays.push(r.input_delay_ms);
         if (Number.isFinite(r.paint_ms)) {
@@ -65,6 +70,7 @@ export async function report(dir, since = 0) {
   const list = (m, fmt = (_,n) => n) => [...m].sort((a,b)=>b[1]-a[1]).map(([k,n])=>k+" "+fmt(k,n)).join("，") || "暂无";
   const seconds = n => (n/1000).toFixed(1)+"s";
   const result = [`本机诊断  ${rows} 条记录  ${groups.size} 组现场  跳过损坏行 ${malformed}`,
+    "点击自愈触发  "+list(attempts), "已确认打开  "+list(recovered),
     "点击输入延迟  "+distribution(delays), "点击后首帧  "+distribution(paints), "切页点击后首帧  "+distribution(switches),
     "高发信号  "+list(friction), "按伙伴发送  "+list(partners),
     "切换入口  "+list(sources,(_,n)=>n+" ("+Math.round(n*100/navs)+"%)"),
@@ -75,7 +81,9 @@ export async function report(dir, since = 0) {
     const base = cause?.ts ?? events[0].ts;
     result.push("\n"+new Date(base).toLocaleString()+"  "+(cause?.ev ?? "仅上下文")+"  "+id);
     for (const r of events.sort((a,b)=>a.ts-b.ts)) {
-      const keys = ["ix","area","target","down","up","click","up_top_els","down_connected","moved","move_px","scroll_delta_px",
+      const keys = ["ix","step","input_source","input_context","editable_focus","event_ts","button","buttons",
+        "down_event","down_start_ms","down_us","down_input_source","down_input_context",
+        "up_event","up_start_ms","up_us","up_input_source","up_input_context","replay_event","replay_us","area","target","down","up","click","up_top_els","down_connected","moved","move_px","scroll_delta_px",
         "was_current","open_called","page_changed","selected_changed","has_focus","is_key_window","ms_since_last_wheel","event_lag_ms",
         "input_delay_ms","paint_ms","gap_ms","previous_ix","dest","source","action","state","code","status"];
       result.push(`  ${r.ts-base}ms ${r.src} ${r.ev} `+keys.filter(k=>r[k]!=null).map(k=>k+"="+r[k]).join(" "));
