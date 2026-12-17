@@ -338,7 +338,7 @@ export function Conversation({
           onPaste: (event) => {
             const text = event.clipboardData.getData("text/plain");
             if (composer.onLongText && !composer.disabled && !event.clipboardData.files.length
-                && (text.split(/\r\n?|\n/, 5).length >= 5 || Array.from(text.slice(0, 402)).length > 200)) {
+                && (Array.from(text.slice(0, 6002)).length > 3000 || text.split(/\r\n?|\n/, 40).length >= 40)) {
               event.preventDefault();
               composer.onLongText(text);
               return;

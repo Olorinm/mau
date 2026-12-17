@@ -1512,14 +1512,19 @@ it.skipIf(!built)("folds long pastes per thread and sends the original text, wit
     clipboardData.setData("text/plain", value);
     return node.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
   }, text);
-  expect(await paste("🙂".repeat(200))).toBe(true);
-  expect(await paste("行\n".repeat(3))).toBe(true);
-  expect(await paste("字".repeat(201))).toBe(false);
   const card = panel.locator("[data-clip]");
-  await see(card).toHaveCSS("height", "54px");
-  await card.locator(".opengrove-attachment-remove").click();
-  await see(card).toHaveCount(0);
-  const text = "第一行\n第二行\n第三行\n第四行\n第五行";
+  // An uncancelled paste leaves insertion to the browser.
+  for (const value of ["字".repeat(3000), "🙂".repeat(3000), Array(39).fill("行").join("\r\n")]) {
+    expect(await paste(value)).toBe(true);
+    await see(card).toHaveCount(0);
+  }
+  for (const value of ["字".repeat(3001), "🙂".repeat(3001), "字".repeat(100_000)]) {
+    expect(await paste(value)).toBe(false);
+    await see(card).toHaveCSS("height", "54px");
+    await card.locator(".opengrove-attachment-remove").click();
+    await see(card).toHaveCount(0);
+  }
+  const text = Array.from({ length: 40 }, (_, i) => `第${i + 1}行`).join("\n");
   expect(await paste(text)).toBe(false);
   await card.locator(".mau-clip-view").click();
   await see(page.locator(".mau-preview-text")).toHaveText(text);
