@@ -85,6 +85,7 @@ export interface SessionUsage extends UsageSummary {
  * is empty), the partner opened it itself, or another partner sent the work. `chatId` is the chat its events are read from.
  */
 export type LiveRound = import("./ledger").DiscussionRound & { members: (PartnerRef & { messageId: string })[] };
+export interface ThreadLink { agentId: string; sessionId: string; chatId: string; title?: string }
 export interface PartnerThread {
   pendingApproval?: boolean;
   sourceEventId?: string;
@@ -99,8 +100,8 @@ export interface PartnerThread {
   hot?: boolean;
   archived?: boolean;
   /** The threads this one sent work to, and the one it was sent from. */
-  delegated?: Array<{ active?: { messageId: string; createdAt: string }[]; agentId: string; sessionId: string; chatId: string }>;
-  parent?: { agentId: string; sessionId: string; chatId: string };
+  delegated?: Array<ThreadLink & { active?: { messageId: string; createdAt: string }[] }>;
+  parent?: ThreadLink;
 }
 /** Where a new partner runs: in an environment of its own, in another partner's (on its main kernel unless one is named), or on the owner's computer. */
 export type NewPartnerEnvironment = { profileId: string; permissionMode?: PermissionMode } | { shareWith: string; kernel?: string; permissionMode?: PermissionMode } | { kind: "external" };

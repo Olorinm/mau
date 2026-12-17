@@ -1633,7 +1633,16 @@ export class Partners {
     }
     const preview = (messages: PartnerMessage[]) => ({ ...roundView(messages),
       members: messages.map(m => ({ id: m.to.agentId, name: m.to.name, messageId: m.id })) });
-    const now = Date.now(), other = (link: { agentId: string; sessionId: string }) => ({ ...link, chatId: `obs:${link.agentId}:${link.sessionId}` });
+    const now = Date.now();
+    // Linked sessions can be outside the partner's current page. Resolve their latest titles
+    // once per response, including when a thread appears in both data and active.
+    const linked = new Map<string, PartnerSession | undefined>();
+    const other = (link: { agentId: string; sessionId: string }) => {
+      if (!linked.has(link.sessionId)) linked.set(link.sessionId, this.sessions.get(link.sessionId));
+      const session = linked.get(link.sessionId);
+      return { ...link, chatId: `obs:${link.agentId}:${link.sessionId}`,
+        ...(session?.owner === owner && session.agentId === link.agentId && { title: session.title }) };
+    };
     const prefs = preferences(this.store, owner);
     // Legacy openings predate sourceEventId. Match turn identity once per recent DM page.
     // A missing or older source stays a standalone link, never attached by time or text.

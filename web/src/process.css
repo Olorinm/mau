@@ -151,7 +151,6 @@
 .mau-run .mau-run-plan li:not([data-state=in_progress]){opacity:.68}
 .mau-step-static{display:inline-grid;place-content:center;align-self:center;flex:none;width:16px;height:14px;font-size:15px;line-height:1;font-variant-emoji:text}
 .mau-step-circle{display:inline-grid;place-content:center;border-radius:50%;box-sizing:border-box;flex:none;width:14px;height:14px;margin:0 1px;border:1px solid currentColor;font-size:11px;align-self:center}
-.mau-run .room-chat-agent-stack .room-chat-bubble{background:none!important;box-shadow:none;border:0;padding:0;border-radius:0;max-width:100%}
 .mau-run .thread-md-file-link{display:inline-flex;align-items:center;gap:4px;vertical-align:middle;border:0;border-radius:5px;padding:1px 6px;background:color-mix(in srgb,currentColor 7%,transparent);text-decoration:none;color:inherit;max-width:100%}
 .mau-run .mau-alert{background:transparent;border:0;border-inline-start:2px solid currentColor;margin:10px 0;padding:2px 12px;border-radius:0}
 .mau-alert[data-alert=warning],.mau-alert[data-alert=caution]{border-color:#ce8c37}

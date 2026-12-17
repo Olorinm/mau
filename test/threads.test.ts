@@ -85,8 +85,8 @@ it("the owner opens a thread with a partner, which names it, sends work out of i
   expect(messages(await f.events(f.agent.id))).toEqual([]);
   // Either thread names the other.
   const mine = (await listed()).active[0], theirs = ((await f.api(`/agents/${data.id}/sessions`)).data as { data: any[] }).data[0];
-  expect(mine).toMatchObject({ title: "Signups by channel, last week", delegated: [{ agentId: data.id, sessionId: sent.session, chatId: `obs:${data.id}:${sent.session}` }] });
-  expect(theirs).toMatchObject({ id: sent.session, parent: { agentId: f.agent.id, sessionId: id, chatId: `obs:${f.agent.id}:${id}` } });
+  expect(mine).toMatchObject({ title: "Signups by channel, last week", delegated: [{ title: "Signup query", agentId: data.id, sessionId: sent.session, chatId: `obs:${data.id}:${sent.session}` }] });
+  expect(theirs).toMatchObject({ id: sent.session, parent: { title: "Signups by channel, last week", agentId: f.agent.id, sessionId: id, chatId: `obs:${f.agent.id}:${id}` } });
   // The owner goes on in it, with a text as long as a message may be; two hours after the owner's last words it is out of sight.
   const long = "Now by week. " + "x".repeat(20_000);
   expect((await f.reply(f.agent.id, id, long, "k2")).status).toBe(200);

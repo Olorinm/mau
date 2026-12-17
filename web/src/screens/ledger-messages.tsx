@@ -1,6 +1,7 @@
 import { backgroundRead } from "../api/read-retry";
 import { composeTimeline, liveDiscussions } from "./ledger-timeline";
 import { recovery, sendingBlocked, unconfirmedSteer } from "../api/recovery";
+import { ThreadSubtitle } from "./thread-subtitle";
 import { ConnectionNotice } from "./connection-notice";
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type DragEvent } from "react";
 import { keepPreviousData, queryOptions, useMutation, useMutationState, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -19,7 +20,7 @@ import { Button, Dialog, DialogContent, DialogTitle, PartnerAvatar, choosePixelA
 import { ChatMarkdown, QuestionForm } from "@olorinm/agent-ui";
 import { usePastes, ContextMeter } from "../experience";
 import { blockBuildReload } from "../build-version";
-import { mauApi, type PartnerThread } from "../api/client";
+import { mauApi, type PartnerThread, type ThreadLink } from "../api/client";
 import { useTeam, fromPlan } from "../onboarding/team";
 import { starterKernels, type KernelInfo } from "../onboarding/starter-team";
 import { StarterTeamCanvas } from "../onboarding/starter-team-canvas";
@@ -86,8 +87,8 @@ const foldOnce = (view: LedgerChatView) => {
   return fold;
 };
 /** How a chat that is a thread of a partner's page is shown: its first round on the page, or all of it in the panel. */
-interface ThreadTarget { kind: "thread"; agentId: string; sessionId: string; chatId: string; title?: string; seed?: PartnerThread }
-interface ThreadMode { rounds: number; root?: boolean; panel?: boolean; title?: string | undefined }
+interface ThreadTarget extends ThreadLink { kind: "thread"; seed?: PartnerThread; origin?: ThreadLink }
+interface ThreadMode { root?: boolean; panel?: boolean; title?: string | undefined }
 /** The session a thread root message belongs to (`""` for the main conversation). */
 const threadScope = (id: string) => /^thread:([^:]+):/.exec(id)?.[1] ?? "";
 /** A reply following one from the same sender drops the repeated avatar and name, never across different threads. */
@@ -625,13 +626,13 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     thread.autoTitle && state === "running" ? (zh ? "正在处理" : "Working") : thread.title;
   const stateLabel = (state: ThreadRow["state"]) => state === "idle" || state === "unread" ? "" : state==="sleep" ? (zh?"等待伙伴回复":"Waiting for partner") : state === "approval" ? t("partners.waitingApproval") : t(`threads.state.${state}`);
   // Select the transcript synchronously. Opening its parent DM may finish later, or already be in flight.
-  const openRosterThread = (agentId: string, thread: PartnerThread | { id: string; chatId: string }) => {
+  const openRosterThread = (agentId: string, thread: PartnerThread | { id: string; chatId: string; title?: string }, origin?: ThreadLink) => {
     const chat = dms.get(agentId);
     navigation.current++;
     setProfile(undefined);
     setDraftThread(undefined);
-    setTarget({ kind: "thread", agentId, sessionId: thread.id, chatId: thread.chatId,
-      ...("startedBy" in thread ? { seed: thread } : {}) });
+    setTarget({ kind: "thread", agentId, sessionId: thread.id, chatId: thread.chatId, ...(origin && { origin }),
+      ...("startedBy" in thread ? { seed: thread } : thread.title ? { title: thread.title } : {}) });
     setSideView((view) => view?.kind === "file" || view?.kind === "browser" ? undefined : view);
     if (!chat) { startDm(agentId, true); return; }
     pendingDm.current = undefined;
@@ -768,7 +769,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     followed.current = ids;
   }, [client, threadChats]);
   useEffect(() => { for (const id of readChats ? readChats.split("\n") : []) void client.readChat(id).catch(() => undefined); }, [client, readChats]);
-  // A thread is read from its first round: the page shows where it began, and counts its rounds. One at a time; a
+  // A thread is read from its first round: the page shows where it began. One at a time; a
   // thread whose earlier part could not be read is shown from what was read, and tried again when the page is opened again.
   const [stalled, setStalled] = useState<ReadonlySet<string>>(new Set());
   const needsHistory = (id: string) => {
@@ -1191,18 +1192,18 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     const threadView = client.view(thread.chatId);
     if (!threadView.loaded || threadView.hasOlder && !stalled.has(thread.chatId)) return [];
     const threadFold = foldOnce(threadView);
-    const inputs = threadFold.items.filter((item) => item.kind === "message" && item.role === "user" && !item.steer);
-    if (!inputs.length) return [];
-    return [{ thread, chat, view: threadView, fold: threadFold, rounds: inputs.length, at: inputs[0]!.at }];
+    const first = threadFold.items.find((item) => item.kind === "message" && item.role === "user" && !item.steer);
+    if (!first) return [];
+    return [{ thread, chat, view: threadView, fold: threadFold, at: first.at }];
   }) : [];
   // On the page, a thread is the round it began with, never glued onto another session. Under it stands Mau's native
-  // thread entry line naming the work, its round count and latest state, opening the full thread on the right.
+  // thread entry line naming the work, its latest state, opening the full thread on the right.
   const roots = threadViews.map((item) => {
     // A thread is one line in the conversation, under what it grew from. One the owner opened shows the owner's first
     // words there; one the partner opened itself hangs under the owner's message that asked for it; work another
     // partner sent stands under that partner's figure, since its message is no part of this conversation.
     const own = item.thread.startedBy.id === threadAgent, mine = !names.has(item.thread.startedBy.id);
-    const round = mine ? transcript(item.chat, item.view, item.fold, { root: true, rounds: item.rounds }).map((message) => ({ ...message, id: `thread:${item.thread.id}:${message.id}` })) : [];
+    const round = mine ? transcript(item.chat, item.view, item.fold, { root: true }).map((message) => ({ ...message, id: `thread:${item.thread.id}:${message.id}` })) : [];
     const views: MessageView[] = own ? [] : mine ? round.filter((message) => message.role === "user").slice(0, 1)
       : [{ id: `thread:${item.thread.id}:sent`, role: "assistant", ...partnerAuthor({ id: item.thread.startedBy.id, name: names.get(item.thread.startedBy.id) ?? item.thread.startedBy.name }) }];
     const mark = threadState(item.thread, item.chat), state = stateLabel(mark);
@@ -1247,10 +1248,9 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const opened = target && (() => {
     const view = client.view(target.chatId), fold = foldOnce(view);
     const chat = threadSummary(target.chatId, target.title ?? t("threads.label"), hostThread?.lastAt ?? "");
-    const rounds = fold.items.filter(item => item.kind === "message" && item.role === "user" && !item.steer).length;
-    return { chat, view, fold, rounds };
+    return { chat, view, fold };
   })();
-  const panelMessages = opened ? transcript(opened.chat, opened.view, opened.fold, { panel: true, rounds: opened.rounds }) : [];
+  const panelMessages = opened ? transcript(opened.chat, opened.view, opened.fold, { panel: true }) : [];
   for (const [index, liveRound] of liveRounds.entries()) {
     const group = zh ? `讨论 ${index + 1} · 第 ${liveRound.round} 轮` : `Discussion ${index + 1} · Round ${liveRound.round}`;
     panelMessages.push(...hostContext(liveRounds.length > 1
@@ -1543,7 +1543,12 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   };
 
   // A thread takes the place of the conversation it belongs to: the same partner, in the thread's own context.
-  const gotoThread = (next: { agentId: string; sessionId: string; chatId: string }) => openRosterThread(next.agentId, { id: next.sessionId, chatId: next.chatId });
+  const gotoThread = (next: ThreadLink) => {
+    // Preserve the way back even if the child predates the first page of its partner's history.
+    const origin = target && hostThread?.delegated?.some(link => link.chatId === next.chatId)
+      ? { agentId: target.agentId, sessionId: target.sessionId, chatId: target.chatId, title: hostThread.title } : undefined;
+    openRosterThread(next.agentId, { ...next, id: next.sessionId }, origin);
+  };
   const leaveThread = () => { cancelOpen(); setTarget(undefined); setSideView((value) => value?.kind === "file" || value?.kind === "browser" ? undefined : value); setDraftThread(undefined); };
   const usage = isThread ? hostThread?.usage : current?.kind === "dm" ? hotLists[withThreads.findIndex(item => item.agent.id === activeAgentId)]?.data?.mainUsage : undefined;
   const threadStalled = isThread && target ? stalled.has(target.chatId) : false;
@@ -1620,13 +1625,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         {[...agentEntries, ...dismissedEntries].find(item => item.agentId === target.agentId)?.avatar(32)}
         <span>
           <strong>{hostThread?.title ?? target.title ?? opened.chat.title}</strong>
-          <small>
-            {hostThread?.archived ? <>{t("threads.archivedState")} · </> : null}
-            {hostThread && opened.view.loaded && !opened.view.hasOlder ? t("threads.detail", { partner: names.get(target.agentId) ?? "", starter: hostThread.startedBy.id ? names.get(hostThread.startedBy.id) ?? hostThread.startedBy.name : t("threads.you"), count: String(opened.rounds) }) : names.get(target.agentId)}
-            {hostThread?.parent ? <> · <button type="button" className="mau-thread-link" onClick={() => gotoThread(hostThread.parent!)}>{t("threads.from", { partner: names.get(hostThread.parent.agentId) ?? "" })}</button></> : null}
-            {(hostThread?.delegated ?? []).map((item) => <span key={item.sessionId}> · <button type="button" className="mau-thread-link" onClick={() => gotoThread(item)}>
-              {t("threads.sentTo", { partner: names.get(item.agentId) ?? "" })}</button></span>)}
-          </small>
+          <ThreadSubtitle key={target.chatId} agentId={target.agentId} thread={hostThread} origin={target.origin}
+            names={names} onOpen={gotoThread} />
         </span>
       </div>
       <div className="room-header-actions">

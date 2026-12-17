@@ -1678,17 +1678,80 @@ button.mau-chat-title:enabled:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* In a thread's header: the thread it came from, and the ones it sent work to. */
-.mau-thread-link {
+/* Keep the parent reachable even in a narrow thread with several children. */
+.mau-chat-title > span:has(> .mau-thread-subtitle) {
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr);
+  container: thread-heading / inline-size;
+}
+.mau-thread-subtitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  min-width: 0;
+  min-height: 22px;
+}
+.mau-thread-subtitle button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 22px;
+  margin: 0 -4px;
+  padding: 0 4px;
   border: 0;
-  background: none;
-  color: var(--c-action);
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
   cursor: pointer;
   font: inherit;
-  padding: 0;
 }
-.mau-thread-link:hover {
-  text-decoration: underline;
+.mau-thread-subtitle button:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  color: var(--c-text);
+  background: var(--c-fill);
+}
+.mau-thread-subtitle .mau-thread-parent,
+.mau-thread-source {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mau-thread-subtitle .mau-thread-parent {
+  color: var(--c-action);
+  text-align: left;
+}
+.mau-thread-children { flex: none; }
+.mau-thread-children[aria-expanded="true"] > svg { transform: rotate(180deg); }
+.mau-thread-avatars {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 2px;
+}
+.mau-thread-avatars > * + * { margin-left: -3px; }
+.mau-thread-menu[data-size="content"] {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: min(400px, var(--overlay-surface-available-width), calc(100vw - 24px));
+}
+.mau-thread-menu [role="menuitem"] > :is(span, small):not(:first-child) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mau-thread-menu small {
+  max-width: 9em;
+  color: var(--c-text-secondary);
+  font-size: var(--fs-caption);
+}
+@container thread-heading (width < 210px) {
+  .mau-thread-subtitle { gap: 6px; }
+  .mau-thread-avatars > :nth-child(n+4) { display: none; }
+}
+@container thread-heading (width < 175px) {
+  .mau-thread-avatars > :nth-child(n+2) { display: none; }
+}
+@container thread-heading (width < 145px) {
+  .mau-thread-avatars { display: none; }
 }
 /* The list's one add button stands on the same axis as what ends the rows below it. */
 .mau-roster[data-view="list"] h3 button {

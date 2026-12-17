@@ -419,7 +419,7 @@ it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: i
   await listed.click();
   await see(panel).toBeVisible();
   await see(panel.locator(".mau-chat-title strong")).toHaveText(title);
-  await see(panel.locator(".mau-chat-title small")).toHaveText("korea-trip · helper 发起 · 共 2 轮");
+  await see(panel.locator(".mau-chat-title small")).toHaveText("helper 发起");
   await see(panel.locator(".mau-thread-rule")).toHaveCount(0);
   await see(panel).toContainText("明洞站前酒店"); await see(panel).toContainText("加床每晚 150 元，需要提前一天说。");
   await see(listed).toHaveAttribute("aria-current", "true");
@@ -437,7 +437,7 @@ it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: i
   await see(panel.locator("article.from-user")).toHaveText("要靠窗的房间。");
   scene.end(window, "好，已经备注靠窗。");
   await see(panel).toContainText("好，已经备注靠窗。");
-  await see(panel.locator(".mau-chat-title small")).toHaveText("korea-trip · helper 发起 · 共 3 轮");
+  await see(panel.locator("article.from-user")).toHaveCount(1);
   // The answer can stream before the turn closes. A reply during that interval would steer
   // the current turn and never exercise the lost /messages response below.
   await see(panel.getByRole("button", { name: "停止运行", exact: true })).toHaveCount(0, { timeout: 12_000 });
@@ -470,7 +470,7 @@ it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: i
   await page.unroute(replies);
   scene.end(breakfast, "已加早餐。");
   await see(panel).toContainText("已加早餐。");
-  await see(panel.locator(".mau-chat-title small")).toHaveText("korea-trip · helper 发起 · 共 4 轮");
+  await see(panel.locator("article.from-user")).toHaveCount(2);
   await f.settle(600);
   expect(keys.size).toBe(1); expect(f.turns.slice(before).filter(ofTrip)).toHaveLength(1);
 
@@ -491,7 +491,7 @@ it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: i
   expect(late.told).toEqual({ continues: continuedText(sessionId, title), partners: expect.stringContaining("- helper:") });
   scene.end(late, "可以延到下午两点。");
   await see(panel).toContainText("可以延到下午两点。");
-  await see(panel.locator(".mau-chat-title small")).toHaveText("korea-trip · helper 发起 · 共 5 轮");
+  await see(panel.locator("article.from-user")).toHaveCount(3);
   await see(panel).toContainText("明洞站前酒店");
 
   // The button in its header goes back to the conversation.
@@ -556,7 +556,8 @@ it.skipIf(!built)("a long thread is read from its first round, and the page load
   await see(stream.getByText("回复：消息 1", { exact: true })).toHaveCount(1);
   // Opened, it reads from its first round to its last.
   await entry.click();
-  await see(panel.locator(".mau-chat-title small")).toHaveText("trip · helper 发起 · 共 16 轮");
+  await see(panel.locator(".mau-chat-title small")).toHaveText("helper 发起");
+  await see(panel.locator("article.from-user")).toHaveCount(15);
   await see(panel).toContainText("找三家首尔的酒店。"); await see(panel).toContainText("回复：第 2 轮的问题"); await see(panel).toContainText("回复：第 16 轮的问题");
   await panel.getByRole("button", { name: "回到对话", exact: true }).click();
   await page.locator(".room-header-search-button").click();
@@ -1189,7 +1190,7 @@ it.skipIf(!built)("opens a cross-partner thread independently of the index, pres
     await see(panel).toContainText("明洞站前酒店");
   } finally { first.resolve(); earlier.resolve(); }
   await page.unroute(`**/agents/${agent}/sessions`);
-  await see(panel.locator(".mau-chat-title")).toContainText("共 1 轮");
+  await see(panel).toContainText("订 10 月 3 日到 6 日首尔的酒店");
   const original = await panel.elementHandle(), composer = panel.locator(".opengrove-question");
   await composer.fill("保留草稿");
   const refreshed = page.waitForResponse(r => decodeURIComponent(new URL(r.url()).pathname).endsWith("/" + chatId + "/events"));
@@ -1198,7 +1199,7 @@ it.skipIf(!built)("opens a cross-partner thread independently of the index, pres
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   expect(await original!.evaluate(el => el.isConnected)).toBe(true);
   await see(composer).toHaveValue("保留草稿");
-  await see(panel.locator(".mau-chat-title")).toContainText("共 1 轮");
+  await see(panel).toContainText("订 10 月 3 日到 6 日首尔的酒店");
   await composer.fill("");
   await panel.locator(".mau-chat-title").click();
   // The 503 may still be recovering. The watcher deliberately ignores foreground events until online.
@@ -1646,3 +1647,49 @@ it.skipIf(!built)("keeps local usage out of team totals and combines billed mode
   await see(tokens).toHaveText("0");
   expect(errors).toEqual([]);
 }, 60000);
+
+for (const engine of [chromium, webkit]) {
+  it.skipIf(!built)(`groups avatars while preserving individual thread links and reply bubbles in ${engine.name()}`, async () => {
+    const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id, end = f.hold();
+    const thread = await f.mau.partners.open("@alice:example.test", id, "整理验收记录", "check");
+    const first = await f.turnOf(id);
+    await first.call("partners", { recruit: { name: "编辑", duty: "核对材料" } });
+    const send = (title: string) => first.call("partners", { message: { to: "编辑", title, text: title } });
+    const one = await send("核对数据");
+    const two = await send("核对来源");
+    expect(two.session).toBeTruthy();
+    expect(two.session).not.toEqual(one.session);
+    end(first, "已经分开核对。");
+    const { page, errors } = await browser(f, engine);
+    // The second session has fallen out of the child's hot list and first history page.
+    await page.route(`**/agents/${f.partner("编辑").id}/sessions`, route =>
+      route.fulfill({ json: { data: [], active: [], earlier: null } }));
+    await openChat(page, f, id);
+    await page.locator(`[data-thread-row="${thread.id}"]`).click();
+    const panel = page.locator(`[data-thread-page="${thread.id}"]`);
+    const subtitle = panel.locator(".mau-thread-subtitle");
+    await see(subtitle).toContainText("你发起");
+    await see(subtitle).not.toContainText(/已派给|共.*轮/);
+    const button = subtitle.getByRole("button", { name: "2 个子话题" });
+    await see(button.locator(".mau-thread-avatars > *")).toHaveCount(1);
+    const reply = panel.locator(".mau-run .room-chat-bubble", { hasText: "已经分开核对。" });
+    await see(reply).toBeVisible();
+    await see(reply).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await see(reply).not.toHaveCSS("padding-left", "0px");
+    await button.press("Enter");
+    const menu = page.getByRole("menu", { name: "2 个子话题" });
+    await see(menu.getByRole("menuitem")).toHaveCount(2);
+    await see(menu).toContainText("核对数据");
+    await page.keyboard.press("Escape");
+    await see(menu).toHaveCount(0);
+    await page.setViewportSize({ width: 390, height: 812 });
+    await button.click();
+    await menu.getByRole("menuitem", { name: /核对来源/ }).click();
+    const child = page.locator(`[data-thread-page="${two.session}"]`);
+    await see(child.locator(".mau-chat-title strong")).toHaveText("核对来源");
+    await child.getByRole("button", { name: "来自 helper" }).click();
+    await see(button).toBeVisible();
+    await see(menu).toHaveCount(0);
+    expect(errors).toEqual([]);
+  }, 45_000);
+}
