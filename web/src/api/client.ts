@@ -222,6 +222,10 @@ export function mauApi(token: string) {
     /** The partner's read-only AGENTS.md, including Mau's default rules when partner tools are enabled. */
     agentInstructions: (id: string) => request<{ text: string }>(mau + agent(id) + "/instructions", { token }),
     nativeCommands: (id: string) => request<{ commands: Array<{ name: string; description: string }> }>(mau + agent(id) + "/native/commands", { token }),
+    kernels: (id: string, refresh: boolean) => request<{kernels: {kernel:string; installed:boolean; auth:string; installCommand?:string}[]}>(
+      mau + agent(id) + "/kernels" + (refresh ? "?refresh=1" : ""), { token }),
+    switchKernel: (id: string, kernel: string) => request<{kernel:string; permissionMode:PermissionMode; permissionReset:boolean}>(
+      mau + agent(id) + "/kernel", { token, body:{kernel}, timeoutMs:45000 }),
     permissionModes: (id: string) => request<KernelPermissionModes>(mau + agent(id) + "/permission-modes", { token }),
     /** Model, effort and speed choices for the partner's subsequent turns. */
     modelSettings: (id: string) => request<ModelSettings>(mau + agent(id) + "/model-settings", { token, timeoutMs: 45_000 }),

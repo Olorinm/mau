@@ -527,6 +527,13 @@ export class Partners {
   private outstanding(owner: string, statuses: Status[]) {
     return this.store.entriesByStatus<PartnerMessage>(MESSAGES, statuses).map(entry => entry.value).filter(message => message.owner === owner);
   }
+  busyForKernelChange(owner: string, agentId: string) {
+    return !!this.active.get(agentId)?.size ||
+      this.outstanding(owner, ["queued","sending","running","settled","returning"]).some(message =>
+        message.from.agentId === agentId || message.to.agentId === agentId) ||
+      this.openCards(owner).some(card => card.agentId === agentId || card.desk === agentId) ||
+      this.store.entriesByStatus<{agentId:string}>("connector_approvals",["pending"]).some(row => row.value.agentId === agentId);
+  }
   private state(owner: string, agentId: string) {
     if (this.dismissed(agentId)) return "dismissed";
     const presence = this.port.presence(owner, agentId);

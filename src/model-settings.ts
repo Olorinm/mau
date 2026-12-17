@@ -147,6 +147,7 @@ export class ModelSettings {
   }
 
   async select(owner: string, agentId: string, input: unknown): Promise<ModelSettingsView> {
+    const original = this.menu(agentId)?.key;
     const change = modelSelectionInput.parse(input), { unavailable: _unavailable, ...current } = await this.view(owner, agentId);
     if (current.source === "none") throw new RouterError("model_settings_unavailable", 409);
     const model = change.model ?? current.selection.model;
@@ -159,7 +160,9 @@ export class ModelSettings {
     const speed = speeds.find(option => option.id === (change.speed ?? current.selection.speed));
     if (change.speed !== undefined && !speed) throw new RouterError("speed_not_available", 400);
     const selection = { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(speed ? { speed: speed.id } : {}) };
-    this.write(await this.sessions(owner, agentId), current, selection);
+    const work = await this.sessions(owner, agentId);
+    if (original !== this.menu(agentId)?.key || this.store.get("kernel_changes", agentId)) throw new RouterError("kernel_switch_busy",409);
+    this.write(work, current, selection);
     return { ...current, selection };
   }
 

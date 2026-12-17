@@ -27,6 +27,7 @@ const threadMessage = {
 };
 /** The request bodies of `/_mau/v1` that `src/app.ts` validates itself; the routes parse with these and the reference shows them. */
 export const apiInput = {
+  switchKernel: z.strictObject({kernel:z.enum(["agy","claude","codex"])}),
   empty: z.object({}).strict(),
   restart: z.object({ pid: z.number().int().positive(), fromHost: z.boolean(), expected: z.string().regex(/^[a-zA-Z0-9._-]{1,128}$/).optional() }).strict(),
   ruleUpdate: z.object({ expectedVersion: z.number().int().positive(), rule: z.unknown() }).strict(),
@@ -118,6 +119,8 @@ export const mauApiReference: ApiRoute[] = [
   route("POST", agent + "/dismiss", "Archive a partner: it keeps everything and leaves the roster.", apiInput.empty, "manage"),
   route("POST", agent + "/restore", "Bring a dismissed partner back.", apiInput.empty, "manage"),
   route("GET", agent + "/instructions", "The partner's fixed instructions."),
+  route("GET", agent + "/kernels", "Local kernel availability and sign-in status. Use refresh=1 to repeat sign-in checks."),
+  route("POST", agent + "/kernel", "Switch an idle native partner to a signed-in kernel. Keeps history and resets execution context and model settings.", apiInput.switchKernel, "owner"),
   route("GET", agent + "/permission-modes", "The permission modes available for each kernel on the running Host."),
   route("GET", agent + "/model-settings", "The models, reasoning levels and speeds available to the partner, and the owner's selection."),
   route("PUT", agent + "/model-settings", "Select the partner's model, effort or speed for subsequent turns in all its conversations.", modelSelectionInput, "manage"),

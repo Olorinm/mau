@@ -1,3 +1,4 @@
+import * as probes from "../src/cli/preflight.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -13,7 +14,7 @@ import { openPartnerTurn, partnerConversations, tripAnswer, tripMessage, visaQue
 const webRoot = fileURLToPath(new URL("../web/dist/", import.meta.url));
 const built = existsSync(webRoot + "index.html");
 const cleanup: Array<() => unknown> = [];
-afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); vi.unstubAllGlobals(); });
+afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 async function browser(f: PartnersFixture, locale = "zh-CN") {
   const instance = await chromium.launch({ headless: true });
@@ -736,3 +737,31 @@ it.skipIf(!built)("the English console calls them partners, in conversations, ac
   await see(page.locator("body")).not.toContainText(/\bagents?\b/i);
   expect(errors).toEqual([]);
 }, 90_000);
+
+it.skipIf(!built)("confirms a native kernel change and keeps the transcript", async () => {
+  const f = await partnersFixture(cleanup,{ webRoot, runtimes:{claude:{kernel:"claude"}},
+    profile:{otherKernels:[{kernel:"claude",runtimeId:"claude"}]} });
+  f.mau.environments.options.execution="native";
+  vi.spyOn(probes,"installedKernels").mockResolvedValue({commands:{claude:"/claude"}} as never);
+  vi.spyOn(probes,"probeLogin").mockResolvedValue("authenticated");
+  f.respond(async()=>"Saved reply");
+  await f.say(f.agent.id,"Keep this");
+  await f.until(async()=> (await f.answers(f.agent.id)).includes("Saved reply"),"reply");
+  const {page}=await browser(f);
+  await page.route("**/kernels?refresh=1",route=>route.fulfill({json:{kernels:[
+    {kernel:"claude",installed:true,auth:"authenticated"},{kernel:"codex",installed:true,auth:"authenticated"},
+    {kernel:"agy",installed:false,auth:"unknown"},
+  ]}}));
+  await openChat(page,f,f.agent.id);
+  await page.locator('button.mau-chat-title[data-chat-key="agent:'+f.agent.id+'"]').click();
+  await profileTab(page,"配置");
+  const choice = profile(page).getByRole("combobox",{name:"内核",exact:true});
+  await choice.click();
+  await see(page.getByRole("option",{name:/agy/})).toBeDisabled();
+  await page.getByRole("option",{name:"claude"}).click();
+  await see(page.getByRole("dialog")).toContainText("主对话和已有话题");
+  await page.getByRole("button",{name:"确认切换"}).click();
+  await see(choice).toHaveText("claude");
+  expect(f.mau.environments.kernel(f.agent.id)).toBe("claude");
+  await see(page.getByText("Saved reply",{exact:true}).first()).toBeVisible();
+},30000);

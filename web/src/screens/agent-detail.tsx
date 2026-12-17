@@ -1,6 +1,8 @@
+import { KernelLoginDialog } from "../onboarding/kernel-login-dialog";
+import { starterKernels, type KernelInfo, type KernelId } from "../onboarding/starter-team";
 import { backgroundRead } from "../api/read-retry";
 import { normalizeAgentName, validAgentName } from "@agent-router/server/agent-name";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MotionMenu, MotionMenuItem } from "@olorinm/agent-ui/pages";
 import {
@@ -231,6 +233,52 @@ export function AgentDetail(props: {
     },
     onError: failed,
   });
+  const local = !external && environment?.execution === "native";
+  const [login, setLogin] = useState<KernelInfo>();
+  const recheckKernels = useRef(true);
+  const availableKernels = useQuery({
+    queryKey: ["agent-kernels", agent.id], enabled: tab === "config" && local,
+    queryFn: () => {
+      const refresh = recheckKernels.current;
+      recheckKernels.current = false;
+      return mau.kernels(agent.id, refresh);
+    },
+    refetchInterval: q => q.state.data?.kernels.some(k => k.auth === "checking") ? 3000 : false,
+  });
+  const changeKernel = useMutation({
+    mutationFn: (target:string) => mau.switchKernel(agent.id,target),
+    onSuccess: async result => {
+      toast({ kind:"success", title: result.permissionReset
+        ? (zh ? "已切换内核，权限已回落到默认（按需询问）" : "Kernel changed. Permissions reset to Ask when needed.")
+        : (zh ? "已切换内核" : "Kernel changed") });
+      await Promise.all([refresh(), ...["model-settings","permission-modes","agent-kernels","onboarding"].map(key =>
+        queries.invalidateQueries({queryKey:[key]}))]);
+    },
+    onError: error => {
+      if (error instanceof ApiError && error.code === "kernel_switch_busy")
+        toast({kind:"error", title:zh ? "伙伴还有任务或待处理的请求，请空闲后再切换" : "Finish pending work and requests before switching."});
+      else failed(error);
+      void availableKernels.refetch();
+    },
+  });
+  const confirmKernel = async (target:string) => {
+    if (target === kernel) return;
+    const result = await confirm({
+      title: zh ? "切换到 " + target + "？" : "Switch to " + target + "?",
+      body: zh ? "聊天记录保留，主对话和已有话题下次发言将以新内核开启新上下文。模型恢复默认值。若新内核不支持当前权限，将恢复按需询问。" :
+        "Chat history stays. Your next message in the main chat or an existing thread starts a new context with the new kernel. The model resets to its default. Unsupported permissions reset to Ask when needed.",
+      confirmLabel: zh ? "确认切换" : "Switch kernel",
+    });
+    if (result === "primary") changeKernel.mutate(target);
+  };
+  const kernelOptions = (availableKernels.data?.kernels ?? []).map(item => {
+    const disabled = !item.installed || item.auth !== "authenticated";
+    const description = !item.installed ? (zh ? "未安装" : "Not installed") :
+      item.auth === "checking" ? (zh ? "检测中" : "Checking") :
+      item.auth === "timeout" ? (zh ? "检测超时" : "Timed out") :
+      item.auth === "unauthenticated" ? (zh ? "未登录" : "Signed out") : (zh ? "无法验证登录" : "Sign-in unverified");
+    return {value:item.kernel,label:item.kernel,disabled,description:disabled ? description : undefined};
+  });
   const checks = useMutation({
     mutationFn: () => router.check(agent.id),
     onError: failed,
@@ -244,14 +292,14 @@ export function AgentDetail(props: {
     const speedTitle = zh ? "生成速度" : "Generation speed";
     const pick = (model: string) => selectModel.mutate({ model });
     return <>
-      <ListRow title={modelTitle} subtitle={view.unavailable ? (zh ? "已保存的选项当前不可用，请重新选择 " : "Saved options unavailable. Choose again ") + Object.values(view.unavailable).join(" · ") : undefined} trailing={<SelectMenu label={modelTitle} disabled={selectModel.isPending} value={view.selection.model ?? null}
+      <ListRow title={modelTitle} subtitle={view.unavailable ? (zh ? "已保存的选项当前不可用，请重新选择 " : "Saved options unavailable. Choose again ") + Object.values(view.unavailable).join(" · ") : undefined} trailing={<SelectMenu label={modelTitle} disabled={selectModel.isPending || changeKernel.isPending} value={view.selection.model ?? null}
         placeholder={view.defaultModel ? view.models.find(option => option.id === view.defaultModel)?.label ?? view.defaultModel : standard}
         options={view.models.map(option => ({ value: option.id, label: option.label }))}
         onChange={pick} />} />
-      {efforts.length ? <ListRow title={effortTitle} trailing={<SelectMenu label={effortTitle} disabled={selectModel.isPending} value={view.selection.effort ?? null} placeholder={standard}
+      {efforts.length ? <ListRow title={effortTitle} trailing={<SelectMenu label={effortTitle} disabled={selectModel.isPending || changeKernel.isPending} value={view.selection.effort ?? null} placeholder={standard}
         options={efforts.map(value => ({ value, label: effortLabel(value, zh) }))}
         onChange={value => selectModel.mutate({ effort: value })} />} /> : null}
-      {chosen?.speeds?.length ? <ListRow title={speedTitle} trailing={<SelectMenu label={speedTitle} disabled={selectModel.isPending}
+      {chosen?.speeds?.length ? <ListRow title={speedTitle} trailing={<SelectMenu label={speedTitle} disabled={selectModel.isPending || changeKernel.isPending}
         value={view.selection.speed ?? chosen.defaultSpeed ?? null} placeholder={standard}
         options={chosen.speeds.map(({ id }) => ({ value: id, label: speedNames[id]?.[zh ? 0 : 1] ?? id,
           description: id === "fast" || id === "ultrafast" ? (zh ? "可能消耗更多额度" : "May use more quota") : undefined }))}
@@ -436,7 +484,19 @@ export function AgentDetail(props: {
             </SettingsSection>
             <SettingsSection title={zh ? "运行方式" : "Runtime"}>
               <ListRow title={zh ? "内核" : "Kernel"}
-                trailing={<span className="mau-profile-value">{kernel ?? "—"}</span>} />
+                trailing={local ? <SelectMenu label={zh ? "内核" : "Kernel"} value={kernel ?? null}
+                  disabled={!kernelOptions.length || changeKernel.isPending || setPermission.isPending || selectModel.isPending}
+                  options={kernelOptions} placeholder={kernel ?? "—"} onChange={value => void confirmKernel(value)} />
+                  : <span className="mau-profile-value">{kernel ?? "—"}</span>} />
+              {local && availableKernels.data?.kernels.map(item => {
+                const info = starterKernels[item.kernel as KernelId];
+                if (!info || item.kernel === kernel || ["checking","authenticated"].includes(item.auth)) return null;
+                return <ListRow key={item.kernel} tone="action"
+                  title={(item.installed ? (zh ? "登录 " : "Sign in to ") : (zh ? "安装并登录 " : "Install and sign in to ")) + info.product}
+                  onClick={() => setLogin({...info, status:item.installed ? "signedOut" : "missing",
+                    ...(item.installCommand ? {installCommand:item.installCommand} : {})})} />;
+              })}
+              {local && <KernelLoginDialog kernel={login} onClose={() => { setLogin(undefined); recheckKernels.current = true; void availableKernels.refetch(); }} />}
               {external ? null : modelRows()}
               {external ? null : (
                 <ListRow
@@ -444,7 +504,7 @@ export function AgentDetail(props: {
                   trailing={
                     <SelectMenu
                       label={t("permission.title")}
-                      disabled={setPermission.isPending || !liveModes.isSuccess || liveModes.fetchStatus !== "idle"}
+                      disabled={changeKernel.isPending || setPermission.isPending || !liveModes.isSuccess || liveModes.fetchStatus !== "idle"}
                       value={availableModes.some(mode => mode === permissionMode) ? permissionMode : null}
                       placeholder={!liveModes.data ? "…" : permissionMode !== "default" && !availableModes.includes(permissionMode) ? t("permission.unavailable") : permissionLabel(t, permissionMode, kernel)}
                       readOnly={!availableModes.length && permissionMode === "default"}

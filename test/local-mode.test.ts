@@ -396,3 +396,29 @@ it("runs a native environment's Host only after its private files are in place, 
   await expect.poll(health, { timeout: 30_000 }).toBe(200);
 }, 120_000);
 
+it("discovers a CLI installed outside PATH on a running native Host and keeps the selected runtime on restart", async()=>{
+  const c = localCheckout(), port = await freePort();
+  const args = ["--mode","native","--port",port];
+  const service = await c.start(args);
+  let path = "";
+  try {
+    const created = await c.run(["partner","create","desk","--profile","pi"]);
+    expect(created.json).toMatchObject({kernel:"pi",environment:{state:"ready"}});
+    const agents = (await c.run(["api","GET","/_mau/v1/agents"])).json.data;
+    path = "/_mau/v1/agents/"+agents[0].agent.id;
+    const dir = join(c.home,".local/bin");
+    mkdirSync(dir,{recursive:true});
+    writeFileSync(join(dir,"agy"),'#!/bin/sh\n[ "$*" = "login --status" ] || exit 1\n',{mode:0o755});
+    expect((await c.run(["profiles"])).json.environments.map((p:{kernel:string})=>p.kernel)).toContain("agy");
+    const changed = await c.run(["api","POST",path+"/kernel","--data",JSON.stringify({kernel:"agy"})]);
+    expect(changed.json,JSON.stringify(changed.error)).toMatchObject({kernel:"agy",permissionReset:false});
+    expect((await c.run(["api","GET",path])).json.kernel).toBe("agy");
+  } finally { expect(await service.stop("SIGTERM")).toBe(0); }
+  const again = await c.start(args);
+  try {
+    expect((await c.run(["api","GET",path])).json.kernel).toBe("agy");
+    expect((await c.run(["env","pause","desk"])).code).toBe(0);
+    expect((await c.run(["env","resume","desk"])).code).toBe(0);
+    expect((await c.run(["api","GET",path])).json.kernel).toBe("agy");
+  } finally { expect(await again.stop("SIGINT")).toBe(0); }
+},180_000);

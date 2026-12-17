@@ -126,6 +126,17 @@ export class StarterTeams {
   private team(owner: string) {
     return this.store.get<Team>(collection, owner);
   }
+  syncKernel(owner:string, id:string, kernel:string) {
+    const team = this.team(owner);
+    if (!team) return;
+    const member = Object.values(team.members).find(member => member.id === id);
+    if (!member || member.kernel === kernel) return;
+    member.kernel = kernel;
+    delete member.model;
+    delete member.source;
+    delete member.fallback;
+    this.store.set(collection, owner, team);
+  }
   async doctor(owner: string, refresh = false, quick = false) {
     const profiles = this.env.profiles(owner);
     const offered = [...new Set(profiles.flatMap((p) => [p.kernel, ...p.otherKernels.map((k) => k.kernel)]))];

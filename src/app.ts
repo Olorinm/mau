@@ -40,6 +40,7 @@ import { NativeRelay } from "./native-relay.js";
 import { StarterTeams } from "./starter-teams.js";
 import { permissionSemantics } from "./host-permission-profiles.js";
 import { patchPreferences, preferences, recruitmentMode, preferenceView } from "./preferences.js";
+import { installedKernels, probeLogin } from "./cli/preflight.js";
 import { ModelSettings } from "./model-settings.js";
 import { privateConnections, ownerPrivateAdmission } from "./owner-private.js";
 import { chatChannelApplication } from "./feishu-entry.js";
@@ -659,6 +660,62 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     await environments.begin(owner, agent.id, input.profileId, input.duty, permission);
     res.status(202).json(summary(owner, agent.id));
   });
+  const nativePartner = (owner: string, id: string) => {
+    router.service.owned(id, owner);
+    if (externals.has(id) || environments.options.execution !== "native" || !environments.kernel(id))
+      throw new RouterError("kernel_switch_native_only", 409);
+  };
+  product.get("/agents/:id/kernels", async (req, res) => {
+    const id = String(req.params.id), owner = res.locals.owner;
+    nativePartner(owner, id);
+    const report = await starter.doctor(owner, req.query.refresh === "1", true);
+    res.json({ kernels: environments.kernels(id).map(kernel => report.kernels.find(k => k.kernel === kernel)
+      ?? { kernel, installed:false, auth:"unknown" }) });
+  });
+  // Only the Router host commits a switch. Record cleanup before editing so a crash
+  // on either side of that commit can be resolved using the committed kernel.
+  type KernelCleanup = { owner:string; target:string; effort:string };
+  const kernelChanges = "kernel_changes";
+  const finishSwitch = async (id: string, change: KernelCleanup) => {
+    if (router.service.agents(change.owner).some(agent => agent.id === id) && environments.kernel(id) === change.target) {
+      const work = await sessions(change.owner, id);
+      const settings = {...work.defaultSettings()};
+      for (const key of ["model", "effort", change.effort, "thinkingLevel", "serviceTier", "fastMode"]) delete settings[key];
+      work.setDefaultSettings(settings);
+      starter.syncKernel(change.owner, id, change.target);
+    }
+    businessStore.delete(kernelChanges, id);
+  };
+  product.post("/agents/:id/kernel", async (req, res) => {
+    const owner = tokenOwner(res), id = String(req.params.id);
+    nativePartner(owner, id);
+    const { kernel: target } = apiInput.switchKernel.parse(req.body);
+    const work = await sessions(owner, id);
+    const checkIdle = () => {
+      const { ledger } = router.service.hubs.hub(owner).resolve("dm:" + id);
+      if (partners.busyForKernelChange(owner, id) ||
+          proactive.list(owner).some(rule => rule.agentId === id && rule.activeRun) ||
+          work.list().some(s => s.runs.some(run => run.phase !== "finished")) ||
+          ledger.sessions().some(({sessionKey}) => {
+            const busy = ledger.busy(sessionKey);
+            return busy.activeTurns.length || busy.queuedInputs.length || ledger.pendingCards(sessionKey);
+          })) throw new RouterError("kernel_switch_busy", 409);
+    };
+    const change = {owner, target, effort:modelSettings.effortSetting(id)};
+    let prepared = false;
+    const result = await environments.switchKernel(owner, id, target, checkIdle, async () => {
+      const command = (await installedKernels()).commands[target];
+      if (!command || await probeLogin(target,command) !== "authenticated") throw new RouterError("environment_kernel_not_ready", 409);
+    }, () => {
+      businessStore.set(kernelChanges, id, change);
+      prepared = true;
+    }, () => finishSwitch(id, change)).catch(async error => {
+      // Router can reject the edit after its callback. Resolve our own intent only.
+      if (prepared) await finishSwitch(id, change);
+      throw error;
+    });
+    res.json(result);
+  });
   product.get("/agents/:id/permission-modes", async (req, res) =>
     res.json(await environments.liveModes(res.locals.owner, String(req.params.id))));
   product.get("/agents/:id", (req, res) => res.json(summary(res.locals.owner, String(req.params.id))));
@@ -837,7 +894,9 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
         ...(error instanceof MemoryError ? { details: error.details } : {}) });
   });
   const sshServers = new Set<() => void>();
-  return { app, router, environments, proactive, facts, partners, completedTurns, restart, start: async () => { await connectorRuntime?.start(); await router.start(); proactive.start(); completedTurns.start();
+  return { app, router, environments, proactive, facts, partners, completedTurns, restart, start: async () => { await connectorRuntime?.start(); await router.start();
+    for (const {id, value} of businessStore.entries<KernelCleanup>(kernelChanges)) await finishSwitch(id, value);
+    proactive.start(); completedTurns.start();
     stopUpdates = serving.updates?.start(() => preferences(businessStore, localOwner(config.serverName))["updates.auto"], signal=>usage.prices.refresh(signal));
     nativeRelay.start(); if (options.nativeWork.partnerTools) partners.start(); },
     // One upgrade listener: Router's ledger event socket (`/_agent-router/v1/web/socket`) first, then SSH, which

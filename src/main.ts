@@ -42,8 +42,9 @@ const stop = async () => {
   server.close(); server.closeAllConnections();
   await mau.close();
 };
-process.once("SIGTERM", () => { void stop(); });
-process.once("SIGINT", () => { void stop(); });
+// A terminal signal can arrive directly and through the supervisor while stores close.
+process.on("SIGTERM", () => { void stop(); });
+process.on("SIGINT", () => { void stop(); });
 // A port that is taken, or any other listen failure, ends the process instead of leaving it without a server.
 server.once("error", async error => { process.stderr.write(startFailure(error) + "\n"); await stop(); process.exitCode = 1; });
 mau.start().then(() => {
