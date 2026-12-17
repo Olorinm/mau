@@ -1,10 +1,10 @@
 # Mau CLI
 
 Install Node.js 24 or later, then install the client archive (`olorinm-mau-cli-VERSION.tgz`) attached to a release
-on the [Releases page](https://github.com/Olorinm/mau/releases). For example, for version 0.1.0-alpha.92:
+on the [Releases page](https://github.com/Olorinm/mau/releases). For example, for version 0.1.0-alpha.93:
 
 ```sh
-npm install --global https://github.com/Olorinm/mau/releases/download/v0.1.0-alpha.92/olorinm-mau-cli-0.1.0-alpha.92.tgz
+npm install --global https://github.com/Olorinm/mau/releases/download/v0.1.0-alpha.93/olorinm-mau-cli-0.1.0-alpha.93.tgz
 mau --version
 ```
 
@@ -57,6 +57,10 @@ On a Mac running the native LaunchAgent, `mau macos restart` waits for a new pro
 and the web build. If a turn is still active, the command returns `status: scheduled`. Finish the turn so Mau can
 restart once the queue drains. The request expires after five minutes. When the command runs inside Mau and a
 single active conversation can be identified, that conversation receives the restart check result.
+
+For automatic version selection, the installer and `mau update` check the [release manifest](https://github.com/Olorinm/mau/releases/download/manifest/manifest.json).
+A valid manifest with no newer version ends the check. If the manifest is unavailable or invalid, Mau checks GitHub Releases and uses `GITHUB_TOKEN` or `GH_TOKEN` when available.
+Downloads must match the checksum file and any checksum supplied by the manifest.
 
 ## Sign in
 

@@ -6,6 +6,13 @@ copied from it.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.93] - 2026-12-17
+
+- Recheck Antigravity, Claude and Codex sign-in independently. Starter teams pick up new installations and tell you when a preferred kernel is ready.
+- Switch an idle local partner’s kernel from its profile. Chat history stays visible, and the next message in each conversation starts a new context. Mau reports any reset to default permissions.
+- Skip either welcome question to end onboarding without granting additional permissions.
+- Check for verified updates through a static release manifest. Mau uses the GitHub Releases API only if the manifest is unavailable or invalid.
+
 ## [0.1.0-alpha.92] - 2026-12-17
 
 - Use Agent Kit 0.11.0-alpha.38 and keep selection menus anchored inside dialogs.
