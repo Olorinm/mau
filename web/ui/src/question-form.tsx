@@ -29,6 +29,7 @@ type QuestionFormProps = {
   questions: [QuestionPage];
   pending: boolean;
   error?: ReactNode;
+  onDecline?(): void;
   onChoose(value: string): void;
   onWrite(text: string): void;
 });
@@ -179,19 +180,20 @@ export function QuestionForm(props: QuestionFormProps) {
   };
   // Skip leaves this question out where each can be left out, and otherwise declines everything that was asked.
   const skipsOne = hasMultipleQuestions && props.allowSkip !== false;
+  const decline = props.onDecline;
   const actions = props.disabledReason ? null : (
     <span className="thread-question-actions">
-      {"onDecline" in props ? <button
+      {decline ? <button
         type="button"
         className="thread-question-skip"
         disabled={disabled}
-        onClick={skipsOne ? skipCurrentQuestion : () => runResolution(props.onDecline)}
+        onClick={skipsOne ? skipCurrentQuestion : "onAnswer" in props ? () => runResolution(props.onDecline) : decline}
       >
         {skipsOne || !hasMultipleQuestions ? t("activity.skip") : t("activity.skipAll")}
       </button> : null}
-      <Button variant="primary" disabled={!canMoveOn || disabled} onClick={moveOn}>
+      {direct && page?.allowCustom === false ? null : <Button variant="primary" disabled={!canMoveOn || disabled} onClick={moveOn}>
         {pending ? t("activity.submitting") : canGoForward ? t("activity.continue") : t("activity.submit")}
-      </Button>
+      </Button>}
     </span>
   );
   return (
@@ -255,7 +257,7 @@ export function QuestionForm(props: QuestionFormProps) {
           );
         })}
       </div>
-      {direct && page?.allowCustom === false ? null : <div className="thread-question-write">
+      {direct && !decline && page?.allowCustom === false ? null : <div className="thread-question-write">
         {options.length && page?.allowCustom !== false ? (
           <span className="thread-question-option-index">{options.length + 1}</span>
         ) : null}

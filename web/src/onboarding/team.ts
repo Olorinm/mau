@@ -130,9 +130,14 @@ export function useTeam({ token, owner }: Session, empty: boolean) {
     },
   });
   const action = async (action: "replay" | "skip" | "delegate", text?: string) => {
-    const next = await request<Guide>(root + "/onboarding/action", {
-      token,
-      body: { action, version: guide.data?.version ?? 0, key: newIdempotencyKey(), text },
+    const send = (version: number) => request<Guide>(root + "/onboarding/action", {
+      token, body: { action, version, key: newIdempotencyKey(), text },
+    });
+    const next = await send(guide.data?.version ?? 0).catch(async error => {
+      if (action !== "skip" || !(error instanceof ApiError) || error.code !== "onboarding_changed") throw error;
+      const current = (await guide.refetch({ throwOnError: true })).data!;
+      if (current.stage === "done" || current.leaderId !== guide.data?.leaderId) return current;
+      return send(current.version);
     });
     update(next);
     return next;

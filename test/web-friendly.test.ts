@@ -213,6 +213,40 @@ it.skipIf(!existsSync(webRoot + "index.html")).each(["light", "dark"] as const)(
   }, 60000,
 );
 
+it.skipIf(!existsSync(webRoot + "index.html")).each(["permission", "start"])(
+  "ends onboarding with default permissions when skipping the %s card", async card => {
+    const f = await partnersFixture(cleanup, {
+      webRoot, runtimes: { "personal--bypass": { available: true, permissionVariant: { mode: "bypass", baseId: "personal" } } },
+    });
+    await f.service.delete(alice, f.agent.id);
+    const browser = await chromium.launch({ headless: true });
+    cleanup.push(() => browser.close());
+    const page = await browser.newPage({ locale: "zh-CN", extraHTTPHeaders: f.edgeHeaders() });
+    let attempts = 0;
+    await page.route("**/onboarding/action", route => {
+      expect(route.request().postDataJSON().action).toBe("skip");
+      if (++attempts === 1 && card === "permission")
+        return route.fulfill({ status: 409, json: { error: "onboarding_changed" } });
+      return route.continue();
+    });
+    await page.goto(f.base);
+    await page.getByText("带这支小队开工").click();
+    const dock = page.locator(".mau-onb-qdock");
+    await see(dock.getByText(/本机模式无隔离/)).toBeVisible({ timeout: 35000 });
+    if (card === "start") {
+      await dock.getByRole("button", {name:/按需询问/}).click();
+      await see(dock.getByText("先试哪一招？")).toBeVisible();
+    }
+    await dock.locator(".thread-question-skip").click();
+    await see(dock).toHaveCount(0);
+    expect((await f.api("/onboarding")).data.stage).toBe("done");
+    expect((await f.api("/preferences")).data.data["partners.defaultPermissionMode"]).toBe("default");
+    for (const agent of f.service.agents(alice)) expect(f.mau.environments.permissionMode(agent.id)).toBe("default");
+    expect(attempts).toBe(card === "permission" ? 2 : 1);
+    expect(f.turns).toHaveLength(0);
+  }, 60000,
+);
+
 it.skipIf(!existsSync(webRoot + "index.html"))("lets the owner copy installation and login commands and sends only the approved action on local macOS", async () => {
   const f = await partnersFixture(cleanup, { webRoot });
   await f.service.delete(alice, f.agent.id);

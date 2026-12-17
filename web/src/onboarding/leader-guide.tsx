@@ -17,7 +17,9 @@ export function LeaderGuide({ leader }: { leader: PartnerRef }) {
   );
 }
 
-export function LeaderGuideQuestion({ teammates, thread, discuss, permission, onTry }: {
+export function LeaderGuideQuestion({ teammates, thread, discuss, permission, onTry, onSkip, skipping }: {
+  onSkip(): void;
+  skipping: boolean;
   permission: {
     mutate(choice: "default" | "bypass"): void;
     isPending: boolean;
@@ -51,7 +53,8 @@ export function LeaderGuideQuestion({ teammates, thread, discuss, permission, on
       <ChatProvider Button={Button}>
         <QuestionForm
           key={permission ? "permission" : "start"}
-          pending={permission?.isPending ?? false}
+          onDecline={onSkip}
+          pending={skipping || !!permission?.isPending}
           error={permission?.isError && <div className="thread-approval-error" role="alert">
             {zh ? "权限未能全部保存，请检查伙伴权限后重试，或保持默认确认。" : "Could not save all changes. Check partner permissions and retry or keep defaults."}
           </div>}

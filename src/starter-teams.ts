@@ -317,6 +317,7 @@ export class StarterTeams {
     };
   }
   action(owner: string, input: unknown) {
+    if (this.choosing.has(owner)) throw new RouterError("onboarding_changed", 409);
     act(this.store, owner, input);
     return this.view(owner);
   }

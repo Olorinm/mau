@@ -721,7 +721,12 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     }
   },[plan,guide,zh,toast]);
   const guideFailed = (error:unknown) => toast({kind:"error",title:failureMessage(t,error)});
-  const finishGuide = () => void action("skip").catch(guideFailed);
+  const [skipping, setSkipping] = useState(false);
+  const finishGuide = () => {
+    if (permission.isPending || skipping) return;
+    setSkipping(true);
+    void action("skip").catch(guideFailed).finally(() => setSkipping(false));
+  };
   const startTeam = (template:"starter"|"blank") => apply.mutate(template,{
     onSuccess:async next=>{
       if (template==="blank") {setCreating(true); return;}
@@ -1769,7 +1774,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
                 ? { empty: activeView.error || threadStalled ? null : !activeView.loaded || activeView.hasOlder ? <LoadingSurface label={t("common.loading")} /> : t("threads.empty") }
                 : !activeView.loaded ? { empty: <LoadingSurface label={t("common.loading")} /> } : {})}
               messages={isThread ? threadMessages : shownMessages}
-              dock={<>{!isThread && welcome ? <LeaderGuideQuestion permission={guide.permissionVersion === undefined ? undefined : permission} teammates={peers} thread={canOpenThread} discuss={!!guide?.canDiscuss && canDiscuss}
+              dock={<>{!isThread && welcome ? <LeaderGuideQuestion onSkip={finishGuide} skipping={skipping} permission={guide.permissionVersion === undefined ? undefined : permission} teammates={peers} thread={canOpenThread} discuss={!!guide?.canDiscuss && canDiscuss}
                 onTry={(text, delegate) => { delegateDraft.current = delegate ? activeChat.chatId : undefined; insertPrompt(text); }} />
                 : !isThread && discuss && leader ? <DiscussNextStep leader={leader} reviewers={peers.slice(0, 2)}
                   onPrefill={text => { insertPrompt(text.replace("上面的方案", "以下问题").replace("the plan above", "this question") + "\n" + (guide?.question ?? "")); finishGuide(); }}
