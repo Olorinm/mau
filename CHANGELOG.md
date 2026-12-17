@@ -6,6 +6,14 @@ copied from it.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.92] - 2026-12-17
+
+- Use Agent Kit 0.11.0-alpha.38 and keep selection menus anchored inside dialogs.
+- Find subthreads grouped by partner in the conversation header and see replies in their original chat bubbles.
+- Review private, local interaction diagnostics on macOS. You can turn recording off or mark an incident without recording message text, drafts or keystrokes.
+- Recover missed sidebar clicks on macOS when WebKit loses or reorders a mouse release. Recovery stays active when diagnostics are off.
+- Keep pasted text inline unless it exceeds 3,000 characters or spans at least 40 lines. Folded text can still be previewed and sent in full.
+
 ## [0.1.0-alpha.91] - 2026-12-16
 
 - Install a portable Mau.app on Apple silicon. Mau can download a verified runtime update in the background and wait for confirmation before restarting.
