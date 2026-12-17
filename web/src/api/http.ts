@@ -1,3 +1,4 @@
+import { apiFailure } from "../telemetry";
 import { recovery } from "./recovery";
 /** A partner the server names beside an error code. */
 export interface PartnerRef { id: string; name: string }
@@ -87,6 +88,8 @@ async function raw<T>(url: string, options: RequestOptions): Promise<T> {
     return data as T;
   } catch (error) {
     if (options.signal?.aborted) throw error;
+    if (error instanceof ApiError) apiFailure(error.status, error.code);
+    else apiFailure(0, deadline.signal.aborted ? "request_timeout" : "network_error");
     if (deadline.signal.aborted) throw new ApiError("request_timeout", 0);
     if (error instanceof ApiError) throw error;
     throw new ApiError("network_error", 0);

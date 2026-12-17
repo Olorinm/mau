@@ -44,6 +44,7 @@ export function RoomHeaderActions(props: {
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameDraft, setRenameDraft] = useState(props.roomTitle);
   const [query, setQuery] = useState("");
+  const searchUsed = useRef(false);
   const searchOpen = props.searchOpen ?? internalSearchOpen;
   const menuOpen = props.menuOpen ?? internalMenuOpen;
 
@@ -82,6 +83,8 @@ export function RoomHeaderActions(props: {
     window.addEventListener("pointerdown", handlePointerDown);
     window.addEventListener("keydown", handleKeyDown);
     return () => {
+      window.dispatchEvent(new CustomEvent("mau:surface-close", {detail:{ action:"search_close", used:searchUsed.current }}));
+      searchUsed.current = false;
       window.removeEventListener("pointerdown", handlePointerDown);
       window.removeEventListener("keydown", handleKeyDown);
     };
@@ -154,7 +157,7 @@ export function RoomHeaderActions(props: {
                 <input
                   autoFocus
                   value={query}
-                  onChange={(event) => setQuery(event.target.value)}
+                  onChange={(event) => { searchUsed.current = true; setQuery(event.target.value); }}
                   placeholder={t("rooms.searchMessagesPlaceholder")}
                 />
                 {query ? (

@@ -124,6 +124,7 @@ private final class NoServiceRedirects: NSObject, URLSessionTaskDelegate {
 
 final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
     private var config = MauRuntimeConfig.resolve()
+    private lazy var telemetry = Telemetry(root: config.mauDir)
     private var window: NSWindow!
     private var webView: WKWebView!
     private var updateAccessory: (controller: NSTitlebarAccessoryViewController, button: NSButton)?
@@ -166,6 +167,7 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        telemetry.stop()
         healthTimer?.invalidate()
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "mauNative")
     }
@@ -209,7 +211,36 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
             webView.isInspectable = true
         }
         window.contentView?.addSubview(webView)
+        telemetry.attach(window)
+        telemetry.notify = { [weak self] incident in self?.publishDiagnostics(incident) }
+        publishDiagnostics(nil)
     }
+
+    func windowDidBecomeKey(_ notification: Notification) { telemetry.lifecycle("window_focus") }
+    func windowDidResignKey(_ notification: Notification) { telemetry.lifecycle("window_blur") }
+
+    private func publishDiagnostics(_ incident: String?) {
+        let scripts = webView.configuration.userContentController
+        let settings = "{boot:'\(telemetry.boot)',enabled:\(telemetry.enabled),incident:'\(incident ?? "")'}"
+        let origin = config.baseURL.absoluteString
+        let source = """
+            if (location.origin === '\(origin)') {
+                window.__mauRecording = \(settings);
+                dispatchEvent(new CustomEvent('mau:recording', {detail: window.__mauRecording}));
+            }
+            """
+        if incident == nil {
+            scripts.removeAllUserScripts()
+            scripts.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+        if let url = webView.url, isMauLocalOrigin(url) { webView.evaluateJavaScript(source) }
+    }
+    @objc private func toggleDiagnostics(_ sender: NSMenuItem) {
+        telemetry.toggle()
+        sender.state = telemetry.enabled ? .on : .off
+    }
+    @objc private func markDiagnostics() { telemetry.mark() }
+    @objc private func revealDiagnostics() { telemetry.reveal() }
 
     // Right-side accessories take their height from AppKit. Remove the controller when
     // idle so there is no empty reservation next to the window title.
@@ -287,6 +318,12 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         appMenu.addItem(withTitle: "强制重启后台服务…", action: #selector(forceRestartAction), keyEquivalent: "")
         appMenu.addItem(withTitle: "打开工作区目录", action: #selector(openWorkspacesFolder), keyEquivalent: "")
         appMenu.addItem(withTitle: "查看服务日志", action: #selector(openServiceLog), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        let toggle = appMenu.addItem(withTitle: "本机体验诊断记录", action: #selector(toggleDiagnostics(_:)), keyEquivalent: "")
+        toggle.state = telemetry.enabled ? .on : .off
+        let mark = appMenu.addItem(withTitle: "标记刚才卡顿/无响应", action: #selector(markDiagnostics), keyEquivalent: "l")
+        mark.keyEquivalentModifierMask = [.command, .option, .shift]
+        appMenu.addItem(withTitle: "打开诊断日志目录", action: #selector(revealDiagnostics), keyEquivalent: "")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "隐藏 Mau", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = appMenu.addItem(withTitle: "隐藏其他", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
@@ -728,6 +765,9 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
             return
         }
         switch action {
+        case "telemetryBatch", "telemetryAck":
+            guard issued != nil else { return }
+            telemetry.receive(body)
         case "updateState":
             guard issued != nil else { return }
             let version = body["ready"] as? Bool == true ? body["targetVersion"] as? String : nil
@@ -815,6 +855,7 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        telemetry.lifecycle("web_process_terminated")
         showUpdate(version: nil)
     }
 

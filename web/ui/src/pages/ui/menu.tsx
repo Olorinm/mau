@@ -54,7 +54,13 @@ export function MotionMenu(props: {
   return (
     <MenuPrimitive.Root
       open={props.open}
-      onOpenChange={(open) => props.onOpenChange(open)}
+      onOpenChange={(open, detail) => {
+        if (!open && props.open) window.dispatchEvent(new CustomEvent("mau:surface-close", { detail: {
+          action: "menu_close", used: detail.reason === "item-press",
+          menu_kind: props.className === "mau-thread-menu" ? "children" : "data-roster-add" in (props.trigger.props as object) ? "add" : "other",
+        } }));
+        props.onOpenChange(open);
+      }}
       modal={false}
     >
       {props.tooltipContent ? (
@@ -130,7 +136,11 @@ export function MotionContextMenu(props: {
   return (
     <ContextMenuPrimitive.Root
       open={props.open}
-      onOpenChange={(open) => props.onOpenChange(open)}
+      onOpenChange={(open, detail) => {
+        if (!open && props.open) window.dispatchEvent(new CustomEvent("mau:surface-close",
+          { detail: { action: "context_menu_close", used: detail.reason === "item-press" } }));
+        props.onOpenChange(open);
+      }}
     >
       <ContextMenuPrimitive.Trigger render={props.trigger} />
       <AnimatePresence initial={false}>

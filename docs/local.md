@@ -164,3 +164,31 @@ mau login https://mau.example.com
 
 See [deployment](deployment.md). A deployment starts empty: partners and conversations of the local directory are
 not moved. `mau login` replaces the CLI's local sign-in; run `mau local` again to return to the local service.
+## Local interaction diagnostics on macOS
+
+The Mau menu includes **本机体验诊断记录** (on by default), **标记刚才卡顿/无响应** (⌘⌥⇧L), and **打开诊断日志目录**.
+Mark an issue as soon as you notice it. Mau links the last 50 web samples and recent native mouse events to the mark.
+A web view that is stalled may supply its context later. A terminated web process can lose its in-memory samples.
+Turning recording off clears pending web samples and stops new records. Use the folder command to delete existing logs.
+
+Daily JSONL files live under the active local directory, normally `~/.config/mau/native/telemetry/`.
+Mau prunes old files on startup and writes, keeping at most 30 calendar days and 50 MB. The recorder has no upload
+endpoint. In a standalone browser, `window.__mauTelemetry.snapshot()` and `.incidents()` provide in-memory samples only.
+Treat logs as private. They can identify partners by name and ID, thread IDs, usage times, mouse positions, counts,
+length ranges, decisions and interaction outcomes. The recorder omits chat text, titles, drafts, search terms, file paths,
+URLs, tokens, keystrokes and error messages.
+
+From a checkout, run the report for all available days or specify a directory and lookback in hours.
+
+```sh
+node scripts/telemetry-report.mjs
+node scripts/telemetry-report.mjs "$HOME/.config/mau/native/telemetry" 24
+```
+
+Group rows by `incident` for a timeline. Exclude `ctx: true` from frequency and latency calculations. Each context copy
+has a new sequence number and retains its original timestamp. Correlate input across processes with `boot`, `page` and
+`ix`. An unmatched native press has only `native_ix`. A missing ACK after 500 ms may indicate delayed dispatch.
+A stationary press released over another control suggests a hit-test change. Check `down`, `up`, `up_top_els`,
+`open_called`, `was_current`, and the immediate and 500 ms selection snapshots. `paint_ms` estimates the first
+frame after a click. Repeats and apparent dead clicks are investigation signals. A single interaction can produce
+multiple signals. Message counts measure send attempts, and dwell time covers completed visits.

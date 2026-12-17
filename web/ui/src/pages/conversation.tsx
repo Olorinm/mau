@@ -133,7 +133,16 @@ export function Conversation({
     ? available.filter(item => item.name.toLowerCase().startsWith(query))
     : [];
   const commandOpen = commands.length > 0 && hiddenFor !== composer.value;
+  const commandUsed = useRef(false);
+  useEffect(() => {
+    if (!commandOpen) return;
+    return () => {
+      window.dispatchEvent(new CustomEvent("mau:surface-close", {detail:{ action:"slash_menu_close", used:commandUsed.current }}));
+      commandUsed.current = false;
+    };
+  }, [commandOpen]);
   const selectCommand = (command: ComposerCommand) => {
+    commandUsed.current = true;
     composer.onChange("/" + command.name + " ");
     setActiveCommand(0);
     setHiddenFor(undefined);
@@ -150,6 +159,7 @@ export function Conversation({
       selectCommand(commands[Math.min(activeCommand, commands.length - 1)]!);
       return;
     }
+    if (commandOpen) commandUsed.current = true;
     if (exact?.onSubmit) exact.onSubmit(args?.trim() ?? "");
     else composer.onSend();
   };

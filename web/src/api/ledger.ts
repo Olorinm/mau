@@ -1,3 +1,4 @@
+import { feature, recording, ms } from "../telemetry";
 import { recovery } from "./recovery";
 import { ApiError, request, type PartnerRef } from "./http";
 
@@ -593,6 +594,7 @@ export class LedgerClient {
       ...(state.error ? { error: state.error } : {}),
     };
   }
+  eventCount(chatId: string) { return this.states.get(chatId)?.events.length ?? 0; }
   private state(chatId: string): ChatState {
     let state = this.states.get(chatId);
     if (!state) {
@@ -923,6 +925,14 @@ export class LedgerClient {
     const reuse = prior?.state === "failed" && JSON.stringify(prior.body) === JSON.stringify(body);
     const item: PendingAnswer = { chatId, cardId, body, state: "sending",
       idempotencyKey: reuse ? prior.idempotencyKey : (this.options.idempotencyKey ?? newIdempotencyKey)() };
+    if (recording && !reuse) {
+      const event = this.state(chatId).events.findLast(e => e.kind === "card" && e.card.cardId === cardId);
+      if (event?.kind === "card" && (event.card.kind.includes("approval") || event.card.display?.partnerApproval)) {
+        const choice = "choiceId" in body ? body.choiceId : "";
+        const decision = choice === "0" ? "allow" : choice === "1" ? "deny" : ["always","session","cancel"].includes(choice) ? choice : "other";
+        feature("approval_decide", { decision, wait_ms: ms(Date.now() - Date.parse(event.at)) });
+      }
+    }
     this.answers.set(id, item);
     this.notify();
     try {
@@ -963,6 +973,7 @@ export class LedgerClient {
     return response;
   }
   async cancelTurn(chatId: string, turnId: string) {
+    feature("stop_turn");
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([this.command("cancelTurn")(chatId, turnId), new Promise<never>((_, reject) => {

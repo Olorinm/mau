@@ -41,6 +41,11 @@ import {
   type MessageKey,
 } from "./i18n";
 
+import { startRecorder } from "./telemetry";
+import { install } from "./interaction-diagnostics";
+
+startRecorder(__MAU_BUILD_ID__, install);
+
 function BuildNotice() {
   const { t } = useI18n();
   const { toast } = useToast();

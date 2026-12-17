@@ -1,4 +1,5 @@
 import "./upgrade.css";
+import { panel } from "./telemetry";
 import { useThemePreference } from "./theme";
 import { MauMark } from "./mau-mark";
 import { UpdateAction } from "./settings/updates";
@@ -87,6 +88,8 @@ export function App() {
   // Whether the destinations are put away behind the left edge; remembered on this device.
   const [railAway, setRailAway] = useState(() => { try { return localStorage.getItem("mau.rail") === "away"; } catch { return false; } });
   const compact = useCompactLayout();
+  useEffect(() => panel(settingsRoute ? "settings" : launcher ? "apps" : undefined), [settingsRoute, launcher]);
+  useEffect(() => { window.dispatchEvent(new Event("mau:layout")); }, [railAway, session]);
   // `?agent=<id>` opens the conversation with that partner.
   const [conversationTarget, setConversationTarget] = useState<string | undefined>(() => new URLSearchParams(location.search).get("agent") ?? undefined);
   const signOut = () => {

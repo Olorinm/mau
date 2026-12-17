@@ -1,3 +1,5 @@
+import { record, screen, navigating, feature, message as sent, partner, sideView as trackSide } from "../telemetry";
+import { rosterLoad, rosterOpen } from "../interaction-diagnostics";
 import { backgroundRead } from "../api/read-retry";
 import { composeTimeline, liveDiscussions } from "./ledger-timeline";
 import { recovery, sendingBlocked, unconfirmedSteer } from "../api/recovery";
@@ -373,6 +375,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   // Keep bounded query retries. Recovery already replays blocked reads and wakes the socket.
   const chats = useQuery({ queryKey: ["ledger-chats", session.token], queryFn: ({ signal }) => client.loadChats(signal) });
   const connection = client.connection.state;
+  useEffect(() => record("ws_state", { state:connection }), [connection]);
   const indexAtDisconnect = useRef<number | null>(null);
   useEffect(() => {
     // Refresh once on a new hello, unless the index was already refreshed during recovery.
@@ -647,6 +650,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     mutationFn: ({ agentId, id, archived }: { agentId: string; id: string; archived: boolean }) =>
       mauApi(session.token).archiveThread(agentId, id, archived),
     onSuccess: ({ archived, readSeq }, { agentId, id }) => {
+      feature(archived ? "thread_archive" : "thread_restore");
       if (readSeq !== undefined) client.acknowledgeRead(`obs:${agentId}:${id}`, readSeq);
       // A paged-in thread can predate both first pages. Keep its header in sync too.
       setBooks(values => {
@@ -669,6 +673,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       void queries.invalidateQueries({ queryKey: [key, session.owner, agentId] });
     }
   };
+  let rowCount = 0;
   const threadRows = new Map(withThreads.map(({ agent }, index) => {
     const page = hotLists[index]?.data, seen = new Set<string>();
     const rows = [...page?.active ?? [], ...page?.data ?? []].flatMap((thread): ThreadRow[] => {
@@ -681,12 +686,14 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       if (thread.archived && !busy) return [];
       const shown = thread.hot || open || busy || !!chat?.unread;
       return shown ? [{ id: thread.id, title: threadTitle(thread, state), state, unread: chat?.unread ?? 0, stateLabel: state === "unread" ? t("threads.unread") : stateLabel(state),
-        current: open, open: () => openRosterThread(agent.id, thread),
+        current: open, open: () => { rosterOpen(client.eventCount(thread.chatId)); openRosterThread(agent.id, thread); },
         ...(!busy && !thread.archived ? { archive: { label: t("threads.archive"), pending: archiving.has(thread.id),
           run: () => archive.mutate({ agentId: agent.id, id: thread.id, archived: true }) } } : {}) }] : [];
     });
+    rowCount += rows.length;
     return [agent.id, rows] as const;
   }));
+  useEffect(() => rosterLoad(list.reduce((n, chat) => n + Number(!!chat.activeTurns), 0), rowCount), [activity, rowCount]);
   const agentEntries: Entry[] = activeAgents.map(partnerEntry);
   // Existing conversations and partner links still resolve after dismissal.
   const dismissedEntries: Entry[] = (agents.data ?? []).filter((item) => item.dismissed).map(partnerEntry);
@@ -801,6 +808,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     : currentAgent && names.has(currentAgent) ? () => setProfile((open) => open === currentAgent ? undefined : currentAgent) : undefined;
   // From a thread, a row of the list leads back to a conversation: the partner's own row to its own.
   const pick = (entry: Entry) => {
+    rosterOpen();
     // A direct click on the parent row returns to its main conversation.
     if (entry.key === currentKey && (target || draftThread)) {
       setTarget(undefined);
@@ -814,7 +822,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   // leads to the conversation with it.
   const openPartner = (agentId: string | undefined) => {
     const entry = agentId && agentId !== currentAgent ? [...agentEntries, ...dismissedEntries].find((item) => item.agentId === agentId) : undefined;
-    return entry ? () => show(entry) : undefined;
+    return entry ? () => { navigating("partner_link"); show(entry); } : undefined;
   };
   // A run's activity names partners as its tool was given them: by name.
   const partnerIds = new Map((agents.data ?? []).map(({ agent }) => [agent.name, agent.id]));
@@ -1209,7 +1217,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     const mark = threadState(item.thread, item.chat), state = stateLabel(mark);
     const entry = (
       <ThreadButton className="mau-thread-entry" data-thread={item.thread.id}
-        onClick={() => openThread(item.thread)}>
+        onClick={() => { navigating("inline_card"); openThread(item.thread); }}>
         <span className="mau-thread-entry-title">
           <strong>{threadTitle(item.thread, mark)}</strong>
           <ThreadMark state={mark} label={mark === "unread" ? t("threads.unread") : state} />
@@ -1309,6 +1317,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     mutationFn: (input: { agentId: string; draftKey: string; body: ThreadBody; navigation: number }) =>
       mauApi(session.token).openSession(input.agentId, input.body),
     onSuccess: (opened, input) => {
+      feature("thread_new");
       sentThreadBody(input.draftKey, input.body);
       clearDraft(input.draftKey);
       if (navigation.current === input.navigation) {
@@ -1326,7 +1335,10 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       return;
     }
     const body = threadBody(draftKey, pastes.text(draftKey, text), quote);
-    if (body) openNewThread.mutate({ agentId, draftKey, body, navigation: navigation.current });
+    if (body) {
+      sent(body.text.length, body.attachments?.length ?? 0, false, partner(agentId, names.get(agentId)), !!quote);
+      openNewThread.mutate({ agentId, draftKey, body, navigation: navigation.current });
+    }
   };
   // The search of a conversation reaches into its threads: a match there opens the thread.
   const threadSearch = threadViews.flatMap((item) => item.fold.items.filter((bubble) => bubble.kind === "message" && !bubble.redacted && bubble.text)
@@ -1354,6 +1366,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     const thread = threadViews.find((item) => item.thread.id === found[1])?.thread;
     if (!thread) return;
     setSearchTarget({ thread: thread.id, message: found[2]! });
+    navigating("search");
     openThread(thread);
   };
 
@@ -1408,6 +1421,14 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const activeView = isThread ? opened!.view : view;
   const activeFold = isThread ? opened!.fold : fold;
   const activeAgentId = isThread ? target!.agentId : currentAgent;
+  const destination = profile ? "profile" : isThread ? hostThread?.parent || target?.origin ? "subthread" : "thread"
+    : current?.kind === "observed" ? "other" : current?.kind ?? "other";
+  const screenAgent = profile ?? activeAgentId, screenName = screenAgent && names.get(screenAgent);
+  useEffect(() => {
+    if (activeChat || profile) screen(destination, profile ?? activeChat!.chatId, screenAgent, screenName);
+  }, [destination, activeChat?.chatId, profile, screenAgent, screenName]);
+  useEffect(() => trackSide(sideView?.kind), [sideView?.kind]);
+  useEffect(() => { window.dispatchEvent(new Event("mau:layout")); }, [rosterMode, seam.drawn, profile, !!allEntries.length]);
   const activeCanSend = isThread ? Boolean(opened!.view.loaded) : canSend;
   // While a DM or thread reply runs, the send button stops it and pure text attempts safe steer (falling back to queue if unsupported).
   const activeTurns = activeCanSend && (isThread || current?.kind === "dm") && activeFold
@@ -1503,6 +1524,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       .then((res) => { if (!isThread) room.record(res); afterSend(); }, () => undefined);
     // Only steer while a turn is genuinely running/waiting (starting turns queue cleanly in order).
     if (steerableTurn && !newTurn && !ready.length && !inFlightSteers.current.has(chatId)) {
+      sent(text.length, 0, true);
       inFlightSteers.current.set(chatId, text);
       clearDraft(chatId);
       void client.steer(chatId, steerableTurn.turnId, text.trim()).then(
@@ -1536,6 +1558,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       delegateDraft.current = undefined;
     }
     // Router / Mau stores the message (one key per intent, reused on retry).
+    sent(text.length, ready.length, false);
     const attachments = uploads.take(chatId);
     clearDraft(chatId);
     void client.send(chatId, { text, attachments, ...(!isThread && activeChat.kind === "group" ? { mentions: room.mentions(text) } : {}) })
@@ -1547,9 +1570,10 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     // Preserve the way back even if the child predates the first page of its partner's history.
     const origin = target && hostThread?.delegated?.some(link => link.chatId === next.chatId)
       ? { agentId: target.agentId, sessionId: target.sessionId, chatId: target.chatId, title: hostThread.title } : undefined;
+    navigating(origin ? "header_children" : "header_parent");
     openRosterThread(next.agentId, { ...next, id: next.sessionId }, origin);
   };
-  const leaveThread = () => { cancelOpen(); setTarget(undefined); setSideView((value) => value?.kind === "file" || value?.kind === "browser" ? undefined : value); setDraftThread(undefined); };
+  const leaveThread = () => { navigating("back"); cancelOpen(); setTarget(undefined); setSideView((value) => value?.kind === "file" || value?.kind === "browser" ? undefined : value); setDraftThread(undefined); };
   const usage = isThread ? hostThread?.usage : current?.kind === "dm" ? hotLists[withThreads.findIndex(item => item.agent.id === activeAgentId)]?.data?.mainUsage : undefined;
   const threadStalled = isThread && target ? stalled.has(target.chatId) : false;
   const retryThreadLoad = () => {
@@ -1695,8 +1719,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
               </button>
             </div> } : {})}
             onProfile={{ label: zh ? "伙伴资料" : "Partner profile", available: (entry) => entry.key.startsWith("agent:") && names.has(entry.key.slice(6)),
-              open: (entry) => { cancelOpen(); setProfile(entry.key.slice(6)); } }}
-            onBack={() => setProfile(undefined)}
+              open: (entry) => { navigating("roster"); cancelOpen(); setProfile(entry.key.slice(6)); } }}
+            onBack={() => { navigating("back"); setProfile(undefined); }}
             profile={profileSummary ? { label: zh ? "伙伴资料" : "Partner profile", backLabel: zh ? "全部对话" : "All conversations",
               content: <AgentDetail key={profileSummary.agent.id} session={session} summary={profileSummary}
                 partners={agents.data ?? []} partner={views.get(profileSummary.agent.id)} onPartner={setProfile}
