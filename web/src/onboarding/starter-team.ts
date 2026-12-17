@@ -7,7 +7,7 @@ export type StarterRole = "leader" | "advisor" | "engineer";
 export type KernelId = "agy" | "claude" | "codex";
 
 export interface KernelInfo {
-  status?: "missing" | "signedOut" | "unknown" | "ready";
+  status?: "missing" | "signedOut" | "timeout" | "checking" | "unknown" | "ready";
   id: KernelId;
   /** The product the owner signs in to. */
   product: string;

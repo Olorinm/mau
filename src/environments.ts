@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { RouterError as WorkError, ServiceHttp, HttpAgentHost, type ConnectionConfiguration, type ManagedService } from "@agent-router/server";
 import type { EnvironmentProvider as ComponentProvider, EnvironmentRef as Ref, ModelCredentialInput } from "@olorinm/agent-environment";
-import { findOnPath } from "./cli/codex.js";
+import { findCodex, findTool } from "./cli/codex.js";
 import { DurableStore } from "./store.js";
 import { DEFAULT_AGENTS_MD } from "./partner-text.js";
 import { privateFile } from "./files.js";
@@ -42,7 +42,7 @@ const anthropicBaseUrl = z.string().max(512).transform(value => value.replace(/\
 export const environmentOptionsSchema = z
   .object({
     execution: z.literal("native").optional(),
-    standby: z.array(z.enum(["agy", "codex"])).optional(),
+    standby: z.array(z.enum(["agy", "codex", "claude"])).optional(),
     configFile: z.string().min(1),
     modulePath: z.string().min(1).optional(),
     profiles: z
@@ -562,6 +562,14 @@ export class EnvironmentManager {
     const selection = this.shareable(owner, agentId, kernel);
     const { profile, runtime } = selection;
     const record = mode && mode !== "default" ? await this.wakeForPermission(selection.record) : selection.record;
+    // A CLI installed after launch may live outside the running Host's PATH.
+    // Reconfigure only on selection, and only when the generated files changed.
+    if (record.phase === "ready" && record.ref && this.options.execution === "native" &&
+      this.options.standby?.some(id => id === runtime.runtimeId)) {
+      const provider = await this.provider(record);
+      const managed = await syncGatewayCredentials(provider, profile);
+      await this.ensureHostConfiguration(owner, record, profile, provider, managed, record.ref.id, true);
+    }
     if (mode && mode !== "default") {
       if (record.phase !== "ready") throw new WorkError("environment_not_ready", 409);
       // Check the variant before reserving a recruit. The active recruiter shares this Host, so it cannot restart here.
@@ -642,7 +650,7 @@ export class EnvironmentManager {
   profiles(owner: string) {
     const profiles = this.options.profiles.filter(p => p.owners.includes(owner) || p.owners.includes("*"));
     if (this.options.execution !== "native" || !this.options.standby?.length) return profiles;
-    const missing = new Set<string>(this.options.standby.filter(kernel => !findOnPath(kernel)));
+    const missing = new Set<string>(this.options.standby.filter(kernel => !(kernel === "codex" ? findCodex() : findTool(kernel))));
     return profiles.filter(p => !missing.has(p.runtimeId)).map(p => ({
       ...p, otherKernels: p.otherKernels.filter(k => !missing.has(k.runtimeId)),
     }));
@@ -1010,6 +1018,11 @@ export class EnvironmentManager {
       throw new WorkError("environment_runtime_profile_mismatch", 409);
     if (this.options.execution === "native") config.runtimes = [main, ...others.filter(runtime => runtime !== undefined)];
     for (const runtime of config.runtimes ?? []) {
+      if (this.options.execution === "native" && this.options.standby?.includes(runtime.id as "agy" | "codex" | "claude")) {
+        const command = runtime.kernel === "codex" ? findCodex()?.command :
+          runtime.kernel === "agy" || runtime.kernel === "claude" ? findTool(runtime.kernel) : undefined;
+        if (command) runtime.command = command;
+      }
       if (runtime.kernel === "claude" && (managed?.anthropic || runtime.env?.ANTHROPIC_API_KEY === "gateway-managed")) {
         const env = runtime.env ??= {};
         delete env.ANTHROPIC_BASE_URL;

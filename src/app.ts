@@ -604,8 +604,8 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   product.patch("/preferences", (req,res) => {
     res.json(patchPreferences(businessStore,res.locals.owner,req.body,webOwner(req,res)));
   });
-  product.get("/doctor", async (_req,res) => res.json(await starter.doctor(res.locals.owner)));
-  product.get("/starter-teams/plan", async (_req,res) => res.json(await starter.plan(res.locals.owner)));
+  product.get("/doctor", async (req,res) => res.json(await starter.doctor(res.locals.owner,req.query.refresh==="1")));
+  product.get("/starter-teams/plan", async (req,res) => res.json(await starter.plan(res.locals.owner,req.query.refresh==="1")));
   product.post("/starter-teams/apply", async (req,res) => res.json(await starter.apply(res.locals.owner,req.body)));
   product.post("/starter-teams/login", async (req,res) => {
     res.json(await starter.openLoginTerminal(res.locals.owner, req.body, webOwner(req,res)));

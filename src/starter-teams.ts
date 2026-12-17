@@ -10,7 +10,7 @@ import { act, finishPermissionQuestion, guideView, welcome } from "./onboarding.
 import type { ModelSettings, ModelOption } from "./model-settings.js";
 import type { DurableStore } from "./store.js";
 import { patchPreferences, recruitmentMode, unchosenPermissionVersion } from "./preferences.js";
-import { installedKernels, preflight } from "./cli/preflight.js";
+import { installedKernels, preflight, type ProbeCache } from "./cli/preflight.js";
 
 const spec = z.object({
   role: z.enum(["leader", "advisor", "engineer"]),
@@ -112,7 +112,7 @@ export function assign(available: string[], existing: Record<string, Member> = {
 export class StarterTeams {
   private pending = new Map<string, { template: string; result: Promise<unknown> }>();
   private choosing = new Set<string>();
-  private probe?: { until: number; result: ReturnType<typeof preflight> };
+  private probes: ProbeCache = new Map();
   constructor(
     private store: DurableStore,
     private env: EnvironmentManager,
@@ -126,7 +126,7 @@ export class StarterTeams {
   private team(owner: string) {
     return this.store.get<Team>(collection, owner);
   }
-  async doctor(owner: string) {
+  async doctor(owner: string, refresh = false, quick = false) {
     const profiles = this.env.profiles(owner);
     const offered = [...new Set(profiles.flatMap((p) => [p.kernel, ...p.otherKernels.map((k) => k.kernel)]))];
     const known = new Map<string, NonNullable<ReturnType<ModelSettings["cachedMenu"]>>>();
@@ -150,18 +150,12 @@ export class StarterTeams {
         kernels: offered.map((kernel) => describe({ kernel, installed: true, auth: "managed", modelSource: "unknown" })),
         warnings: [],
       };
-    // Coalesce overlapping probes across tabs without hiding a completed login for the next poll.
-    let probe = this.probe;
-    if (!probe || probe.until <= Date.now()) {
-      const next = { until: Infinity, result: preflight().finally(() => { next.until = Date.now() + 1000; }) };
-      this.probe = probe = next;
-    }
-    const result = await probe.result;
+    const result = await preflight({ cache:this.probes, refresh, quick });
     return { ...result, kernels: result.kernels.map(describe) };
   }
-  async plan(owner: string) {
+  async plan(owner: string, refresh = false, quick = true) {
     const team = this.team(owner),
-      report = await this.doctor(owner);
+      report = await this.doctor(owner,refresh,quick);
     const available = report.kernels.filter((k) => k.installed && (k.auth === "authenticated" || k.auth === "managed")).map((k) => k.kernel);
     const choices = this.env
       .profiles(owner)
@@ -222,25 +216,26 @@ export class StarterTeams {
     // A stale sign-in click must never start an installation, or reinstall an existing tool.
     const tools = await installedKernels();
     if (tools.installed.has(kernel) === installing) {
-      delete this.probe;
+      this.probes.delete(kernel);
       throw new RouterError("kernel_installation_changed", 409);
     }
     const codex = kernel === "codex" ? tools.codex : undefined;
     // Only fixed commands can be run verbatim. A discovered app path is always a quoted executable.
-    const script = codex?.desktop
-      ? 'tell application "Terminal" to do script ((quoted form of item 1 of argv) & " login")'
+    const file = !installing && (tools.commands?.[kernel] ?? codex?.command);
+    const script = file
+      ? `tell application "Terminal" to do script ((quoted form of item 1 of argv) & "${kernel === "claude" ? " auth login" : " login"}")`
       : 'tell application "Terminal" to do script (item 1 of argv)';
     try {
       await runFile(
         "/usr/bin/osascript",
         ["-e", "on run argv", "-e", 'tell application "Terminal" to activate',
-          "-e", script, "-e", "end run", codex?.desktop ? codex.command : command],
+          "-e", script, "-e", "end run", file || command],
         { timeout: 10_000 },
       );
     } catch {
       throw new RouterError("terminal_open_failed", 502);
     }
-    delete this.probe;
+    this.probes.delete(kernel);
     return { opened: true, kernel, command };
   }
   private permissionVersion(owner: string, team: Team | undefined, guide: ReturnType<typeof guideView>) {
@@ -348,7 +343,7 @@ export class StarterTeams {
       const kernels = [...new Set(Object.values(existing.members).map(m => m.kernel))];
       return {...this.view(owner), seats: assign(kernels, existing.members)};
     }
-    const plan = await this.plan(owner);
+    const plan = await this.plan(owner,true,false);
     if (!plan.enabled || !plan.profileId || !plan.kernels.length) throw new RouterError("starter_kernel_unavailable", 409);
     const team: Team = this.team(owner) ?? { id: randomUUID(), profileId: plan.profileId, members: {}, complete: false };
     const save = () => this.store.set(collection, owner, team);

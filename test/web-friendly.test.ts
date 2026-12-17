@@ -225,18 +225,19 @@ it.skipIf(!existsSync(webRoot + "index.html"))("lets the owner copy installation
     codex: "npm install -g @openai/codex && codex login",
   };
   const actions: unknown[] = [];
-  let local = true, installed = false, ready = false, plans = 0;
+  let local = true, installed = false, ready = false, plans = 0, refreshes = 0;
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "clipboard", { value: {
       writeText: async (value: string) => sessionStorage.setItem("test-copy", value),
     } });
   });
-  await page.route("**/starter-teams/plan", route => {
+  await page.route("**/starter-teams/plan*", route => {
+    if (route.request().url().endsWith("?refresh=1")) refreshes++;
     plans++;
     return route.fulfill({ json: {
     enabled: true, canOpenTerminal: local, kernels: ready ? Object.keys(commands) : [],
     report: { kernels: ["agy", "claude", "codex"].map(kernel => ({
-      kernel, installed, auth: ready ? "authenticated" : kernel === "agy" ? "unknown" : "unauthenticated", installCommand: installed ? undefined : commands[kernel as keyof typeof commands],
+      kernel, installed, auth: ready ? "authenticated" : kernel === "agy" ? "timeout" : "unauthenticated", installCommand: installed ? undefined : commands[kernel as keyof typeof commands],
     })) },
     seats: ["leader", "advisor", "engineer"].map((role, i) =>
       ({ role, preferred: Object.keys(commands)[i], ...(ready ? { kernel: Object.keys(commands)[i] } : {}), state: ready ? "active" : "waiting", duty: role })),
@@ -249,11 +250,14 @@ it.skipIf(!existsSync(webRoot + "index.html"))("lets the owner copy installation
   await page.goto(f.base);
   const modal = page.locator(".mau-onb-login");
   const install = modal.getByRole("button", { name: "打开终端安装并登录" });
+  await see(page.locator(".mau-onb-seat-wait").first()).toHaveText("Antigravity · 未安装");
+  await page.getByRole("button",{name:"重新检测"}).click();
+  await expect.poll(()=>refreshes).toBe(1);
   for (const loginOnly of [false, true]) {
     if (loginOnly) {
       installed = true;
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await see(page.locator(".mau-onb-seat-wait").first()).toHaveText("Antigravity · 登录", { timeout: 2500 });
+      await see(page.locator(".mau-onb-seat-wait").first()).toHaveText("Antigravity · 检测超时", { timeout: 2500 });
     }
     for (const [index, [kernel, command]] of Object.entries(commands).entries()) {
       await page.locator(".mau-onb-seat-main").nth(index).click();
@@ -263,6 +267,7 @@ it.skipIf(!existsSync(webRoot + "index.html"))("lets the owner copy installation
       expect(actions).toHaveLength(index + (loginOnly ? 3 : 0));
       await (loginOnly ? modal.getByRole("button", { name: "打开终端登录" }) : install).click();
       await see(modal).toHaveCount(0);
+      await expect.poll(()=>refreshes).toBeGreaterThan(actions.length);
       expect(actions.at(-1)).toEqual(loginOnly ? { kernel } : { kernel, install: true });
     }
   }

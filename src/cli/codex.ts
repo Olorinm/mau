@@ -39,3 +39,22 @@ export function findCodex({
     }
   }
 }
+
+// Only named CLI binaries are eligible. Never launch an app bundle's GUI as a CLI.
+export function findTool(name: "agy" | "claude", {
+  path = process.env.PATH ?? "", cwd = process.cwd(), home = homedir(), platform = process.platform,
+  applications = ["/Applications", resolve(home, "Applications")],
+  bins = [resolve(home, ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"],
+} = {}) {
+  const direct = findOnPath(name, path, cwd);
+  if (direct) return direct;
+  const subdir = name === "agy" ? ".antigravity/antigravity/bin" : ".claude/local";
+  const paths = [...bins, resolve(home, subdir)];
+  if (platform === "darwin") {
+    for (const root of applications) {
+      const resources = resolve(root, name === "agy" ? "Antigravity.app" : "Claude.app", "Contents/Resources");
+      paths.push(resources, resolve(resources,"app/bin"), resolve(resources,"bin"));
+    }
+  }
+  return paths.map(dir => resolve(dir,name)).find(executable);
+}

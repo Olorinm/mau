@@ -706,9 +706,20 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const groupEntries = list.filter((chat) => chat.kind === "group").map(chatEntry);
   const otherEntries = otherChats.map(chatEntry);
   const allEntries = [...agentEntries, ...groupEntries, ...otherEntries];
-  const {guide,plan,apply,action,permission,single,openTerminal} = useTeam(session, agents.isSuccess && agents.data.length===0);
+  const {guide,plan,refreshPlan,checking,apply,action,permission,single,openTerminal} = useTeam(session, agents.isSuccess && agents.data.length===0);
   const [kernelLogin,setKernelLogin] = useState<{kernel:KernelInfo;seat:string}>();
   const delegateDraft = useRef<string | undefined>(undefined);
+  const announcedKernels = useRef(new Set<string>());
+  useEffect(() => {
+    for (const seat of plan?.seats ?? []) {
+      const member = guide?.members?.[seat.role];
+      if (!member?.fallback || member.kernel === seat.preferred || !plan?.kernels.includes(seat.preferred)) continue;
+      const product = starterKernels[seat.preferred].product;
+      if (announcedKernels.current.has(product)) continue;
+      announcedKernels.current.add(product);
+      toast({kind:"info",title:zh ? product+" 已就绪，可在资料页切换" : product+" is ready. Switch in the partner profile."});
+    }
+  },[plan,guide,zh,toast]);
   const guideFailed = (error:unknown) => toast({kind:"error",title:failureMessage(t,error)});
   const finishGuide = () => void action("skip").catch(guideFailed);
   const startTeam = (template:"starter"|"blank") => apply.mutate(template,{
@@ -1637,7 +1648,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     const kernel = s.wants ?? s.kernel ?? starterKernels[s.prefers[0]!], name = s.name[zh ? 0 : 1];
     return { key: "seat:" + s.role, name, seed: s.seed, note: s.kernel ? (zh ? "点击补齐小队" : "Finish setup")
       : kernel.product + " · " + (kernel.status === "missing" ? zh ? "未安装" : "Not installed"
-        : kernel.status === "signedOut" ? zh ? "未登录" : "Signed out" : zh ? "状态未知" : "Unknown"),
+        : kernel.status === "timeout" ? zh ? "检测超时" : "Timed out" : kernel.status === "signedOut" ? zh ? "未登录" : "Signed out" : zh ? "状态未知" : "Unknown"),
       onSelect: () => s.kernel ? startTeam("starter") : setKernelLogin({ kernel, seat: name }) };
   }) : [];
   const showCanvas = plan?.enabled && guide && ((guide.partial && guide.stage !== "done") ||
@@ -1694,7 +1705,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   return (
     <>
       {pastes.viewer}
-      {showCanvas ? <StarterTeamCanvas seats={seats} pending={apply.isPending}
+      {showCanvas ? <StarterTeamCanvas seats={seats} checking={checking} onRefresh={refreshPlan} pending={apply.isPending}
         onStart={()=>startTeam("starter")} onBlank={()=>startTeam("blank")}
         onOpenTerminal={plan?.canOpenTerminal ? openTerminal : undefined} />
         : !allEntries.length && !dismissedEntries.length ? (
@@ -1809,7 +1820,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       )}
       <KernelLoginDialog kernel={kernelLogin?.kernel} seat={kernelLogin?.seat}
         onRun={plan?.canOpenTerminal && kernelLogin ? () => openTerminal(kernelLogin.kernel) : undefined}
-        onClose={()=>setKernelLogin(undefined)}/>
+        onClose={()=>{ setKernelLogin(undefined); refreshPlan(); }}/>
       {creating ? <CreateAgentDialog session={session} partners={activeAgents} onClose={() => setCreating(false)}
         onCreated={(id) => { setCreating(false); void agents.refetch().then(() => startDm(id)); }} /> : null}
       {withdrawing ? (

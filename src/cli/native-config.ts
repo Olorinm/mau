@@ -2,7 +2,7 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { findCodex } from "./codex.js";
+import { installedKernels } from "./preflight.js";
 import { DeployError } from "../deploy/source.js";
 
 export async function nativeConfig(existing: Map<string, Buffer>, owner: string, workspace?: string, hostFile?: string) {
@@ -13,11 +13,8 @@ export async function nativeConfig(existing: Map<string, Buffer>, owner: string,
   const standby: string[] = [];
   if (!hostFile) {
     // The Host decides which kernels this machine can run; it knows the ones that need no command of their own.
-    const { availableKernels } = await import("@olorinm/agent-host/server");
     const cwd = workspace ? realpathSync(workspace) : process.cwd();
-    const installed = new Set<string>(await availableKernels(cwd));
-    const codex = findCodex({ cwd });
-    if (codex) installed.add("codex");
+    const { available,installed,commands } = await installedKernels(cwd);
     // Every start offers the kernels installed by now, in the directory the others work in. A runtime already there
     // stays, also when its command has gone: partners may be bound to its profile, and Host reports the command.
     const runtimes: Array<{ id: string; kernel: string; cwd: string; command?: string }> = input.runtimes ??= [];
@@ -25,14 +22,13 @@ export async function nativeConfig(existing: Map<string, Buffer>, owner: string,
     // Reserve lazy Host entries for tools installed while the starter page is open.
     // Only the auto-configured local Host can add these, never an explicit --host-config.
     const priorStandby: string[] = previous ? JSON.parse(previous.toString()).environments?.standby ?? [] : [];
-    for (const kernel of new Set([...installed, "agy", "codex"])) {
+    for (const kernel of new Set([...available, ...installed, "agy", "codex", "claude"])) {
       const existing = runtimes.find(runtime => runtime.kernel === kernel || runtime.id === kernel);
       if (!installed.has(kernel) && (!existing || priorStandby.includes(kernel))) standby.push(kernel);
-      if (existing && priorStandby.includes(kernel) && kernel === "codex" && codex?.desktop && !existing.command)
-        existing.command = codex.command;
+      const command = kernel === "agy" || kernel === "codex" || kernel === "claude" ? commands[kernel] : undefined;
+      if (existing && existing.id === kernel && command && (!existing.command || priorStandby.includes(kernel))) existing.command = command;
       if (!existing)
-        runtimes.push({ kernel, id: kernel, cwd: shared.size === 1 ? [...shared][0]! : ".",
-          ...(kernel === "codex" && codex?.desktop ? { command: codex.command } : {}) });
+        runtimes.push({ kernel, id: kernel, cwd: shared.size === 1 ? [...shared][0]! : ".", ...(command ? {command} : {}) });
     }
   }
   if (!input.runtimes?.length) throw new DeployError("native_runtimes_missing", "No Agent Host kernels were found on this machine.", "Install a kernel or use --host-config FILE.");
