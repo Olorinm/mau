@@ -19,9 +19,10 @@ export function evidence(
   return {
     id,
     provider: identifier(
-      msg.provider ?? msg.providerId ?? msg.provider_id ?? msg.model_provider ?? u.provider ?? u.providerId,
+      msg.provider ?? msg.providerId ?? msg.provider_id ?? msg.model_provider ?? msg.modelProvider ??
+        u.provider ?? u.providerId ?? u.provider_id ?? u.model_provider ?? u.modelProvider,
     ),
-    model: identifier(msg.model ?? msg.modelId ?? msg.model_id ?? u.model ?? u.modelId),
+    model: identifier(msg.model ?? msg.modelId ?? msg.model_id ?? u.model ?? u.modelId ?? u.model_id),
     cached,
     cacheWrite,
     output,

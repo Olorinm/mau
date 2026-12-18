@@ -27,6 +27,7 @@ import { PARTNERS_DESCRIPTION } from "./partner-text.js";
 import { Partners, PartnerError, environmentPresence } from "./partners.js";
 import { homedir } from "node:os";
 import { localOwner } from "./local-login.js";
+import { enrich } from "./usage-metadata.js";
 import { UsageStore, type Measurement } from "./usage.js";
 import { Prices } from "./pricing.js";
 import { emptyMeasurement, runContextTokens } from "./context-size.js";
@@ -276,7 +277,10 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
       try{
         const size=await contextAfter(agentId,runId,text=>{ if(!history.erased(owner,agentId,sessionId)) partners.sessions.suggestTitle(sessionId,owner,agentId,text); },measured=>{data=measured;});
         if(!data)throw Error("usage_events_unavailable");
-        usage.record({...base,...data});
+        const turn = {...base,...data};
+        if (options.environments.execution === "native" && !edgeIdentity && !externals.has(agentId))
+          await enrich(homedir(), turn).catch(() => { /* Missing local evidence must never discard usage. */ });
+        usage.record(turn);
         if(timing.status==="completed" && !history.erased(owner,agentId,sessionId))
           partners.sessions.used(owner,agentId,sessionId,size,timing.at);
       }catch(e){

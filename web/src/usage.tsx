@@ -89,6 +89,7 @@ function byModel(rows: ModelUsage[]) {
       u.known[key] += row.known[key];
     }
     if (row.pricing.amount != null) u.pricing.amount = (u.pricing.amount ?? 0) + row.pricing.amount;
+    u.coverage.partial += row.coverage.partial;
     u.pricing.priced += row.pricing.priced;
     u.pricing.unpriced += row.pricing.unpriced;
   }
@@ -98,7 +99,13 @@ function byModel(rows: ModelUsage[]) {
 function UsageRow({ name, u, zh, avatar, providers }: {
   name: string; u: UsageSummary; zh: boolean; avatar?: string; providers?: Set<string>;
 }) {
+  const status = u.pricing.unpriced > 0 && (
+    u.pricing.priced > 0 ? (zh ? "部分计价" : "Partially priced")
+    : providers && name ? (u.coverage.partial ? (zh ? "用量不完整" : "Incomplete usage")
+      : (zh ? "未匹配公开定价" : "No matching public rate")) : undefined
+  );
   const hint = [
+    status,
     name,
     providers && ([...providers].join(", ") || (zh ? "未知服务商" : "Unknown provider")),
     (zh ? "缓存读取 " : "Cache read ") + field(u, "cached"),
@@ -107,9 +114,10 @@ function UsageRow({ name, u, zh, avatar, providers }: {
   ].filter(Boolean).join(" · ");
   return <div title={hint}>
     <ListRow title={name || (zh ? "未记录模型" : "Unrecorded model")}
+      subtitle={providers && name ? [[...providers].join(", ") || (zh ? "未知服务商" : "Unknown provider"), status].filter(Boolean).join(" · ") : undefined}
       icon={avatar && <PartnerAvatar seed={avatar} size={20} fallbackName={name} />}
       trailing={<span className="mau-cols mau-value">
-        <span>{field(u, "input")}</span><span>{field(u, "output")}</span><span>{name ? amount(u) : "—"}</span>
+        <span>{field(u, "input")}</span><span>{field(u, "output")}</span><span>{amount(u)}</span>
       </span>} />
   </div>;
 }
@@ -139,8 +147,11 @@ function Summary({ report, zh, all }: { report: UsageReport; zh: boolean; all: b
     {
       label: zh ? "等价 API" : "API equivalent",
       value: amount(total),
+      sub: total.pricing.priced && total.pricing.unpriced
+        ? (zh ? "部分计价 " : "Partially priced ") + coverage(total) : undefined,
       hint: [
         total.pricing.priced + total.pricing.unpriced > 0 && coverage(total) + (zh ? " 已计价" : " priced"),
+        total.coverage.missing > 0 && (zh ? total.coverage.missing + " 轮缺少用量" : total.coverage.missing + " turns missing usage"),
         total.pricing.catalog > 0 && (date ? "models.dev (" + date + ")" : "models.dev"),
       ].filter(Boolean).join(" · "),
     },

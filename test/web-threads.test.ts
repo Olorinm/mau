@@ -1698,3 +1698,27 @@ for (const engine of [chromium, webkit]) {
     expect(errors).toEqual([]);
   }, 45_000);
 }
+
+it.skipIf(!built)("shows providers, missing public rates and coverage separately from turns without usage", async () => {
+  const f = await partnersFixture(cleanup, { webRoot });
+  const { page, errors } = await browser(f);
+  await page.route("**/usage?**", async route => {
+    const report = await (await route.fetch()).json();
+    const row = (model: string | null, amount: number | null) => ({
+      ...report.team, model, provider: model && "google",
+      pricing: { amount, priced: amount == null ? 0 : 1, unpriced: amount == null ? 1 : 0, catalog: 1, reported: 0 },
+    });
+    await route.fulfill({ json: { ...report, priceDate: Date.now(),
+      team: { ...report.team, coverage: { ...report.team.coverage, missing: 2 },
+        pricing: { amount: 1, priced: 1, unpriced: 2, catalog: 1, reported: 0 } },
+      models: [row("gemini-4-neon-high", 1), row("no-rate", null), row(null, null)] } });
+  });
+  await page.goto(f.base + "/#/settings/usage");
+  const usage = page.locator(".mau-usage");
+  await see(usage).toContainText("部分计价 1/3");
+  await see(usage.locator(".mau-stats > div").nth(1)).toHaveAttribute("title", /2 轮缺少用量.*models\.dev/);
+  await see(usage.locator(".agent-list-row").filter({ hasText: "gemini-4-neon-high" })).toContainText("google");
+  await see(usage.locator(".agent-list-row").filter({ hasText: "no-rate" })).toContainText("未匹配公开定价");
+  await see(usage).toContainText("未记录模型");
+  expect(errors).toEqual([]);
+}, 45_000);

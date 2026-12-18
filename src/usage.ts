@@ -17,6 +17,7 @@ export interface Measurement extends Counts {
   context?: number;
   capacity?: number;
   thread?: string;
+  nativeTurn?: string;
   state?: "complete" | "partial" | "unavailable" | "pending" | "failed";
   calls?: UsageCall[];
   reportedUsd?: number;
@@ -124,7 +125,7 @@ function add(s: Summary, c: UsageCall | undefined, prices: Prices, reported?: nu
     s.pricing.amount = (s.pricing.amount ?? 0) + q.amount;
     s.pricing.priced++;
     s.pricing[q.origin]++;
-  } else s.pricing.unpriced++;
+  } else if (c) s.pricing.unpriced++; // Missing turns have no billable detail to price.
 }
 function modelRow(c?: UsageCall) {
   return { model: c?.model ?? null, provider: c?.provider ?? null, ...summary() };
@@ -149,6 +150,7 @@ export class UsageStore {
   // Meter requests can repeat on each thread index update. Keep computed totals until the
   // corresponding topic changes or a new price snapshot becomes active.
   private snapshots = new Map<string, Summary & { durationMs: number | null }>();
+  private dataVersion = -1;
   private priceVersion: number | undefined;
   private scanning: Promise<Scan[]> | undefined;
   constructor(
@@ -264,7 +266,10 @@ export class UsageStore {
         "SELECT context,capacity FROM turns WHERE owner=? AND agentId=? AND sessionId=? ORDER BY at DESC,runId DESC LIMIT 1",
       )
       .get(owner, agentId, contextId ?? String(last.sessionId));
-    if (this.priceVersion !== this.prices.catalog?.fetchedAt) {
+    // A separate backfill connection may have updated model metadata.
+    const version = Number(this.db.prepare("PRAGMA data_version").get()!.data_version);
+    if (this.dataVersion !== version || this.priceVersion !== this.prices.catalog?.fetchedAt) {
+      this.dataVersion = version;
       this.snapshots.clear();
       this.priceVersion = this.prices.catalog?.fetchedAt;
     }

@@ -62,6 +62,26 @@ For automatic version selection, the installer and `mau update` check the [relea
 A valid manifest with no newer version ends the check. If the manifest is unavailable or invalid, Mau checks GitHub Releases and uses `GITHUB_TOKEN` or `GH_TOKEN` when available.
 Downloads must match the checksum file and any checksum supplied by the manifest.
 
+## Recover local usage metadata
+
+On a native installation, Mau can match recorded usage to local Codex and Antigravity CLI
+transcripts. It fills missing model and provider fields only when the evidence agrees.
+Ambiguous matches and aggregates with unidentified steps remain unassigned. Token counts
+stay unchanged. The console uses the current catalog to estimate API equivalents.
+
+```sh
+mau usage backfill --dry-run
+mau usage backfill --apply
+mau usage backfill --rollback BATCH --apply
+```
+
+The command previews changes by default. Use `--database FILE` for a different native
+usage database or a test copy. Before each write, Mau verifies an online SQLite backup
+in a private batch directory under `usage-backups` beside the database. Override the
+parent with `--backup-dir DIR`. Keep the backup and change journal private. For rollback,
+use the original apply result's `batch` directory and the same database. A conflict aborts
+the transaction. Review a fresh preview before retrying.
+
 ## Sign in
 
 A deployed Mau sits behind Cloudflare Access. Your operator supplies the service URL, maps your Access email (or an

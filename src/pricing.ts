@@ -106,6 +106,12 @@ export type UsageCall = {
   aggregate?: boolean | undefined;
   at?: number | undefined;
 };
+// Keep the native model for display. Only these confirmed AGY variants
+// share the Google base rate. Do not strip suffixes from arbitrary models.
+export function agyPriceModel(model: string) {
+  if (model === "gemini-4-neon-high" || model === "gemini-4-neon-xhigh") return "gemini-4-neon";
+  return undefined;
+}
 export class Prices {
   catalog: Catalog | undefined;
   private rates: ReturnType<typeof index>;
@@ -155,7 +161,8 @@ export class Prices {
   quote(c: UsageCall) {
     if (valid(c.costUsd)) return { amount: c.costUsd, origin: "reported" as const };
     if (!c.provider || !c.model || c.partial) return;
-    const price = this.rates.get(JSON.stringify([c.provider, c.model]));
+    const id = c.provider === "google" ? agyPriceModel(c.model) ?? c.model : c.model;
+    const price = this.rates.get(JSON.stringify([c.provider, id]));
     if (!price) return;
     const { input, cached, cacheWrite, output } = c;
     if (!valid(input) || !valid(cached) || !valid(cacheWrite) || !valid(output)) return;

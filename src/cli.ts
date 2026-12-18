@@ -18,6 +18,7 @@ import { partnerCommands } from "./cli/partner.js";
 import { teamCommands } from "./cli/team.js";
 import { serviceCommands } from "./cli/service.js";
 import { tokenCommands } from "./cli/token.js";
+import { usageCommands } from "./cli/usage.js";
 
 /** Every command. Help and dispatch read this table and nothing else. */
 const commands: Command[] = [
@@ -25,6 +26,7 @@ const commands: Command[] = [
   ...macosCommands,
   ...accountCommands,
   ...tokenCommands,
+  ...usageCommands,
   ...partnerCommands,
   ...environmentCommands,
   ...deviceCommands,

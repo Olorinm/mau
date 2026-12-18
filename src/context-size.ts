@@ -74,6 +74,7 @@ function measureRun() {
   let aggregate: UsageCall | undefined,
     serial = 0;
   const seen = new Set<number>();
+  const turns = new Set<string>();
   function observe(e: Record<string, unknown>, thread: string | undefined, tokens: number | undefined) {
     const n = object(e.notification),
       p = object(n.params);
@@ -117,6 +118,8 @@ function measureRun() {
         if (seen.has(counter)) return;
         seen.add(counter);
       }
+      const turn = identifier(p.turnId ?? e.turnId);
+      if (turn) turns.add(turn);
       const key = identifier(p.responseId ?? last.responseId) ?? id;
       raw.set(key, evidence(key, { ...last, cacheWriteInputTokens: 0 }, { ...p, ...last }, true));
     } else if (n.method === "session/update" && tokens !== undefined) {
@@ -160,6 +163,7 @@ function measureRun() {
         else result.reportedUsd = total.costUsd;
       }
     }
+    if (turns.size === 1) result.nativeTurn = [...turns][0]!;
     result.calls = calls;
     for (const c of calls) {
       result.measured ||= fields.some((k) => c[k] != null);
