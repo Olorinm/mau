@@ -1216,7 +1216,7 @@ export interface LedgerBubble {
   origin?: "work" | "delegation" | "schedule";
   display?: MessageDisplay;
 }
-export interface LedgerTurn { turnId: string; agentId: string; state: TurnState; phase?: "starting"; cancelRequested?: boolean; cancelRequestedAt?: number; inputEventIds: string[]; error?: string; seq: number }
+export interface LedgerTurn { turnId: string; agentId: string; state: TurnState; phase?: "starting"; cancelRequested?: boolean; stoppedByOwner?: boolean; cancelRequestedAt?: number; inputEventIds: string[]; error?: string; seq: number }
 export interface LedgerFold { items: LedgerBubble[]; turns: Map<string, LedgerTurn>; cards: Map<string, Card> }
 
 /** edit, redaction, reaction, card.update and delivery modify their target and are not bubbles. */
@@ -1224,6 +1224,11 @@ export function foldEvents(events: readonly ChatEvent[]): LedgerFold {
   const items: LedgerBubble[] = [], byId = new Map<string, LedgerBubble>();
   const turns = new Map<string, LedgerTurn>(), cards = new Map<string, Card>();
   const reactions = new Map<string, Map<string, Set<string>>>();
+  // Older workers also wrote their wait receipt. Pair by semantics and turn even on out-of-order pages.
+  const stopRequest = (event: ChatEvent) => event.kind === "notice" && event.sender.type === "system" && event.sender.id === "router"
+    && (event.code === "cancel_requested" || (event.code === undefined && event.level === "info" && event.text === "正在停止当前任务。"));
+  const stops = new Set<string>();
+  for (const event of events) if (event.turnId && stopRequest(event)) stops.add(event.turnId);
   for (const event of events) {
     const base = { eventId: event.eventId, seq: event.seq, at: event.at, sender: event.sender,
       ...(event.channel ? { channel: event.channel } : {}), ...(event.turnId ? { turnId: event.turnId } : {}),
@@ -1243,14 +1248,14 @@ export function foldEvents(events: readonly ChatEvent[]): LedgerFold {
       case "notice": {
         // Router sends the stop acknowledgement as an info notice with the affected turnId.
         // It belongs on that turn, even if another message has already been queued below it.
-        if (event.turnId && event.sender.type === "system" && event.sender.id === "router"
-            && (event.code === "cancel_requested" ||
-              // Routers predating the notice code sent only a localized info notice.
-              (event.code === undefined && event.level === "info" && event.text === "正在停止当前任务。"))) {
+        if (event.turnId && stopRequest(event)) {
           const turn = turns.get(event.turnId);
           if (turn && !terminalTurn.has(turn.state)) { turn.cancelRequested = true; turn.cancelRequestedAt = Date.parse(event.at); }
           break;
         }
+        if (event.turnId && stops.has(event.turnId) && event.code === undefined && event.level === "info" &&
+            (event.sender.type === "agent" || (event.sender.type === "system" && event.sender.id === "router")) &&
+            event.text === "Cancellation requested; waiting for the worker to stop and acknowledge.") break;
         bubble = { ...base, kind: "notice", role: "system", text: event.text, level: event.level };
         break;
       }
@@ -1263,6 +1268,7 @@ export function foldEvents(events: readonly ChatEvent[]): LedgerFold {
         const turnId = event.turnId;
         if (turnId) turns.set(turnId, {
           turnId, agentId: event.agentId, state: event.state, seq: previous?.seq ?? event.seq,
+          ...(event.state === "canceled" && stops.has(turnId) ? { stoppedByOwner: true } : {}),
           ...(previous?.cancelRequested && !terminalTurn.has(event.state) ? { cancelRequested: true, cancelRequestedAt: previous.cancelRequestedAt ?? 0 } : {}),
           ...(event.state === "queued" && event.phase === "starting" ? { phase: "starting" as const } : {}),
           inputEventIds: event.inputEventIds.length ? event.inputEventIds : previous?.inputEventIds ?? [],

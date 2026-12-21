@@ -31,13 +31,13 @@ type Press = {
 let current: Press | undefined, dispatching: Press | undefined;
 let load = { streaming: 0, roster_rows: 0 };
 export function rosterLoad(streaming: number, roster_rows: number) { load = { streaming, roster_rows }; }
-export function rosterOpen(thread_events = 0) {
+export function rosterOpen(thread_events = 0, source: "roster" | "roster_search" = "roster") {
   releaseOpened();
   if (dispatching) {
     dispatching.opened = true;
     dispatching.data.thread_events = thread_events;
   }
-  navigating("roster", dispatching?.ix);
+  navigating(source, dispatching?.ix);
 }
 export function classify(d: Fields) {
   const reasons: string[] = [];

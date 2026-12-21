@@ -87,6 +87,7 @@ export function Conversation({
   header,
   messages,
   dock,
+  replacement,
   composer,
   empty,
   notice,
@@ -98,6 +99,7 @@ export function Conversation({
   header?: ReactNode;
   messages: readonly MessageView[];
   dock?: ReactNode;
+  replacement?: ReactNode;
   composer: ConversationComposer;
   empty?: ReactNode;
   notice?: ReactNode;
@@ -269,6 +271,7 @@ export function Conversation({
       <RoomChatSurface
         streamRef={stream}
         dock={dock}
+        replacement={replacement}
         composer={{
           inputRef: input,
           autoFocus: composer.textareaProps?.autoFocus,

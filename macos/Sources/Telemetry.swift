@@ -58,7 +58,7 @@ enum WebRecord {
     activation_click chat_render mousedown mouseup orphan_mouseup orphan_pointerup pointermove recovery_open
     pointerdown pointerup pointercancel click nav_click press_without_click click_no_change slow_commit repeat_click rage_click dead_click ui_hitch ui_timing js_error ws_state api_error nav_switch feature_action msg_send layout_change app_visibility
     thread_new thread_restore thread_archive approval_decide stop_turn side_view_open side_view_close search_close menu_close context_menu_close slash_menu_close
-    dm thread subthread group profile settings apps other roster inline_card header_parent header_children back search partner_link rail header menu composer stream children add
+    dm thread subthread group profile settings apps other roster roster_search thread_link inline_card header_parent header_children back search partner_link rail header menu composer stream children add
     full strip away file browser document workspace allow deny always session cancel error rejection longtask event closed connecting reconnecting open
     unauthorized forbidden network_error rate_limited request_timeout invalid_response request_failed local_token_required access_session_expired unexpected_redirect chat_not_found turn_not_running 0 1-20 21-100 101-500 500+
     """.split(whereSeparator: \.isWhitespace).map(String.init))

@@ -1,3 +1,4 @@
+import { ThreadIcon } from "../../app/thread-icon";
 import {FileText} from "lucide-react";
 import type { ReactNode } from "react";
 import { ChatMarkdown } from "../../index";
@@ -42,6 +43,11 @@ export function ChatMarkdownRenderer(props: { markdown: string } & ChatMarkdownR
 }
 
 function renderChatMarkdownLink(label: string, href: string, options: ChatMarkdownRenderOptions): ReactNode {
+  const topic = /^mau:\/\/thread\/(ps-[a-f0-9]{32})(?:\.w\d+)?$/.exec(href);
+  if (topic) return <button type="button" className="mau-topic-link"
+    onClick={() => window.dispatchEvent(new CustomEvent("mau:show-topic", { detail: topic[1] }))}>
+    <ThreadIcon size={14} />{label.replace(/^@\s*/, "")}
+  </button>;
   // http 外链 → url 资源
   if (/^https?:\/\//i.test(href)) {
     return (

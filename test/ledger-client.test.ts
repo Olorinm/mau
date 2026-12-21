@@ -443,6 +443,13 @@ it("treats a stop request as progress on its turn, preserving unrelated notices 
   });
   const turn = (state: "running" | "queued" | "canceled") => ({ kind: "turn" as const, agentId: agent.id, state, inputEventIds: [] });
   const stop = event(3, "first", { kind: "notice", text: "正在停止当前任务。", level: "info" });
+  const receipt = "Cancellation requested; waiting for the worker to stop and acknowledge.";
+  const wait = { ...event(2, "first", { kind: "notice", level: "info", text: receipt }), sender: agent };
+  const paired = foldEvents([wait, stop, event(4, "first", turn("canceled"))]);
+  expect(paired.items).toEqual([]);
+  expect(paired.turns.get("first")?.stoppedByOwner).toBe(true);
+  expect(foldEvents([wait]).items.map(item => item.text)).toEqual([receipt]);
+  expect(foldEvents([stop, { ...wait, turnId: "second" }]).items.map(item => item.text)).toEqual([receipt]);
   const pending = [event(1, "first", turn("running")), event(2, "second", turn("queued")), stop];
   const live = foldEvents(pending);
   expect(live.items).toEqual([]);

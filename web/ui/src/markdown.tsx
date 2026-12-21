@@ -73,7 +73,7 @@ export function ChatMarkdown(
       components={CHAT_MARKDOWN_COMPONENTS}
       skipHtml
       urlTransform={(url, key) =>
-        key === "src" && safeImageUrl(url) ? url : defaultUrlTransform(url)
+        (key === "src" && safeImageUrl(url)) || (key === "href" && /^mau:\/\/thread\/ps-[a-f0-9]{32}(?:\.w\d+)?$/.test(url)) ? url : defaultUrlTransform(url)
       }
     >
       {markdown}

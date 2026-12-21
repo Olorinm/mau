@@ -80,7 +80,7 @@ export function incident(ev: string, data: Fields, id?: string) {
 }
 
 type Route = "thread" | "subthread" | "dm" | "group" | "profile" | "settings" | "apps" | "other";
-type Source = "roster" | "inline_card" | "header_parent" | "header_children" | "back" | "search" | "partner_link" | "other";
+type Source = "roster_search" | "thread_link" | "roster" | "inline_card" | "header_parent" | "header_children" | "back" | "search" | "partner_link" | "other";
 let route: Route = "other", routeKey = "", overlay: "settings" | "apps" | undefined;
 let agentFields: Fields = {}, entered = 0, side = "", sideStart = 0;
 let intent: { source: Source; at: number; ix?: number | undefined } | undefined;

@@ -161,7 +161,7 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     : !data && !terminal ? zh ? "正在读取执行过程…" : "Loading execution…"
     : active ? pending ? zh ? "等待你的回应" : "Waiting for your response" : zh ? "正在执行" : "Running"
     : errorCode === "model_refusal" ? zh ? "模型拒绝了这次请求" : "Model refused the request"
-    : status === "completed" ? zh ? "已完成" : "Completed" : status === "cancelled" ? zh ? "已取消" : "Cancelled" : zh ? "执行未完成" : "Execution failed");
+    : status === "completed" ? zh ? "已完成" : "Completed" : status === "cancelled" ? zh ? task.cancelRequested ? "已由你停止" : "已停止" : "Stopped" : zh ? "执行未完成" : "Execution failed");
   // A sleeping partner is woken only by an explicit expansion.
   const sleeping = !delegated && !data && terminal && query.error instanceof ApiError && query.error.code === "environment_not_ready";
   // Until a finished run's process arrives, hold its place with the same collapsed row.

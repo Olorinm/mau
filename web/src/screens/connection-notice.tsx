@@ -28,6 +28,7 @@ export function ConnectionNotice({ floating = false }: { floating?: boolean }) {
     data-leaving={phase === "online"} data-phase={visible}>
     <span className="mau-connection-mark" aria-hidden="true" />
     <span>{message}
+      {(slow || down) && !floating && (zh ? " 暂时无法发送。" : " Sending is unavailable.")}
       {visible === "local-help" ? <small>{zh ? "还是连不上？退出并重新打开 Mau 试试。" : "Still stuck? Quit and reopen Mau."}</small> : null}
       {!slow && !down && !native ? <small>{zh ? "如果通过命令行启动，请使用启动时显示的控制台地址。" : "Or use the console link printed at startup."}</small> : null}
     </span>

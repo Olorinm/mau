@@ -30,6 +30,48 @@ const openChat = async (page: Page, f: PartnersFixture, agentId: string) => {
   await see(chip(page, agentId)).toHaveAttribute("aria-current", "true");
 };
 
+for (const engine of [chromium, webkit]) {
+  it.skipIf(!built)("searches and previews archived threads without reopening on " + engine.name(), async () => {
+    const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id;
+    f.respond(() => "已登记到档案");
+    const { data } = await f.api(`/agents/${id}/sessions`, { text: "飞书多维表共享能力方案", key: "archived-search" });
+    await f.until(async () => (await f.thread(id, data.id)).some(e => e.kind === "message" && e.text === "已登记到档案"), "archived answer");
+    await f.mau.partners.archiveThread("@alice:example.test", id, data.id, true);
+    f.respond(() => `查看 [@飞书多维表共享能力方案](mau://thread/${data.id}.w2)`);
+    await f.say(id, "链接");
+    await f.until(async () => (await f.answers(id)).length > 0, "link");
+    const { page, errors } = await browser(f, engine);
+    await openChat(page, f, id);
+    const row = page.locator(`[data-thread-row="${data.id}"]`);
+    const foot = page.locator(".mau-replacement[data-archived]");
+    const link = page.locator(".mau-topic-link").first();
+    await see(link).toHaveText("飞书多维表共享能力方案");
+    await see(link.locator("svg path")).toHaveCount(1);
+    await link.click();
+    await see(foot).toContainText("此话题已归档。要继续，请先取消归档。");
+    await see(page.locator(".room-composer")).toHaveCount(0);
+    await see(row).toHaveCount(0);
+    const seam = page.getByRole("separator", { name: "调整会话列表宽度" });
+    for (let i = 0; i < 6; i++) await seam.press("ArrowLeft");
+    await see(page.locator('.mau-roster[data-mode="strip"]')).toBeVisible();
+    await page.keyboard.press("Meta+k");
+    await see(page.locator(".mau-roster[data-search-overlay]")).toBeVisible();
+    const input = page.locator(".mau-roster-top input");
+    await see(input).toBeFocused();
+    await input.fill("飞");
+    await see(page.locator(".mau-topic-hit")).toContainText("已归档");
+    await input.press("Enter");
+    await see(foot).toBeVisible();
+    await see(row).toHaveCount(0);
+    await page.getByRole("separator", {name:"调整会话列表宽度"}).press("ArrowRight");
+    await foot.getByRole("button", {name:"取消归档"}).click();
+    await see(page.locator(".room-composer textarea")).toBeFocused();
+    await see(row).toBeVisible();
+    await see(page.locator(".toast")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  }, 45_000);
+}
+
 it.skipIf(!built)("keeps cancellation on the stopped turn while the next thread message starts, including after reload", async () => {
   const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id;
   await f.say(id, "主对话");
@@ -49,7 +91,7 @@ it.skipIf(!built)("keeps cancellation on the stopped turn while the next thread 
   const next = await f.turnOf(id, 2);
   expect(next.text).toBe("排队的下一轮");
   const check = async () => {
-    await see(panel.locator('.mau-run[aria-label="已取消"]')).toHaveCount(1);
+    await see(panel.locator('.mau-run[aria-label="已由你停止"]')).toHaveCount(1);
     await see(panel.getByRole("button", { name: "停止运行", exact: true })).toBeVisible();
     await see(panel.getByText("正在停止当前任务。", { exact: true })).toHaveCount(0);
   };
@@ -1108,9 +1150,9 @@ it.skipIf(!built)("keeps long thread titles and toolbars inside the chat, archiv
   await see(page.locator("[data-thread-page]")).toContainText("清单已完成");
   await see(page.locator("[data-thread-page] .mau-chat-title small")).toContainText("已归档");
   await see(row).toHaveCount(0);
-  await page.getByRole("button", { name: "恢复话题" }).click();
+  await page.getByRole("button", { name: "取消归档" }).click();
   await see(row).toBeVisible();
-  await see(page.getByRole("button", { name: "恢复话题" })).toHaveCount(0);
+  await see(page.getByRole("button", { name: "取消归档" })).toHaveCount(0);
   expect(errors).toEqual([]);
 }, 45_000);
 

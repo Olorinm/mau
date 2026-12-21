@@ -86,6 +86,7 @@ export interface SessionUsage extends UsageSummary {
  */
 export type LiveRound = import("./ledger").DiscussionRound & { members: (PartnerRef & { messageId: string })[] };
 export interface ThreadLink { agentId: string; sessionId: string; chatId: string; title?: string }
+export interface ThreadHit { id: string; agentId: string; title: string; archived?: boolean; hidden?: boolean }
 export interface PartnerThread {
   pendingApproval?: boolean;
   sourceEventId?: string;
@@ -252,6 +253,9 @@ export function mauApi(token: string) {
      * A partner's threads: the ones that began last, oldest first, with the ones something happened in last (`active`);
      * or with `before` the ones that began before that thread. `earlier`: the thread to ask before for the page before this one.
      */
+    findThreads: (params: { q: string } | { id: string }, before?: string) =>
+      request<{ data: ThreadHit[]; earlier: string | null }>(mau + "/threads?" +
+        new URLSearchParams({ ...params, limit: "20", ...(before ? { before } : {}) }), { token }),
     sessions: (id: string, page: { before?: string; limit?: number } = {}) =>
       request<{ mainUsage?: SessionUsage; data: PartnerThread[]; earlier: string | null; activeLimitReached?: boolean; active?: PartnerThread[] }>(mau + agent(id) + "/sessions"
         + (page.before ? `?before=${encodeURIComponent(page.before)}${page.limit ? `&limit=${page.limit}` : ""}` : ""), { token }),

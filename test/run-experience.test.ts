@@ -167,14 +167,14 @@ it.skipIf(!existsSync(webRoot + "index.html"))("shows tool events and streamed t
   const runStop = page.locator(".mau-run").getByRole("button", { name: "停止", exact: true });
   await see(runStop).toBeEnabled();
   await page.getByRole("button", { name: "停止运行", exact: true }).click();
-  await see(page.locator(".mau-run")).toHaveAttribute("aria-label", "已取消", { timeout: 8000 });
+  await see(page.locator(".mau-run")).toHaveAttribute("aria-label", "已由你停止", { timeout: 8000 });
   await see(runStop).toHaveCount(0);
   await see(page.getByRole("button", { name: "停止运行", exact: true })).toHaveCount(0);
   await see(page.getByText("正在停止当前任务。", { exact: true })).toHaveCount(0);
   await see(detailToggle).toHaveAttribute("aria-expanded", "true");
   await see(page.locator(".mau-run")).toContainText("/workspace");
   await page.reload();
-  await see(page.locator(".mau-run")).toHaveAttribute("aria-label", "已取消");
+  await see(page.locator(".mau-run")).toHaveAttribute("aria-label", "已由你停止");
   await see(page.getByText("正在停止当前任务。", { exact: true })).toHaveCount(0);
   expect(starts).toBe(1);
   await composer.fill("自然完成验收"); await page.getByRole("button", {name:"发送消息",exact:true}).click();
@@ -344,7 +344,7 @@ it.skipIf(!existsSync(webRoot + "index.html"))("keeps plan summaries stable and 
   const page = await instance.newPage({ locale: "zh-CN", viewport: { width: 1280, height: 1200 }, extraHTTPHeaders: f.edgeHeaders() });
   const cases = [
     ["completed", "", "◐"],
-    ["canceled", "已取消 · ", "⏸"],
+    ["canceled", "已停止 · ", "⏸"],
     ["failed", "执行未完成 · ", "⏸"],
   ] as const;
   const ledger = await fakeLedger(page, f.agent.id, state => ({
@@ -487,7 +487,7 @@ it.skipIf(!existsSync(webRoot + "index.html"))("keeps partner questions readable
   });
   try {
     await signIn(page, f.base);
-    for (const [label, state] of [["已取消", "canceled"], ["执行中断，等待确认", "unknown"]]) {
+    for (const [label, state] of [["已停止", "canceled"], ["执行中断，等待确认", "unknown"]]) {
       const toggle = page.getByRole("button", { name: "收到 chief 的询问 · " + label, exact: true });
       await toggle.click();
       const run = page.locator(".mau-run").filter({ has: toggle });

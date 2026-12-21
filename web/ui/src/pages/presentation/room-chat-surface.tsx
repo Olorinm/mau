@@ -5,12 +5,14 @@ export function RoomChatSurface({
   streamRef,
   children,
   dock,
+  replacement,
   composer,
   overlay,
 }: {
   streamRef?: Ref<HTMLElement>;
   children: ReactNode;
   dock?: ReactNode;
+  replacement?: ReactNode;
   composer: ComponentProps<typeof RoomComposer>;
   overlay?: ReactNode;
 }) {
@@ -26,7 +28,7 @@ export function RoomChatSurface({
         </section>
 
         {dock}
-        <RoomComposer {...composer} />
+        {replacement ?? <RoomComposer {...composer} />}
         {overlay}
       </div>
     </section>

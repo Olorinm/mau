@@ -1,6 +1,10 @@
-import { Fragment, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import { mauApi, type ThreadHit } from "../api/client";
+import type { Session } from "../api/session";
+import { useI18n } from "../i18n";
+import { Fragment, useState, useEffect, useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { MotionMenu, MotionMenuItem, SearchField } from "@olorinm/agent-ui/pages";
-import { PartnerAvatar, ProductIcon, TextButton } from "@olorinm/agent-ui/app";
+import { ThreadIcon, PartnerAvatar, ProductIcon, TextButton } from "@olorinm/agent-ui/app";
 import { pixels } from "./thread-pixels";
 import "../onboarding/onboarding.css";
 
@@ -118,12 +122,13 @@ function RosterThreads({ rows }: { rows: readonly ThreadRow[] }) {
  * The conversations, one row each, with the last message and what is unread; or one partner's profile on top of
  * them, with the way back. It is the side of a wide window and the first page of a narrow one.
  */
-export function ChatRoster({ sections, current, onPick, label, searchLabel, emptyLabel, dismissed, addLabel, lead, profile, onProfile, onBack, mode = "full", seats }: {
+export function ChatRoster({ session, onTopic, partnerName, compactChat, sections, current, onPick, label, searchLabel, emptyLabel, dismissed, addLabel, lead, profile, onProfile, onBack, mode = "full", seats }: {
+  session: Session; onTopic(thread: ThreadHit): void; partnerName(id: string): string; compactChat: boolean;
   /** Places of the starter team that wait for a sign-in, shown after the partners. */
   seats?: readonly RosterSeat[] | undefined;
   /** `strip`: avatars only. `away`: kept out of sight, and out of reach of the keyboard. */
   mode?: "full" | "strip" | "away";
-  sections: readonly ChatSection[]; current: string | undefined; onPick(entry: ChatEntry): void;
+  sections: readonly ChatSection[]; current: string | undefined; onPick(entry: ChatEntry, search?: boolean): void;
   label: string; searchLabel: string; emptyLabel: string;
   dismissed: { names: string[]; matches(count: number): string; label: string; open(): void };
   /** What the one button that adds a partner or a group is called. */
@@ -137,10 +142,46 @@ export function ChatRoster({ sections, current, onPick, label, searchLabel, empt
   onBack?(): void;
 }) {
   const [search, setSearch] = useState("");
+  const zh = useI18n().language === "zh-CN";
+  const [floating, setFloating] = useState(false);
+  const root = useRef<HTMLElement>(null);
+  const close = () => { setFloating(false); setSearch(""); };
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
+      if (event.key === "Escape" && floating) { event.preventDefault(); close(); return; }
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "k") return;
+      event.preventDefault();
+      setFloating(mode !== "full" || !!profile || compactChat);
+      requestAnimationFrame(() => {
+        const input = root.current?.querySelector("input");
+        input?.focus(); input?.select();
+      });
+    };
+    const outside = (e: PointerEvent) => { if (floating && !root.current?.contains(e.target as Node)) close(); };
+    window.addEventListener("keydown", key);
+    window.addEventListener("pointerdown", outside);
+    return () => { window.removeEventListener("keydown", key); window.removeEventListener("pointerdown", outside); };
+  }, [mode, floating, !!profile, compactChat]);
   const query = search.trim().toLowerCase();
-  const matches = (entry: ChatEntry) => entry.title.toLowerCase().includes(query);
-  const shown = sections.map((section) => ({ ...section, entries: section.entries.filter(matches) }));
-  const empty = !!query && shown.every(section => !section.entries.length);
+  const [term, setTerm] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setTerm(query), 150);
+    return () => clearTimeout(timer);
+  }, [query]);
+  const hits = useInfiniteQuery({
+    queryKey: ["thread-search", session.owner, term], enabled: !!term && term === query,
+    initialPageParam: "",
+    queryFn: ({ pageParam }) => mauApi(session.token).findThreads({ q: term }, pageParam),
+    getNextPageParam: page => page.earlier ?? undefined,
+  });
+  const shown = sections.map(section => ({ ...section, entries: !query ? section.entries :
+    section.id !== "agents" ? [] : section.entries.filter(entry => entry.title.toLowerCase().includes(query)) }));
+  const results = term === query && query ? hits.data?.pages.flatMap(page => page.data) ?? [] : [];
+  const historical = (hit: ThreadHit) => !!(hit.archived || hit.hidden);
+  const choose = (entry: ChatEntry) => { close(); onPick(entry, !!query); };
+  const open = (hit: ThreadHit) => { close(); onTopic(hit); };
+  const empty = term === query && hits.isSuccess && !results.length && !!query && shown.every(section => !section.entries.length);
   const hiddenMatches = empty ? dismissed.names.filter(name => name.toLowerCase().includes(query)).length : 0;
   const adds = sections.flatMap((section) => section.action ? [section.action] : []);
   const [adding, setAdding] = useState(false);
@@ -152,7 +193,7 @@ export function ChatRoster({ sections, current, onPick, label, searchLabel, empt
       <Fragment key={entry.key}>
         <div className="mau-roster-item">
           <button type="button" className="mau-roster-row" data-chat-key={entry.key} aria-current={entry.key === current ? "true" : undefined}
-            title={entry.title} onClick={() => onPick(entry)}>
+            title={entry.title} onClick={() => choose(entry)}>
             {entry.avatar(40)}
             <span className="mau-roster-text">
               <span className="mau-roster-name">{entry.title}</span>
@@ -178,7 +219,7 @@ export function ChatRoster({ sections, current, onPick, label, searchLabel, empt
       </button>
     </div>
   );
-  if (profile) return (
+  if (profile && !floating) return (
     <aside className="mau-roster agent-page-surface" data-view="profile" aria-label={profile.label}>
       <div className="mau-roster-top">
         <button type="button" className="mau-roster-back" onClick={onBack}><ProductIcon name="back" size={18} /><span>{profile.backLabel}</span></button>
@@ -187,10 +228,21 @@ export function ChatRoster({ sections, current, onPick, label, searchLabel, empt
     </aside>
   );
   return (
-    <aside className="mau-roster" data-view="list" data-mode={mode} aria-label={label} inert={mode === "away"}>
+    <aside ref={root} className="mau-roster" data-view="list" data-mode={floating ? "full" : mode}
+      data-search-overlay={floating || undefined} aria-label={label} inert={!floating && mode === "away"}>
       {lead}
-      <div className="mau-roster-top">
+      <div className="mau-roster-top" onKeyDown={event => {
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === "Escape") close();
+        if (event.key !== "Enter" || !query) return;
+        event.preventDefault();
+        const entry = shown.flatMap(group => group.entries)[0];
+        const first = results.find(hit => !historical(hit)) ?? results[0];
+        if (entry) choose(entry);
+        else if (first) open(first);
+      }}>
         <SearchField value={search} onChange={setSearch} placeholder={searchLabel} />
+        {!query && <kbd className="mau-search-key">⌘ K</kbd>}
       </div>
       {shown.map((section, index) => section.entries.length || (index === 0 && adds.length && !query) ? (
         <section key={section.id} aria-label={section.title}>
@@ -205,10 +257,26 @@ export function ChatRoster({ sections, current, onPick, label, searchLabel, empt
                 </MotionMenu>
               ) : null}
           </h3>
-          {section.entries.map(row)}
+          {section.entries.map(entry => row(query ? { ...entry, threads: undefined } : entry))}
           {index === 0 && !query ? seats?.map(seat) : null}
         </section>
       ) : null)}
+      {query && [false, true].map(history => {
+        const subset = results.filter(hit => historical(hit) === history);
+        if (!subset.length) return null;
+        return <section className="mau-topic-hits" key={String(history)}>
+          <h3><span>{history ? zh ? "历史话题" : "Past threads" : zh ? "活跃话题" : "Active threads"} · {subset.length}</span></h3>
+          {subset.map(hit => <button key={hit.id} type="button" data-hit={hit.id} className="mau-topic-hit" onClick={() => open(hit)}>
+            <ThreadIcon size={17} />
+            <span><strong>{hit.title}</strong><small>{partnerName(hit.agentId)}</small></span>
+            {hit.archived && <em>{zh ? "已归档" : "Archived"}</em>}
+          </button>)}
+        </section>;
+      })}
+      {query && term === query && (hits.isError || hits.hasNextPage) && <TextButton disabled={hits.isFetching}
+        onClick={() => hits.isError && !hits.isFetchNextPageError ? hits.refetch() : hits.fetchNextPage()}>
+        {hits.isError ? zh ? "重试" : "Retry" : zh ? "更多话题" : "More threads"}
+      </TextButton>}
       {empty ? <div className="mau-muted mau-roster-empty">
         {emptyLabel}
         {hiddenMatches > 0 && <div>{dismissed.matches(hiddenMatches)} · <TextButton onClick={dismissed.open}>{dismissed.label}</TextButton></div>}

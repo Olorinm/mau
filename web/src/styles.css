@@ -276,7 +276,7 @@ body {
 .mau-card-text strong { font-weight: var(--fw-semibold); }
 .mau-card-text p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .mau-card-status { margin: 0; }
-/* New-chat, notice and member lines: a centred grey line like the time separator, no bubble. */
+/* New-chat, restart and member lines: a centred grey line like the time separator, no bubble. */
 .room-chat-system:has(> .mau-chat-divider) {
   background: none;
   padding: var(--sp-1) 0;
@@ -471,17 +471,6 @@ body {
 .room-composer .opengrove-question:focus-visible {
   outline: 0;
 }
-.mau-stage[data-read-only] .room-composer {
-  display: none;
-}
-.mau-read-only-note {
-  margin: 0;
-  padding: var(--space-label) 0 var(--space-section);
-  color: var(--c-text-secondary);
-  font-size: var(--fs-note);
-  text-align: center;
-}
-
 /* The conversation's header: who it is with, and what can be done with it. */
 .room-header.mau-chat-header {
   gap: var(--space-label);
@@ -1792,3 +1781,54 @@ button.mau-chat-title:enabled:hover {
   background: var(--c-fill);
   box-shadow: inset 0 0 0 1.5px var(--c-action);
 }
+
+.mau-roster .mau-roster-top { position:relative }
+.mau-search-key {position:absolute;right:22px;top:50%;transform:translateY(-50%);pointer-events:none;font-weight:500;line-height:18px;font-family:inherit;font-size:11px;color:var(--c-text-3);border:1px solid var(--c-border);border-radius:5px;padding:1px 5px}
+.mau-roster[data-mode=strip] .mau-search-key { display:none }
+.mau-topic-hit {display:flex;align-items:center;gap:12px;text-align:left;padding:10px 14px;border:0;width:100%;cursor:pointer;color:var(--c-text-2);background:none;border-radius:14px;font:inherit}
+.mau-topic-hit:hover,.mau-topic-hit:focus-visible {background:var(--c-fill)}
+.mau-topic-hit > span {min-width:0;display:grid;flex:1;gap:2px}
+.mau-topic-hit strong {color:var(--c-text);font-weight:500;font-size:14px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.mau-topic-hit small,.mau-topic-hit em {font-size:12px;color:var(--c-text-3);font-style:normal}
+.mau-topic-hit em {background:var(--c-fill);border-radius:6px;padding:2px 6px;white-space:nowrap}
+.mau-window .mau-topic-link {display:inline-flex;align-items:center;gap:5px;background:color-mix(in srgb,#7878f0 14%, transparent);color:light-dark(#4f46c2,#c2beff);white-space:normal;border:0;border-radius:999px;font:inherit;font-size:13px;font-weight:500;line-height:1.55;padding:1px 8px;cursor:pointer;vertical-align:middle}
+.mau-topic-link:hover {background:color-mix(in srgb,#7878f0 23%, transparent)}
+.mau-replacement {display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:12px;flex-shrink:0;margin:12px auto 22px;width:min(var(--mau-reading-width,820px),calc(100% - 48px));min-height:62px;border-radius:20px;border:1px solid var(--c-border);background:var(--c-fill);color:var(--c-text-2);font-size:13px;line-height:20px;padding:12px 18px;text-align:center}
+.mau-replacement button {border-radius:999px;background:var(--c-text);color:var(--c-bg);cursor:pointer;font:inherit;font-weight:500;border:none;padding:6px 16px}
+.mau-replacement button:hover {opacity:.82}
+.mau-stage .room-main-panel:has(.mau-dropzone > .mau-connection) { grid-template-rows:auto auto minmax(0,1fr); }
+.mau-stage .mau-connection {margin:0 16px;min-height:30px;flex-shrink:0;font-size:12px;line-height:18px;color:var(--c-text-2);background:color-mix(in srgb,var(--c-text) 4%,transparent);border-radius:10px}
+.mau-stage .mau-connection button {color:var(--c-text-2);font-weight:500}
+.mau-stage .mau-chat-divider,.mau-stage .mau-mention-hint {font-size:12px;line-height:18px;color:var(--c-text-3)}
+/* Keep the transcript still when the narrow roster becomes a search popover. */
+@media (min-width: 901px) {
+  .mau-stage:has(> .mau-roster[data-search-overlay])::before { content: ""; flex: 0 0 var(--mau-roster-width); }
+}
+.mau-stage > .mau-roster[data-search-overlay] {
+  display: block;
+  position: absolute;
+  inset: var(--app-page-top-inset, 12px) auto auto var(--app-page-inline-inset, 12px);
+  width: min(360px, calc(100vw - 28px));
+  max-height: calc(100dvh - 36px);
+  height: auto;
+  z-index: 50;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+  border-radius: 18px;
+  box-shadow: 0 10px 38px #0002;
+}
+.mau-input-dock { display: contents; }
+.mau-input-dock > .mau-question-dock:not(:empty) ~ *,
+.mau-question-dock > .thread-question-docked ~ .thread-question-docked { display: none; }
+.mau-input-dock :is(.mau-question-dock, .mau-approval-dock-wrap), .mau-replacement {
+  width: min(var(--mau-reading-width, 820px), calc(100% - 56px));
+  margin-inline: auto;
+  color: var(--c-text-2);
+  font-size: 13px;
+  line-height: 20px;
+}
+.mau-input-dock :is(.mau-question-dock, .mau-approval-dock-wrap) { margin-bottom: 6px; }
+.room-chat-system:has(> .mau-chat-info) { justify-self: start; text-align: start; }
+.mau-chat-info { display: block; text-align: start; color: var(--c-text-2); font-size: 13px; line-height: 20px; }
+@media(prefers-reduced-motion:no-preference){.mau-replacement {animation:mauReveal 170ms ease-out}}
+@keyframes mauReveal {from{opacity:.4;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
