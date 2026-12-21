@@ -778,7 +778,7 @@ for (const theme of ["light", "dark"] as const) it.skipIf(!existsSync(webRoot + 
   const saved = new Map<string, string>();
   const firstWrite = Promise.withResolvers<void>();
   ledger.ask("files", "请整理项目文件。", "completed");
-  ledger.reply("files", paths.map(name => `[${name}](file:///demo/${name})`).join(" · "));
+  ledger.reply("files", paths.map(name => `[${name}](file:///demo/${name})`).join(" · ") + " · [普通网页](https://example.test/report)");
   await page.route("**/_mau/v1/agents/*/workspace", async route => {
     const { path, save } = route.request().postDataJSON();
     if (save) {
@@ -794,7 +794,23 @@ for (const theme of ["light", "dark"] as const) it.skipIf(!existsSync(webRoot + 
   await signIn(page, f.base);
   const link = (name: string) => page.locator(`[data-resource-path="/demo/${name}"]`);
   const panel = page.locator(".mau-workspace");
-  for (const name of ["report.HTML", "index.htm"]) await see(link(name).locator("svg.lucide-globe")).toBeVisible();
+  const ordinary = page.locator(".thread-md-link").filter({ hasText: "普通网页" });
+  const styleOf = (el: Element) => {
+    const s = getComputedStyle(el);
+    return [s.color, s.backgroundColor, s.padding, s.borderRadius, s.textDecorationLine, s.textDecorationColor];
+  };
+  await see(ordinary).toBeVisible();
+  const plain = await ordinary.evaluate(styleOf);
+  expect(plain[4]).toBe("none");
+  await ordinary.hover();
+  const hovered = await ordinary.evaluate(styleOf);
+  expect(hovered[4]).toBe("underline");
+  for (const name of ["report.HTML", "index.htm"]) {
+    await see(link(name).locator("svg")).toHaveCount(0);
+    expect(await link(name).evaluate(styleOf)).toEqual(plain);
+    await link(name).hover();
+    expect(await link(name).evaluate(styleOf)).toEqual(hovered);
+  }
   await see(link("main.ts").locator("svg.lucide-file-text")).toBeVisible();
   await page.evaluate(() => window.dispatchEvent(new Event("mau:path-missing")));
   await see(page.getByText("未找到文件或目录，请检查路径")).toBeVisible();

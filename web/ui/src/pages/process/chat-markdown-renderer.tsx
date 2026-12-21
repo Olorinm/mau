@@ -1,4 +1,4 @@
-import {FileText, Globe} from "lucide-react";
+import {FileText} from "lucide-react";
 import type { ReactNode } from "react";
 import { ChatMarkdown } from "../../index";
 import { SharedChatProvider } from "./shared-chat-provider";
@@ -61,13 +61,15 @@ function renderChatMarkdownLink(label: string, href: string, options: ChatMarkdo
   // 文件引用 → resolver 根据消息上下文归一化路径并校验边界。
   const resource = resolveMarkdownFileResource({ key: href, label, href, context: options.resourceContext });
   if (resource) {
+    const webpage = /\.html?$/i.test(resource.path ?? "");
     return (
       <ResourceLink
+        {...(webpage && {className: "thread-md-link"})}
         resource={resource}
         title={resource.subtitle || resource.title}
         onOpenResource={options.onOpenResource}
       >
-        {/\.html?$/i.test(resource.path ?? "") ? <Globe size={13} aria-hidden /> : <FileText size={13} aria-hidden />}<span className="thread-md-file-name">{label}</span>
+        {webpage ? label : <><FileText size={13} aria-hidden /><span className="thread-md-file-name">{label}</span></>}
         {resource.line ? <span className="thread-md-file-line">(line {resource.line})</span> : null}
       </ResourceLink>
     );

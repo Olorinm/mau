@@ -263,12 +263,13 @@
 
 .thread-md-link {
   color: var(--thread-link-fg);
-  text-decoration: underline;
-  text-decoration-color: var(--thread-link-decoration);
+  text-decoration: none;
   text-underline-offset: 2px;
 }
 
-.thread-md-link:hover {
+.thread-md-link:hover,
+.thread-md-link:focus-visible {
+  text-decoration: underline;
   text-decoration-color: var(--thread-link-decoration-hover);
 }
 
