@@ -30,6 +30,18 @@ final class MauWebView: WKWebView {
     private var replaying = false
     private var clock: Double { ProcessInfo.processInfo.systemUptime }
 
+    var activationGuardReady = false
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        guard let event, event.type == .leftMouseDown, event.window === window,
+              activationGuardReady else { return super.acceptsFirstMouse(for: event) }
+        // WebKit delivers the original press. No synthetic event, focus change or release replay.
+        cancelPress()
+        diagnostics?.lifecycle("first_mouse_accepted")
+        evaluateJavaScript("window.dispatchEvent(new Event('mau:first-mouse'))")
+        return true
+    }
+
     func observePresses() {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown,.leftMouseUp,.leftMouseDragged,
             .rightMouseDown,.otherMouseDown,.pressure,.scrollWheel,.keyDown,.flagsChanged,.beginGesture]) { [weak self] event in

@@ -30,6 +30,7 @@ RUN node node_modules/agent-browser/bin/agent-browser.js --version \
     && node node_modules/agent-browser/bin/agent-browser.js skills get core >/dev/null
 COPY tsconfig.json ./
 COPY src/ src/
+COPY scripts/build-stamp.mjs scripts/
 RUN npm run build
 # Native local mode starts Agent Host inside the service. A deployment never does: its image goes without Host and
 # the kernel SDKs Host brings, which the build above needed for types only.

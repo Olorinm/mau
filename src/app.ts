@@ -452,7 +452,8 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   let stopUpdates: (() => void) | undefined;
   product.get("/local/update", (_req, res) => {
     const owner = tokenOwner(res);
-    res.json({ receipt: restart?.receipt(owner), ...(serving.updates?.status() ?? { status: "unavailable" }), pid: serving.restart?.pid, restarting: restart?.pending });
+    const sourceBuild = serving.restart?.sourceTarget?.();
+    res.json({ ...(sourceBuild && { sourceBuild }), receipt: restart?.receipt(owner), ...(serving.updates?.status() ?? { status: "unavailable" }), pid: serving.restart?.pid, restarting: restart?.pending });
   });
   product.get("/local/idle", (_req,res) => {
     const idle = ownerLedgers(tokenOwner(res)).every(({ledger}) => ledger.sessions().every(({sessionKey}) => {
@@ -469,8 +470,8 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   product.post("/local/restart", (req, res) => {
     const owner = tokenOwner(res);
     if (!restart) throw new RouterError("restart_unavailable", 409);
-    const { pid, fromHost, expected } = apiInput.restart.parse(req.body);
-    res.status(202).json(restart.request(owner, pid, fromHost, expected));
+    const { pid, fromHost, expected, expectedServer } = apiInput.restart.parse(req.body);
+    res.status(202).json(restart.request(owner, pid, fromHost, expected, expectedServer));
   });
   product.get("/tokens", (_req, res) => res.json({ data: tokens.list(tokenOwner(res)) }));
   product.post("/tokens", (req, res) => res.status(201).json(tokens.create(tokenOwner(res), req.body)));

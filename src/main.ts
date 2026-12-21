@@ -19,7 +19,8 @@ const detached = !!process.env.MAU_PROCESS_SUPERVISOR_PID && !!updates?.prefix;
 const supervisor = Number(detached ? process.env.MAU_PROCESS_SUPERVISOR_PID : process.env.MAU_MACOS_SUPERVISOR_PID);
 const restart = nativeRoot && (detached || process.platform === "darwin") && supervisor > 1 && supervisor === process.ppid ? {
   pid: supervisor, expected: () => updates?.expected() ?? webBuild(process.env.MAU_WEB_ROOT),
-  probe: () => probeService(`http://${host}:${port}`),
+  sourceTarget: () => updates?.sourceTarget(),
+  probe: () => probeService(`http://${host}:${port}`, updates?.runningBuild?.buildId),
   // The supervisor forwards TERM, waits for Mau to release its stores and exits. LaunchAgent KeepAlive starts it again.
   stop: () => {
     if (process.ppid !== supervisor) throw new Error("launch_agent_changed");

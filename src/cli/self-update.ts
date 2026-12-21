@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { privateFile } from "../files.js";
 import { installMauBundle } from "./macos-bundle.js";
-import { webBuild } from "./restart-probe.js";
+import { serverBuild, webBuild } from "./restart-probe.js";
 import { base, boundedText, compareVersions, getRelease, manifestURL, newest, parseManifest, parts, type Manifest } from "./release-manifest.js";
 export { compareVersions } from "./release-manifest.js";
 const repository = "Olorinm/mau";
@@ -75,10 +75,18 @@ export function activateRuntime(prefix: string, dest: string, upgrade = false) {
 export class SelfUpdate {
   readonly prefix;
   readonly currentVersion;
-  constructor(root = runtimeRoot, private request = fetch) {
+  readonly runningBuild;
+  constructor(private root = runtimeRoot, private request = fetch) {
+    this.runningBuild = serverBuild(root);
     this.prefix = installPrefix(root);
     try { this.currentVersion = version(root); }
     catch { this.currentVersion = ""; }
+  }
+
+  sourceTarget() {
+    if (this.prefix || !this.runningBuild) return;
+    const target = serverBuild(this.root);
+    if (target && target.buildId !== this.runningBuild.buildId) return target;
   }
 
   private failure: "check" | "download" | undefined;

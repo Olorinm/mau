@@ -4,7 +4,8 @@ type Phase = "online" | "waiting" | "retrying" | "offline" | "local-auth" | "loc
 type Probe = (token: string) => Promise<string>;
 type Bridge = { postMessage(body:
   | { action: "restartService" | "renewSession" | "reconnect"; session?: string }
-  | { action: "updateState"; ready: boolean; targetVersion: string; restarting: boolean }
+  | { action: "activationGuardReady" }
+  | { action: "updateState"; ready: boolean; targetVersion: string; restarting: boolean; localBuild?: boolean }
 ): void };
 export const desktopBridge = () => (globalThis as { webkit?: { messageHandlers?: { mauNative?: Bridge } } }).webkit?.messageHandlers?.mauNative;
 export const desktop = () => !!desktopBridge();

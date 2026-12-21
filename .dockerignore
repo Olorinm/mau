@@ -2,6 +2,7 @@
 !package.json
 !package-lock.json
 !tsconfig.json
+!scripts/build-stamp.mjs
 !.packages/
 !.packages/*.tgz
 !.packages/*.tar

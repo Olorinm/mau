@@ -1,11 +1,11 @@
-import { record, screen, navigating, feature, message as sent, partner, sideView as trackSide } from "../telemetry";
+import { recording, ms, record, screen, navigating, feature, message as sent, partner, sideView as trackSide } from "../telemetry";
 import { rosterLoad, rosterOpen } from "../interaction-diagnostics";
 import { backgroundRead } from "../api/read-retry";
 import { composeTimeline, liveDiscussions } from "./ledger-timeline";
 import { recovery, sendingBlocked, unconfirmedSteer } from "../api/recovery";
 import { ThreadSubtitle } from "./thread-subtitle";
 import { ConnectionNotice } from "./connection-notice";
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type DragEvent } from "react";
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type DragEvent } from "react";
 import { keepPreviousData, queryOptions, useMutation, useMutationState, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CollectionEmptyState,
@@ -63,11 +63,40 @@ type ThreadQuote = { who: string; text: string; eventId?: string; files?: Attach
 type ThreadBody = { text: string; key: string; attachments?: string[]; quote?: { by: string; text: string; eventId?: string } };
 const threadChat = (chatId: string) => !!partnerThreadChat(chatId);
 
-/** Each mounted conversation owns its portal, including when switching directly between two threads. */
-function ChatWithQuestions({ dock, ...props }: ComponentProps<typeof Conversation>) {
+type TimelineRow = ReturnType<typeof composeTimeline<React.ReactNode>>["rows"][number];
+type TranscriptProps = Omit<ComponentProps<typeof Conversation>, "messages"> & {
+  rows: TimelineRow[];
+  panel: MessageView[] | undefined;
+  guide: MessageView | undefined;
+  loadedId: string | undefined;
+  locating: boolean;
+  timings: { renderStart: number; rootsStart: number; timelineStart: number; timelineEnd: number };
+};
+
+/** Keep deferred work inside the conversation so expanding history doesn't re-fold the ledger or rebuild the roster. */
+function ChatWithQuestions({ dock, rows, panel, guide, loadedId, locating, timings, onReachStart, ...props }: TranscriptProps) {
   const [slot, setSlot] = useState<HTMLElement | null>(null);
+  const preview = useTailScreen(loadedId, locating);
+  const messages = useMemo(() => {
+    if (panel) return grouped(preview ? panel.slice(-6) : panel);
+    const list = grouped((preview ? rows.slice(-12) : rows).map(({ message, entries }) => {
+      if (!entries.length) return message;
+      return message.body ? { ...message, body: <>{message.body}{entries}</> }
+        : { ...message, actions: <>{message.actions}{entries}</> };
+    }));
+    return guide ? [...list, guide] : list;
+  }, [rows, panel, guide, preview]);
+  useLayoutEffect(() => {
+    if (!recording || !loadedId) return;
+    const { renderStart, rootsStart, timelineStart, timelineEnd } = timings;
+    record("chat_render", { chat_kind: panel ? "thread" : "dm", preview,
+      roots_ms: ms(timelineStart - rootsStart), timeline_ms: ms(timelineEnd - timelineStart),
+      render_ms: ms(timelineEnd - renderStart), layout_ms: ms(performance.now() - timelineEnd),
+      message_count: messages.length });
+  }, [loadedId, preview]);
   return <InteractionDockProvider slot={slot}>
-    <Conversation {...props} dock={<><div className="mau-question-dock" ref={setSlot} />{dock}</>} />
+    <Conversation {...props} messages={messages} {...(!preview && onReachStart ? { onReachStart } : {})}
+      dock={<><div className="mau-question-dock" ref={setSlot} />{dock}</>} />
   </InteractionDockProvider>;
 }
 // Observed sessions are titled by their session key when they have no label. Feishu groups read as the channel;
@@ -103,6 +132,20 @@ const grouped = (messages: MessageView[]) => messages.map((message, index) => {
     && threadScope(message.id) === threadScope(previous.id)
     ? { ...message, continued: true } : message;
 });
+// Defer identity only. A quick switch can never pair one chat's text with another header.
+function useTailScreen(id: string | undefined, locating: boolean) {
+  const complete = useDeferredValue(id ?? null, null);
+  // Once a full view has been committed (including a search or unread target), never
+  // shorten it on the next render when search closes or a read receipt arrives.
+  const [expanded, setExpanded] = useState<string>();
+  const preview = !!id && complete !== id && expanded !== id && !locating;
+  useLayoutEffect(() => {
+    if (!preview && locating) setExpanded(id);
+    else if (expanded && expanded !== id) setExpanded(undefined);
+  }, [preview, locating, id, expanded]);
+  return preview;
+}
+
 const channelNames: Record<string, [string, string]> = {
   matrix: ["Matrix", "Matrix"], feishu: ["飞书", "Feishu"], "grove-mail": ["邮件", "Mail"], agentmail: ["邮件", "Mail"],
   telegram: ["Telegram", "Telegram"], weixin: ["微信", "WeChat"], schedule: ["定时", "Schedule"],
@@ -477,6 +520,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     if (target || selected !== first?.chatId) { setSelected(first?.chatId); clearViews(); }
   }, [list, otherChats, selected, current, compact, agents.data, agents.isSuccess, chats.isSuccess, target]);
 
+  const renderStart = recording ? performance.now() : 0;
   const view = chatIdOnScreen ? client.view(chatIdOnScreen) : undefined;
   const fold = useMemo(() => view ? foldEvents(view.events) : undefined, [view?.events, view?.lastSeq]);
   const targetView = target ? client.view(target.chatId) : undefined;
@@ -1211,6 +1255,13 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       lastSeq: 0, generation: 0, readSeq: 0, unread: 0, lastEvent: null, activeTurns: 0, pendingCards: 0, updatedAt };
   // Inline summaries need the opening round. The selected transcript below needs only its chat ID.
   const showingMain = !target && !draftThread;
+  const [searchChat, setSearchChat] = useState<string>();
+  const [searchTarget, setSearchTarget] = useState<{ thread: string; message: string }>();
+  const searching = !!activeScreenChatId && searchChat === activeScreenChatId;
+  const loadedId = target ? targetView?.loaded ? target.chatId : undefined
+    : showingMain && current?.kind === "dm" && view?.loaded ? current.chatId : undefined;
+  const locating = searching || !!searchTarget || !!(target ? summaries.get(target.chatId) : current)?.unread;
+  const rootsStart = recording ? performance.now() : 0;
   const threadViews = showingMain ? threadList.flatMap((thread) => {
     const chat = threadSummary(thread.chatId, thread.title, thread.lastAt);
     const threadView = client.view(thread.chatId);
@@ -1255,16 +1306,12 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   );
   const currentAnswers = useMemo(() => new Map((activeApprovalView?.answers ?? []).map((item) => [item.cardId, item])), [activeApprovalView]);
   // The page: the conversation, and each thread where it began.
+  const timelineStart = recording ? performance.now() : 0;
   const timeline = showingMain ? fold : undefined;
   const conversation = current && view && timeline ? transcript(current, view, timeline) : [];
   const { oldest, rows } = composeTimeline(timeline, conversation, roots, !!view?.hasOlder, threadsFrom);
   const behind = !!view?.hasOlder && earlierThreads && oldest !== undefined && threadsFrom > oldest;
   useEffect(() => { if (behind) void moreThreads().catch(() => undefined); }, [behind, book?.earlier]);
-  const messages = grouped(rows.map(({ message, entries }) => {
-    if (!entries.length) return message;
-    return message.body ? { ...message, body: <>{message.body}{entries}</> }
-      : { ...message, actions: <>{message.actions}{entries}</> };
-  }));
   // What the top of the page loads next: earlier messages of the conversation, then earlier threads. Not while threads are being read.
   const pageEarlier = !current || threadsLoading ? undefined : view?.hasOlder ? () => client.loadOlder(current.chatId).catch((failed: unknown) => { setUploadError(failed); throw failed; })
     : earlierThreads ? moreThreads : undefined;
@@ -1290,7 +1337,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       body: <WorkingSurface waiting={zh ? "已提交，等待确认" : "Submitted, awaiting confirmation"} />,
     });
   }
-  const openedMessages = grouped(panelMessages);
+  const timelineEnd = recording ? performance.now() : 0;
   // A read receipt belongs to the transcript actually on screen.
   const readingMain = !draftThread && !target && view?.loaded;
   const reading = compact && profile ? undefined : opened?.view.loaded && currentAgent === target?.agentId ? { chatId: opened.chat.chatId, view: opened.view }
@@ -1357,25 +1404,17 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     }
   };
   // The search of a conversation reaches into its threads: a match there opens the thread.
-  const threadSearch = threadViews.flatMap((item) => item.fold.items.filter((bubble) => bubble.kind === "message" && !bubble.redacted && bubble.text)
+  const threadSearch = !searching || target ? [] : threadViews.flatMap((item) => item.fold.items.filter((bubble) => bubble.kind === "message" && !bubble.redacted && bubble.text)
     .map((bubble) => ({ id: `thread:${item.thread.id}:${bubble.role !== "user" && bubble.turnId ? "turn:" + bubble.turnId : bubble.eventId}`,
       sender: bubble.sender.name, text: bubble.display?.partnerMessage?.text ?? bubble.text })));
-  const [searchTarget, setSearchTarget] = useState<{ thread: string; message: string }>();
-  // Show the new header and latest messages together. Earlier turns can mount at lower priority.
-  // Defer only the id, never the messages: a fast second switch must not show the first transcript.
-  const loadedThread = opened?.view.loaded ? openThreadId : undefined;
-  const fullThread = useDeferredValue(loadedThread);
-  const threadMessages = loadedThread && loadedThread !== fullThread && searchTarget?.thread !== openThreadId
-    ? openedMessages.slice(-6) : openedMessages;
   useEffect(() => {
     if (!searchTarget) return;
     if (openThreadId !== searchTarget.thread) { setSearchTarget(undefined); return; }
-    // Keep the full list mounted until clearing the search can no longer restore the short preview.
-    if (!opened?.view.loaded || fullThread !== openThreadId) return;
+    if (!opened?.view.loaded) return;
     const target = document.querySelector(`[data-thread-page="${CSS.escape(searchTarget.thread)}"] [data-room-message-id="${CSS.escape(searchTarget.message)}"]`);
     if (target) target.scrollIntoView({ block: "center" });
     if (target || !opened.view.hasOlder) setSearchTarget(undefined);
-  }, [searchTarget, openThreadId, fullThread, opened?.view.events]);
+  }, [searchTarget, openThreadId, opened?.view.loaded, opened?.view.events]);
   const locate = (id: string) => {
     const found = /^thread:([^:]+):(.+)$/.exec(id), inPage = document.querySelector(`[data-room-message-id="${CSS.escape(id)}"]`);
     if (inPage || !found) return inPage?.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -1597,8 +1636,9 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     if (opened.view.error) void client.openChat(opened.chat.chatId).catch(() => undefined);
     if (threadStalled) setStalled(values => { const next = new Set(values); next.delete(opened.chat.chatId); return next; });
   };
-  const activeSearchMessages = isThread
-    ? openedMessages.flatMap((message) => message.copyText ? [{ id: message.id, sender: String(message.title ?? ""), text: message.copyText }] : [])
+  const onSearchOpenChange = (open: boolean) => setSearchChat(open ? activeScreenChatId : undefined);
+  const activeSearchMessages = !searching ? [] : isThread
+    ? panelMessages.flatMap((message) => message.copyText ? [{ id: message.id, sender: String(message.title ?? ""), text: message.copyText }] : [])
     : [...conversation.flatMap((message) => message.copyText ? [{ id: message.id, sender: String(message.title ?? ""), text: message.copyText }] : []), ...threadSearch];
   // A thread about to be opened: a box for its first words, and the message it is opened on, quoted as a reply quotes one.
   const draftKey = current ? "draft:" + current.chatId : "";
@@ -1645,9 +1685,9 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const tourFree = !!leader && !!view?.loaded && !pendingApprovalCards.length && !runningTurn;
   const welcome = tourFree && guide?.stage === "welcome" && peers.length > 0;
   const discuss = tourFree && guide?.stage === "discuss" && guide.canDiscuss && canDiscuss;
-  const shownMessages: MessageView[] = welcome && leader ? [...messages, {
+  const guideMessage: MessageView | undefined = welcome && leader ? {
     id: "host:onboarding-guide", role: "assistant", ...partnerAuthor(leader), copyText: "", content: <LeaderGuide leader={leader} />,
-  }] : messages;
+  } : undefined;
   const seats = plan ? fromPlan(plan) : [];
   const rosterSeats = single ? seats.filter(s => !guide?.members?.[s.role]).map(s => {
     const kernel = s.wants ?? s.kernel ?? starterKernels[s.prefers[0]!], name = s.name[zh ? 0 : 1];
@@ -1675,7 +1715,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         {handoffCard && handoffUrl && sideView?.kind !== "browser" ? <button type="button" className="mau-header-button" aria-label={zh ? "接管浏览器" : "Browser handoff"}
           title={zh ? "接管浏览器" : "Browser handoff"} onClick={() => { setProfile(undefined); setSideView({ kind: "browser", cardId: handoffCard.cardId }); }}><ProductIcon name="globe" /></button> : null}
         <RoomHeaderActions roomId={opened.chat.chatId} roomTitle={hostThread?.title ?? target.title ?? opened.chat.title}
-          messages={activeSearchMessages}
+          messages={activeSearchMessages} onSearchOpenChange={onSearchOpenChange}
           onLocateMessage={locate} />
       </div>
     </header>
@@ -1697,7 +1737,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         {handoffCard && handoffUrl && sideView?.kind !== "browser" ? <button type="button" className="mau-header-button" aria-label={zh ? "接管浏览器" : "Browser handoff"}
           title={zh ? "接管浏览器" : "Browser handoff"} onClick={() => { setProfile(undefined); setSideView({ kind: "browser", cardId: handoffCard.cardId }); }}><ProductIcon name="globe" /></button> : null}
         <RoomHeaderActions roomId={current.chatId} roomTitle={current.title}
-          messages={activeSearchMessages}
+          messages={activeSearchMessages} onSearchOpenChange={onSearchOpenChange}
           onLocateMessage={locate}
           {...(room.group ? {
             onRename: (title: string) => void room.rename(title, (summary) => client.updateSummary(summary)).catch(setUploadError),
@@ -1773,7 +1813,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
               {...(isThread
                 ? { empty: activeView.error || threadStalled ? null : !activeView.loaded || activeView.hasOlder ? <LoadingSurface label={t("common.loading")} /> : t("threads.empty") }
                 : !activeView.loaded ? { empty: <LoadingSurface label={t("common.loading")} /> } : {})}
-              messages={isThread ? threadMessages : shownMessages}
+              rows={rows} panel={isThread ? panelMessages : undefined} guide={guideMessage}
+              loadedId={loadedId} locating={locating} timings={{ renderStart, rootsStart, timelineStart, timelineEnd }}
               dock={<>{!isThread && welcome ? <LeaderGuideQuestion onSkip={finishGuide} skipping={skipping} permission={guide.permissionVersion === undefined ? undefined : permission} teammates={peers} thread={canOpenThread} discuss={!!guide?.canDiscuss && canDiscuss}
                 onTry={(text, delegate) => { delegateDraft.current = delegate ? activeChat.chatId : undefined; insertPrompt(text); }} />
                 : !isThread && discuss && leader ? <DiscussNextStep leader={leader} reviewers={peers.slice(0, 2)}

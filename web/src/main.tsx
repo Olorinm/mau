@@ -46,13 +46,21 @@ import { install } from "./interaction-diagnostics";
 
 import { installRelease } from "./roster-release";
 
+import { installActivationGuard } from "./activation-click";
+
+installActivationGuard();
 installRelease();
 startRecorder(__MAU_BUILD_ID__, install);
 
-function BuildNotice() {
-  const { t } = useI18n();
+function DesktopNotices() {
+  const { t, language } = useI18n();
   const { toast } = useToast();
   const client = useQueryClient();
+  useEffect(() => {
+    const missing = () => toast({ kind: "error", title: language === "zh-CN" ? "未找到文件或目录，请检查路径" : "File or folder not found. Check the path." });
+    window.addEventListener("mau:path-missing", missing);
+    return () => window.removeEventListener("mau:path-missing", missing);
+  }, [toast, language]);
   useEffect(() => startBuildVersionWatcher(import.meta.env.DEV ? "dev" : __MAU_BUILD_ID__, refresh => {
     toast({ kind: "info", placement: "top", title: t("build.available"), duration: 7_000,
       action: { label: t("build.refresh"), onClick: () => {
@@ -112,7 +120,7 @@ function Root() {
           <FrontendProvider language={language} theme={theme}>
             <ConfirmProvider>
               <ToastProvider>
-                <BuildNotice />
+                <DesktopNotices />
                 <App />
               </ToastProvider>
             </ConfirmProvider>

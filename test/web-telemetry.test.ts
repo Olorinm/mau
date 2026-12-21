@@ -73,3 +73,80 @@ it.skipIf(!existsSync(webRoot+"index.html") || !existsSync(webkit.executablePath
     expect(await p.evaluate(()=>(window as any).batches.length)).toBe(messages.length);
     expect(errors).toEqual([]);
   },45000);
+
+it.skipIf(!existsSync(webRoot + "index.html") || !existsSync(webkit.executablePath()))(
+  "lets activation reach navigation and text, suppressing dangerous gestures through mouseup", async () => {
+    const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id;
+    f.respond(async () => "answer");
+    await f.say(id, "test");
+    await f.turnOf(id);
+    const thread = await f.mau.partners.open("@alice:example.test", id, "visible", "thread");
+    await f.turnOf(id, 1);
+    const browser = await webkit.launch();
+    cleanup.push(() => browser.close());
+    const page = await browser.newPage({ extraHTTPHeaders: f.edgeHeaders() });
+    await page.addInitScript(() => {
+      Object.assign(window, { __mauFirstMouse: true, __mauRecording: { boot: crypto.randomUUID(), enabled: true },
+        webkit: { messageHandlers: { mauNative: { postMessage() {} } } } });
+    });
+    await page.goto(f.base + "?agent=" + id);
+    const row = page.locator('[data-thread-row="' + thread.id + '"]');
+    await see(row).toBeVisible();
+    async function activate(selector: string, delay = 30) {
+      const el = page.locator(selector).first();
+      await el.scrollIntoViewIfNeeded();
+      const box = (await el.boundingBox())!;
+      await page.evaluate(() => window.dispatchEvent(new Event("mau:first-mouse")));
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { delay });
+    }
+    await activate(".mau-thread-archive", 350);
+    await see(row).toBeVisible();
+    await activate("[data-thread-row]");
+    await see(row).toHaveAttribute("aria-current", "true");
+    await activate(".room-composer textarea");
+    const input = page.locator(".room-composer textarea");
+    await see(input).toBeFocused();
+    await input.fill("do not send");
+    await activate(".opengrove-composer-footer-right button:last-child");
+    await see(input).toHaveValue("do not send");
+    const decisions = await page.evaluate(() => (window as any).__mauTelemetry.snapshot()
+      .filter((r: any) => r.ev === "activation_click").map((r: any) => r.allowed));
+    expect(decisions).toEqual([false, true, true, false]);
+    await input.press("Enter");
+    await see(input).toHaveValue("");
+  }, 35_000);
+
+it.skipIf(!existsSync(webRoot + "index.html") || !existsSync(webkit.executablePath()))(
+  "mounts a DM tail on return, then restores older searchable rows without changing the bottom anchor", async () => {
+    const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id;
+    f.respond(async () => "a completed reply");
+    for (let i = 0; i < 9; i++) await f.say(id, "check message " + i);
+    await f.until(async () => (await f.answers(id)).length === 9, "DM ready");
+    const thread = await f.mau.partners.open("@alice:example.test", id, "open thread", "test");
+    await f.turnOf(id, 9);
+    const browser = await webkit.launch();
+    cleanup.push(() => browser.close());
+    const page = await browser.newPage({ extraHTTPHeaders: f.edgeHeaders() });
+    await page.addInitScript(() => {
+      Object.assign(window, { __mauRecording: { boot: crypto.randomUUID(), enabled: true },
+        webkit: { messageHandlers: { mauNative: { postMessage() {} } } } });
+    });
+    await page.goto(f.base + "?agent=" + id);
+    const latest = page.getByText("check message 8", { exact: true });
+    await see(latest).toBeInViewport();
+    await page.locator('[data-thread-row="' + thread.id + '"]').click();
+    await see(page.locator("[data-thread-page]")).toBeVisible();
+    const start = await page.evaluate(() => (window as any).__mauTelemetry.snapshot().at(-1).seq);
+    await page.locator('.mau-roster-row[data-chat-key="agent:' + id + '"]').click();
+    await see(page.getByText("check message 2", { exact: true })).toHaveCount(1);
+    await see(latest).toBeInViewport();
+    const stages = await page.evaluate(min => (window as any).__mauTelemetry.snapshot()
+      .filter((r: any) => r.seq > min && r.ev === "chat_render" && r.chat_kind === "dm"), start);
+    expect(stages[0]).toMatchObject({ preview: true, message_count: 12 });
+    expect(stages.at(-1)).toMatchObject({ preview: false });
+    expect(stages.at(-1).message_count).toBeGreaterThan(12);
+    await page.locator(".room-header-search-button").click();
+    await page.locator(".room-message-search-field input").fill("check message 2");
+    await page.locator(".room-message-search-results button").first().click();
+    await see(page.getByText("check message 2", { exact: true })).toBeInViewport();
+  }, 45_000);

@@ -4,7 +4,7 @@ import type { DurableStore } from "./store.js";
 
 type Ledger = NonNullable<ServiceExtension["communication"]>["ledger"];
 type Target = { agentId: string; sessionKey: string; generation: number };
-type Intent = { id: string; owner: string; startedAt: number; pid: number; expected: string | null; target?: Target; stopping?: boolean };
+type Intent = { id: string; owner: string; startedAt: number; pid: number; expected: string | null; serverBuildId?: string; target?: Target; stopping?: boolean };
 const collection = "macos_restart", key = "requested";
 const maxWait = 5 * 60_000;
 
@@ -12,7 +12,8 @@ const maxWait = 5 * 60_000;
 export interface RestartService {
   pid: number;
   expected(): string | null;
-  probe(): Promise<{ healthy: boolean; buildId: string | null }>;
+  sourceTarget?(): { buildId: string; builtAt: string } | undefined;
+  probe(): Promise<{ serverBuildId?: string; healthy: boolean; buildId: string | null }>;
   stop(): void;
 }
 
@@ -44,13 +45,16 @@ export class LocalRestart {
     return { busy, running };
   }
 
-  request(owner: string, pid: number, fromHost: boolean, expected?: string) {
+  request(owner: string, pid: number, fromHost: boolean, expected?: string, expectedServer?: string) {
     if (pid !== this.service.pid) throw new RouterError("launch_agent_changed", 409);
     const previous = this.store.get<Intent>(collection, key);
     if (previous && previous.owner === owner && previous.pid === pid && this.timer) return { status: "scheduled", id: previous.id, expected: previous.expected };
     if (previous) throw new RouterError("restart_check_pending", 409);
     const { busy, running } = this.activity(owner);
+    const source = this.service.sourceTarget?.();
+    if (expectedServer && expectedServer !== source?.buildId) throw new RouterError("source_build_changed", 409);
     const intent: Intent = { id: randomUUID(), owner, startedAt: Date.now(), pid, expected: expected ?? this.service.expected(),
+      ...(source && { serverBuildId: source.buildId }),
       ...(fromHost && running.length === 1 ? { target: running[0]! } : {}) };
     this.store.set(collection, key, intent);
     this.record(intent, "waiting");
@@ -63,6 +67,8 @@ export class LocalRestart {
         }
         if (this.activity(owner).busy) { quiet = false; return; }
         if (!quiet) { quiet = true; return; }
+        if (intent.serverBuildId && this.service.sourceTarget?.()?.buildId !== intent.serverBuildId)
+          throw new Error("source_build_changed");
         this.store.set(collection, key, { ...intent, stopping: true });
         this.close();
         this.record(intent, "stopping");
@@ -103,9 +109,11 @@ export class LocalRestart {
       return;
     }
     if (Date.now() - intent.startedAt > maxWait + 120_000) { this.report(intent, "timeout", "重启验证超时。"); return; }
-    const { healthy, buildId } = await this.service.probe().catch(() => ({ healthy: false, buildId: null }));
-    const verified = !!intent.stopping && healthy && !!intent.expected && buildId === intent.expected;
-    this.report(intent, verified ? "verified" : "unverified", verified ? `Mau 已重启，健康检查通过，当前版本 ${buildId}。`
+    const { healthy, buildId, serverBuildId } = await this.service.probe().catch(() => ({ healthy: false, buildId: null, serverBuildId: undefined }));
+    const verified = !!intent.stopping && healthy && (intent.serverBuildId
+      ? serverBuildId === intent.serverBuildId && (!intent.expected || buildId === intent.expected)
+      : !!intent.expected && buildId === intent.expected);
+    this.report(intent, verified ? "verified" : "unverified", verified ? `Mau 已重启，健康检查通过，当前版本 ${intent.serverBuildId?.slice(0, 12) ?? buildId}。`
       : "Mau 已重新启动，但未能确认服务健康状态或目标版本，请检查后再操作。");
     return { id: intent.id, verified, healthy, buildId };
   }

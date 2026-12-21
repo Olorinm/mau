@@ -79,3 +79,33 @@ it("keeps the web receipt after a drain timeout without posting to a conversatio
   vi.useRealTimers();
   finish();
 });
+
+it.each([true, false])("verifies the loaded server independently of the matching web build (%s)", async match => {
+  vi.useFakeTimers();
+  const store = new DurableStore(":memory:", "test");
+  const service = { pid: 1, expected: () => "same-web", sourceTarget: () => ({ buildId: "next", builtAt: "" }),
+    stop: vi.fn(), probe: async () => ({ healthy: true, buildId: "same-web", serverBuildId: match ? "next" : "old" }) };
+  const restart = new LocalRestart(store, service, () => []);
+  cleanup.push(() => { restart.close(); store.close(); });
+  restart.request("alice", 1, false);
+  vi.advanceTimersByTime(1600);
+  expect(service.stop).toHaveBeenCalledOnce();
+  const next = new LocalRestart(store, { ...service, pid: 2 }, () => []);
+  expect(await next.ready()).toMatchObject({ verified: match });
+});
+
+it("does not stop for a superseded source build", () => {
+  vi.useFakeTimers();
+  const store = new DurableStore(":memory:", "test");
+  let buildId = "one";
+  const service = { pid: 1, expected: () => null, sourceTarget: () => ({ buildId, builtAt: "" }),
+    stop: vi.fn(), probe: async () => ({ healthy: true, buildId: null }) };
+  const restart = new LocalRestart(store, service, () => []);
+  cleanup.push(() => { restart.close(); store.close(); });
+  expect(() => restart.request("alice", 1, false, undefined, "stale")).toThrow("source_build_changed");
+  restart.request("alice", 1, false, undefined, "one");
+  buildId = "two";
+  vi.advanceTimersByTime(1600);
+  expect(service.stop).not.toHaveBeenCalled();
+  expect(restart.receipt("alice")?.status).toBe("failed");
+});

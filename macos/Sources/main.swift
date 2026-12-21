@@ -228,6 +228,7 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         let origin = config.baseURL.absoluteString
         let source = """
             if (location.origin === '\(origin)') {
+                window.__mauFirstMouse = true;
                 window.__mauRecording = \(settings);
                 dispatchEvent(new CustomEvent('mau:recording', {detail: window.__mauRecording}));
             }
@@ -247,7 +248,7 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
 
     // Right-side accessories take their height from AppKit. Remove the controller when
     // idle so there is no empty reservation next to the window title.
-    private func showUpdate(version: String?, restarting: Bool = false) {
+    private func showUpdate(version: String?, restarting: Bool = false, localBuild: Bool = false) {
         guard let version, !version.isEmpty else {
             if let item = updateAccessory,
                let index = window.titlebarAccessoryViewControllers.firstIndex(of: item.controller) {
@@ -279,7 +280,9 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
             updateAccessory = (accessory, button)
         }
         guard let button = updateAccessory?.button else { return }
-        let title = restarting ? "等待任务结束后重启更新至 \(version)" : "\(version) 已就绪，点击重启更新"
+        let title = localBuild
+            ? (restarting ? "等待任务结束后重启后台服务" : "\(version) 已就绪 · 点击重启")
+            : (restarting ? "等待任务结束后重启更新至 \(version)" : "\(version) 已就绪，点击重启更新")
         button.image = NSImage(systemSymbolName: restarting ? "hourglass" : "arrow.down.circle",
                                accessibilityDescription: title)?
             .withSymbolConfiguration(.init(pointSize: 15, weight: .regular))
@@ -717,23 +720,16 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         return scheme == "http" || scheme == "https" || scheme == "mailto"
     }
 
-    private func revealLocalPath(_ rawPath: String) {
-        let url = URL(fileURLWithPath: rawPath).standardizedFileURL
-        if FileManager.default.fileExists(atPath: url.path) {
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-            return
-        }
-        let parent = url.deletingLastPathComponent()
-        if FileManager.default.fileExists(atPath: parent.path) {
-            NSWorkspace.shared.open(parent)
-        }
-    }
-
-    private func openLocalPath(_ rawPath: String) {
+    private func openLocalPath(_ rawPath: String, reveal: Bool) {
         let url = URL(fileURLWithPath: rawPath).standardizedFileURL
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else {
-            revealLocalPath(rawPath)
+            // Never open a different location on a typo or send a filesystem path back to JS.
+            webView.evaluateJavaScript("window.dispatchEvent(new Event('mau:path-missing'))")
+            return
+        }
+        if reveal {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
             return
         }
         if isDir.boolValue {
@@ -768,6 +764,9 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
             return
         }
         switch action {
+        case "activationGuardReady":
+            guard message.webView === webView else { return }
+            webView.activationGuardReady = true
         case "releaseDown", "releaseEnd":
             guard issued != nil, body["boot"] as? String == telemetry.boot, message.webView === webView else { return }
             webView.receiveRelease(body)
@@ -779,7 +778,7 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         case "updateState":
             guard issued != nil else { return }
             let version = body["ready"] as? Bool == true ? body["targetVersion"] as? String : nil
-            showUpdate(version: version, restarting: body["restarting"] as? Bool == true)
+            showUpdate(version: version, restarting: body["restarting"] as? Bool == true, localBuild: body["localBuild"] as? Bool == true)
         case "renewSession", "reconnect":
             guard issued != nil else { return }
             refreshSession(requested: true)
@@ -794,12 +793,9 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
                   let scheme = url.scheme?.lowercased(),
                   scheme == "http" || scheme == "https" else { return }
             NSWorkspace.shared.open(url)
-        case "revealPath":
+        case "revealPath", "openPath":
             guard let raw = body["path"] as? String, raw.hasPrefix("/") else { return }
-            revealLocalPath(raw)
-        case "openPath":
-            guard let raw = body["path"] as? String, raw.hasPrefix("/") else { return }
-            openLocalPath(raw)
+            openLocalPath(raw, reveal: action == "revealPath")
         default:
             return
         }
@@ -859,6 +855,7 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        self.webView.activationGuardReady = false
         self.webView.cancelPress()
         showUpdate(version: nil)
     }

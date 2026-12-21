@@ -29,7 +29,7 @@ const threadMessage = {
 export const apiInput = {
   switchKernel: z.strictObject({kernel:z.enum(["agy","claude","codex"])}),
   empty: z.object({}).strict(),
-  restart: z.object({ pid: z.number().int().positive(), fromHost: z.boolean(), expected: z.string().regex(/^[a-zA-Z0-9._-]{1,128}$/).optional() }).strict(),
+  restart: z.object({ pid: z.number().int().positive(), fromHost: z.boolean(), expectedServer: z.string().regex(/^[a-f0-9]{64}$/).optional(), expected: z.string().regex(/^[a-zA-Z0-9._-]{1,128}$/).optional() }).strict(),
   ruleUpdate: z.object({ expectedVersion: z.number().int().positive(), rule: z.unknown() }).strict(),
   ruleLimit: z.object({ expectedVersion: z.number().int().positive(), maxRunsPerDay: z.number().int().min(1).max(288) }).strict(),
   ruleState: z.object({ status: z.enum(["active", "paused"]) }).strict(),

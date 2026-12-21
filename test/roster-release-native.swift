@@ -76,6 +76,11 @@ import AppKit
                   windowNumber:window.windowNumber,context:nil,eventNumber:12,clickCount:mode=="double" ? 2:1,pressure:1)!
             }
             let first = event(.leftMouseDown)
+            if mode == "normal" {
+                web.activationGuardReady = true
+                precondition(window.contentView?.hitTest(first.locationInWindow) === web)
+                precondition(web.acceptsFirstMouse(for: first))
+            }
             web.observe(first)
             if mode=="reordered" { web.mouseUp(with:event(.leftMouseUp)) }
             web.mouseDown(with:first)

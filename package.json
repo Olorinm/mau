@@ -36,7 +36,7 @@
     "docs"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json && cp src/ssh-environment.mjs src/default-agents.md dist/ && node --input-type=module -e \"import { copyFileSync } from 'node:fs'; copyFileSync(new URL(import.meta.resolve('@olorinm/agent-host/permission-profiles')), 'dist/host-permission-profiles.js')\"",
+    "build": "node scripts/build-stamp.mjs --begin && tsc -p tsconfig.json && cp src/ssh-environment.mjs src/default-agents.md dist/ && node --input-type=module -e \"import { copyFileSync } from 'node:fs'; copyFileSync(new URL(import.meta.resolve('@olorinm/agent-host/permission-profiles')), 'dist/host-permission-profiles.js')\" && node scripts/build-stamp.mjs",
     "build:web": "npm --prefix web run build",
     "build:macos": "bash macos/build.sh --no-install",
     "install:macos": "npm run build && node dist/cli.js macos install --open",

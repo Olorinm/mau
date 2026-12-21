@@ -53,9 +53,9 @@ final class TelemetryFiles {
 
 // The script bridge is an input boundary too. Never copy arbitrary fields or error text.
 enum WebRecord {
-    static let numbers = Set("ts event_ts editable_focus button buttons trusted seq original_seq ix thread_events roster_rows streaming input_delay_ms move_px scroll_delta_px press_ms paint_ms previous_ix previous_paint_ms previous_delay_ms duration_ms gap_ms prev_dwell_ms active_ms wait_ms dwell_ms attachments status width_bucket height_bucket roster_width ctx used focused dark collapsed opened open_called clicked moved superseded composing down_connected was_current cancelled has_focus page_changed selected_changed selected_changed_0 page_changed_0 previous_open previous_changed has_quote is_steer".split(separator: " ").map(String.init))
+    static let numbers = Set("ts event_ts editable_focus button buttons trusted seq original_seq ix thread_events roster_rows streaming input_delay_ms move_px scroll_delta_px press_ms paint_ms previous_ix previous_paint_ms previous_delay_ms duration_ms gap_ms prev_dwell_ms active_ms wait_ms dwell_ms attachments status width_bucket height_bucket roster_width ctx used focused dark collapsed opened open_called clicked moved superseded composing down_connected was_current cancelled has_focus page_changed selected_changed selected_changed_0 page_changed_0 previous_open previous_changed has_quote is_steer allowed render_ms roots_ms timeline_ms layout_ms message_count preview".split(separator: " ").map(String.init))
     static let vocabulary = Set("""
-    mousedown mouseup orphan_mouseup orphan_pointerup pointermove recovery_open
+    activation_click chat_render mousedown mouseup orphan_mouseup orphan_pointerup pointermove recovery_open
     pointerdown pointerup pointercancel click nav_click press_without_click click_no_change slow_commit repeat_click rage_click dead_click ui_hitch ui_timing js_error ws_state api_error nav_switch feature_action msg_send layout_change app_visibility
     thread_new thread_restore thread_archive approval_decide stop_turn side_view_open side_view_close search_close menu_close context_menu_close slash_menu_close
     dm thread subthread group profile settings apps other roster inline_card header_parent header_children back search partner_link rail header menu composer stream children add

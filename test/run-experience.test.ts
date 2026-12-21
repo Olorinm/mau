@@ -794,6 +794,10 @@ for (const theme of ["light", "dark"] as const) it.skipIf(!existsSync(webRoot + 
   await signIn(page, f.base);
   const link = (name: string) => page.locator(`[data-resource-path="/demo/${name}"]`);
   const panel = page.locator(".mau-workspace");
+  for (const name of ["report.HTML", "index.htm"]) await see(link(name).locator("svg.lucide-globe")).toBeVisible();
+  await see(link("main.ts").locator("svg.lucide-file-text")).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("mau:path-missing")));
+  await see(page.getByText("未找到文件或目录，请检查路径")).toBeVisible();
   for (const name of external) await link(name).click();
   await see.poll(() => messages).toEqual(external.map(name => ({ action: "openPath", path: "/demo/" + name })));
   await see(panel).toHaveCount(0);
