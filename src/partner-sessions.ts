@@ -12,6 +12,7 @@ export const SPENT_TOKENS = 200_000, SPENT_IDLE_MS = 12 * 3_600_000;
 export const HOT_MS = 24 * 3_600_000;
 export function visibleThread(session: PartnerSession, now: number, p: Preferences, lastAt = session.createdAt) {
   if (session.roster?.state === "archived") return false;
+  if (session.roster?.state === "restored" && session.roster.explicit && now - Date.parse(session.roster.at) < HOT_MS) return true;
   const delegated = !session.ownerLast && !!session.startedBy.agentId && session.startedBy.agentId !== session.agentId;
   const since = Math.max(Date.parse(session.ownerLast?.at ?? lastAt), session.roster ? Date.parse(session.roster.at) : 0);
   return now - since < threadRetention(p, delegated);
@@ -35,7 +36,7 @@ export interface PartnerSession {
   /** What the owner wrote in it last, and when: the line the owner finds it by, and what keeps it in sight (`HOT_MS`). */
   ownerLast?: { text: string; at: string; source?: string };
   /** Owner's list preference only. Restoring an old thread gives it a fresh stay in the list. */
-  roster?: { state: "archived" | "restored"; at: string; through?: number };
+  roster?: { state: "archived" | "restored"; at: string; through?: number; explicit?: true };
   /** The session of the sender the work came out of, when that was a thread and not the sender's conversation with the owner. */
   from?: { agentId: string; sessionId: string };
   /** The sessions of other partners that work was sent to from here, the first one first. */
@@ -75,6 +76,19 @@ export class PartnerSessions {
     return this.store.get<PartnerSession>(SESSIONS, session.id)!;
   }
   get(id: string) { return this.store.get<PartnerSession>(SESSIONS, id); }
+  // Restrict both the page and the cursor to the owner's visible roster. instr treats % and _ literally.
+  matching(owner: string, agents: string[], page: { q?: string | undefined; id?: string | undefined; before?: string | undefined; limit: number }) {
+    const rows = this.store.db.prepare(`
+      WITH allowed AS NOT MATERIALIZED (
+        SELECT rowid AS seq,id FROM documents WHERE collection=? AND json_extract(value,'$.owner')=?
+          AND json_extract(value,'$.agentId') IN (SELECT value FROM json_each(?))
+          AND instr(lower(json_extract(value,'$.title')),lower(?)) > 0
+      )
+      SELECT id FROM allowed WHERE (? IS NULL OR id=?) AND (? IS NULL OR seq < (SELECT seq FROM allowed WHERE id=?))
+      ORDER BY seq DESC LIMIT ?`).all(SESSIONS, owner, JSON.stringify(agents), page.q ?? "",
+        page.id ?? null, page.id ?? null, page.before ?? null, page.before ?? null, page.limit + 1);
+    return rows.map(row => this.get(String(row.id))!);
+  }
   private change(id: string, change: (session: PartnerSession) => PartnerSession) {
     const session = this.get(id);
     if (session) this.store.set(SESSIONS, id, change(session));
@@ -87,9 +101,9 @@ export class PartnerSessions {
     if(session?.autoTitle && session.owner===owner && session.agentId===agentId && title.trim())
       this.rename(session.id,titleOf(title));
   }
-  setArchived(id: string, archived: boolean, through?: number, at = Date.now()) {
+  setArchived(id: string, archived: boolean, through?: number, at = Date.now(), explicit = false) {
     return this.change(id, session => ({ ...session, roster: { state: archived ? "archived" : "restored", at: iso(at),
-      ...(through !== undefined ? { through } : {}) } }));
+      ...(explicit && !archived ? { explicit: true } : {}), ...(through !== undefined ? { through } : {}) } }));
   }
   /** Catch up on activity recorded while Mau was down, including older threads outside the first page. */
   archived(owner: string, agentId: string) {

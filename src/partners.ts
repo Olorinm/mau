@@ -142,6 +142,7 @@ const threadId = z.string().min(1).max(160);
 export const threadsInput = oneOperation({
   open: openingInput.optional().describe("Move the current task from the main web chat into a thread."),
   status: threadId.optional().describe("Thread ID to check for progress."),
+  show: threadId.optional().describe("Show a thread in the owner's sidebar without sending or opening it. In the owner's private chat or thread this can include another internal partner's thread."),
   steer: threadId.optional().describe("Thread ID to receive the owner's current update."),
   rename: openingInput.shape.title.optional().describe("New title for the thread you are in."),
 });
@@ -252,6 +253,7 @@ export interface PartnersPort {
   steerThread?(owner: string, agentId: string, sessionId: string, turnId: string, text: string, key: string): Promise<"accepted" | "unsupported" | "busy" | "not-applied">;
   conversations(agentId: string): Promise<Conversations | undefined>;
   threadLedger(owner: string, agentId: string): Conversations["ledger"] | undefined;
+  threadActivity?(owner: string, agentId: string, id: string): boolean;
   readThread(owner: string, agentId: string, id: string, seq: number): number;
   /**
    * Whether the turn of a task has ended and its answer is recorded in its conversation (a turn with an unknown
@@ -452,7 +454,18 @@ export class Partners {
     try {
       const turn = this.turn(admission);
       if (!turn) throw new PartnerError("partner_tool_not_authorized");
-      const { open, status, steer, rename } = parsed.data;
+      const { open, status, steer, rename, show } = parsed.data;
+      if (show) {
+        if (turn.kind !== "owner") throw new PartnerError("partner_thread_not_available");
+        await this.ownerConversation(admission, true);
+        const { owner, agentId } = admission;
+        const target = this.sessions.get(sessionOf(show));
+        if (!target || target.owner !== owner || !this.partners(owner).some(p => p.id === target.agentId)
+            || this.dismissed(target.agentId) || this.external(owner, target.agentId) || this.external(owner, agentId))
+          throw new PartnerError("partner_session_not_found");
+        await this.archiveThread(owner, target.agentId, target.id, false);
+        return { status: "shown", session: target.id, title: target.title };
+      }
       if (open) return await this.openOwn(admission, turn, open);
       if (rename) return await this.rename(admission, turn, rename);
       if (status) return await this.threadUpdate(admission, turn, "status", status);
@@ -1428,6 +1441,24 @@ export class Partners {
     return new Set(this.outstanding(owner, ["sending", "running"]).flatMap(message => message.sessionId ? [message.sessionId] : []));
   }
   /** What Mau has seen of a session in every context it had: its turns, the size of the context used last, and when that was. */
+  private visibility(owner: string) {
+    const now = Date.now(), prefs = preferences(this.store, owner), working = this.working(owner);
+    return (session?: PartnerSession) => {
+      if (!session) return {};
+      if (session.roster?.state === "archived") return { archived: true as const };
+      if (working.has(session.id) || visibleThread(session, now, prefs, this.used(session).lastAt)
+        || this.port.threadActivity?.(owner, session.agentId, session.id)) return {};
+      return { hidden: true as const };
+    };
+  }
+  searchThreads(owner: string, page: Parameters<PartnerSessions["matching"]>[2]) {
+    const agents = this.partners(owner).filter(p => !this.dismissed(p.id) && !this.singleConversation(owner, p.id));
+    const hits = this.sessions.matching(owner, agents.map(p => p.id), page), visibility = this.visibility(owner);
+    const data = hits.slice(0, page.limit).map(session => ({
+      id: session.id, title: session.title, agentId: session.agentId, ...visibility(session),
+    }));
+    return { data, earlier: hits.length > page.limit ? data.at(-1)!.id : null };
+  }
   private used(session: PartnerSession) {
     const uses = this.sessions.usesOf(session.agentId, session.id), last = uses.at(-1);
     return { turns: uses.reduce((total, use) => total + use.turns, 0), ...(last?.tokens !== undefined ? { tokens: last.tokens } : {}), lastAt: last?.lastAt ?? session.createdAt };
@@ -1438,13 +1469,14 @@ export class Partners {
    * earlier one closed. Either list is `limit` (default `LISTED_SESSIONS`) a call, from `offset` on.
    */
   async listSessions(admission: RunAdmission, name: string | undefined, offset = 0, limit = LISTED_SESSIONS) {
+    const visibility = this.visibility(admission.owner);
     const self = this.self(admission), owner = admission.owner, working = this.working(owner);
     const names = new Map(this.partners(owner).map(agent => [agent.id, agent.name]));
     if (name !== undefined && name !== self.name.normalize()) {
       const partner = this.recipient(admission, name);
       const opened = this.sessions.began(owner, partner.agentId, limit + 1, { offset, startedBy: self.agentId });
       return { partner: partner.name, note: SESSIONS_NOTE.theirs, sessions: opened.slice(0, limit).map(session =>
-        ({ id: session.id, title: session.title, ...this.used(session), state: working.has(session.id) ? "working" : "idle" })),
+        ({ id: session.id, title: session.title, ...visibility(session), ...this.used(session), state: working.has(session.id) ? "working" : "idle" })),
         ...(opened.length > limit ? { nextOffset: offset + limit } : {}) };
     }
     const core = await this.port.conversations(self.agentId), current = (session: string) => core?.ledger.contextFor(session) ?? session;
@@ -1464,7 +1496,7 @@ export class Partners {
     const contexts = [...fresh, ...uses].sort((a, b) => b.lastAt.localeCompare(a.lastAt));
     return { sessions: contexts.slice(offset, offset + limit).map(use => {
       const id = sessionOf(use.sessionId), session = task(id), opening = this.port.opening?.(owner, self.agentId, use.sessionId), now = current(id), earlier = earlierContext(use.sessionId);
-      return { id: use.sessionId, title: session?.title ?? SESSIONS_NOTE.conversation, startedBy: session?.startedBy.agentId ? names.get(session.startedBy.agentId) ?? session.startedBy.name : "the owner",
+      return { id: use.sessionId, ...visibility(session), title: session?.title ?? SESSIONS_NOTE.conversation, startedBy: session?.startedBy.agentId ? names.get(session.startedBy.agentId) ?? session.startedBy.name : "the owner",
         ...(opening ? { first: opening.first } : {}), turns: use.turns, ...(use.tokens !== undefined ? { tokens: use.tokens } : {}),
         from: opening?.at ?? session?.createdAt ?? use.lastAt, to: use.lastAt,
         ...(use.sessionId !== now ? { state: "closed", continuedIn: now } : { state: session && (working.has(id) || core?.ledger.busy(id).activeTurns.length) ? "working" : "idle" }),
@@ -1474,11 +1506,12 @@ export class Partners {
   /** What a context of the partner is, for what is read of it: the title of its session, who started it, and whether it is the one in use. */
   async contexts(owner: string, agentId: string, contextIds: string[]) {
     const core = await this.port.conversations(agentId), names = new Map(this.partners(owner).map(agent => [agent.id, agent.name]));
+    const visibility = this.visibility(owner);
     return new Map([...new Set(contextIds)].map(contextId => {
       const id = sessionOf(contextId), task = this.sessions.get(id), mine = task?.owner === owner && task.agentId === agentId;
       if (!mine && core?.ledger.session(id)?.kind !== "owner_main") return [contextId, undefined] as const;
       const now = core?.ledger.contextFor(id) ?? id;
-      return [contextId, { title: mine ? task.title : SESSIONS_NOTE.conversation, startedBy: mine && task.startedBy.agentId ? names.get(task.startedBy.agentId) ?? task.startedBy.name : "the owner",
+      return [contextId, { ...visibility(mine ? task : undefined), title: mine ? task.title : SESSIONS_NOTE.conversation, startedBy: mine && task.startedBy.agentId ? names.get(task.startedBy.agentId) ?? task.startedBy.name : "the owner",
         ...(contextId !== now ? { state: "closed", continuedIn: now } : {}) }] as const;
     }));
   }
@@ -1604,7 +1637,7 @@ export class Partners {
       const seq = ledger?.session(id)?.lastSeq;
       if (seq !== undefined) readSeq = this.port.readThread(owner, agentId, id, seq);
     }
-    this.sessions.setArchived(id, archived, readSeq);
+    this.sessions.setArchived(id, archived, readSeq, Date.now(), true);
     return { archived, readSeq };
   }
   /**
@@ -1829,7 +1862,13 @@ export class Partners {
     for (const agent of plan.agents) {
       // A result that arrived in the new session would be read by a model that never sent its message.
       if (this.awaitsReplies(agent.owner, agent.agentId)) { waiting.push(agent); continue; }
-      try { (await this.port.sessions(agent.owner, agent.agentId)).resetOwnerConversation(); }
+      try {
+        const ledger = this.port.threadLedger(agent.owner, agent.agentId);
+        const main = ledger?.sessions().find(session => session.kind === "owner_main")?.sessionKey;
+        const prior = main && ledger?.contextFor(main);
+        const moved = (await this.port.sessions(agent.owner, agent.agentId)).resetOwnerConversation();
+        if (moved && main && prior) this.sessions.continued(agent.agentId, main, prior);
+      }
       catch (error) {
         // A partner that was deleted since has nothing left to move.
         if (!this.port.everyone?.().some(known => known.id === agent.agentId)) continue;

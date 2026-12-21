@@ -239,7 +239,7 @@ it("delivers a partner's message as text that names its source to a runtime that
   expect(back.body.input).toBe(JSON.stringify({ from: { partner: "trip" }, ...returned([{ ...f.record(record.id), status: "returning" }]) }));
 }, 60_000);
 
-it("continues a conversation in a new session, once nothing runs in it, when its session began with another description of the tool", async () => {
+it.each(["partners", "threads"])("continues idle conversations after changing the %s tool definition", async changed => {
   const f = await partnersFixture(cleanup);
   let release: (() => void) | undefined;
   f.respond(async (turn: Turn) => { if (turn.text === "Take your time") await new Promise<void>(resolve => { release = resolve; }); return "Done."; });
@@ -249,7 +249,7 @@ it("continues a conversation in a new session, once nothing runs in it, when its
   // The session as an earlier release left it: Mau's record of its tools has another description, and nothing has compared it yet.
   f.store(store => {
     for (const { id, value } of store.entries<Array<{ name: string }>>("business_session_catalog"))
-      store.set("business_session_catalog", id, value.map(tool => tool.name === "partners" ? { ...tool, description: "An earlier description." } : tool));
+      store.set("business_session_catalog", id, value.map(tool => tool.name === changed ? { ...tool, description: "An earlier description." } : tool));
     for (const { id } of store.entries("business_session_instructions"))
       store.set("business_session_instructions", id, "Original session rules");
     store.delete("partner_rotations", "partners");
@@ -266,6 +266,8 @@ it("continues a conversation in a new session, once nothing runs in it, when its
   await f.say(f.agent.id, "And now?");
   const third = await f.turnOf(f.agent.id, 2);
   expect(third.body.sessionId).not.toBe(first.body.sessionId);
+  expect(third.told.continues).toContain("what was said before is in session");
+  expect(third.body.tools.find((tool: {name:string}) => tool.name === "threads").inputSchema.properties.show).toBeDefined();
   expect(third.body.instructions).toContain(DEFAULT_AGENTS_MD);
   expect(third.body.tools.find((tool: { name: string }) => tool.name === "partners").description).toBe(PARTNERS_DESCRIPTION);
   expect((await f.events(f.agent.id)).filter(event => event.kind === "window")).toHaveLength(1);

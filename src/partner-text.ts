@@ -23,7 +23,7 @@ export const PARTNERS_DESCRIPTION = [
   "Delivered results are final. Failed work is not retried automatically.",
 ].join("\n");
 
-export const THREADS_DESCRIPTION = "Manage your own task threads. Choose one operation: open, status, steer or rename. Open defaults to fresh context. A quote count implies quote context unless overridden. Request fork only to inherit a full debugging session with tool results.";
+export const THREADS_DESCRIPTION = "Manage your own task threads. Choose one operation: open, status, show, steer or rename. Link to a thread with [@title](mau://thread/<sessionId>). Open defaults to fresh context. A quote count implies quote context unless overridden. Request fork only to inherit a full debugging session with tool results.";
 
 /** The web composer stores the original slash command in chat history. Only consume its first separator. */
 export function discussionQuestion(input: string) {

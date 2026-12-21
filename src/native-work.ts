@@ -133,7 +133,8 @@ export class NativePartnerTools implements PartnerTools {
         return { isError: true, error: "session_search_invalid_input", instruction: "start and end must be valid ISO 8601 dates or timestamps." };
       const found = history.places(this.owner, agentId, { query, sessionId, start, end, limit: input.limit, offset: input.offset });
       const known = await this.partners.contexts(this.owner, agentId, found.places.map(place => place.session));
-      return { ...of, ...found, places: found.places.map(place => ({ ...place, ...(known.get(place.session)?.title ? { title: known.get(place.session)!.title } : {}) })) };
+      return { ...of, ...found, places: found.places.map(place => ({ ...place, ...(known.get(place.session)?.title ? { title: known.get(place.session)!.title } : {}),
+        ...(known.get(place.session)?.archived && { archived: true }), ...(known.get(place.session)?.hidden && { hidden: true }) })) };
     }
     if (name !== "proactive_work") throw new Error("partner_tool_unknown");
     const input = proactiveInput.parse(raw);

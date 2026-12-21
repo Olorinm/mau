@@ -163,6 +163,17 @@ it("a partner reads what was said in another partner's sessions, in a turn of th
   const end = f.hold();
   await f.say(f.agent.id, "Check");
   const turn = await f.until(() => f.turns.filter(item => item.agentId === f.agent.id).at(-1)?.text === "Check" && f.turns.filter(item => item.agentId === f.agent.id).at(-1), "the check turn");
+  const path = `/agents/${data.id}/sessions/${session}/archive`;
+  expect((await f.api(path, { archived: true })).status).toBe(200);
+  expect((await f.api("/threads?q=tAbLe")).data).toEqual({data:[{id:session, agentId:data.id, title:"Table name", archived:true}], earlier:null});
+  expect(await turn.call("session_search", {action:"list", partner:"data"})).toMatchObject({sessions:[{id:session, archived:true}]});
+  expect(await turn.call("session_search", {action:"read", sessionId:session})).toMatchObject({session:{archived:true}});
+  expect(await turn.call("session_search", {action:"search", query:"signups_daily", partner:"data"})).toMatchObject({places:[{archived:true}]});
+  const before = f.turns.length;
+  expect(await turn.call("threads", {show:session+".w2"})).toMatchObject({status:"shown",session});
+  expect(await turn.call("threads", {steer:session})).toMatchObject({isError:true});
+  expect((await f.api("/threads?id="+session)).data.data).toEqual([{id:session, agentId:data.id, title:"Table name"}]);
+  expect(f.turns).toHaveLength(before);
   const found = await turn.call("session_search", { action: "search", query: "signups_daily", partner: "data" });
   expect(found).toMatchObject({ partner: "data", places: [{ session, title: "Table name", turn: 1, by: "you" }] });
   const read = await turn.call("session_search", { action: "read", sessionId: session });
@@ -283,3 +294,34 @@ it("opens one thread for a full-sized owner message and reads the whole question
   }
   end(next);
 }, 60_000);
+
+it("pages literal single-character title matches by owner and gives an explicitly shown delegated thread a full day", async () => {
+  const f = await partnersFixture(cleanup), owner = "@alice:example.test", agentId = f.agent.id;
+  const sessions = f.mau.partners.sessions;
+  const key = (i: number) => "ps-" + i.toString(16).padStart(32, "0");
+  for (let i = 0; i <= 61; i++) sessions.open({
+    id: key(i), agentId, title: i === 0 ? "书 ABC%_" : "书 ABC", owner: i === 61 ? "@bob:example.test" : owner,
+    startedBy: {agentId:"delegator", name:"Sender"},
+  }, Date.now() - 2 * HOT_MS);
+  const page = async (query: string) => (await f.api("/threads?" + query)).data;
+  const first = await page("q=书");
+  expect(first.data).toHaveLength(20);
+  expect(first.data[0]).toEqual({id:key(60), agentId, title:"书 ABC", hidden:true});
+  expect((await page("q=aBc&limit=1&before=" + first.earlier)).data[0].id).toBe(key(40));
+  expect((await page("q=%25_")).data.map((hit: {id:string}) => hit.id)).toEqual([key(0)]);
+  expect((await page("id=" + key(61))).data).toEqual([]);
+  expect((await page("q=书&before=" + key(61))).data).toEqual([]);
+  const end = f.hold();
+  await f.say(agentId, "Show a thread");
+  const turn = await f.turnOf(agentId);
+  expect((await turn.call("session_search", { action: "list" })).sessions.some((s: any) => s.id === key(60) && s.hidden === true)).toBe(true);
+  expect(await turn.call("threads", {show:key(61)})).toMatchObject({isError:true});
+  expect(await turn.call("threads", {show:key(0)+".w9"})).toMatchObject({status:"shown",session:key(0)});
+  expect((await page("id=" + key(0))).data[0]).not.toHaveProperty("hidden");
+  expect(f.mau.partners.threads(owner,agentId).active?.some(t => t.id === key(0) && t.hot)).toBe(true);
+  sessions.setArchived(key(0), false, undefined, Date.now() - HOT_MS + 60_000, true);
+  expect((await page("id=" + key(0))).data[0]).not.toHaveProperty("hidden");
+  sessions.setArchived(key(0), false, undefined, Date.now() - HOT_MS - 100, true);
+  expect((await page("id=" + key(0))).data[0].hidden).toBe(true);
+  end(turn, "Done");
+}, 30_000);

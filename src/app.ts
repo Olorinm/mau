@@ -326,6 +326,10 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
         throw error;
       }
     },
+    threadActivity: (owner, agentId, id) => {
+      const chat = router.service.hubs.hub(owner).summary(`obs:${agentId}:${id}`, router.service.persons.ensurePerson(owner, owner));
+      return !!(chat?.activeTurns || chat?.pendingCards || chat?.unread);
+    },
     readThread: (owner, agentId, id, seq) => router.service.hubs.hub(owner).read(
       `obs:${agentId}:${id}`, router.service.persons.ensurePerson(owner, owner), seq).readSeq,
     turnEnded: async (agentId, taskId) => (await router.service.runtime(agentId)).extension?.sessions?.turnEnded(taskId) ?? false,
@@ -801,6 +805,13 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     if(/[\0\ufffd]/.test(data.content)) throw new RouterError("workspace_not_text",415);
     const localPath = options.environments.execution === "native" && isAbsolute(cwd) ? join(cwd, file) : undefined;
     res.json({ ...data, localPath });
+  });
+  product.get("/threads", (req, res) => {
+    const id = z.string().regex(/^ps-[a-f0-9]{32}$/);
+    const page = z.object({ q: z.string().trim().min(1).max(256).optional(), id: id.optional(),
+      before: id.optional(), limit: z.coerce.number().int().min(1).max(100).default(20) })
+      .refine(p => !!p.q !== !!p.id).parse(req.query);
+    res.json(partners.searchThreads(res.locals.owner as string, page));
   });
   product.get("/agents/:id/sessions", (req, res) => {
     const owner = res.locals.owner as string;

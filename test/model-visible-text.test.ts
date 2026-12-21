@@ -93,7 +93,7 @@ it("keeps the tool definitions and memory text a session is fingerprinted by unc
   expect(fields).not.toHaveProperty("progress");
   const threads = empty.tools.find((tool: { name: string }) => tool.name === "threads").inputSchema;
   expect(threads).toMatchObject({ minProperties: 1, maxProperties: 1, additionalProperties: false });
-  expect(Object.keys(threads.properties)).toEqual(["open", "status", "steer", "rename"]);
+  expect(Object.keys(threads.properties)).toEqual(["open", "status", "show", "steer", "rename"]);
   expect(Object.keys(threads.properties.open.properties)).toEqual(["title", "context", "quote", "progress"]);
   expect(threads.properties.open.properties.context.enum).toEqual(["fresh", "quote", "fork"]);
   expect(threads.properties.open).toMatchObject({ required: ["title"], additionalProperties: false });
@@ -115,7 +115,7 @@ it("keeps the tool definitions and memory text a session is fingerprinted by unc
   expect(JSON.stringify(degraded.tools)).toBe(JSON.stringify(empty.tools));
   // No partner is named in what a session is fingerprinted by: the roster reaches a turn beside its input.
   expect(JSON.stringify(seen)).not.toContain("korea-trip");
-  expect(sha256(JSON.stringify(seen))).toBe("b808629246b52d73d318f90af8b47b0ca34cc8c057ff3dbe14cc52034d3afe03");
+  expect(sha256(JSON.stringify(seen))).toBe("e6626d41c0bc1d678c6e5d19a22f7287cf81aaa9814ee1ab2d00471b1478c144");
 });
 
 it("keeps what a model is told about partners unchanged: the guide, what follows a call, and what is delivered", () => {
