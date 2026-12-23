@@ -1095,7 +1095,15 @@ it.skipIf(!built)("opens settings as a deep-linkable modal with messaging channe
   await see(settings.getByRole("heading", {name:"helper", exact:true})).toBeVisible();
   await settings.getByRole("button", {name:"连接飞书", exact:true}).click();
   await see(settings.getByRole("heading", {name:"连接飞书"})).toBeVisible();
-  await see(settings.getByLabel("已有应用 App ID")).toBeVisible();
+  const appId = settings.getByLabel("已有应用 App ID");
+  await appId.click();
+  await see(appId).toHaveCSS("outline-style", "none");
+  await see(appId).toHaveCSS("box-shadow", /inset/);
+  const domain = settings.getByRole("radio").first();
+  await domain.focus();
+  const chip = (await domain.boundingBox())!;
+  expect(chip.width).toBeCloseTo(chip.height, 0);
+  await see(domain).toHaveCSS("outline-style", "none");
   await settings.getByRole("button", {name:"消息渠道", exact:true}).last().click();
   await see(settings.getByRole("heading", {name:"消息渠道"})).toBeVisible();
   for (const [name, heading] of [["身份与配对", "身份与配对"], ["数据控制", "数据控制"], ["帮助与法律", "帮助与法律"]]) {

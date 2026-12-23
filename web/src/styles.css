@@ -132,6 +132,10 @@ body {
   cursor: pointer;
 }
 
+.mau-choice input[type="radio"] {
+  border-radius: 50%;
+}
+
 .mau-choice span {
   display: grid;
   gap: var(--sp-1);

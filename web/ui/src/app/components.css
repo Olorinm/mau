@@ -204,7 +204,7 @@
   &:disabled { cursor: default; opacity: .4; }
 }
 
-.agent-field, .mau-field :is(input, select), .partner-dialog-field input {
+.agent-field, .mau-field > :is(input, select), .partner-dialog-field input {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
