@@ -1,3 +1,4 @@
+import { resolveCheckpoints, type AgyStep } from "./agy-usage.js";
 import { constants } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -59,6 +60,7 @@ async function paths(home: string, kernel: string, wanted: Set<string>) {
 async function samples(path: string, kernel: string, native: string) {
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   const rows: Sample[] = [];
+  const steps: AgyStep[] = [];
   try {
     const stat = await handle.stat();
     if (!stat.isFile() || !stat.size) return [];
@@ -102,10 +104,13 @@ async function samples(path: string, kernel: string, native: string) {
         const call = evidence(String(step), { cache_write_tokens: 0, ...r }, r);
         const google = call.model && agyPriceModel(call.model);
         if (google && call.provider && call.provider !== "google") return [];
-        rows.push({ ...call, provider: google ? "google" : call.provider, at: Date.parse(r.created_at) });
+        const sample = { ...call, provider: google ? "google" : call.provider, at: Date.parse(r.created_at) };
+        rows.push(sample);
+        steps.push({ index: step, checkpoint: r.type === "CHECKPOINT", call: sample });
       }
     }
     if (rows.some((r) => !Number.isFinite(r.at))) return [];
+    await resolveCheckpoints(path, steps);
     if (kernel === "agy") rows.sort((a, b) => Number(a.id) - Number(b.id));
     return rows;
   } finally {
@@ -121,9 +126,8 @@ function match(t: Target, c: UsageCall, rows: Sample[]) {
     );
     return hits.length === 1 ? hits : undefined;
   }
-  // ACP reports one aggregate. Whole seconds in transcripts can include a
+  // Each ACP detail may cover several steps. Whole seconds can include a
   // neighbouring step. Require exactly one contiguous sum, including checkpoints.
-  if (!c.aggregate || t.calls.length !== 1) return;
   let hit: Sample[] | undefined;
   for (let i = 0; i < rows.length; i++) {
     const totals = { input: 0, cached: 0, cacheWrite: 0, output: 0 };

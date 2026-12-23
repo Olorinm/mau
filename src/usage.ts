@@ -34,7 +34,7 @@ export interface UsageTurn extends Measurement {
   status?: string;
 }
 export type UsageScope = "mau" | "all";
-export type UsageRange = "24h" | "7d";
+export type UsageRange = "24h" | "7d" | "30d" | { from: string; to: string };
 
 function migrate(db: DatabaseSync) {
   const version = Number(db.prepare("PRAGMA user_version").get()!.user_version);
@@ -135,15 +135,52 @@ function group(map: Map<string, ReturnType<typeof modelRow>>, c?: UsageCall) {
   if (!map.has(key)) map.set(key, modelRow(c));
   return map.get(key)!;
 }
+export class InvalidUsageRange extends Error {}
+function localDay(value: string) {
+  const date = new Date(value + "T00:00:00");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || date.getDate() !== Number(value.slice(-2))) throw new InvalidUsageRange();
+  return date;
+}
+function advance(day: Date, delta: number) {
+  const next = new Date(day);
+  next.setDate(day.getDate() + delta);
+  return next;
+}
 function bucketsFor(range: UsageRange, now: number) {
-  const starts = Array.from({ length: range === "7d" ? 7 : 24 }, (_, i) => {
-    if (range === "24h") return now - (24 - i) * 3600000;
-    const d = new Date(now);
-    d.setHours(0, 0, 0, 0);
-    d.setDate(d.getDate() - 6 + i);
-    return d.getTime();
-  });
-  return starts.map((at) => ({ at, input: 0, observed: false, partial: false }));
+  let from: number,
+    to = now;
+  const granularity = range === "24h" || (typeof range === "object" && range.from === range.to) ? "hour" : "day";
+  const hour = 3600000;
+  if (range === "24h") from = now - 24 * hour;
+  else if (typeof range === "object") {
+    const start = localDay(range.from),
+      end = localDay(range.to);
+    if (end < start || +end > now || end >= advance(start, 31)) throw new InvalidUsageRange();
+    from = +start;
+    to = Math.min(now, +advance(end, 1) - 1);
+  } else {
+    const today = new Date(now);
+    today.setHours(0, 0, 0, 0);
+    from = +advance(today, range === "7d" ? -6 : -29);
+  }
+  const buckets = [];
+  for (
+    let at = from;
+    at <= to && (range !== "24h" || at < now);
+    at = granularity === "hour" ? at + hour : +advance(new Date(at), 1)
+  ) {
+    buckets.push({
+      at,
+      input: 0,
+      observed: false,
+      partial: false,
+      team: summary(),
+      external: summary(),
+      models: new Map<string, ReturnType<typeof modelRow>>(),
+      externalModels: new Map<string, ReturnType<typeof modelRow>>(),
+    });
+  }
+  return { from, to, granularity, buckets };
 }
 export class UsageStore {
   private db: DatabaseSync;
@@ -298,19 +335,18 @@ export class UsageStore {
     return { ...s, durationMs, ...context };
   }
   async report(owner: string, range: UsageRange, scope: UsageScope, now = Date.now()) {
+    const { buckets, from, to, granularity } = bucketsFor(range, now);
     const local = scope === "all" && !!this.home;
     const scans = local
       ? await (this.scanning ??= scanLocalUsage(this.db, this.home!).finally(() => {
           this.scanning = undefined;
         }))
       : [];
-    const buckets = bucketsFor(range, now),
-      from = buckets[0]!.at;
     const agents = new Map<string, Summary & { agentId: string; models: Map<string, ReturnType<typeof modelRow>> }>();
     const team = { ...summary(), durationMs: 0 as number | null, turns: 0 };
     const models = new Map<string, ReturnType<typeof modelRow>>();
     let prior = "";
-    for (const row of this.rows("t.owner=? AND t.at>=? AND t.at<=?", owner, from, now)) {
+    for (const row of this.rows("t.owner=? AND t.at>=? AND t.at<=?", owner, from, to)) {
       const agentId = String(row.agentId),
         key = JSON.stringify([agentId, row.runId]),
         first = prior !== key;
@@ -323,12 +359,12 @@ export class UsageStore {
       const agent = agents.get(agentId) ?? { agentId, ...summary(), models: new Map() };
       agents.set(agentId, agent);
       const c: UsageCall | undefined = row.fact ? JSON.parse(String(row.fact)) : undefined;
-      for (const s of [team, agent]) {
+      const bucket = buckets.findLast((b) => b.at <= Number(row.at))!;
+      for (const s of [team, agent, bucket.team]) {
         add(s, c, this.prices, row.reportedUsd == null ? null : first ? Number(row.reportedUsd) : 0);
         if (row.state === "failed" || row.state === "pending") s.coverage[row.state]++;
       }
-      for (const map of [models, agent.models]) add(group(map, c), c, this.prices);
-      const bucket = buckets.findLast((b) => b.at <= Number(row.at))!;
+      if (c) for (const map of [models, agent.models, bucket.models]) add(group(map, c), c, this.prices);
       if (c?.inputTotal != null || c?.input != null || c?.cached != null || c?.cacheWrite != null) {
         bucket.observed = true;
         bucket.input += c.inputTotal ?? (c.input ?? 0) + (c.cached ?? 0) + (c.cacheWrite ?? 0);
@@ -336,7 +372,11 @@ export class UsageStore {
       if (!c || !complete(c)) bucket.partial = true;
     }
     const total = structuredClone(team);
-    const tools = scans.map((scan) => ({ ...scan, ...summary(), models: new Map<string, ReturnType<typeof modelRow>>() }));
+    const tools = scans.map((scan) => ({
+      ...scan,
+      ...summary(),
+      models: new Map<string, ReturnType<typeof modelRow>>(),
+    }));
     if (local) {
       const seen = new Set<string>();
       for (const row of this.db
@@ -344,11 +384,15 @@ export class UsageStore {
           `SELECT agentId,entry,at,fact,source FROM external e JOIN files f USING(file)
         WHERE at>=? AND at<=? AND excluded=0 AND NOT EXISTS(SELECT 1 FROM turns WHERE native=f.native) ORDER BY at DESC`,
         )
-        .iterate(from, now)) {
+        .iterate(from, to)) {
         const tool = tools.find((t) => t.source === row.source);
-        if (!tool || !["complete", "partial"].includes(tool.state) || !row.fact || seen.has(String(row.entry))) continue;
+        if (!tool || !["complete", "partial"].includes(tool.state) || !row.fact || seen.has(String(row.entry)))
+          continue;
         seen.add(String(row.entry));
         const c = JSON.parse(String(row.fact));
+        const bucket = buckets.findLast((b) => b.at <= Number(row.at))!;
+        add(bucket.external, c, this.prices);
+        add(group(bucket.externalModels, c), c, this.prices);
         add(tool, c, this.prices);
         add(total, c, this.prices);
         add(group(tool.models, c), c, this.prices);
@@ -359,7 +403,7 @@ export class UsageStore {
         `SELECT agentId,topic AS sessionId,main,max(peak) AS peak FROM turns
       WHERE owner=? AND at>=? AND at<=? AND peak>0 GROUP BY agentId,topic ORDER BY peak DESC LIMIT 5`,
       )
-      .all(owner, from, now);
+      .all(owner, from, to);
     const sorted = <T extends { input: number; cached: number }>(rows: Iterable<T>) =>
       [...rows].sort((a, b) => b.input + b.cached - a.input - a.cached);
     const catalog = this.prices.catalog;
@@ -369,7 +413,14 @@ export class UsageStore {
       team,
       local,
       topics,
-      buckets,
+      from,
+      to,
+      granularity,
+      buckets: buckets.map((b) => ({
+        ...b,
+        models: sorted(b.models.values()),
+        externalModels: sorted(b.externalModels.values()),
+      })),
       models: sorted(models.values()),
       priceDate: catalog?.fetchedAt,
       checkedAt: catalog?.checkedAt,

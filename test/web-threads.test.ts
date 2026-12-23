@@ -1689,25 +1689,33 @@ it.skipIf(!built)("reads real completed-turn usage in the composer and switches 
   await page.keyboard.press("Escape");
   await page.evaluate(() => { location.hash = "#/settings/usage"; });
   const settings = page.locator(".mau-usage");
-  await see(settings.locator(".mau-stick")).toHaveCount(24);
-  await see(settings.locator(".mau-stats span")).toHaveText(["总 Token", "等价 API", "缓存命中率", "运行耗时"]);
-  await see(settings.locator(".mau-stats strong").first()).toHaveText("4.31M");
-  await see(settings.locator(".mau-stats small")).toHaveText("1 轮");
-  await see(settings.locator(".mau-stats > div").nth(1)).toHaveAttribute("title", /0\/1 已计价/);
-  await see(settings).not.toContainText("已计价");
-  await see(settings.locator("p.mau-note")).toHaveCount(0);
-  await see(settings).toContainText("按模型统计");
-  await see(settings.locator("details")).toHaveCount(0);
-  await see(settings.locator(".mau-cols").first()).toHaveText("输入输出金额");
+  await see(settings.locator(".u-bin")).toHaveCount(24);
+  await see(settings.locator(".u-number")).toHaveText("4,309,040");
+  await see(settings.locator(".u-facts svg")).toHaveCount(3);
+  await see(settings.locator(".u-facts")).toContainText(/缓存命中.*运行耗时.*1 轮/);
+  await see(settings).not.toContainText("等价 API");
+  await settings.locator(".u-price").hover();
+  await see(page.getByRole("tooltip")).toContainText(/等价 API 金额.*已计价 0\/1.*models\.dev/);
+  await see(settings.locator(".u-partners h3")).toHaveText("按伙伴统计");
   await see(settings).toContainText("核对周报中的数据");
   await page.emulateMedia({ colorScheme: "dark" });
   await see(page.locator("html")).toHaveAttribute("data-theme", "dark");
-  await see(settings.getByRole("combobox")).toHaveCount(1);
-  await see(settings.locator(".mau-stick")).toHaveCount(24);
-  await settings.getByText("过去 24 小时",{exact:true}).click();
-  await page.getByRole("option",{name:"近 7 天"}).click();
-  await see(settings.locator(".mau-stick")).toHaveCount(7);
+  await settings.getByText("7天",{exact:true}).click();
+  await see(settings.locator(".u-bin")).toHaveCount(7);
   expect(requests).toEqual(["?range=24h&scope=all","?range=7d&scope=all"]);
+  await settings.getByText("30天",{exact:true}).click();
+  await see(settings.locator(".u-bin")).toHaveCount(30);
+  await settings.getByText("明细",{exact:true}).click();
+  await see(settings.locator("tbody tr")).toHaveCount(30);
+  await settings.getByText("趋势",{exact:true}).click();
+  await settings.locator(".df-trigger").click();
+  await page.getByRole("button",{name:"上个月"}).click();
+  await page.locator('[data-day="1"]').click();
+  await page.locator('[data-day="1"]').click();
+  await see(settings.locator(".u-bin")).toHaveCount(24);
+  expect(requests.at(-1)).toMatch(/range=custom.*from=.*to=/);
+  for (const query of ["range=custom","range=custom&from=2026-02-30&to=2026-03-02","range=7d&from=2026-01-01"])
+    expect((await f.api("/usage?"+query)).status).toBe(400);
   expect(errors).toEqual([]);
 }, 60000);
 
@@ -1719,7 +1727,7 @@ it.skipIf(!built)("keeps local usage out of team totals and combines billed mode
     const report = await response.json();
     if (route.request().url().includes("range=7d")) {
       await route.fulfill({ json: {
-        ...report, local: true, total: {
+        ...report, local: true, granularity: undefined, buckets: report.buckets.map(({at}: {at:number})=>({at,input:15,observed:true,partial:false})), total: {
           ...report.team, known: { ...report.team.known, output: 1 }, measured: true,
         },
       } });
@@ -1741,7 +1749,7 @@ it.skipIf(!built)("keeps local usage out of team totals and combines billed mode
   });
   await page.goto(f.base + "/#/settings/usage");
   const usage = page.locator(".mau-usage");
-  const model = usage.locator(".agent-list-row").filter({ hasText: "gpt-4.1" });
+  const model = usage.locator(".u-model").filter({ hasText: "gpt-4.1" });
   await see(model).toContainText("$0.10");
   await see(usage).not.toContainText("Claude Code");
   await see(usage).not.toContainText("写 ");
@@ -1750,18 +1758,19 @@ it.skipIf(!built)("keeps local usage out of team totals and combines billed mode
   await page.getByRole("option", { name: "全部本机工具" }).click();
   await see(usage).toContainText("Claude Code");
   await see(usage).not.toContainText("Codex App");
-  await see(usage.locator(".mau-stats")).toContainText("$0.30");
+  await see(usage.locator(".u-facts")).toContainText("$0.30");
   await see(model).toHaveCount(1);
-  await see(model.locator(".agent-list-row-title")).toHaveText("gpt-4.1");
-  await see(model.locator(".mau-cols span")).toHaveText(["30", "0", "$0.30"]);
-  await see(model.locator("..")).toHaveAttribute("title", /openai, proxy.*缓存读取 0.*缓存写入 0.*计价 2\/2/);
+  await see(model.locator(".u-name")).toHaveText("gpt-4.1");
+  await see(model).not.toContainText(/openai|proxy/);
+  await see(model.locator(":scope > span")).toHaveText(["100.0%", "30", "$0.30"]);
+  await see(model).toHaveAttribute("aria-label", /openai, proxy.*缓存读取 0.*缓存写入 0.*计价 2\/2/);
   await usage.getByText("全部本机工具").click();
   await page.getByRole("option", { name: "仅 Mau 团队" }).click();
   await see(usage).not.toContainText("Claude Code");
   await see(model).toContainText("$0.10");
-  await usage.getByText("过去 24 小时").click();
-  await page.getByRole("option", { name: "近 7 天" }).click();
-  const tokens = usage.locator(".mau-stats strong").first();
+  await usage.getByText("7天").click();
+  await see(usage.locator(".u-column i")).toHaveCount(7);
+  const tokens = usage.locator(".u-number").first();
   await see(tokens).toHaveText("—");
   await usage.getByText("仅 Mau 团队").click();
   await page.getByRole("option", { name: "全部本机工具" }).click();
@@ -1815,7 +1824,7 @@ for (const engine of [chromium, webkit]) {
   }, 45_000);
 }
 
-it.skipIf(!built)("shows providers, missing public rates and coverage separately from turns without usage", async () => {
+it.skipIf(!built)("keeps providers and pricing status in tooltips on single-line model rows", async () => {
   const f = await partnersFixture(cleanup, { webRoot });
   const { page, errors } = await browser(f);
   await page.route("**/usage?**", async route => {
@@ -1831,10 +1840,12 @@ it.skipIf(!built)("shows providers, missing public rates and coverage separately
   });
   await page.goto(f.base + "/#/settings/usage");
   const usage = page.locator(".mau-usage");
-  await see(usage).toContainText("部分计价 1/3");
-  await see(usage.locator(".mau-stats > div").nth(1)).toHaveAttribute("title", /2 轮缺少用量.*models\.dev/);
-  await see(usage.locator(".agent-list-row").filter({ hasText: "gemini-4-neon-high" })).toContainText("google");
-  await see(usage.locator(".agent-list-row").filter({ hasText: "no-rate" })).toContainText("未匹配公开定价");
+  await see(usage.locator(".u-price")).toContainText("$1.00");
+  await see(usage.locator(".u-price")).toHaveAttribute("aria-label", /已计价 1\/3.*2 轮缺少用量.*models\.dev/);
+  const model = usage.locator(".u-model").filter({ hasText: "gemini-4-neon-high" });
+  await see(model).toHaveAttribute("aria-label", /google/);
+  await see(usage).not.toContainText("google");
+  await see(usage.locator(".u-model").filter({ hasText: "no-rate" })).toHaveAttribute("aria-label", /未匹配公开定价/);
   await see(usage).toContainText("未记录模型");
   expect(errors).toEqual([]);
 }, 45_000);

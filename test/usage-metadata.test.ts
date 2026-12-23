@@ -205,3 +205,67 @@ it("rejects a torn tail and preserves provider evidence from the native response
   await enrich(home, turn, []);
   expect(call).toMatchObject({ model: "m", provider: "openai" });
 });
+
+it("uses only a unique planner mapping from the same conversation for checkpoints and cached external files", async () => {
+  const { home, turn, write, call } = fixture("agy");
+  const dir = join(home, ".gemini", "antigravity-cli", "conversations");
+  mkdirSync(dir);
+  const planner = step(1, { input_tokens: 100 }),
+    cp = step(2, { type: "CHECKPOINT", model: undefined });
+  write(planner, cp);
+  const store = new UsageStore(":memory:", home);
+  const external = async () => (await store.report("o", "24h", "all", at)).tools.find((t) => t.source === "agy-cli")!;
+  const db = new DatabaseSync(join(dir, thread + ".db"));
+  try {
+    expect((await external()).models).toHaveLength(2);
+    db.exec("CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type INTEGER, metadata BLOB)");
+    const insert = db.prepare("INSERT INTO steps VALUES(?,?,?)");
+    const meta = Buffer.from([0x4a, 3, 8, 0xfc, 11]);
+    insert.run(1, 15, meta);
+    insert.run(2, 23, Buffer.from([0x4a, 3, 8, 0xfc]));
+    await enrich(home, turn, []);
+    expect(call.model).toBeUndefined();
+    db.prepare("UPDATE steps SET metadata=? WHERE idx=2").run(meta);
+    insert.run(3, 15, meta);
+    write(planner, cp, step(3, { model: "other", input_tokens: 101 }));
+    await enrich(home, turn, []);
+    expect(call.model).toBeUndefined();
+    write(planner, cp);
+    await enrich(home, turn, []);
+    expect(call).toMatchObject({ model: high, provider: "google" });
+    const tool = await external();
+    expect(tool.input).toBe(115);
+    expect(tool.models.every((m) => m.model === high)).toBe(true);
+    expect((await external()).input).toBe(115);
+    // A repeated unrelated index should neither add a second charge nor
+    // invalidate a checkpoint whose planner evidence is unambiguous.
+    const repeated = step(4, { input_tokens: 1 });
+    write(planner, cp, repeated, repeated);
+    const report = await store.report("o", "24h", "all", at);
+    expect(report.total.input).toBe(116);
+    expect(report.buckets.flatMap((b) => b.externalModels).every((m) => m.model === high)).toBe(true);
+    expect(report.buckets.at(-1)?.external.input).toBe(116);
+    expect((await store.report("o", { from: "2025-11-01", to: "2025-11-02" }, "all", at)).total.input).toBe(0);
+  } finally {
+    db.close();
+    await store.close();
+  }
+});
+
+it("matches disjoint AGY details once and refuses overlap, ambiguity or a step outside the turn", async () => {
+  const { home, turn, write, call } = fixture("agy");
+  delete call.aggregate;
+  const second = { ...call, id: "2", input: 4 };
+  turn.calls!.push(second);
+  write(step(1), step(2, { input_tokens: 4, created_at: new Date(at + 60000).toISOString() }));
+  await enrich(home, turn, []);
+  expect(second.model).toBeUndefined();
+  delete call.model;
+  delete call.provider;
+  write(step(1, { input_tokens: 11, cache_read_tokens: 0, output_tokens: 0 }), step(2, { input_tokens: 4 }));
+  await enrich(home, turn, []);
+  expect(turn.calls!.every((c) => !c.model)).toBe(true);
+  write(step(1), step(2, { input_tokens: 4 }));
+  await enrich(home, turn, []);
+  expect(turn.calls!.map((c) => c.model)).toEqual([high, high]);
+});

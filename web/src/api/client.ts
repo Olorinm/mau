@@ -74,11 +74,13 @@ export interface UsageSummary extends UsageFields {
   pricing: { amount: number | null; priced: number; unpriced: number; reported: number; catalog: number };
 }
 export interface ModelUsage extends UsageSummary { model: string | null; provider: string | null }
+export type UsageRange = "24h" | "7d" | "30d" | {from:string; to:string};
 export interface UsageReport {
+  from?: number; to?: number; granularity?: "hour" | "day";
   now: number; local: boolean; priceDate?: number; checkedAt?: number;
   total: UsageSummary & { turns: number; durationMs: number | null };
   team: UsageSummary & { turns: number; durationMs: number | null };
-  buckets: { at: number; input: number; observed: boolean; partial: boolean }[];
+  buckets: { at: number; input: number; observed: boolean; partial: boolean; team?: UsageSummary; external?: UsageSummary; models?: ModelUsage[]; externalModels?: ModelUsage[] }[];
   agents: (UsageSummary & { agentId: string; name?: string; models: ModelUsage[] })[];
   topics: { agentId: string; name?: string; title?: string; main: boolean; peak: number }[];
   tools: (UsageSummary & { source: string; state: string; files: number; bad: number; checkedAt: number; models: ModelUsage[] })[];
@@ -235,8 +237,10 @@ export function mauApi(token: string) {
     cancelRule: (id: string) => request(rulePath(id) + "/cancel", { token, body: {} }),
     deleteRule: (id: string) => request(rulePath(id), { token, method: "DELETE" }),
     ruleRuns: (id: string) => request<{ data: { id: string; status: string; collaboration?: Collaboration }[]; notifications: unknown[] }>(rulePath(id) + "/runs", { token }),
-    usage: (range: "24h" | "7d", scope: "mau" | "all") =>
-      request<UsageReport>(mau + "/usage?range=" + range + "&scope=" + scope, { token, timeoutMs: 120_000 }),
+    usage: (range: UsageRange, scope: "mau" | "all") => {
+      const query = new URLSearchParams(typeof range === "string" ? {range, scope} : {range:"custom", scope, ...range});
+      return request<UsageReport>(mau + "/usage?" + query, { token, timeoutMs: 120_000 });
+    },
     account: () => request<{ owner: string }>(mau + "/account", { token }),
     /** The owner's apps. `configured` is false while the deployment has no app service. */
     apps: () => request<{ configured: boolean; data: AppSummary[] }>(mau + "/apps", { token }),

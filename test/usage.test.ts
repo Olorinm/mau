@@ -85,3 +85,42 @@ it("persists byte offsets through restart and handles unchanged files, concurren
     expect((await usage.report("owner","24h","mau",now)).total.input).toBe(100);
   } finally { inspect.close(); await usage.close(); rmSync(home,{recursive:true,force:true}); }
 });
+
+it("bounds inclusive local dates and buckets missing turns without creating a model", async () => {
+  const usage = new UsageStore(":memory:");
+  const clock = +new Date(2026, 2, 10, 12, 30);
+  const midnight = +new Date(2026, 2, 9);
+  try {
+    for (const [i, at] of [midnight - 1, midnight, midnight + 86400000 - 1, midnight + 86400000, clock + 1].entries())
+      usage.record({
+        ...turn,
+        runId: String(i),
+        at,
+        calls: [{ id: "entry", model: "m", input: 100, output: 10, cached: 900, cacheWrite: 0 }],
+      });
+    usage.record({ ...turn, at: midnight, measured: false, calls: [], state: "failed" });
+    const report = await usage.report("owner", { from: "2026-03-09", to: "2026-03-09" }, "mau", clock);
+    expect(report).toMatchObject({
+      granularity: "hour",
+      from: midnight,
+      to: midnight + 86400000 - 1,
+      team: { turns: 3, coverage: { missing: 1 } },
+    });
+    expect(report.buckets).toHaveLength(24);
+    expect(report.models).toMatchObject([{ model: "m", input: 200 }]);
+    expect(report.agents[0]!.models).toHaveLength(1);
+    expect(report.buckets[0]!.models).toMatchObject([{ model: "m", cached: 900 }]);
+    const days = await usage.report("owner", { from: "2026-03-09", to: "2026-03-10" }, "mau", clock);
+    expect(days).toMatchObject({ granularity: "day", to: clock, team: { turns: 4 } });
+    expect(days.buckets).toHaveLength(2);
+    expect((await usage.report("owner", "30d", "mau", clock)).buckets).toHaveLength(30);
+    expect((await usage.report("owner", { from: "2026-02-08", to: "2026-03-10" }, "mau", clock)).buckets).toHaveLength(
+      31,
+    );
+    for (const from of ["2026-02-07", "2026-02-30", "2026-03-11", "2026-3-01", ""])
+      await expect(usage.report("owner", { from, to: "2026-03-10" }, "mau", clock)).rejects.toThrow();
+    await expect(usage.report("owner", { from: "2026-03-10", to: "2026-03-11" }, "mau", clock)).rejects.toThrow();
+  } finally {
+    await usage.close();
+  }
+});

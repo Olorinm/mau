@@ -31,7 +31,7 @@ import { Partners, PartnerError, environmentPresence } from "./partners.js";
 import { homedir } from "node:os";
 import { localOwner } from "./local-login.js";
 import { enrich } from "./usage-metadata.js";
-import { UsageStore, type Measurement } from "./usage.js";
+import { InvalidUsageRange, UsageStore, type Measurement } from "./usage.js";
 import { Prices } from "./pricing.js";
 import { emptyMeasurement, runContextTokens } from "./context-size.js";
 import { ExternalPartners } from "./external-partners.js";
@@ -488,9 +488,14 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   const restart = serving.restart && new LocalRestart(businessStore, serving.restart, ownerLedgers);
   product.get("/usage", async (req,res) => {
     const owner = tokenOwner(res);
-    const { scope, range } = z.object({ scope: z.enum(["mau","all"]).default("mau"),
-      range: z.enum(["24h","7d"]).default("24h") }).parse(req.query);
-    const report = await usage.report(owner, range, owner === localOwner(config.serverName) ? scope : "mau");
+    const { scope, range, from, to } = z.object({ scope: z.enum(["mau","all"]).default("mau"),
+      range: z.enum(["24h","7d","30d","custom"]).default("24h"), from: z.string().optional(), to: z.string().optional() }).parse(req.query);
+    if (range !== "custom" && (from != null || to != null)) throw new RouterError("invalid_usage_range", 400);
+    const period = range === "custom" ? { from: from ?? "", to: to ?? "" } : range;
+    const report = await usage.report(owner, period, owner === localOwner(config.serverName) ? scope : "mau").catch(error => {
+      if (error instanceof InvalidUsageRange) throw new RouterError("invalid_usage_range", 400);
+      throw error;
+    });
     const names = new Map(router.service.agents(owner).map(agent => [agent.id,agent.name]));
     res.set("Cache-Control","no-store").json({ ...report,
       agents: report.agents.map(agent => ({ ...agent, name: names.get(agent.agentId) })),

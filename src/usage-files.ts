@@ -1,10 +1,11 @@
+import { resolveCheckpoints, type AgyStep } from "./agy-usage.js";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import type { DatabaseSync } from "node:sqlite";
-import { evidence, identifier } from "./call-evidence.js";
+import { evidence, identifier, number } from "./call-evidence.js";
 import type { UsageCall } from "./pricing.js";
 
 export const digest = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -54,10 +55,11 @@ async function* files(dir: string, agy: boolean, scan: Scan, root = true): Async
     const code = (e as NodeJS.ErrnoException).code;
     if (!root) scan.bad++;
     else
-      scan.state = code === "ENOENT" ? "not_found" : code === "EACCES" || code === "EPERM" ? "permission_denied" : "failed";
+      scan.state =
+        code === "ENOENT" ? "not_found" : code === "EACCES" || code === "EPERM" ? "permission_denied" : "failed";
   }
 }
-function parse(source: Source, line: string, state: Cursor): Entry | undefined {
+function parse(source: Source, line: string, state: Cursor, steps: AgyStep[]): Entry | undefined {
   const row = JSON.parse(line);
   let call: UsageCall,
     key: string | undefined,
@@ -83,7 +85,8 @@ function parse(source: Source, line: string, state: Cursor): Entry | undefined {
     if (row.type === "session" && typeof row.id === "string") state.native = digest(row.id);
     if (row.sessionId && !state.native) state.native = digest(String(row.sessionId));
     const m = row.message;
-    if (!m?.usage || m.role !== "assistant" || (source === "pi" ? row.type !== "message" : row.type !== "assistant")) return;
+    if (!m?.usage || m.role !== "assistant" || (source === "pi" ? row.type !== "message" : row.type !== "assistant"))
+      return;
     key = identifier(m.responseId ?? m.id ?? row.requestId ?? row.id ?? row.uuid);
     call = evidence("", m.usage, m);
     if (!Number.isFinite(at) && typeof m.timestamp === "number") at = m.timestamp;
@@ -93,14 +96,21 @@ function parse(source: Source, line: string, state: Cursor): Entry | undefined {
     key = row.step_index != null ? state.native + ":" + row.step_index : identifier(row.response_id);
     call = evidence("", row, row);
   }
-  if (!Number.isFinite(at) || [call.input, call.inputTotal, call.cached, call.output, call.costUsd].every((n) => n == null))
+  if (
+    !Number.isFinite(at) ||
+    [call.input, call.inputTotal, call.cached, call.output, call.costUsd].every((n) => n == null)
+  )
     throw Error("invalid_usage");
-  return { ...call, id: digest(source + ":" + state.native + ":" + (key ?? digest(line))), at };
+  const entry = { ...call, id: digest(source + ":" + state.native + ":" + (key ?? digest(line))), at };
+  if (source.startsWith("agy") && number(row.step_index) != null)
+    steps.push({ index: row.step_index, checkpoint: row.type === "CHECKPOINT", call: entry });
+  return entry;
 }
 // Read only complete lines. Never persist transcript text or paths.
 async function read(path: string, source: Source, state: Cursor) {
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   const entries: Entry[] = [];
+  const steps: AgyStep[] = [];
   try {
     const stat = await handle.stat();
     if (!stat.isFile() || stat.dev + ":" + stat.ino !== state.inode || stat.size < state.size) throw Error("rotated");
@@ -125,7 +135,7 @@ async function read(path: string, source: Source, state: Cursor) {
         start = end + 1;
         if (!line.trim()) continue;
         try {
-          const entry = parse(source, line, state);
+          const entry = parse(source, line, state, steps);
           if (state.excluded) {
             state.byteOffset = state.size;
             return [];
@@ -141,6 +151,7 @@ async function read(path: string, source: Source, state: Cursor) {
   } finally {
     await handle.close();
   }
+  if (!state.bad && state.size === state.byteOffset) await resolveCheckpoints(path, steps);
   return entries;
 }
 
@@ -154,6 +165,13 @@ export async function scanLocalUsage(db: DatabaseSync, home: string) {
     "agy-cli": join(home, ".gemini", "antigravity-cli", "brain"),
   };
   const scans: Scan[] = [];
+  // Revisit old cache entries once native evidence becomes available.
+  const unresolved = new Set(
+    db
+      .prepare("SELECT DISTINCT file FROM external WHERE agentId IN ('agy-cli','agy-ide') AND model IS NULL")
+      .all()
+      .map((r) => r.file),
+  );
   const lookup = db.prepare("SELECT * FROM files WHERE file=?");
   const save = db.prepare(
     "INSERT OR REPLACE INTO files(file,inode,mtime,size,byteOffset,native,excluded,source,model,provider,bad) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
@@ -173,11 +191,19 @@ export async function scanLocalUsage(db: DatabaseSync, home: string) {
         const old = lookup.get(file) as unknown as Cursor | undefined;
         found.add(file);
         scan.files++;
-        if (old && old.inode === inode && old.mtime === stat.mtimeMs && old.size === stat.size) {
+        if (
+          !unresolved.has(file) &&
+          old &&
+          old.inode === inode &&
+          old.mtime === stat.mtimeMs &&
+          old.size === stat.size
+        ) {
           scan.bad += old.bad;
           continue;
         }
-        const cursor = old && old.inode === inode && old.size < stat.size ? old : undefined;
+        // AGY needs planner responses from the whole conversation for new checkpoints.
+        const cursor =
+          !source.startsWith("agy") && old && old.inode === inode && old.size < stat.size ? old : undefined;
         const state: Cursor = {
           byteOffset: 0,
           excluded: 0,
