@@ -36,6 +36,9 @@ export interface PartnerResult {
 }
 export interface DiscussionRound { discussionId: string; round: number; background?: string }
 export interface MessageDisplay {
+  scheduleRule?: string;
+  scheduleReport?: string;
+  collaboration?: import("./client").Collaboration;
   discussion?: DiscussionRound;
   /** A partner's message in the recipient's conversation; `text` is what the sender wrote. */
   partnerMessage?: { id: string; intent: PartnerIntent; from: PartnerRef; text: string };
@@ -49,7 +52,7 @@ export interface MessageDisplay {
 }
 /** A rule the Agent asked to create, change or enable, as it will run once the owner confirms. `notify`: a connection id, `web`, or null for none. */
 export interface ScheduleConfirmation {
-  kind: "create" | "update" | "resume"; name: string; schedule: { type: "daily"; at: string } | { type: "interval"; minutes: number }; timeZone: string;
+  kind: "create" | "update" | "resume"; name: string; schedule: import("./client").Schedule; timeZone: string;
   execution: "agent" | "direct"; instruction: string; connections: string[]; operations?: string[]; skills: string[]; precheck?: string; notify: string | null;
 }
 export interface CardDisplay {

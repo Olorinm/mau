@@ -21,7 +21,7 @@ it("asks the owner on a card before a rule the Agent created runs, and saves it 
     schedule: { type: "daily", at: "09:00" }, timeZone: "Asia/Shanghai", connections: [] };
   const cards = async () => (await f.events(f.agent.id)).filter((event): event is CardEvent => event.kind === "card");
   const answer = (cardId: string, choiceId: string) => f.web().answerCard(f.chat(f.agent.id), cardId, { idempotencyKey: newIdempotencyKey(), choiceId });
-  const created = await turn.call("proactive_work", { action: "create", rule: { ...rule, status: "active" } });
+  const created = await turn.call("proactive_work", { action: "create", rule });
   expect(created).toMatchObject({ status: "awaiting_owner_confirmation", change: "create", name: "Morning mail" });
   expect(created.instruction).toContain("Do not repeat this call");
   expect(f.mau.proactive.list(alice)).toEqual([]);
@@ -67,3 +67,104 @@ it("asks the owner on a card before a rule the Agent created runs, and saves it 
   expect((await f.api(`/proactive/${saved!.id}/state`, { status: "active" })).data).toMatchObject({ status: "active" });
   expect(await cards()).toHaveLength(3);
 }, 60_000);
+
+it("creates an active report in one turn and waits for a scoped colleague before delivering", async () => {
+  const f = await partnersFixture(cleanup), end = f.hold(), id = f.agent.id;
+  await f.say(id, "Ask Engineering about the risks every Monday at 9 and report here");
+  const owner = await f.turnOf(id);
+  await owner.call("partners", { recruit: { name: "Engineering", duty: "Review implementation risks" } });
+  await owner.call("partners", { recruit: { name: "Design", duty: "Review interface risks" } });
+  expect(await owner.call("proactive_work", { action: "create", rule: {
+    status: "active", name: "Weekly review", goal: "Consult Engineering and summarize", timeZone: "Asia/Shanghai",
+  } })).toMatchObject({ status: "time_required" });
+  expect(f.mau.proactive.list(alice)).toHaveLength(0);
+  const rule = await owner.call("proactive_work", { action: "create", rule: {
+    status: "active", name: "Weekly review", goal: "Consult Engineering and summarize", targetSessionId: "here",
+    schedule: { type: "weekly", weekday: 1, at: "09:00" }, timeZone: "Asia/Shanghai", allowPartners: ["Engineering"],
+  } });
+  expect(rule).toMatchObject({ status: "active", mode: "conversational", allowSessionSearch: true });
+  end(owner);
+  const tasks = f.mau.proactive;
+  await tasks.runNow(alice, rule.id, "weekly-once");
+  await tasks.tick();
+  const started = await f.turnOf(id, 1);
+  expect(started.body.tools.map((t: any) => t.name)).toContain("partners");
+  expect(await started.call("partners", { roster: {} })).toMatchObject({ partners: [{ name: "Engineering" }] });
+  expect(await started.call("partners", { message: { to: "Design", text: "Any concerns?" } })).toMatchObject({ isError: true });
+  expect(await started.call("session_search", { action: "list" })).toHaveProperty("sessions");
+  expect(await started.call("partners", { dismiss: { name: "Engineering" } })).toMatchObject({ isError: true });
+  expect(await started.call("partners", { message: { to: "Engineering", text: "Any concerns?" } })).toMatchObject({ status: "sent" });
+  end(started, "Waiting for Engineering");
+  const peer = await f.turnOf(f.partner("Engineering").id);
+  await f.until(async () => { await tasks.tick(); return tasks.runs(alice, rule.id)[0]?.waitingForPartners; }, "waiting");
+  expect(tasks.notices(alice, rule.id)).toHaveLength(0);
+  end(peer, "Only ship after tests");
+  const resumed = await f.turnOf(id, 2);
+  expect(resumed.body.sessionId).toBe(started.body.sessionId);
+  expect(await resumed.call("proactive_work", { action: "pause", ruleId: rule.id })).toMatchObject({ isError: true });
+  end(resumed, "Test before shipping.");
+  await f.until(async () => { await tasks.tick(); return !tasks.rule(alice, rule.id).activeRun; }, "finished");
+  expect(tasks.runs(alice, rule.id)[0]).toMatchObject({ status: "completed", collaboration: { rounds: 1 } });
+  expect(await f.answers(id)).toContain("Test before shipping.");
+  expect(await f.answers(id)).not.toContain("Waiting for Engineering");
+}, 60000);
+
+it("attaches a schedule and its report to an owner thread, honors both opt-outs and deletes it", async () => {
+  const f = await partnersFixture(cleanup), end = f.hold(), id = f.agent.id;
+  const thread = await f.mau.partners.open(alice, id, "Morning summary", "morning");
+  const owner = await f.turnOf(id);
+  const rule = await owner.call("proactive_work", { action: "create", rule: {
+    status: "active", name: "Morning", goal: "Report here",
+    schedule: { type: "monthly", day: 1, at: "09:00" }, timeZone: "Asia/Shanghai", allowPartners: false, allowSessionSearch: false,
+  } });
+  expect(rule).toMatchObject({ targetSessionId: thread.id, session: { type: "conversation", sessionId: thread.id } });
+  end(owner);
+  const tasks = f.mau.proactive;
+  await f.until(async () => (await f.thread(id, thread.id)).some(e => e.kind === "message" && e.text === "done"), "thread_idle");
+  await tasks.runNow(alice, rule.id, "monthly-once");
+  await tasks.tick();
+  const started = await f.turnOf(id, 1);
+  for (const name of ["partners", "session_search", "proactive_work", "threads", "memory"])
+    expect(await started.call(name, {})).toMatchObject({ isError: true });
+  end(started, "Your report");
+  await f.until(async () => { await tasks.tick(); return !tasks.rule(alice, rule.id).activeRun; }, "finished");
+  expect(await f.thread(id, thread.id)).toEqual(expect.arrayContaining([
+    expect.objectContaining({ display: { scheduleRule: rule.id } }),
+    expect.objectContaining({ display: { scheduleReport: rule.id }, text: "Your report" }),
+  ]));
+  expect((await f.api("/agents/" + id + "/sessions")).data.data[0].schedules).toMatchObject([{ ruleId: rule.id, status: "active" }]);
+  await expect(tasks.remove("someone-else", rule.id)).rejects.toThrow("proactive_rule_not_found");
+  await tasks.remove(alice, rule.id);
+  expect(tasks.list(alice)).toHaveLength(0);
+}, 60000);
+
+it("keeps all discussion rounds in one scheduled run and stops at four", async () => {
+  const f = await partnersFixture(cleanup), end = f.hold(), id = f.agent.id;
+  await f.say(id, "Ask both reviewers for a weekly risk assessment");
+  const owner = await f.turnOf(id);
+  const participants = ["Engineering", "Design"];
+  for (const name of participants) await owner.call("partners", { recruit: { name, duty: "Review the risks" } });
+  const rule = await owner.call("proactive_work", { action: "create", rule: {
+    status: "active", name: "Panel", goal: "Assess risks", schedule: { type: "weekly", weekday: 5, at: "10:00" }, timeZone: "UTC",
+  } });
+  end(owner);
+  const tasks = f.mau.proactive;
+  await tasks.runNow(alice, rule.id, "panel");
+  await tasks.tick();
+  let host = await f.turnOf(id, 1), discussionId: string | undefined;
+  for (let i = 0; i < 4; i++) {
+    const receipt = await host.call("partners", { discuss: discussionId ? { discussionId } : { participants } });
+    expect(receipt).toMatchObject({ status: "sent", round: i + 1 });
+    discussionId = receipt.discussionId;
+    end(host, "Waiting");
+    for (const name of participants) end(await f.turnOf(f.partner(name).id, i), "Review " + i);
+    host = await f.turnOf(id, i + 2);
+    await tasks.tick();
+    expect(tasks.notices(alice, rule.id)).toHaveLength(0);
+  }
+  expect(await host.call("partners", { message: { to: participants[0], text: "Again?" } })).toMatchObject({ error: "partner_chain_limit" });
+  end(host, "Focus on the highest risk.");
+  await f.until(async () => { await tasks.tick(); return !tasks.rule(alice, rule.id).activeRun; }, "report");
+  expect(tasks.runs(alice, rule.id)[0]?.collaboration?.replies).toHaveLength(8);
+  expect(tasks.notices(alice, rule.id)).toMatchObject([{ text: expect.stringContaining("4 轮上限") }]);
+}, 90000);

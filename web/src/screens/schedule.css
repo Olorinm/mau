@@ -1,0 +1,27 @@
+.mau-roster-meta:has(.mau-alarm) { display: flex; align-items: center; width: auto; gap: 5px; }
+.mau-alarm { flex: none; color: var(--c-muted); }
+.mau-alarm[data-state="paused"] { opacity: .4; }
+.mau-schedule-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: min(360px, 100%);
+  padding: 2px 0;
+}
+.mau-schedule-card > div { flex: 1; min-width: 0; }
+.mau-schedule-card :is(strong, span) { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mau-schedule-card strong { font-size: var(--fs-body); font-weight: var(--fw-medium); }
+.mau-schedule-card span, .mau-report, .mau-rule-note, .mau-rule-line small { color: var(--c-muted); font-size: var(--fs-note); }
+.mau-report { margin-top: 10px; }
+.mau-report p { margin: 8px 0; white-space: pre-wrap; }
+.mau-schedule-editor { --w-modal: 440px; }
+.mau-schedule-editor label { display: grid; gap: 6px; }
+.mau-schedule-editor .agent-segmented { display: flex; margin-top: 6px; }
+.mau-schedule-editor textarea { height: 88px; padding-block: 8px; resize: vertical; }
+.mau-schedule-editor .mau-rule-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 36px; }
+.mau-rule-line input { max-width: 120px; }
+.mau-rule-line small { margin-left: auto; }
+:is(.mau-schedule-editor, .mau-report) summary { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+:is(.mau-schedule-editor, .mau-report) details[open] summary svg, .mau-report[open] summary svg { transform: rotate(90deg); }
+.mau-schedule-editor summary { padding-block: 4px; }
+.mau-schedule-editor [role=alert] { color: var(--c-error); }

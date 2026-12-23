@@ -49,7 +49,7 @@ const message = (fields: Partial<PartnerMessage>): PartnerMessage => ({ id: "pm-
 it("keeps the tool definitions and memory text a session is fingerprinted by unchanged", async () => {
   // Host fingerprints a session by its tools and instructions, and Mau freezes both per session. A change to any
   // name, description, input schema or sentence below breaks existing sessions and needs a planned session rotation.
-  // The `partners` description is the one definition that moves its sessions by itself: `Partners.rotate` continues a
+  // Changes to partners, threads or proactive_work rotate idle sessions. `Partners.rotate` continues a
   // partner's conversation in a new window when its session began with another one (`partners.test.ts`).
   const f = fixture();
   const start = (sessionId: string) => f.host.start({ sessionId, runtimeId: "native", input: "Hello", instructions: "Stable role",
@@ -71,6 +71,10 @@ it("keeps the tool definitions and memory text a session is fingerprinted by unc
   expect(DEFAULT_AGENTS_MD).toContain("partners(message=");
   expect(DEFAULT_AGENTS_MD).toContain("partners(discuss=");
   expect(DEFAULT_AGENTS_MD).not.toMatch(/cross-review|discussionId|verbatim/);
+  const schedule = empty.tools.find((tool: { name: string }) => tool.name === "proactive_work");
+  expect(schedule.description).toContain("status=active");
+  expect(schedule.inputSchema.properties.rule.properties).toHaveProperty("allowSessionSearch");
+  expect(schedule.inputSchema.properties.rule.properties).toHaveProperty("allowPartners");
   const partners = empty.tools.find((tool: { name: string }) => tool.name === "partners");
   expect(partners.description).toContain("external partners write a self-contained text");
   expect(partners.description).toContain("professional judgment");
@@ -115,7 +119,7 @@ it("keeps the tool definitions and memory text a session is fingerprinted by unc
   expect(JSON.stringify(degraded.tools)).toBe(JSON.stringify(empty.tools));
   // No partner is named in what a session is fingerprinted by: the roster reaches a turn beside its input.
   expect(JSON.stringify(seen)).not.toContain("korea-trip");
-  expect(sha256(JSON.stringify(seen))).toBe("e6626d41c0bc1d678c6e5d19a22f7287cf81aaa9814ee1ab2d00471b1478c144");
+  expect(sha256(JSON.stringify(seen))).toBe("93fd73473132ddd9d2967db3f37770aa7da721eb561dee16048f218284ab1343");
 });
 
 it("keeps what a model is told about partners unchanged: the guide, what follows a call, and what is delivered", () => {

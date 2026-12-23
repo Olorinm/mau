@@ -1,3 +1,4 @@
+import { ScheduleCard, ReportDetails, scheduleLabel, alarm } from "./schedule";
 import { recording, ms, record, screen, navigating, feature, message as sent, partner, sideView as trackSide } from "../telemetry";
 import { rosterLoad, rosterOpen } from "../interaction-diagnostics";
 import { backgroundRead } from "../api/read-retry";
@@ -176,13 +177,13 @@ const requestStatusKeys = { approved: "card.approved", rejected: "card.rejected"
  * A request of the product in words, its title first. A partner's request carries its members and is worded in the
  * interface's language; the operation's arguments are shown as they are written. Any other is the server's text.
  */
-function requestText(t: Translate, card: Card): string[] {
+function requestText(t: Translate, card: Card, zh: boolean): string[] {
   const schedule = card.display?.scheduleConfirmation;
   if (schedule) {
     const list = (items: readonly string[]) => items.join(t("list.separator")) || t("card.schedule.none");
     return [t(`card.schedule.title.${schedule.kind}`), [
       t("card.schedule.name", { name: schedule.name }),
-      schedule.schedule.type === "daily" ? t("card.schedule.daily", { at: schedule.schedule.at, timeZone: schedule.timeZone })
+      schedule.schedule.type === "weekly" || schedule.schedule.type === "monthly" ? scheduleLabel(schedule.schedule, zh) + " · " + schedule.timeZone : schedule.schedule.type === "daily" ? t("card.schedule.daily", { at: schedule.schedule.at, timeZone: schedule.timeZone })
         : t("card.schedule.interval", { minutes: String(schedule.schedule.minutes), timeZone: schedule.timeZone }),
       t(schedule.execution === "direct" ? "card.schedule.message" : "card.schedule.instruction", { text: schedule.instruction }),
       schedule.operations ? t("card.schedule.operations", { connections: list(schedule.connections), operations: list(schedule.operations) })
@@ -222,7 +223,7 @@ function LedgerCardView({ client, api, chatId, card, answer }: {
   const [draft, setDraft] = useState("");
   const busy = answer?.state === "sending";
   const send = (body: PendingAnswer["body"]) => void client.answerCard(chatId, card.cardId, body).catch(() => undefined);
-  const request = card.source === "product", [heading, ...rest] = request ? requestText(t, card) : [];
+  const request = card.source === "product", [heading, ...rest] = request ? requestText(t, card, zh) : [];
   const approval = isDockedApprovalCard(card) ? parseApprovalCard(t, card) : undefined;
   const closed = request ? requestStatusKeys[card.status as keyof typeof requestStatusKeys] : undefined;
   // A partner's request is answered by approving or rejecting, in that order.
@@ -664,6 +665,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       preview: preview(latest), time: clock(latest?.lastEvent?.at), unread: chat?.unread ?? 0, chat, agentId: agent.id,
       threadUnread: sessions.reduce((sum, item) => sum + item.unread, 0),
       ...(waiting?.approvals ? { note: t("partners.waitingApproval") } : {}),
+      alarm: alarm(hotLists[withThreads.findIndex(row => row.agent.id === agent.id)]?.data?.mainSchedules),
       threads: dismissed ? undefined : threadRows.get(agent.id),
       avatar: (size) => <PartnerAvatar seed={agent.id} fallbackName={agent.name} size={size} state={figure} /> };
   };
@@ -767,8 +769,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       const busy = state === "running" || state === "approval";
       if (thread.archived && !busy) return [];
       // Preserve a clicked row after marking it read. Opening a cold search hit does not insert a row.
-      const shown = thread.hot || (open && target?.keepRow) || busy || !!chat?.unread;
-      return shown ? [{ id: thread.id, title: threadTitle(thread, state), state, unread: chat?.unread ?? 0, stateLabel: state === "unread" ? t("threads.unread") : stateLabel(state),
+      const shown = thread.schedules?.length || thread.hot || (open && target?.keepRow) || busy || !!chat?.unread;
+      return shown ? [{ id: thread.id, alarm: alarm(thread.schedules), title: threadTitle(thread, state), state, unread: chat?.unread ?? 0, stateLabel: state === "unread" ? t("threads.unread") : stateLabel(state),
         current: open, open: () => { rosterOpen(client.eventCount(thread.chatId)); openRosterThread(agent.id, thread, undefined, true); },
         ...(!busy && !thread.archived ? { archive: { label: t("threads.archive"), pending: archiving.has(thread.id),
           run: () => archive.mutate({ agentId: agent.id, id: thread.id, archived: true }) } } : {}) }] : [];
@@ -1132,7 +1134,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     const renderBubble = (item: LedgerBubble): MessageView => {
       const text = item.kind === "window" ? (zh ? "新对话" : "New chat")
         : item.kind === "member" ? room.memberText(item.eventId) ?? item.text
-        : item.card?.source === "product" ? requestText(t, item.card).join("\n\n") : item.text;
+        : item.card?.source === "product" ? requestText(t, item.card, zh).join("\n\n") : item.text;
       const details = describe(item), channel = badge(item), addressed = item.redacted ? "" : room.addressedLine(item.eventId);
       const withdrawal = redactions.get(item.eventId);
       const requester = item.card?.display?.partnerApproval?.partner;
@@ -1183,7 +1185,14 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         body: <ApprovalProcessGroup cards={batch.map((entry) => entry.card)} onOpenPartner={openPartner} />,
       });
     };
+    // Router records the prompt and intermediate answers in a conversation-backed task.
+    // Its single publishable result arrives separately, after notification policy is applied.
+    const background = new Set(fold.items.flatMap(item => item.origin === "schedule" && item.role === "user" && item.turnId ? [item.turnId] : []));
     for (const item of fold.items) {
+      if (item.turnId && background.has(item.turnId) && item.kind === "message" && !item.steer) {
+        placed.add(item.turnId);
+        continue;
+      }
       if (deferredSteers.has(item.eventId)) continue;
       const turn = item.turnId ? fold.turns.get(item.turnId) : undefined;
       if (thread && item.kind === "message" && item.role === "user" && !item.steer && ++rounds === 2) {
@@ -1251,10 +1260,18 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         for (const attached of turnsByInput.get(item.eventId) ?? []) pushTurn(attached);
         continue;
       }
+      if (item.kind === "message" && item.role === "assistant" && !item.redacted && item.display?.scheduleRule) {
+        messages.push({ ...renderBubble(item), content: <ScheduleCard id={item.display.scheduleRule} session={session} /> });
+        continue;
+      }
+      if (item.kind === "message" && !item.redacted && item.display?.collaboration) {
+        messages.push({ ...renderBubble(item), content: <><ChatMarkdown markdown={item.text} /><ReportDetails details={item.display.collaboration} /></> });
+        continue;
+      }
       const system = item.kind === "notice" || item.kind === "window" || item.kind === "member" || item.kind === "action";
       const text = item.kind === "window" ? (zh ? "新对话" : "New chat")
         : item.kind === "member" ? room.memberText(item.eventId) ?? item.text
-        : item.card?.source === "product" ? requestText(t, item.card).join("\n\n") : item.text;
+        : item.card?.source === "product" ? requestText(t, item.card, zh).join("\n\n") : item.text;
       const divider = item.kind === "window" || item.kind === "member" ||
         (item.kind === "notice" && item.sender.type === "system" && item.sender.id === "mau" && !item.turnId);
       if (system) { messages.push({ id: item.eventId, role: "system",

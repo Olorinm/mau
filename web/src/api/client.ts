@@ -53,7 +53,7 @@ export interface DeviceView { id: string; name: string; platform: string; kernel
 export interface Pairing { code: string; expiresAt: string; command: string }
 /** A partner as it works with the others: who recruited it and what waits at it. */
 export interface PartnerView {
-  id: string; name: string; duty: string | null; status: string;
+  id: string; name: string; duty: string | null; status: string; external?: boolean;
   kernel: string | null; permissionMode?: PermissionMode | null; model: string | null; effort: string | null; lastActivityAt: string | null;
   /** Messages of other partners it has not answered yet, and its operations that wait for the owner's approval. */
   waiting: { messages: number; approvals: number };
@@ -87,7 +87,23 @@ export interface SessionUsage extends UsageSummary {
 export type LiveRound = import("./ledger").DiscussionRound & { members: (PartnerRef & { messageId: string })[] };
 export interface ThreadLink { agentId: string; sessionId: string; chatId: string; title?: string }
 export interface ThreadHit { id: string; agentId: string; title: string; archived?: boolean; hidden?: boolean }
+export type Schedule = { type: "interval"; minutes: number } | { type: "daily"; at: string }
+  | { type: "weekly"; weekday: number; at: string } | { type: "monthly"; day: number; at: string };
+export type ScheduleSummary = { ruleId: string; status: "active" | "paused" | "authorization_required"; schedule: Schedule };
+export interface RuleInput {
+  agentId: string; targetSessionId: string; name: string; goal: string; timeZone: string; schedule: Schedule;
+  status: ScheduleSummary["status"]; notifications: "changes" | "always" | "none";
+  session: { type: "rule" | "fresh" } | { type: "conversation"; sessionId: string; idleOnly: boolean };
+  execution: { type: "agent" } | { type: "direct"; message: string };
+  allowSessionSearch?: boolean; allowPartners?: "auto" | false | string[];
+  mode?: "structured" | "conversational";
+}
+export interface Rule extends RuleInput {
+  id: string; version: number; owner: string; nextAt: string; activeRun?: string; createdAt: string; updatedAt: string;
+}
+export interface Collaboration { rounds: number; replies: { round: number; name: string; summary: string }[] }
 export interface PartnerThread {
+  schedules?: ScheduleSummary[];
   pendingApproval?: boolean;
   sourceEventId?: string;
   discussion?: LiveRound;
@@ -197,7 +213,21 @@ const mau = "/_mau/v1", router = "/_agent-router/v1";
 const agent = (id: string) => `/agents/${encodeURIComponent(id)}`;
 
 export function mauApi(token: string) {
+  const rules = mau + "/proactive", rulePath = (id: string) => rules + "/" + encodeURIComponent(id);
   return {
+    rules: () => request<{ data: Rule[] }>(rules, { token }),
+    rule: (id: string) => request<Rule>(rulePath(id), { token }),
+    ruleStatus: () => request<{ data: { id: string; execution?: string; delivery?: string }[] }>(rules + "?summary=1", { token }),
+    createRule: (body: RuleInput) => request<Rule>(rules, { token, body }),
+    updateRule: (id: string, expectedVersion: number, rule: RuleInput) =>
+      request<Rule>(rulePath(id), { token, method: "PUT", body: { rule, expectedVersion } }),
+    ruleState: (id: string, status: "active" | "paused") => request<Rule>(rulePath(id) + "/state", { token, body: { status } }),
+    ruleLimit: (id: string, expectedVersion: number, maxRunsPerDay: number) =>
+      request<Rule>(rulePath(id) + "/limit", { token, body: { expectedVersion, maxRunsPerDay } }),
+    runRule: (id: string) => request(rulePath(id) + "/run", { token, body: { requestId: crypto.randomUUID() } }),
+    cancelRule: (id: string) => request(rulePath(id) + "/cancel", { token, body: {} }),
+    deleteRule: (id: string) => request(rulePath(id), { token, method: "DELETE" }),
+    ruleRuns: (id: string) => request<{ data: { id: string; status: string; collaboration?: Collaboration }[]; notifications: unknown[] }>(rulePath(id) + "/runs", { token }),
     usage: (range: "24h" | "7d", scope: "mau" | "all") =>
       request<UsageReport>(mau + "/usage?range=" + range + "&scope=" + scope, { token, timeoutMs: 120_000 }),
     account: () => request<{ owner: string }>(mau + "/account", { token }),
@@ -257,7 +287,7 @@ export function mauApi(token: string) {
       request<{ data: ThreadHit[]; earlier: string | null }>(mau + "/threads?" +
         new URLSearchParams({ ...params, limit: "20", ...(before ? { before } : {}) }), { token }),
     sessions: (id: string, page: { before?: string; limit?: number } = {}) =>
-      request<{ mainUsage?: SessionUsage; data: PartnerThread[]; earlier: string | null; activeLimitReached?: boolean; active?: PartnerThread[] }>(mau + agent(id) + "/sessions"
+      request<{ mainSchedules?: ScheduleSummary[]; mainUsage?: SessionUsage; data: PartnerThread[]; earlier: string | null; activeLimitReached?: boolean; active?: PartnerThread[] }>(mau + agent(id) + "/sessions"
         + (page.before ? `?before=${encodeURIComponent(page.before)}${page.limit ? `&limit=${page.limit}` : ""}` : ""), { token }),
     /** Open a thread with a partner as the owner, on a message when `quote` carries one. The same key is the same thread. */
     openSession: (id: string, body: { text: string; key: string; attachments?: string[]; quote?: { by: string; text: string; eventId?: string } }) =>

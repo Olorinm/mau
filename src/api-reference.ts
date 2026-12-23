@@ -178,6 +178,7 @@ export const mauApiReference: ApiRoute[] = [
 
   route("GET", "/proactive", "The owner's scheduled rules."),
   route("POST", "/proactive", "Create a scheduled rule.", proactiveRuleInput, "manage"),
+  route("DELETE", rule, "Delete a scheduled rule and its history.", undefined, "manage"),
   route("GET", rule, "One scheduled rule."),
   route("PUT", rule, "Change a scheduled rule; expectedVersion is the version that was read.", apiInput.ruleUpdate, "manage"),
   route("GET", rule + "/runs", "The runs and notifications of a scheduled rule."),

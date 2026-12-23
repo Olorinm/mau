@@ -239,7 +239,7 @@ it("delivers a partner's message as text that names its source to a runtime that
   expect(back.body.input).toBe(JSON.stringify({ from: { partner: "trip" }, ...returned([{ ...f.record(record.id), status: "returning" }]) }));
 }, 60_000);
 
-it.each(["partners", "threads"])("continues idle conversations after changing the %s tool definition", async changed => {
+it.each(["partners", "threads", "proactive_work"])("continues idle conversations after changing the %s tool definition", async changed => {
   const f = await partnersFixture(cleanup);
   let release: (() => void) | undefined;
   f.respond(async (turn: Turn) => { if (turn.text === "Take your time") await new Promise<void>(resolve => { release = resolve; }); return "Done."; });

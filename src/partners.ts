@@ -5,7 +5,8 @@ import { kernelProfile } from "./host-permission-profiles.js";
 import { turnEnded, turnStatus, OutboundBlockedError, preflightMessage, agentProfileName, RouterError as WorkError } from "@agent-router/server";
 import type { ServiceExtension, WorkEventResult, WorkPendingCard, WorkSessions } from "@agent-router/server";
 import type { DurableStore } from "./store.js";
-import type { RunAdmission } from "./run-admission.js";
+import { proactiveTool } from "./proactive.js";
+import { routerAdmission, scheduledTool, type RunAdmission } from "./run-admission.js";
 import type { ModelSettingsView } from "./model-settings.js";
 import { APPROVAL_DISPLAY_LIMIT, type ApprovalDesk } from "./connector-approvals.js";
 import type { MemorySource } from "./partner-context.js";
@@ -165,7 +166,7 @@ export interface Authorization {
   expiresAt?: string; maxToolCalls?: number;
 }
 /** The owner conversation a message was sent from: where its reply and its approvals go. */
-interface Origin { sessionId: string; connectionId: string; chain: number; taskId: string }
+interface Origin { scheduleId?: string; sessionId: string; connectionId: string; chain: number; taskId: string }
 /**
  * `queued`: an inform waiting for its recipient's next turn. `sending`: recorded, not yet in the recipient's work queue.
  * `running`: the recipient's turn has not ended. `settled`: the result is known and waits for its sender.
@@ -217,7 +218,7 @@ interface ReturnBatch {
  * owner is; other cards, and an approval too long to show there, are answered in the partner's conversation only.
  */
 interface PartnerCard { status: "open" | "closed"; owner: string; agentId: string; messageId: string; cardId: string; desk?: string; choices: string[]; createdAt: string }
-type Turn = { kind: "owner" } | { kind: "message"; message: PartnerMessage } | { kind: "return"; batch: ReturnBatch };
+type Turn = { kind: "owner" } | { kind: "schedule" } | { kind: "message"; message: PartnerMessage } | { kind: "return"; batch: ReturnBatch };
 type Conversations = Pick<NonNullable<ServiceExtension["communication"]>, "input" | "isOwnerInput" | "ledger">;
 
 /** A Router without support for work attachments would silently discard the files. */
@@ -244,6 +245,7 @@ function sourceWithFiles(ledger: Conversations["ledger"], taskId: string) {
 
 /** Everything the partners feature needs from the rest of the product; nothing here comes from model arguments. */
 export interface PartnersPort {
+  schedule?(id: string): { goal: string; sessionId: string; admission: RunAdmission } | undefined;
   guards?: import("./outbound-guards.js").OutboundGuards;
   agents(owner: string): Array<{ id: string; name: string; status: string }>;
   /** Every agent of every owner, for work that is not one owner's (`rotate`). */
@@ -339,7 +341,10 @@ export class Partners {
   private retiredAt = 0;
   /** The sessions partners work in beside their conversations with the owner, and how much each session was used. */
   readonly sessions: PartnerSessions;
-  constructor(private readonly store: DurableStore, private readonly port: PartnersPort) { this.sessions = new PartnerSessions(store); }
+  constructor(private readonly store: DurableStore, private readonly port: PartnersPort) {
+    this.sessions = new PartnerSessions(store);
+    store.db.exec("CREATE INDEX IF NOT EXISTS schedule_messages ON documents(collection,json_extract(value,'$.origin.scheduleId'))");
+  }
   start() { this.timer = setInterval(() => { void this.tick(); }, 1000); this.timer.unref(); void this.tick(); }
   async tick() {
     if (this.closed) return;
@@ -353,11 +358,35 @@ export class Partners {
   /** The turn an admission started, as far as partners are concerned. */
   private turn(admission: RunAdmission): Turn | undefined {
     if (admission.kind === "owner") return { kind: "owner" };
-    if (admission.kind !== "delegation") return undefined;
+    if (admission.kind === "schedule" && !admission.reference.startsWith("pr-")) return { kind: "schedule" };
     const message = admission.reference.startsWith("pm-") ? this.store.get<PartnerMessage>(MESSAGES, admission.reference) : undefined;
     if (message) return message.owner === admission.owner && message.to.agentId === admission.agentId ? { kind: "message", message } : undefined;
     const batch = admission.reference.startsWith("pr-") ? this.store.get<ReturnBatch>(RETURNS, admission.reference) : undefined;
     return batch && batch.owner === admission.owner && batch.agentId === admission.agentId ? { kind: "return", batch } : undefined;
+  }
+  scheduleId(admission: RunAdmission) {
+    if (admission.kind !== "schedule") return;
+    const turn = this.turn(admission);
+    if (turn?.kind === "schedule") return admission.reference;
+    if (turn?.kind === "return" && turn.batch.status === "submitted") return turn.batch.origin.scheduleId;
+  }
+
+  // The persisted outbox is the source of truth, including after a restart.
+  collaboration(id: string) {
+    const messages = this.store.newest<PartnerMessage>(MESSAGES, [{ members: ["origin.scheduleId"], value: id }], -1)
+      .map(row => row.value).reverse().filter(m => m.status !== "collected");
+    if (!messages.length) return;
+    const replies = messages.flatMap(m => m.result ? [{ name: m.to.name, round: m.origin.chain + 1,
+      summary: m.result.answer.trim().slice(0, 500) || m.result.error || m.result.status }] : []);
+    const rounds = Math.max(...messages.map(m => m.origin.chain + 1));
+    const last = messages.filter(m => m.origin.chain === rounds - 1).at(-1)?.delivery?.batchId;
+    return { waiting: messages.some(m => m.status !== "returned"), failed: messages.some(m => m.status === "dropped"),
+      ...(last && { eventId: last }), details: { rounds, replies, limited: rounds >= CHAIN_LIMIT } };
+  }
+  private permitted(admission: RunAdmission, id: string, name: string) {
+    if (admission.kind !== "schedule") return true;
+    const access = admission.toolGrants?.allowPartners;
+    return !this.external(admission.owner, id) && (access === "auto" || !!access && access.includes(name.normalize()));
   }
   /** Discussion participants get only the material supplied to this round, never a history lookup shortcut. */
   inDiscussion(admission: RunAdmission) {
@@ -384,6 +413,7 @@ export class Partners {
    * Connections that act as the owner's personal identity are not part of it: no partner turn is the owner's own.
    */
   authority(admission: RunAdmission): { write: boolean; approvals?: ApprovalDesk; tool: string } | undefined {
+    if (admission.kind === "schedule") return;
     const turn = this.turn(admission);
     if (turn?.kind === "message") return { write: !turn.message.discussion && turn.message.grants.write, approvals: this.desk(turn.message), tool: "partners" };
     if (turn?.kind === "return") return { write: turn.batch.authorization.write && !this.store.get<PartnerMessage>(MESSAGES, turn.batch.messageIds[0]!)?.discussion, tool: "partners" };
@@ -406,9 +436,17 @@ export class Partners {
    */
   private async conversation(admission: RunAdmission, turn: Turn, threads = false): Promise<Omit<Origin, "taskId">> {
     if (turn.kind === "return") return { ...turn.batch.origin, chain: turn.batch.origin.chain + 1 };
+    if (turn.kind === "schedule") {
+      const schedule = this.port.schedule?.(admission.reference);
+      if (!schedule) throw new PartnerError("partner_tool_not_authorized");
+      return { sessionId: schedule.sessionId, connectionId: "web", chain: 0, scheduleId: admission.reference };
+    }
     return (await this.ownerConversation(admission, threads)).origin;
   }
   /** Only the owner’s main web conversation supplies text that can open a thread. */
+  async ownerTarget(admission: RunAdmission) {
+    return (await this.ownerConversation(admission, true)).origin.sessionId;
+  }
   private async ownerConversation(admission: RunAdmission, threads = false) {
     const refused = new PartnerError("partner_owner_conversation_required", { instruction:
       "Partners can be recruited, configured, messaged and dismissed only from the owner's private conversation with you or an owner thread, not where other people take part. Tell the owner to ask there. roster works here." });
@@ -430,7 +468,7 @@ export class Partners {
   /** Router's task of the running turn. An owner's channel turn is admitted under its task id, a turn in a thread under its event. */
   private async task(admission: RunAdmission, turn: Turn): Promise<string | undefined> {
     const work = await this.port.sessions(admission.owner, admission.agentId);
-    if (turn.kind === "owner") return work.lookup(admission.reference)?.taskId ?? admission.reference;
+    if (turn.kind === "owner" || turn.kind === "schedule") return work.lookup(admission.reference)?.taskId ?? admission.reference;
     return work.lookup(turn.kind === "return" ? turn.batch.id : workId(turn.message))?.taskId;
   }
   private async origin(admission: RunAdmission, turn: Turn): Promise<Origin> {
@@ -442,7 +480,7 @@ export class Partners {
   private authorization(admission: RunAdmission, turn: Turn): Authorization {
     if (turn.kind === "return") return turn.batch.authorization;
     return { feishu: !admission.toolGrants || Boolean(admission.toolGrants.feishu),
-      write: true,
+      write: admission.kind !== "schedule",
       ...(admission.expiresAt ? { expiresAt: admission.expiresAt } : {}), ...(admission.maxToolCalls ? { maxToolCalls: admission.maxToolCalls } : {}) };
   }
 
@@ -483,6 +521,10 @@ export class Partners {
       const { roster, configure, recruit, message, discuss, dismiss } = partnersInput.parse(raw);
       const turn = this.turn(admission);
       if (!turn) throw new PartnerError("partner_tool_not_authorized");
+      if (!scheduledTool(admission, "partners") || admission.kind === "schedule" && !(roster || message || discuss))
+        throw new PartnerError("partner_tool_not_authorized");
+      if (roster && admission.kind === "schedule") return { partners: this.summary(admission.owner, false)
+        .filter(p => p.id !== admission.agentId && this.permitted(admission, p.id, p.name)).map(({ name, duty }) => ({ name, duty })) };
       if (roster) return await this.roster(admission, roster.includeDismissed ?? false, roster.options ?? false);
       if (turn.kind === "message") throw new PartnerError("partner_layer_limit", { instruction:
         "This turn handles a partner's message. Only roster is available. If another partner is needed, say so in your answer." });
@@ -531,8 +573,9 @@ export class Partners {
   /** Another partner of the owner by its name, as a message's recipient. */
   private recipient(admission: RunAdmission, name: string | undefined): Party {
     const partners = this.partners(admission.owner), found = partners.find(agent => agent.name.normalize() === name);
-    if (!name || !found) throw new PartnerError("partner_not_found", { partners: partners.filter(agent => agent.id !== admission.agentId && !this.dismissed(agent.id)).map(agent => agent.name),
+    if (!name || !found) throw new PartnerError("partner_not_found", { partners: partners.filter(agent => agent.id !== admission.agentId && !this.dismissed(agent.id) && this.permitted(admission, agent.id, agent.name)).map(agent => agent.name),
       instruction: missingPartner });
+    if (!this.permitted(admission, found.id, found.name)) throw new PartnerError("partner_tool_not_authorized");
     if (found.id === admission.agentId) throw new PartnerError("partner_is_self", { instruction: "That is you. Do the work yourself." });
     if (this.dismissed(found.id)) throw new PartnerError("partner_dismissed", { instruction: "This partner was dismissed. Recruit the same name to bring it back, then send the message." });
     return this.party(found);
@@ -557,7 +600,7 @@ export class Partners {
     return presence.state === "ready" ? "idle" : presence.state;
   }
   /** Name, duty and state of the owner's partners: what every turn in the owner conversation is shown. */
-  private summary(owner: string, includeDismissed: boolean) {
+  summary(owner: string, includeDismissed: boolean) {
     return this.partners(owner).filter(agent => includeDismissed || !this.dismissed(agent.id))
       .map(agent => ({ id: agent.id, name: agent.name, duty: this.port.duty(agent.id) ?? null, status: this.state(owner, agent.id),
         ...(this.port.guards ? { guardFiles: this.port.guards.describe(agent.id, this.external(owner, agent.id)) } : {}),
@@ -884,6 +927,7 @@ export class Partners {
     await this.conversation(admission, turn, true);
     const partners = this.partners(admission.owner), found = partners.find(agent => agent.name.normalize() === name);
     if (!name || !found) throw new PartnerError("partner_not_found", { instruction: missingPartner, partners: partners.filter(agent => agent.id !== admission.agentId).map(agent => agent.name) });
+    if (!this.permitted(admission, found.id, found.name)) throw new PartnerError("partner_tool_not_authorized");
     if (found.id === admission.agentId) throw new PartnerError("partner_is_self", { instruction: "A partner cannot dismiss itself." });
     await this.archive(admission.owner, found.id, this.self(admission).name);
     return { status: "dismissed", name: found.name };
@@ -908,6 +952,7 @@ export class Partners {
   }
   /** The owner's verbatim words of the turn that started this call, when an owner turn started it. */
   private async ownerWords(admission: RunAdmission, turn: Turn, origin: Origin): Promise<string | undefined> {
+    if (turn.kind === "schedule") return this.port.schedule?.(admission.reference)?.goal;
     if (turn.kind !== "owner") return undefined;
     const core = await this.port.conversations(admission.agentId);
     if (!core) return undefined;
@@ -1153,7 +1198,7 @@ export class Partners {
     // Hosts choose the participants, not the question or the issues peers should address.
     const start = "participants" in input ? input : undefined;
     const discussionId = "discussionId" in input ? input.discussionId : undefined;
-    if (start && turn.kind !== "owner") throw new PartnerError("partners_invalid_input");
+    if (start && turn.kind !== "owner" && turn.kind !== "schedule") throw new PartnerError("partners_invalid_input");
     if (start?.materials?.some(ref => !/^(?:https?:\/\/[^\s/]+|(?:~|\.{0,2})\/\S)[^\p{Cc}\p{Zl}\p{Zp}]*$/u.test(ref)))
       throw new PartnerError("partners_invalid_input", { instruction: "Each material must be a file path starting with /, ./, ../, ~/ or an HTTP(S) URL." });
     const { owner, agentId, reference } = admission, origin = await this.origin(admission, turn);
@@ -1162,7 +1207,7 @@ export class Partners {
     if (background && Buffer.byteLength(JSON.stringify(background)) > 4000) throw new PartnerError("partner_background_too_large");
     const id = discussionId ?? `pd-${digest([owner, agentId, reference]).slice(0, 32)}`;
     const current = this.sessions.get(sessionOf(origin.sessionId));
-    const handoff = !current && origin.connectionId === "web" && !!start;
+    const handoff = !origin.scheduleId && !current && origin.connectionId === "web" && !!start;
     const sessionId = handoff ? this.threadId(admission) : current?.id ?? origin.sessionId;
     const receipt = (d: NonNullable<PartnerMessage["discussion"]>) => ({
       status: handoff ? "reserved" : "sent", discussionId: id, session: sessionId, round: d.round,
@@ -1170,9 +1215,10 @@ export class Partners {
     });
     const last = this.latestRound(admission, id, sessionId);
     const prior = last?.discussion;
+    if (last?.origin.scheduleId !== origin.scheduleId && last) throw new PartnerError("discussion_not_found");
     if (prior?.reference === reference) return receipt(prior);
     if (discussionId && !prior) throw new PartnerError("discussion_not_found");
-    if (prior && prior.round >= DISCUSSION_LIMIT) throw new PartnerError("discussion_limit", { instruction: "Summarize the discussion now." });
+    if (prior && prior.round >= (origin.scheduleId ? CHAIN_LIMIT : DISCUSSION_LIMIT)) throw new PartnerError("discussion_limit", { instruction: "Summarize the discussion now." });
     if (prior && turn.kind === "return" && !prior.members.includes(turn.batch.messageIds[0]!))
       throw new PartnerError("discussion_wrong_round");
     const previous = (prior?.members ?? []).map(key => {
@@ -1404,9 +1450,10 @@ export class Partners {
         if (instruction) instructions.delegation = instruction;
       }
     }
-    const roster = this.summary(owner, false).filter(partner => partner.id !== self);
+    const roster = this.summary(owner, false).filter(partner => partner.id !== self && this.permitted(admission, partner.id, partner.name));
     const { partners } = contextText({ roster });
     if (!partners) return instructions;
+    if (admission.kind === "schedule") return { ...instructions, partners };
     const key = sessionKey && `${owner}:${self}:${sessionKey}`;
     const sent = key && this.store.get<{ digest: string }>(SENT_ROSTER, key);
     // An empty roster only matters when it clears names the session saw earlier.
@@ -1842,14 +1889,15 @@ export class Partners {
    * results are still on their way to, is tried again on the next cycle. The owner sees the divider of a new conversation, and the transcript, memory and files stay.
    */
   private async rotate() {
-    const definition = digest(collaborationTools);
+    const tools = [...collaborationTools, proactiveTool];
+    const definition = digest(tools);
     let plan = this.store.get<{ definition: string; agents: Array<{ owner: string; agentId: string }> }>(ROTATIONS, "partners");
     if (plan?.definition !== definition) {
       // What each session began with is Mau's record of its tools (`business_session_catalog`, keyed by agent first).
       const stale = new Set<string>();
       for (const { id, value } of this.store.entries<Array<{ name?: string; description?: string; inputSchema?: unknown }>>("business_session_catalog")) {
         if (!Array.isArray(value) || !value.some(tool => tool.name === "partners")) continue;
-        if (collaborationTools.some(current => {
+        if (tools.some(current => {
           const saved = value.find(tool => tool.name === current.name);
           return saved?.description !== current.description || JSON.stringify(saved.inputSchema) !== JSON.stringify(current.inputSchema);
         })) stale.add(id.split(":")[0]!);
@@ -2087,7 +2135,7 @@ export class Partners {
       }
       if (Date.parse(message.delivery!.nextAttemptAt) > now) continue;
       const key = JSON.stringify([message.owner, message.from.agentId, message.origin.sessionId, message.origin.connectionId,
-        message.discussion?.id, message.discussion?.round]);
+        message.origin.scheduleId, message.discussion?.id, message.discussion?.round]);
       groups.set(key, [...groups.get(key) ?? [], message]);
     }
     for (const group of groups.values()) {
@@ -2099,7 +2147,13 @@ export class Partners {
       for (const message of group) if (ready.length < BATCH && await this.port.turnEnded(from.agentId, message.origin.taskId).catch(() => false)) ready.push(message);
       if (!ready.length || (discussion && ready.length !== discussion.members.length)) continue;
       const attempt = Math.max(...ready.map(message => message.delivery!.attempts)) + 1;
-      const origin = { sessionId: ready[0]!.origin.sessionId, connectionId: ready[0]!.origin.connectionId, chain: Math.max(...ready.map(message => message.origin.chain)) };
+      const scheduleId = ready[0]!.origin.scheduleId;
+      if (scheduleId && !this.port.schedule?.(scheduleId)) {
+        for (const message of ready) this.transition(message.id, ["settled"], current => ({ ...current, status: "dropped" }));
+        continue;
+      }
+      if (scheduleId && this.outstanding(owner, ["sending","running","returning"]).some(m => m.origin.scheduleId === scheduleId)) continue;
+      const origin = { ...(scheduleId && { scheduleId }), sessionId: ready[0]!.origin.sessionId, connectionId: ready[0]!.origin.connectionId, chain: Math.max(...ready.map(message => message.origin.chain)) };
       const authorization: Authorization = { feishu: ready.every(message => message.sender.feishu),
         write: !discussion && ready.every(message => message.sender.write) };
       let batch: ReturnBatch | undefined;
@@ -2108,7 +2162,7 @@ export class Partners {
         const wakes = this.store.get<number>(WAKES, from.agentId) ?? 0, failures = ready.every(failed);
         const connected = work.deliveryConnections().includes(origin.connectionId);
         // A thread is read on the web: a result returns there as a turn, and there is no line apart from it.
-        if (!discussion && failures && wakes >= FAILURE_WAKES && !this.sessions.get(sessionOf(origin.sessionId))) {
+        if (!scheduleId && !discussion && failures && wakes >= FAILURE_WAKES && !this.sessions.get(sessionOf(origin.sessionId))) {
           // The sender was woken for failures often enough. The owner gets a line; the results stay readable.
           work.deliver({ eventId: `partner-notice-${digest(ready.map(message => message.id)).slice(0, 32)}`, targetSessionId: origin.sessionId, text: noticeText(ready),
             ...(connected ? { connectionId: origin.connectionId } : {}) });
@@ -2145,6 +2199,8 @@ export class Partners {
     const share = Math.floor(SHOWN_ANSWER_BYTES / Math.max(1, messages.length));
     const first = messages[0]?.discussion;
     const context = first?.round === 1 ? this.store.get<{ hostContext: unknown }>("discussion_leader_context", first.id)?.hostContext : undefined;
+    const scheduled = batch.origin.scheduleId && this.port.schedule?.(batch.origin.scheduleId);
+    if (batch.origin.scheduleId && !scheduled) throw new PartnerError("partner_tool_not_authorized");
     await work.submit({ eventId: batch.id, sessionId: batch.origin.sessionId, input: JSON.stringify(returned(messages, context)), json: true,
       // What the owner is shown in the sender's conversation: each partner's result, apart from the lines written for the model.
       display: { ...(messages[0]?.discussion ? { discussion: roundView(messages)! } : {}), partnerResults: messages.map(message => {
@@ -2155,8 +2211,8 @@ export class Partners {
       // One partner's results are that partner's; several partners' are the system's.
       ...(senders.size === 1 ? { sender: { kind: "agent" as const, id: [...senders.keys()][0]!, name: [...senders.values()][0]! } } : {}),
       // Router answers the owner on a channel only from the owner conversation; in a thread the answer stays in the thread.
-      ...(this.sessions.get(sessionOf(batch.origin.sessionId)) ? {} : { reply: batch.reply }),
-      admission: { kind: "delegation", owner: batch.owner, agentId: batch.agentId, reference: batch.id,
+      ...(scheduled || this.sessions.get(sessionOf(batch.origin.sessionId)) ? {} : { reply: batch.reply }),
+      admission: scheduled ? routerAdmission({ ...scheduled.admission, reference: batch.id }) : { kind: "delegation", owner: batch.owner, agentId: batch.agentId, reference: batch.id,
         toolGrants: { feishu: authorization.feishu } } });
     for (const message of messages) if (!message.discussion && message.result?.status === "completed" && message.ownerAsked)
       guideResult(this.store, batch.owner, batch.agentId, message.origin.taskId, message.ownerAsked);

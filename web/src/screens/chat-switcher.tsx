@@ -1,3 +1,4 @@
+import { AlarmClock } from "lucide-react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { mauApi, type ThreadHit } from "../api/client";
 import type { Session } from "../api/session";
@@ -10,6 +11,7 @@ import "../onboarding/onboarding.css";
 
 /** One conversation the owner can switch to: a partner (with or without a chat yet), a group, or another channel's session. */
 export interface ChatEntry {
+  alarm?: "active" | "paused" | undefined;
   /** Stable across the chat being opened: `agent:<id>` for a partner, `chat:<chatId>` otherwise. */
   key: string;
   title: string;
@@ -38,6 +40,7 @@ export interface RosterSeat {
 }
 /** One thread under its partner: its title and how it stands. */
 export interface ThreadRow {
+  alarm?: "active" | "paused" | undefined;
   id: string;
   title: string;
   state: "sleep" | "running" | "approval" | "unread" | "idle";
@@ -105,6 +108,7 @@ function RosterThreads({ rows }: { rows: readonly ThreadRow[] }) {
               <span className="mau-roster-thread-name">{item.title}</span>
             </span>
             <span className="mau-roster-meta">
+              {item.alarm && <AlarmClock className="mau-alarm" data-state={item.alarm} size={14} />}
               <ThreadMark state={item.state} label={item.stateLabel} />
             </span>
           </button>
@@ -199,7 +203,7 @@ export function ChatRoster({ session, onTopic, partnerName, compactChat, section
               <span className="mau-roster-name">{entry.title}</span>
               <span className="mau-roster-preview">{entry.note ? <span className="mau-roster-note">{entry.note}</span> : entry.preview ?? entry.status}</span>
             </span>
-            <span className="mau-roster-meta">{unread ? <i className="mau-thread-dot" role="img" aria-label={String(unread)} /> : null}</span>
+            <span className="mau-roster-meta">{entry.alarm && <AlarmClock className="mau-alarm" data-state={entry.alarm} size={14} />}{unread ? <i className="mau-thread-dot" role="img" aria-label={String(unread)} /> : null}</span>
           </button>
           {mode === "full" && onProfile?.available(entry) ? <button type="button" className="mau-roster-info" aria-label={`${onProfile.label} · ${entry.title}`}
             title={onProfile.label} onClick={() => onProfile.open(entry)}><ProductIcon name="more" size={18} /></button> : null}

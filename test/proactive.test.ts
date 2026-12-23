@@ -1,4 +1,8 @@
 import { afterEach, expect, it } from "vitest";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { telemetryCounts } from "../src/scheduled-telemetry.js";
 import { DurableStore } from "../src/store.js";
 import { ProactiveWork, nextOccurrence, inQuietHours, heartbeatPreset, proactiveRuleInput, type ProactivePort, type WorkSnapshot } from "../src/proactive.js";
 import { RouterError } from "@agent-router/server";
@@ -464,4 +468,45 @@ it("edits a daily cap without resetting consumption or overwriting a concurrent 
   await expect(f.service.limit("alice", rule.id, rule.version, 288)).rejects.toThrow("version_conflict");
   await f.service.limit("alice", rule.id, limited.version, 288);
   expect(f.service.overview("alice")[0]).toMatchObject({used:1, maxRunsPerDay:288, resumeAt:undefined});
+});
+
+it("uses ISO weekdays and skips missing month days and local DST gaps", () => {
+  const next = (schedule: Parameters<typeof nextOccurrence>[0]["schedule"], after: string) =>
+    nextOccurrence({ schedule, timeZone: "America/New_York" }, new Date(after));
+  expect(next({ type: "monthly", day: 31, at: "09:00" }, "2026-01-31T14:00Z")).toBe("2026-03-31T13:00:00.000Z");
+  expect(next({ type: "weekly", weekday: 7, at: "02:30" }, "2026-03-06T12:00Z")).toBe("2026-03-15T06:30:00.000Z");
+  expect(next({ type: "weekly", weekday: 7, at: "01:30" }, "2026-11-01T06:10Z")).toBe("2026-11-08T06:30:00.000Z");
+});
+
+it("passes only local telemetry event counts, skipping links and partial rows", async () => {
+  const root = await mkdtemp(join(tmpdir(), "schedule-stats-"));
+  try {
+    expect(await telemetryCounts(root)).toEqual([]);
+    const dir = join(root, "telemetry");
+    await mkdir(dir);
+    const day = join(dir, "2026-12-01.jsonl");
+    await writeFile(day, '{"ev":"nav_click","user":"private"}\n{"ev":"nav_click"}\n{');
+    await symlink(day, join(dir, "2026-12-02.jsonl"));
+    expect(await telemetryCounts(root)).toEqual([{ date: "2026-12-01", counts: { nav_click: 2 } }]);
+  } finally { await rm(root, { force: true, recursive: true }); }
+});
+
+it("recovers a pending partner return after restart and publishes only the resumed answer", async () => {
+  const f = fixture(), rule = await f.service.save("alice", { ...f.input, mode: "conversational" });
+  const run = await f.service.runNow("alice", rule.id, "pending");
+  const details = { rounds: 1, limited: false, replies: [{ name: "Review", round: 1, summary: "Consider the risks" }] };
+  f.port.collaboration = () => ({ waiting: true, failed: false, details });
+  await f.service.tick();
+  expect(f.service.source(run.id)?.waitingForPartners).toBe(true);
+  expect(f.notifications).toHaveLength(0);
+  await f.service.close();
+  const recovered = new ProactiveWork(f.store, f.port, f.clock);
+  f.port.collaboration = () => ({ waiting: false, failed: false, eventId: "pr-return", details });
+  f.works.set("pr-return", { ...f.works.get(run.id)!, eventId: "pr-return", answer: "Final report" });
+  await recovered.tick();
+  await recovered.tick();
+  expect(f.submitted).toHaveLength(1);
+  expect(f.notifications).toMatchObject([{ text: "Final report", collaboration: details }]);
+  expect(recovered.rule("alice", rule.id).activeRun).toBeUndefined();
+  await recovered.close();
 });

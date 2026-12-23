@@ -21,7 +21,10 @@ import { ConnectorRuntime } from "./connector-runtime.js";
 import { ConnectedApps, connectedAppsSchema, connectorAssignmentInput } from "./connected-apps.js";
 import { AgentSkills } from "./agent-skills.js";
 import { PartnerContext, MemoryError } from "./partner-context.js";
-import { ProactiveWork, confirmationCard, confirmationEvent, type ProactivePort } from "./proactive.js";
+import { telemetryCounts } from "./scheduled-telemetry.js";
+import { routerAdmission } from "./run-admission.js";
+import { OWNER_STARTED } from "./partner-sessions.js";
+import { ProactiveWork, type ProactiveRule, confirmationCard, confirmationEvent, type ProactivePort } from "./proactive.js";
 import { NativePartnerTools } from "./native-work.js";
 import { PARTNERS_DESCRIPTION } from "./partner-text.js";
 import { Partners, PartnerError, environmentPresence } from "./partners.js";
@@ -214,12 +217,29 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     ...(value.externalId ? { externalId: value.externalId } : {}),
     ...(value.error ? { error: value.error } : {}),
   } : null;
+  function ownerThread(owner: string, agentId: string, id: string): boolean {
+    const thread = partners.sessions.get(id);
+    return thread?.owner === owner && thread.agentId === agentId &&
+      (!thread.startedBy.agentId || thread.startedBy.agentId === agentId);
+  }
+  function scheduleMessage(rule: ProactiveRule, target: string, key: string, text: string, display: Record<string, unknown>) {
+    const { ledger, sessionKey } = router.service.hubs.hub(rule.owner).resolve("dm:" + rule.agentId);
+    if (target !== sessionKey && !ownerThread(rule.owner, rule.agentId, target)) throw new RouterError("invalid_schedule_target", 403);
+    ledger.atomic(() => {
+      if (target !== sessionKey) ledger.ensureSession(target, "work", "work:" + target);
+      ledger.append(target, { kind: "message", role: "assistant", senderType: "agent", senderId: rule.agentId,
+        idempotencyKey: "schedule:" + key, body: { text, final: true, origin: "schedule", display } });
+    });
+  }
   const proactivePort: ProactivePort = {
+    collaboration: id => partners.collaboration(id),
+    created: rule => scheduleMessage(rule, rule.targetSessionId, rule.id, rule.name, { scheduleRule: rule.id }),
     validate: async rule => {
       if (externals.has(rule.agentId)) throw new RouterError("not_available_for_external_partner", 409);
       const work = await sessions(rule.owner, rule.agentId);
-      work.validateTarget(rule.targetSessionId);
-      if (rule.session.type === "conversation") work.validateTarget(rule.session.sessionId);
+      if (!ownerThread(rule.owner, rule.agentId, rule.targetSessionId)) work.validateTarget(rule.targetSessionId);
+      else if (rule.notify.channel !== "web") throw new RouterError("thread_requires_web", 400);
+      if (rule.session.type === "conversation" && !ownerThread(rule.owner, rule.agentId, rule.session.sessionId)) work.validateTarget(rule.session.sessionId);
       if (!work.deliveryConnections().includes(rule.notify.channel)) throw new RouterError("proactive_notify_channel_not_found", 400);
       const assigned = connectedApps.connections(rule.agentId, rule.owner);
       if (rule.connections.some(id => !assigned.includes(id))) throw new RouterError("proactive_connection_not_assigned", 403);
@@ -243,10 +263,23 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     },
     submit: async (rule, input) => {
       if (input.idleOnly && await proactivePort.sessionState!(rule, input.sessionId) !== "idle") throw new RouterError("scheduled_session_busy", 409);
-      return (await sessions(rule.owner, rule.agentId)).submit(input);
+      if (rule.allowSessionSearch && options.environments.execution === "native" && !edgeIdentity && rule.owner === localOwner(config.serverName))
+        input.context.mauTelemetry = await telemetryCounts(dirname(config.stateDir)).catch(() => []);
+      return (await sessions(rule.owner, rule.agentId)).submit({ ...input, admission: routerAdmission(input.admission) });
     },
     lookup: async (rule, id) => (await sessions(rule.owner, rule.agentId)).lookup(id),
-    deliver: async (rule, input) => delivery((await sessions(rule.owner, rule.agentId)).deliver(input))!,
+    deliver: async (rule, input) => {
+      const { collaboration, ...notice } = input;
+      if (rule.notify?.channel === "web" && (rule.mode === "conversational" || collaboration || rule.session.type === "fresh" ||
+          ownerThread(rule.owner, rule.agentId, rule.targetSessionId))) {
+        const target = rule.session.type === "fresh" ? "ps-" + input.eventId.slice(0, 32) : input.targetSessionId;
+        if (rule.session.type === "fresh" && !partners.sessions.get(target))
+          partners.sessions.open({ id: target, owner: rule.owner, agentId: rule.agentId, title: rule.name, startedBy: { ...OWNER_STARTED } });
+        scheduleMessage(rule, target, input.eventId, input.text, { scheduleReport: rule.id, ...(collaboration && { collaboration }) });
+        return { status: "web" };
+      }
+      return delivery((await sessions(rule.owner, rule.agentId)).deliver(notice))!;
+    },
     delivery: async (rule, id) => delivery((await sessions(rule.owner, rule.agentId)).lookupDelivery(id)),
     cancel: async (rule, id) => { await (await sessions(rule.owner, rule.agentId)).cancel(id); },
     // The card is a request in the owner's conversation with the Agent: it belongs to no run and only the owner answers it.
@@ -312,6 +345,16 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   };
   const kernel = (agentId: string) => externals.kernel(agentId) ?? environments.kernel(agentId);
   const partners = new Partners(businessStore, {
+    schedule: id => {
+      const trigger = proactive.source(id);
+      if (!trigger?.executionSessionId) return;
+      const { rule } = trigger;
+      const expiresAt = new Date(Date.parse(trigger.createdAt) + rule.timeoutSeconds * 1000).toISOString();
+      const admission = { kind: "schedule" as const, owner: rule.owner, agentId: rule.agentId, reference: id, expiresAt,
+        maxToolCalls: rule.maxToolCalls, toolGrants: { connectedApps: { connections: rule.connections, operations: rule.operations } } };
+      if (!proactive.allows(admission) || Date.parse(expiresAt) <= Date.now()) return;
+      return { admission, sessionId: trigger.executionSessionId, goal: rule.goal };
+    },
     ...(guards.enabled ? { guards } : {}),
     agents: owner => router.service.agents(owner),
     everyone: () => router.service.agents().map(agent => ({ id: agent.id, owner: agent.owner })),
@@ -384,7 +427,9 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   business.setAdmissionValidator(admission => {
     const partner = partners.allows(admission);
     if (partner !== undefined) return partner;
-    return proactive.allows(admission);
+    if (admission.kind !== "schedule") return true;
+    const id = partners.scheduleId(admission);
+    return !!id && proactive.allows(admission, id);
   });
   business.setPartnerTools((agentId, owner) => new NativePartnerTools(owner, agentId, partners,
     facts, proactive, options.nativeWork.partnerTools, { history }));
@@ -490,6 +535,10 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   product.put("/proactive/:id", async (req, res) => {
     const { expectedVersion, rule } = apiInput.ruleUpdate.parse(req.body);
     res.json(await proactive.save(res.locals.owner, rule, String(req.params.id), expectedVersion));
+  });
+  product.delete("/proactive/:id", async (req, res) => {
+    await proactive.remove(res.locals.owner, String(req.params.id));
+    res.json({ status: "deleted" });
   });
   product.get("/proactive/:id", (req, res) => res.json(proactive.rule(res.locals.owner, String(req.params.id))));
   product.get("/proactive/:id/runs", (req, res) => res.json({ data: proactive.runs(res.locals.owner, String(req.params.id)), notifications: proactive.notices(res.locals.owner, String(req.params.id)) }));
@@ -819,8 +868,11 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     const id = router.service.owned(String(req.params.id), owner).id;
     const threads = partners.threads(owner, id, page);
     const resolved=router.service.hubs.hub(owner).resolve(`dm:${id}`);
-    const withUsage = (thread: typeof threads.data[number]) => ({ ...thread, usage: usage.session(owner,id,thread.id,resolved.ledger.contextFor(thread.id)) });
-    res.json({ ...threads, data: threads.data.map(withUsage), active: threads.active?.map(withUsage),
+    const rules = proactive.list(owner).filter(rule => rule.agentId === id);
+    const schedules = (session: string) => rules.filter(rule => rule.targetSessionId === session)
+      .map(({ id: ruleId, status, schedule }) => ({ ruleId, status, schedule }));
+    const withUsage = (thread: typeof threads.data[number]) => ({ ...thread, schedules: schedules(thread.id), usage: usage.session(owner,id,thread.id,resolved.ledger.contextFor(thread.id)) });
+    res.json({ ...threads, mainSchedules: schedules(resolved.sessionKey), data: threads.data.map(withUsage), active: threads.active?.map(withUsage),
       mainUsage: usage.session(owner,id,undefined,resolved.ledger.contextFor(resolved.sessionKey)) });
   });
   product.post("/agents/:id/sessions", async (req, res) => {

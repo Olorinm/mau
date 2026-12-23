@@ -96,6 +96,15 @@ export class SessionHistory {
         INSERT INTO memory_history_fts(rowid,text) VALUES(new.rowid,new.text); END;
       CREATE INDEX IF NOT EXISTS memory_history_scope ON memory_history(owner,agent,session);`);
   }
+  /** Page over indexed sessions for this owner, without exposing any message bodies. */
+  inventory(owner: string, agent: string | undefined, offset: number, limit: number) {
+    if (agent) this.assertOwned(owner, agent);
+    const rows = this.store.db.prepare(`SELECT agent, session, MAX(created) lastAt FROM memory_history
+      WHERE owner=? AND (? IS NULL OR agent=?) GROUP BY agent, session
+      ORDER BY lastAt DESC, agent, session LIMIT ? OFFSET ?`).all(owner, agent ?? null, agent ?? null, limit + 1, offset);
+    return { sessions: rows.slice(0, limit).map(row => ({ id: String(row.session), agentId: String(row.agent), lastAt: String(row.lastAt) })),
+      ...(rows.length > limit ? { nextOffset: offset + limit } : {}) };
+  }
   erased(owner:string,agent:string,session:string) {
     const match=/^(.*)\.w(\d+)$/.exec(session);
     const through=this.store.get<number>("history_purge",JSON.stringify([owner,agent,match?.[1]??session]))??0;

@@ -11,7 +11,7 @@ import { ConnectedApps, connectedAppDefinition, connectedAppInput, browserToolNa
 import { APPROVAL_PREFIX, closeRunApprovals, ConnectorApprovals, type ApprovalDesk, type ApprovalPort } from "./connector-approvals.js";
 import { IMAGE_ITEMS, RelayError, SITE_CHOICES, agentCatalog, browserTool, finishBrowser, handoffCardInput, prepareBrowser, scrub, siteAnswer, siteCardInput, siteDenied,
   siteRequired, siteUnavailableHere, type Handoff, type SandboxFiles } from "./browser-relay.js";
-import { validAdmission, type RunAdmission, type AdmissionValidator } from "./run-admission.js";
+import { scheduledTool, validAdmission, type RunAdmission, type AdmissionValidator } from "./run-admission.js";
 import { discussionQuestion } from "./partner-text.js";
 import { ownerPrivateRefusal, OWNER_PRIVATE_ONLY, type OwnerPrivatePolicy } from "./owner-private.js";
 
@@ -42,6 +42,7 @@ export interface PartnerAuthority {
 export interface PartnerTools {
   definitions: NonNullable<Parameters<HostPort["start"]>[0]["tools"]>;
   context(admission: RunAdmission, input: string, sessionKey?: string): unknown;
+  scheduleId?(admission: RunAdmission): string | undefined;
   scheduledContext?(admission: RunAdmission): ScheduledMemoryContext | undefined;
   /**
    * Roster changes and session continuation. `tools` names the session's original product tools.
@@ -212,7 +213,13 @@ export class BusinessHost extends SandboxHost {
       const proposed = [...(granted("feishu") && this.bot ? [feishuDefinition] : []),
         // The employee's first session can predate an assignment. Register its stable tool and resolve access on each call.
         ...(granted("connectedApps") && this.appReader ? [connectedAppDefinition] : []),
-        ...(admission && admission.kind !== "schedule" ? this.partner?.definitions ?? [] : [])];
+        ...(admission ? (this.partner?.definitions ?? []).filter(tool => scheduledTool(admission, tool.name)).map(tool => {
+          if (admission.kind !== "schedule" || tool.name !== "partners") return tool;
+          const schema = tool.inputSchema as { properties: Record<string, unknown> };
+          const { roster, message, discuss } = schema.properties;
+          return { ...tool, description: "Consult permitted colleagues. Choose roster, message or discuss. End the turn after sending.",
+            inputSchema: { ...schema, properties: { roster, message, discuss } } };
+        }) : [])];
       return this.store.get<typeof proposed>("business_session_catalog", sessionKey) ?? proposed;
     };
     const fixedInstructions = (added: ReturnType<typeof catalog>) => {
@@ -238,7 +245,7 @@ export class BusinessHost extends SandboxHost {
         toolOutput = { ...toolOutput, output: JSON.stringify({ ...body, scheduledMemory }) };
       }
       // Keep the original task details (e.g. time zone and cursor) when adding per-turn data.
-      const extra = scheduledMemory && !toolOutput ? { scheduledMemory } : told;
+      const extra = scheduledMemory && !toolOutput ? { ...told, scheduledMemory } : told;
       const context = request.context;
       const base = context == null ? {} : typeof context === "object" && !Array.isArray(context) ? context : { data: context };
       // Consume the web command before native kernels can interpret it as a slash command of their own.
@@ -254,7 +261,7 @@ export class BusinessHost extends SandboxHost {
     if (!selected) {
       // What the turn is told is read once, with its first request; a retry sends what was saved.
       const added = catalog();
-      selected = prepare(added, admission && admission.kind !== "schedule"
+      selected = prepare(added, admission
         ? await this.partner?.turnContext?.(admission, input.sessionId, added.map(tool => tool.name)) ?? {} : {});
       if (requestId && !this.store.insert("business_run_requests", requestId, selected)) {
         selected = this.store.get<ReturnType<typeof prepare>>("business_run_requests", requestId)!;
@@ -388,7 +395,7 @@ export class BusinessHost extends SandboxHost {
             const productTool = this.partner?.definitions.some(d => sameTool(d, call));
             const kind = call.name === connectedAppDefinition.name ? "connectedApps" : "feishu";
             const assigned = kind === "connectedApps" && this.partner?.authority?.(admission);
-            if (productTool ? admission.kind === "schedule" : !assigned && !(admission.kind === "owner" && !admission.toolGrants) && !admission.toolGrants?.[kind]) throw new Error("business_tool_not_authorized");
+            if (productTool ? !scheduledTool(admission, call.name) : !assigned && !(admission.kind === "owner" && !admission.toolGrants) && !admission.toolGrants?.[kind]) throw new Error("business_tool_not_authorized");
             if (!productTool && (kind === "connectedApps" ? !this.appReader : !this.bot)) throw new Error("business_tool_not_authorized");
             const receiptKey = `${grantKey}:${call.id}`;
             const hash = createHash("sha256").update(JSON.stringify([call.namespace ?? null, call.name, call.input])).digest("hex");
@@ -402,8 +409,11 @@ export class BusinessHost extends SandboxHost {
             } else {
             // A call past its deadline is not started. One that waits for the owner is ended by its approval record above.
             if (!(Date.parse(call.deadlineAt) > Date.now())) throw new Error("business_tool_not_authorized");
-            if (grant.count >= (admission.maxToolCalls ?? 1000)) throw new Error("business_tool_budget_exhausted");
+            const scheduleKey = this.partner?.scheduleId?.(admission);
+            const count = scheduleKey ? this.store.get<number>("schedule_calls", scheduleKey) ?? 0 : grant.count;
+            if (count >= (admission.maxToolCalls ?? 1000)) throw new Error("business_tool_budget_exhausted");
             this.store.transaction(() => {
+              if (scheduleKey) this.store.set("schedule_calls", scheduleKey, count + 1);
               this.store.set("business_runs", grantKey, { ...grant, count: grant.count + 1 });
               this.store.set("business_call_receipts", receiptKey, { hash });
             });

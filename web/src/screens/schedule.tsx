@@ -1,0 +1,145 @@
+import { AlarmClock, ChevronRight } from "lucide-react";
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Button, Modal, ProductIcon, SegmentedControl, SelectMenu, Switch, useConfirm } from "@olorinm/agent-ui/app";
+import { MotionMenu, MotionMenuItem } from "@olorinm/agent-ui/pages";
+import { mauApi, type Collaboration, type Rule, type Schedule, type ScheduleSummary } from "../api/client";
+import type { Session } from "../api/session";
+import { ApiError } from "../api/http";
+import { useI18n } from "../i18n";
+import "./schedule.css";
+
+const weekdays = (zh: boolean) => zh ? [..."一二三四五六日"].map(day => "周" + day) : ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
+export function scheduleLabel(s: Schedule, zh: boolean) {
+  if (s.type === "interval") return zh ? `每 ${s.minutes} 分钟` : `Every ${s.minutes} min`;
+  const at = s.at.replace(/^0/, "");
+  if (s.type === "monthly") return zh ? `每月 ${s.day} 日 ${at}` : `Day ${s.day} · ${at}`;
+  if (s.type === "weekly") return (zh ? "每" : "Every ") + weekdays(zh)[s.weekday - 1] + " " + at;
+  return (zh ? "每天 " : "Daily ") + at;
+}
+export function alarm(rules?: ScheduleSummary[]) {
+  return !rules?.length ? undefined : rules.some(r => r.status === "active") ? "active" : "paused";
+}
+export function ReportDetails({ details }: { details: Collaboration }) {
+  const zh = useI18n().language === "zh-CN";
+  const names = [...new Set(details.replies.map(r => r.name))].join(zh ? "、" : ", ");
+  return <details className="mau-report">
+    <summary>{zh ? `本次与${names}对齐了 ${details.rounds} 轮` : `${names} · ${details.rounds} discussion round(s)`} <ChevronRight size={13} /></summary>
+    {details.replies.map((r,i) => <p key={i}>{r.round} · {r.name}　{r.summary}</p>)}
+  </details>;
+}
+
+export function ScheduleCard({ id, session }: { id: string; session: Session }) {
+  const [editing, edit] = useState(false);
+  const zh = useI18n().language === "zh-CN", api = mauApi(session.token);
+  const rules = useQuery({ queryKey: ["rules", session.owner], queryFn: api.rules,
+    refetchInterval: q => q.state.data?.data.some(r => r.activeRun) ? 5000 : false });
+  const status = useQuery({ queryKey: ["rule-status", session.owner], queryFn: api.ruleStatus, refetchInterval: 30_000 });
+  const rule = rules.data?.data.find(r => r.id === id);
+  const latest = status.data?.data.find(r => r.id === id);
+  if (!rule) return <span className="mau-rule-note">{rules.isError ? (zh ? "任务加载失败" : "Could not load task")
+    : rules.isPending ? "…" : zh ? "定时任务已删除" : "Task deleted"}</span>;
+  const state = rule.status === "paused" ? (zh ? "已暂停" : "Paused")
+    : rule.status === "authorization_required" ? (zh ? "需要重新授权" : "Reconnect")
+    : ["failed", "uncertain"].includes(latest?.execution ?? "") || latest?.delivery === "failed" ? (zh ? "上次运行失败" : "Last run failed")
+    : rule.activeRun || latest?.execution === "running" ? (zh ? "运行中" : "Running") : (zh ? "已创建" : "Created");
+  return <div className="mau-schedule-card">
+    <AlarmClock size={17} />
+    <div><strong>{rule.name}</strong><span>{state} · {scheduleLabel(rule.schedule, zh)}</span></div>
+    <Button size="sm" onClick={() => edit(true)}>{zh ? "打开" : "Open"}</Button>
+    {editing && <Editor rule={rule} session={session} close={() => edit(false)} />}
+  </div>;
+}
+
+function Editor({ rule, session, close }: { rule: Rule; session: Session; close(): void }) {
+  const zh = useI18n().language === "zh-CN", api = mauApi(session.token);
+  const [draft, set] = useState(rule), [more, menu] = useState(false);
+  const { schedule: s, execution, allowPartners: access } = draft;
+  const queries = useQueryClient(), confirm = useConfirm();
+  const peers = useQuery({ queryKey: ["partners", session.owner], queryFn: api.partners });
+  const goal = execution.type === "direct" ? execution.message : draft.goal;
+  const active = draft.status === "active";
+  const change = (schedule: Schedule) => set({ ...draft, schedule });
+  const action = useMutation({
+    mutationFn: async (kind: "save" | "state" | "run" | "delete") => {
+      const { id, version, owner, createdAt, updatedAt, nextAt, activeRun, ...input } = draft;
+      if (kind === "delete") await api.deleteRule(id);
+      if (kind === "run") await api.runRule(id);
+      if (kind === "state") await api.ruleState(id, active ? "paused" : "active");
+      if (kind === "save") await api.updateRule(id, version, input);
+    },
+    onSuccess: () => {
+      for (const key of ["rules","rule-status","partner-sessions","partner-threads-hot"])
+        void queries.invalidateQueries({ queryKey: [key, session.owner] });
+      close();
+    }
+  });
+  const remove = async () => {
+    if (await confirm({ title: zh ? "删除定时任务？" : "Delete scheduled task?", body: draft.name, danger: true,
+      confirmLabel: zh ? "删除" : "Delete" }) === "primary") action.mutate("delete");
+  };
+  const repeat = zh ? "重复" : "Repeat", time = zh ? "时间" : "Time";
+  const notifications = zh ? "通知" : "Notify", discuss = zh ? "可以找谁讨论" : "Consult";
+  const options = [{ value: "daily", label: zh ? "每天" : "Daily" }, { value: "weekly", label: zh ? "每周" : "Weekly" },
+    { value: "monthly", label: zh ? "每月" : "Monthly" }];
+  const locked = action.isPending;
+  return <Modal open onOpenChange={v => { if (!v) close(); }} title={zh ? "定时任务" : "Scheduled task"}
+    titleAlign="start" closeLabel={zh ? "关闭" : "Close"} className="mau-schedule-editor" actions={<>
+      <MotionMenu open={more} onOpenChange={menu} side="top" align="start" size="compact" ariaLabel={zh ? "更多" : "More"}
+        trigger={<Button variant="icon" disabled={locked} aria-label={zh ? "更多" : "More"}><ProductIcon name="more" size={18} /></Button>}>
+        <MotionMenuItem disabled={!active || !!draft.activeRun} onClick={() => action.mutate("run")}>{zh ? "立即运行" : "Run now"}</MotionMenuItem>
+        <MotionMenuItem onClick={() => void remove()}>{zh ? "删除" : "Delete"}</MotionMenuItem>
+      </MotionMenu>
+      <span style={{ flex: 1 }} />
+      <Button disabled={locked} onClick={() => action.mutate("state")}>{active ? zh ? "暂停" : "Pause" : zh ? "恢复" : "Resume"}</Button>
+      <Button variant="primary" disabled={locked || !draft.name.trim() || !goal.trim() || draft.status === "authorization_required" ||
+        (s.type === "interval" ? s.minutes < 5 || s.minutes > 10080 : !s.at)}
+        onClick={() => action.mutate("save")}>{zh ? "保存" : "Save"}</Button>
+    </>}>
+    <label>{zh ? "名称" : "Name"}<input className="agent-field" maxLength={100} value={draft.name} onChange={e => set({ ...draft, name: e.target.value })} /></label>
+    <label>{zh ? "要做什么" : "Instructions"}<textarea className="agent-field" maxLength={12000} value={goal}
+      onChange={e => set(execution.type === "direct" ? { ...draft, execution: { ...execution, message: e.target.value } } : { ...draft, goal: e.target.value })} /></label>
+    <div>{repeat}
+      <SegmentedControl label={repeat} value={s.type} options={s.type === "interval" ? [...options, { value: "interval", label: zh ? "间隔" : "Interval" }] : options}
+        onChange={type => {
+          if (type === s.type) return;
+          const at = s.type === "interval" ? "09:00" : s.at;
+          change(type === "weekly" ? { type, at, weekday: 1 } : type === "monthly" ? { type, at, day: 1 } : { type: "daily", at });
+        }} />
+    </div>
+    <div className="mau-rule-line">
+      {s.type === "weekly" && <SelectMenu label={repeat} value={String(s.weekday)} options={weekdays(zh).map((label,i) => ({ label, value: String(i+1) }))}
+        onChange={v => change({ ...s, weekday: Number(v) })} />}
+      {s.type === "monthly" && <SelectMenu label={repeat} value={String(s.day)} options={Array.from({ length: 31 }, (_,i) => ({ label: String(i+1) + (zh ? " 日" : ""), value: String(i+1) }))}
+        onChange={v => change({ ...s, day: Number(v) })} />}
+      {s.type === "interval" ? <input className="agent-field" type="number" aria-label={zh ? "分钟" : "Minutes"} min={5} max={10080} value={s.minutes}
+        onChange={e => change({ ...s, minutes: Number(e.target.value) })} /> :
+        <input className="agent-field" type="time" aria-label={time} value={s.at} onChange={e => change({ ...s, at: e.target.value })} />}
+      <small>{draft.timeZone}</small>
+    </div>
+    <details>
+      <summary>{zh ? "高级" : "Advanced"} <ChevronRight size={14} /></summary>
+      {execution.type === "agent" && <>
+        <label className="mau-rule-line">{zh ? "读取历史会话与埋点" : "Read history and telemetry"}
+          <Switch checked={draft.allowSessionSearch ?? false} onCheckedChange={allowSessionSearch => set({ ...draft, allowSessionSearch })} /></label>
+        <div className="mau-rule-line">{discuss}
+          <SelectMenu label={discuss} value={Array.isArray(access) ? "custom" : access || "none"}
+            options={[{ value: "auto", label: zh ? "自动" : "Auto" }, { value: "custom", label: zh ? "指定伙伴" : "Choose" }, { value: "none", label: zh ? "不讨论" : "None" }]}
+            onChange={v => set({ ...draft, allowPartners: v === "auto" ? "auto" : v === "custom" ? [] : false })} /></div>
+        {Array.isArray(access) && peers.data?.filter(p => p.id !== draft.agentId && !p.dismissedAt && !p.external).map(p =>
+          <label key={p.id} className="mau-rule-line">{p.name}<Switch checked={access.includes(p.name)}
+            onCheckedChange={on => set({ ...draft, allowPartners: on ? [...access, p.name] : access.filter(n => n !== p.name) })} /></label>)}
+      </>}
+      <div className="mau-rule-line">{notifications}
+        <SelectMenu label={notifications} value={draft.notifications} options={[
+          { value: "always", label: zh ? "每次" : "Always" }, { value: "changes", label: zh ? "有变化时" : "On change" }, { value: "none", label: zh ? "不通知" : "Never" }]}
+          onChange={v => set({ ...draft, notifications: v as Rule["notifications"] })} /></div>
+      <label className="mau-rule-line">{zh ? "每次新开话题" : "New thread each run"}
+        <Switch checked={draft.session.type === "fresh"} onCheckedChange={on => set({ ...draft,
+          session: on ? { type: "fresh" } : rule.session.type === "conversation" ? rule.session : { type: "rule" } })} /></label>
+    </details>
+    {action.isError && <p role="alert">{action.error instanceof ApiError && action.error.status === 409
+      ? zh ? "任务正在运行或已更新，请稍后重新打开。" : "Task busy or changed. Reopen it later."
+      : zh ? "操作失败，请稍后重试。" : "Could not complete this action. Try again."}</p>}
+  </Modal>;
+}
