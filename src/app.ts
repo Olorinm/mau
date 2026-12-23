@@ -92,10 +92,10 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   apps?: AppDirectory;
 } = {}, serving: { updates?: SelfUpdate; webRoot?: string; restart?: RestartService; desktopProof?(challenge: unknown): { instance: string; proof: string } | undefined } = {}) {
   const base = dirname(resolve(optionsFile));
-  const guards = readGuards(base);
   const options = optionsSchema.parse(JSON.parse(readFileSync(optionsFile, "utf8")));
   let environments: EnvironmentManager;
   const businessStore = new DurableStore(join(config.stateDir, "business-tools.sqlite"), config.serverName);
+  const guards = readGuards(base, businessStore);
   // Owner writes need an approval presenter: only Mau's authority key (connectorAccounts) can sign grants.
   const connectedApps = new ConnectedApps(options.connectedApps, base, businessStore, !!options.connectorAccounts,
     { sharedFrom: agentId => environments.sharedFrom(agentId), sharedBy: agentId => environments.sharedBy(agentId) });
@@ -422,7 +422,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   // an opted-in link also exposes its regular thread routes.
   product.use("/agents/:id", (req, res, next) => {
     if (externals.supportsSessions(String(req.params.id)) && /^\/sessions(?:\/[^/]+\/(?:messages|turns\/[^/]+\/(?:steer|cancel)|events\/[^/]+\/redact|cards\/[^/]+\/answer))?$/.test(req.path)) return next();
-    if (externals.isOwned(res.locals.owner, String(req.params.id)) && !/^\/(?:dismiss|restore|device(?:\/pair)?)?$/.test(req.path))
+    if (externals.isOwned(res.locals.owner, String(req.params.id)) && !/^\/(?:dismiss|restore|files|device(?:\/pair)?)?$/.test(req.path))
       throw new RouterError("not_available_for_external_partner", 409);
     next();
   });
@@ -757,6 +757,22 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   product.get("/devices", (_req, res) => {
     const owner = res.locals.owner as string, names = new Map(router.service.agents(owner).map(agent => [agent.id, agent.name]));
     res.json({ data: externals.list(owner).flatMap(({ agentId, ...view }) => names.has(agentId) ? [{ partner: { id: agentId, name: names.get(agentId)! }, ...view }] : []) });
+  });
+  const externalFileTarget = (req: express.Request, res: express.Response) => {
+    const owner = tokenOwner(res);
+    if (res.locals.principal.via === "edge-service") throw new RouterError("owner_sign_in_required", 403);
+    const id = router.service.owned(String(req.params.id), owner).id;
+    if (!externals.isOwned(owner, id)) throw new RouterError("partner_not_external", 409);
+    return id;
+  };
+  product.get("/agents/:id/files", (req, res) => {
+    res.json(guards.settings(externalFileTarget(req, res)));
+  });
+  product.patch("/agents/:id/files", (req, res) => {
+    const id = externalFileTarget(req, res);
+    if (!webOwner(req, res) || (res.locals.principal.via === "bearer" && req.get("origin") !== req.protocol + "://" + req.get("host")))
+      throw new RouterError("human_confirmation_required", 403);
+    res.json(guards.changeSettings(id, req.body));
   });
   product.get("/agents/:id/device", (req, res) => {
     const owner = res.locals.owner as string;

@@ -17,6 +17,14 @@ Mau reads `outbound-guards.json` beside the service's `mau.json` at startup. The
 
 Mau ignores unknown top-level adapter settings. Rules and their selectors reject unknown fields. Use a stable agent UUID for a per-agent selector such as `{"agentId":"5c06ee8e-d48a-4e2d-a4e8-f1d48d50ecda"}`. Selectors are exclusive within a rule. Every matching command must allow the operation, in file order. The first rejection or fault stops that check. With no configuration, ordinary text messages have no guard and Host Link files are disabled in both directions. An invalid file fails startup. V1 rejects installation on managed or plain HTTP Hosts. A guide path is shown to sending agents. Give them read access to that guide only. Editing the configuration requires restarting Mau. The next eligible roster includes the new hint when its text changes.
 
+## File transfers in the owner console
+
+Open an external partner’s profile and choose **Configuration → File transfers**. Receiving and sending are independent. Sending can be off, text only, text and images, text and media, text and PDF, or common files (also includes ZIP). A custom allowlist inherited from configuration is displayed with its extensions. Changing only the receive setting keeps that allowlist. Switching sending off clears the list. When a guard matches, adding unscanned binary formats asks for confirmation. The protection indicator is read-only.
+
+Mau uses the UUID entry in `partnerFiles` as the initial permissions. On the first edit, Mau saves the complete set of permissions (send, receive and binary formats) in its state database. That saved record takes precedence across restarts. Deleting the partner removes it. Guard commands, matching rules, text limits and scan timeouts always come from the trusted configuration file. Changes to those settings require a restart.
+
+The signed-in owner’s Web or Mac client uses `GET` and `PATCH /_mau/v1/agents/:id/files`. A write requires a same-origin browser request. Service tokens, including owner-level service tokens, and access-token scopes cannot change these settings. No partner tool can write them. Each save changes the grant revision immediately. Subsequent requests check the saved permissions and stale grants expire, including after turning a permission back on. Files already transferred are unaffected.
+
 ## Partner files over Host Link
 
 The optional `partnerFiles` map controls file permissions by exact partner UUID. Both directions default to false. The first peer below can send and receive text files without a content guard. The second has the same permissions, a matching guard and an MP4 allowlist. Use a guard that implements both operations shown below.

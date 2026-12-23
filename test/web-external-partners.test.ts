@@ -155,3 +155,69 @@ it.skipIf(!built)("opens a linked partner topic using the same /thread composer 
   expect(computer.turns[1]!.body.sessionId).toBe(computer.turns[0]!.body.sessionId);
   expect(errors).toEqual([]);
 }, 35000);
+
+it.skipIf(!built).each([false, true])("changes external file transfers from the profile, guarded=%s", async guarded => {
+  const guardConfig = guarded ? { outboundGuards: [{ match: { external: true }, timeoutMs: 2000, command: [process.execPath, "-e", "process.exit(1)"] }] } : undefined;
+  const f = await partnersFixture(cleanup, { webRoot, guardConfig });
+  const created = await f.api("/agents", { name: guarded ? "顾问 C" : "Claude", kind: "external",
+    duty: guarded ? "分析方案，提供独立建议" : "协助整理文档和代码" });
+  const id = created.data.agent.id;
+  await linkComputer(f.base, created.data.pairing.code, cleanup);
+  await f.until(async () => (await f.api("/agents/" + id)).data.connection === "online", "connected");
+  const { page, errors } = await browser(f);
+  const card = profile(page);
+  const config = async (agent: string) => {
+    await page.goto(f.base + "?agent=" + agent);
+    await page.locator('button.mau-chat-title[data-chat-key="agent:' + agent + '"]').click();
+    await tab(page, "配置").click();
+  };
+  const section = card.getByRole("heading", { name: "文件收发" });
+  await config(f.agent.id);
+  await see(section).toHaveCount(0);
+  await config(id);
+  await see(section).toBeVisible();
+  const receive = card.getByRole("combobox", { name: "接收文件" });
+  const send = card.getByRole("combobox", { name: "发送文件" });
+  const status = card.getByText(guarded ? "已启用脱敏检查（外发文本自动扫描）" : "未启用脱敏检查", { exact: true });
+  await see(status).toBeVisible();
+  await see(receive).toHaveText("关闭");
+  await see(send).toHaveText("关闭");
+  await receive.click();
+  await page.getByRole("option", { name: "开启" }).click();
+  await see(receive).toHaveText("开启");
+  const select = async (choice: string) => {
+    await send.click();
+    await page.getByRole("option", { name: new RegExp(choice) }).click();
+  };
+  await select("仅文本文件");
+  await see(send).toHaveText("仅文本文件");
+  if (guarded) {
+    await select("文本与媒体");
+    const dialog = page.getByRole("dialog", { name: "允许发送这些文件？" });
+    await see(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "取消", exact: true }).click();
+    await see(send).toHaveText("仅文本文件");
+    expect((await f.api("/agents/" + id + "/files")).data.binary).toEqual([]);
+    await select("文本与图片");
+    await dialog.getByRole("button", { name: "允许发送", exact: true }).click();
+    await see(send).toHaveText("文本与图片");
+    await select("仅文本文件");
+  } else {
+    await select("文本与媒体");
+  }
+  const label = guarded ? "仅文本文件" : "文本与媒体";
+  await see(send).toHaveText(label);
+  await config(id);
+  await see(status).toBeVisible();
+  await see(send).toHaveText(label);
+  await see(receive).toHaveText("开启");
+  if (process.env.FILE_SETTINGS_SHOTS) {
+    const path = process.env.FILE_SETTINGS_SHOTS + (guarded ? "/guarded" : "/unguarded");
+    await page.screenshot({ path: path + ".png", animations: "disabled" });
+    await card.screenshot({ path: path + "-profile.png", animations: "disabled" });
+  }
+  await select("关闭");
+  await see(send).toHaveText("关闭");
+  expect((await f.api("/agents/" + id + "/files")).data).toEqual({ guarded, send: false, receive: true, binary: [] });
+  expect(errors).toEqual([]);
+}, 60000);

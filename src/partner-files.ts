@@ -68,6 +68,16 @@ export const fileRule = z.strictObject({
   scanTimeoutMs: z.number().int().min(100).max(120000).default(30000),
 });
 export type FileRule = z.infer<typeof fileRule>;
+
+// The owner can edit transfer permissions only. Guard selection, scan limits and scripts stay in trusted configuration.
+export const filePermissions = fileRule.pick({ send: true, receive: true, binary: true });
+export const filePermissionPatch = z.strictObject({
+  receive: z.boolean().optional(),
+  send: z.boolean().optional(),
+  binary: z.array(z.string().regex(/^\.[a-z0-9]{1,12}$/)).max(32).optional(),
+}).refine(change => change.send !== undefined || change.receive !== undefined)
+  .refine(change => !change.binary || change.send === true);
+
 export const closedFiles = fileRule.parse({});
 export const blockFile = (rule: string): never => {
   throw new OutboundBlockedError("policy_block", rule);

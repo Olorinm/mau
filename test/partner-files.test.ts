@@ -90,7 +90,7 @@ it.skipIf(!process.env.CLAUDE_CHANNEL_ROOT).each(["unguarded", "guarded", "messa
         ? [{ command: [process.execPath, "-e", script, audit, mode], match: { agentId: id }, timeoutMs: 5000 }]
         : [],
       partnerFiles: {
-        [id]: { send: true, receive: true, textBytes: 64, binary: [{ mime: "video/mp4", extension: ".mp4" }] },
+        [id]: { textBytes: 64 },
       },
     });
     await f.restart();
@@ -126,8 +126,15 @@ it.skipIf(!process.env.CLAUDE_CHANNEL_ROOT).each(["unguarded", "guarded", "messa
       });
       return JSON.parse(result.contentItems[0].text);
     };
-    const roster = await call({ roster: {} });
-    expect(roster.partners.find((p: any) => p.id === id || p.name === "Remote").files).toMatchObject({
+    const rosterFiles = async () => (await call({ roster: {} })).partners.find((p: any) => p.id === id || p.name === "Remote").files;
+    expect(await rosterFiles()).toMatchObject({ send: false, receive: false });
+    const settings = await fetch(f.base + "/_mau/v1/agents/" + id + "/files", {
+      method: "PATCH",
+      headers: { authorization: "Bearer alice", "content-type": "application/json", origin: f.base, "sec-fetch-site": "same-origin" },
+      body: JSON.stringify({ send: true, receive: true, binary: [".mp4"] }),
+    });
+    expect(settings.status).toBe(200);
+    expect(await rosterFiles()).toMatchObject({
       send: true,
       receive: true,
       text: true,

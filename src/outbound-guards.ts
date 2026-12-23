@@ -1,7 +1,8 @@
-import { blockFile, closedFiles, fileRule, fileCapabilities, classifyFile, type FileRule } from "./partner-files.js";
+import type { DurableStore } from "./store.js";
+import { blockFile, closedFiles, fileRule, fileCapabilities, classifyFile, filePermissions, filePermissionPatch, fileType, type FileRule } from "./partner-files.js";
 import type { LinkFilePolicy, FileSnapshot } from "@agent-router/server";
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,6 +10,8 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { RouterError, OutboundBlockedError, type OutboundCheck, type OutboundTarget, type GuardFactory } from "@agent-router/server";
 
+const savedPermissions = filePermissions.extend({ revision: z.uuid() });
+const permissionsKey = "partner_file_permissions";
 const path = z.string().regex(/^\/[^\x00-\x1f\x7f]+$/).max(1024);
 const id = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 const rule = z.strictObject({
@@ -65,15 +68,15 @@ function invoke(entry: Rule, input: unknown, deadline: number): Promise<unknown>
   });
 }
 
-export function readGuards(base: string): OutboundGuards {
+export function readGuards(base: string, store?: DurableStore): OutboundGuards {
   const file = join(base, "outbound-guards.json");
   try {
     const info = lstatSync(file, { throwIfNoEntry: false });
-    if (!info) return new OutboundGuards([]);
+    if (!info) return new OutboundGuards([], {}, store);
     if (!info.isFile() || info.size > 65536 || (info.mode & 0o077) || info.uid !== process.getuid?.())
       throw new Error("untrusted_guard_config");
     const config = guardConfig.parse(JSON.parse(readFileSync(file, "utf8")));
-    return new OutboundGuards(config.outboundGuards, config.partnerFiles);
+    return new OutboundGuards(config.outboundGuards, config.partnerFiles, store);
   } catch {
     throw new Error("invalid_outbound_guards_config");
   }
@@ -85,12 +88,39 @@ export class OutboundGuards {
   constructor(
     private readonly entries: Rule[],
     private readonly policies: Record<string, FileRule> = {},
+    private readonly store?: DurableStore,
   ) {}
+  // The UUID is also the deletion key used by forgetPartnerRecords. Read the same policy on every
+  // roster lookup, preflight, grant issuance and HTTP transfer, including grants issued before an edit.
+  private policy(agentId: string) {
+    const initial = this.policies[agentId] ?? closedFiles;
+    const saved = this.store?.get(permissionsKey, agentId);
+    return saved === undefined ? initial : { ...initial, ...savedPermissions.parse(saved) };
+  }
+  settings(agentId: string) {
+    const { send, receive, binary } = this.policy(agentId);
+    return { send, receive, binary: binary.map(item => item.extension), guarded: this.matches(agentId, true).length > 0 };
+  }
+  changeSettings(agentId: string, raw: unknown) {
+    if (!this.store) throw new RouterError("feature_unavailable", 409);
+    const patch = filePermissionPatch.parse(raw);
+    const current = this.policy(agentId);
+    // A disable/re-enable cycle must never revalidate grants from before the revocation.
+    const permissions = savedPermissions.parse({
+      revision: randomUUID(),
+      receive: patch.receive ?? current.receive,
+      send: patch.send ?? current.send,
+      binary: patch.send === undefined ? current.binary : [...new Set(patch.binary)].map(extension =>
+        ({ extension, mime: fileType("file" + extension) })),
+    });
+    this.store.set(permissionsKey, agentId, permissions);
+    return this.settings(agentId);
+  }
   files(agentId: string, online: boolean) {
-    return fileCapabilities(this.policies[agentId], online, !!this.matches(agentId, true).length);
+    return fileCapabilities(this.policy(agentId), online, this.matches(agentId, true).length > 0);
   }
   readonly linkFilePolicy: LinkFilePolicy = (peer) => {
-    const policy = this.policies[peer.agentId] ?? closedFiles;
+    const policy = this.policy(peer.agentId);
     const entries = this.matches(peer.agentId, true);
     const revision = createHash("sha256")
       .update(JSON.stringify([policy, entries]))

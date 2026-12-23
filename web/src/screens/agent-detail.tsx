@@ -34,6 +34,7 @@ import {
   type ConnectorAccount,
   type EnvironmentAction,
   type PartnerView,
+  type PartnerFileChange,
   type PermissionMode,
 } from "../api/client";
 import { changePermissionMode, permissionOptions, permissionLabel } from "./permission-mode";
@@ -75,6 +76,75 @@ const speedNames: Record<string, [string, string]> = {
   auto: ["自动", "Auto"], cold: ["Cold", "Cold"],
 };
 const effortLabel = (value: string, zh: boolean) => (zh ? effortNames[value] : undefined) ?? value;
+
+const images = [".png", ".jpg", ".jpeg", ".webp", ".gif"];
+const media = [...images, ".mp4", ".mov", ".webm", ".mp3", ".wav"];
+const formats: Record<string, string[]> = { text: [], images, media, pdf: [".pdf"], common: [...media, ".pdf", ".zip"] };
+
+function FileTransferSection({ session, agentId, onError }: {
+  session: Session; agentId: string; onError(error: unknown): void;
+}) {
+  const { language } = useI18n(), zh = language === "zh-CN";
+  const api = mauApi(session.token), queries = useQueryClient(), confirm = useConfirm(), { toast } = useToast();
+  const queryKey = ["partner-files", session.owner, agentId];
+  const settings = useQuery({ queryKey, queryFn: () => api.partnerFiles(agentId), refetchOnWindowFocus: true });
+  const update = useMutation({
+    mutationFn: (change: PartnerFileChange) => api.changePartnerFiles(agentId, change),
+    onMutate: () => queries.cancelQueries({ queryKey }),
+    onSuccess: (saved) => {
+      queries.setQueryData(queryKey, saved);
+      toast({ kind: "success", title: zh ? "文件收发设置已更新" : "File transfer settings updated" });
+    },
+    onError: (error) => { onError(error); void settings.refetch(); },
+  });
+  const title = zh ? "文件收发" : "File transfers";
+  if (settings.isError) return <SettingsSection title={title}>
+    <ListRow tone="action" title={zh ? "无法读取设置，点击重试" : "Could not load settings. Try again"} onClick={() => void settings.refetch()} />
+  </SettingsSection>;
+  const data = settings.data;
+  if (!data) return <SettingsSection title={title}><ListRow muted title={zh ? "正在读取…" : "Loading…"} /></SettingsSection>;
+  const receive = zh ? "接收文件" : "Receive files", send = zh ? "发送文件" : "Send files";
+  const off = { value: "off", label: zh ? "关闭" : "Off" };
+  const selected = !data.send ? "off" : Object.keys(formats).find(key => {
+    const list = formats[key]!;
+    return data.binary.length === list.length && list.every(ext => data.binary.includes(ext));
+  }) ?? "custom";
+  const options = [
+    off,
+    { value: "text", label: zh ? "仅文本文件" : "Text only", description: zh ? "包括网页、代码和 Markdown" : "Includes HTML, code and Markdown" },
+    { value: "images", label: zh ? "文本与图片" : "Text and images" },
+    { value: "media", label: zh ? "文本与媒体" : "Text and media", description: zh ? "包括图片、音频和视频" : "Includes images, audio and video" },
+    { value: "pdf", label: zh ? "文本与 PDF" : "Text and PDF" },
+    { value: "common", label: zh ? "常用文件" : "Common files", description: zh ? "文本、图片、音视频、PDF 和 ZIP" : "Text, images, audio, video, PDF and ZIP" },
+    ...(selected === "custom" ? [{ value: "custom", label: zh ? "自定义格式" : "Custom formats", description: data.binary.join(", ") }] : []),
+  ];
+  const choose = async (value: string) => {
+    if (value === "off") return update.mutate({ send: false });
+    const binary = formats[value];
+    if (!binary) return;
+    if (data.guarded && binary.some(ext => !data.binary.includes(ext))) {
+      const result = await confirm({
+        title: zh ? "允许发送这些文件？" : "Allow these file types?",
+        body: zh ? "外发文本仍会自动扫描。以下格式的内容不做脱敏检查。" + "\n" + binary.join("、")
+          : "Outgoing text will still be scanned. These formats are sent without a content check.\n" + binary.join(", "),
+        confirmLabel: zh ? "允许发送" : "Allow",
+      });
+      if (result !== "primary") return;
+    }
+    update.mutate({ send: true, binary });
+  };
+  const busy = update.isPending || settings.isFetching;
+  return <SettingsSection title={title} note={<StatusLine tone={data.guarded ? "success" : "neutral"}>
+    {data.guarded ? (zh ? "已启用脱敏检查（外发文本自动扫描）" : "Outgoing text is scanned for sensitive data")
+      : (zh ? "未启用脱敏检查" : "Sensitive data checks are off")}
+  </StatusLine>}>
+    <ListRow title={receive} subtitle={zh ? "允许对方回传文件到本机" : "Allow this partner to return files to this device"}
+      trailing={<SelectMenu label={receive} disabled={busy} value={data.receive ? "on" : "off"}
+        options={[off, { value: "on", label: zh ? "开启" : "On" }]} onChange={value => update.mutate({ receive: value === "on" })} />} />
+    <ListRow title={send} subtitle={selected === "custom" ? data.binary.join(", ") : zh ? "允许本机伙伴向对方发送文件" : "Files local partners can send"}
+      trailing={<SelectMenu label={send} disabled={busy} value={selected} options={options} onChange={value => void choose(value)} />} />
+  </SettingsSection>;
+}
 
 /** One partner, in the people panel: what state it is in, how it is reached, what it can use, and its settings. */
 export function AgentDetail(props: {
@@ -519,6 +589,7 @@ export function AgentDetail(props: {
               )}
               {external ? null : sharedRow ?? <ListRow title={t("env.profile")} trailing={<span className="mau-profile-value">{profile?.label ?? "—"}</span>} />}
             </SettingsSection>
+            {external && <FileTransferSection key={agent.id} session={props.session} agentId={agent.id} onError={failed} />}
             <SettingsSection>
               {dismissed
                 ? <ListRow tone="action" disabled={archive.isPending} title={t("partners.restore")} onClick={() => archive.mutate("restore")} />

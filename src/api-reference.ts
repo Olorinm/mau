@@ -1,3 +1,4 @@
+import { filePermissionPatch } from "./partner-files.js";
 import { preferencePatch } from "./preferences.js";
 import { loginInput, starterPermissionInput, teamInput } from "./starter-teams.js";
 import { guideAction } from "./onboarding.js";
@@ -135,6 +136,8 @@ export const mauApiReference: ApiRoute[] = [
   route("POST", agent + "/sessions/:sessionId/archive", "Archive a thread locally and mark existing messages read, or restore it to the list. Running threads and pending cards block archiving. New work restores it.", apiInput.sessionArchive, "chat"),
 
   route("GET", "/devices", "The owner's partners that are agents on a computer, each with whether a computer is paired and connected."),
+  { ...route("GET", agent + "/files", "Read the owner's file transfer permissions for an external partner."), scope: "owner" },
+  route("PATCH", agent + "/files", "Change external partner file permissions from the owner's browser.", filePermissionPatch, "owner"),
   route("GET", agent + "/device", "The computer paired with a partner that is an agent on it: name, platform, kernel, whether it is connected and when it last was."),
   route("POST", agent + "/device/pair", "A new pairing code for the partner and the command that uses it; the computer that pairs replaces the one paired before.", apiInput.empty, "manage"),
   route("DELETE", agent + "/device", "End the partner's pairing: its computer is disconnected.", undefined, "manage"),
