@@ -355,6 +355,27 @@ it("offers a kernel installed after the first native start, and keeps the profil
   expect(JSON.parse(files.get("providers.json")!.toString()).providers).toMatchObject([{ id: "native", kind: "native", root: "native-environments" }]);
 });
 
+it("keeps explicit AGY launch choices while optimizing managed macOS profiles", async () => {
+  const { nativeConfig } = await import("../src/cli/native-config.js");
+  const cwd = temporary(), file = join(cwd, "host.json");
+  const data = Buffer.from(JSON.stringify({ runtimes: [
+    { id: "agy", kernel: "agy", cwd },
+    { id: "custom", kernel: "agy", cwd, args: ["acp", "--process-per-session"] },
+    { id: "fallback", kernel: "agy", cwd, agyProcessMode: "per-session", agyToolTransport: "stdio" },
+  ] }));
+  writeFileSync(file, data);
+  const read = async (explicit?: string) => {
+    const { files } = await nativeConfig(new Map([["native-host.json", data]]), "@owner:localhost", undefined, explicit);
+    return JSON.parse(files.find(([name]) => name === "native-host.json")![1].toString()).runtimes;
+  };
+  const [managed, custom, fallback] = await read();
+  if (process.platform === "darwin") expect(managed).toMatchObject({ agyProcessMode: "single", agyToolTransport: "auto" });
+  else expect(managed).not.toHaveProperty("agyProcessMode");
+  expect(custom).not.toHaveProperty("agyToolTransport");
+  expect(fallback).toMatchObject({ agyProcessMode: "per-session", agyToolTransport: "stdio" });
+  expect((await read(file))[0]).not.toHaveProperty("agyProcessMode");
+});
+
 it("runs a native environment's Host only after its private files are in place, and keeps it addressed across pause and resume", async () => {
   const { createHash } = await import("node:crypto");
   const { loadConfiguration } = await import("@olorinm/agent-environment");

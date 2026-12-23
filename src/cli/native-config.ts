@@ -17,7 +17,7 @@ export async function nativeConfig(existing: Map<string, Buffer>, owner: string,
     const { available,installed,commands } = await installedKernels(cwd);
     // Every start offers the kernels installed by now, in the directory the others work in. A runtime already there
     // stays, also when its command has gone: partners may be bound to its profile, and Host reports the command.
-    const runtimes: Array<{ id: string; kernel: string; cwd: string; command?: string }> = input.runtimes ??= [];
+    const runtimes: Array<{ id: string; kernel: string; cwd: string; command?: string; args?: string[]; agyProcessMode?: string; agyToolTransport?: string }> = input.runtimes ??= [];
     const shared = new Set(runtimes.map(runtime => runtime.cwd));
     // Reserve lazy Host entries for tools installed while the starter page is open.
     // Only the auto-configured local Host can add these, never an explicit --host-config.
@@ -29,6 +29,13 @@ export async function nativeConfig(existing: Map<string, Buffer>, owner: string,
       if (existing && existing.id === kernel && command && (!existing.command || priorStandby.includes(kernel))) existing.command = command;
       if (!existing)
         runtimes.push({ kernel, id: kernel, cwd: shared.size === 1 ? [...shared][0]! : ".", ...(command ? {command} : {}) });
+    }
+    if (process.platform === "darwin") {
+      for (const runtime of runtimes) {
+        if (runtime.kernel !== "agy" || runtime.args !== undefined) continue;
+        runtime.agyProcessMode ??= "single";
+        runtime.agyToolTransport ??= "auto";
+      }
     }
   }
   if (!input.runtimes?.length) throw new DeployError("native_runtimes_missing", "No Agent Host kernels were found on this machine.", "Install a kernel or use --host-config FILE.");

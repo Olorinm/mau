@@ -62,6 +62,25 @@ For automatic version selection, the installer and `mau update` check the [relea
 A valid manifest with no newer version ends the check. If the manifest is unavailable or invalid, Mau checks GitHub Releases and uses `GITHUB_TOKEN` or `GH_TOKEN` when available.
 Downloads must match the checksum file and any checksum supplied by the manifest.
 
+## Antigravity on macOS
+
+For automatically configured local AGY profiles, Mau sets `agyProcessMode` to `single`
+and `agyToolTransport` to `auto`. Sessions of the same permission runtime share one
+AGY process. Different permission runtimes remain separate. Each tool call still
+uses the current run's grants. Explicit arguments and `--host-config` keep their
+own launch policy. No idle timer is added.
+
+On supported macOS installations Host verifies the connecting AGY process and
+serves tools over loopback HTTP. AGY stores MCP configuration, so this transport
+never places a bearer secret in that configuration. An unverified peer is refused.
+The diagnostic event `agy_transport` identifies the selected mode and transport.
+
+To keep one AGY process but use the previous tool bridge, set `agyToolTransport`
+to `stdio` on the AGY runtime in the native host config. To restore per-session
+workers, set `agyProcessMode` to `per-session` with `auto` or `stdio`. Restart
+when idle. Keep runtime IDs, permission choices, commands, arguments, tools and
+workspaces unchanged when switching. Existing bindings remain valid.
+
 ## Recover local usage metadata
 
 On a native installation, Mau can match recorded usage to local Codex and Antigravity CLI
