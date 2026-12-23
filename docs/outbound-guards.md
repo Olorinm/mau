@@ -19,7 +19,7 @@ Mau ignores unknown top-level adapter settings. Rules and their selectors reject
 
 ## Partner files over Host Link
 
-The optional `partnerFiles` map uses exact partner UUIDs. Omitted peers and omitted directions are denied. The first peer below can only send files back to Mau. For the second peer, Mau can send scanned UTF-8 text and explicitly approved MP4 files. The peer may also return files. Use a guard that implements both operations shown below.
+The optional `partnerFiles` map controls file permissions by exact partner UUID. Both directions default to false. The first peer below can send and receive text files without a content guard. The second has the same permissions, a matching guard and an MP4 allowlist. Use a guard that implements both operations shown below.
 
 ```json
 {
@@ -31,9 +31,9 @@ The optional `partnerFiles` map uses exact partner UUIDs. Omitted peers and omit
     }
   ],
   "partnerFiles": {
-    "11111111-1111-4111-8111-111111111111": { "receive": true },
+    "11111111-1111-4111-8111-111111111111": { "send": true, "receive": true },
     "5c06ee8e-d48a-4e2d-a4e8-f1d48d50ecda": {
-      "send": "allow",
+      "send": true,
       "receive": true,
       "binary": [{ "extension": ".mp4", "mime": "video/mp4" }],
       "textBytes": 16777216,
@@ -43,9 +43,11 @@ The optional `partnerFiles` map uses exact partner UUIDs. Omitted peers and omit
 }
 ```
 
-* Send defaults to “deny”. Use “scan” for UTF-8 text only. “allow” additionally enables listed binary formats. The declared MIME, suffix and header signature must agree. Supported formats are PNG, JPEG, GIF, WebP, MP4, QuickTime, WebM, PDF, ZIP, MP3 and WAV. Binary permission allows unscanned contents, including arbitrary embedded data. Enable only trusted formats and destinations. Received files remain untrusted.
-* Text requires matching guards with file.upload support. Mau checks a frozen snapshot for both path and attachmentId inputs during preflight and again before granting HTTP downloads. A guard receives payload.files with paths, sizes and SHA-256 digests. Missing scanner support, malformed output or timeout fails closed. The independent file check has four slots and a 30 s budget by default (100–120000 ms). The 16 MiB per-text-file limit rejects larger files with file_text_scan_limit before a guard is started. It can be raised to 256 MiB. Ordinary messages retain the shorter timeout below.
-* Check roster files.send, files.receive, files.text and files.binary while the linked runtime is online. Each message allows 16 files, 256 MiB each and 512 MiB total. Use message.attachments with one workspace-relative path or one attachmentId from the active conversation per entry. Text is optional. Returned files are placed in the sender’s workspace under `.agent-host/attachments/<sessionId>/<sha256>/<name>`. The model receives file metadata and readable paths. Web displays file cards and previews safe formats. The macOS app can open a downloaded file on request.
+* `send` allows Mau to send UTF-8 text files. `receive` independently allows files to come back. To receive only, set `{"receive": true}`. Keep `"outboundGuards": []` when the service has no guards. For pre-release configurations, replace the old `"deny"` value with `false` and `"scan"` or `"allow"` with `true`. Verify the guard selectors before migrating a peer that needs scanning.
+* The same `outboundGuards` selectors apply to messages and files. A match runs `agent.message` on messages and `file.upload` on outbound text files. All matches must allow the transfer. Missing `file.upload` support, errors or timeouts stop the transfer. Both `path` and `attachmentId` use frozen snapshots at preflight and before granting HTTP downloads. The guard receives `payload.files` with paths, sizes and SHA-256 digests.
+* Without a match, text files go directly through normal format and size validation up to 256 MiB. Only matched text files use `textBytes` (16 MiB by default, up to 256 MiB) and `scanTimeoutMs` (30 s by default, 100–120000 ms). Oversize text fails with `file_text_scan_limit` before a guard starts. The file scanner has four independent slots.
+* For every peer, binary formats require explicit `binary` entries. The declared MIME, suffix and header signature must agree. Supported formats are PNG, JPEG, GIF, WebP, MP4, QuickTime, WebM, PDF, ZIP, MP3 and WAV. Binary permission allows unscanned contents, including arbitrary embedded data. Enable only trusted formats and destinations. Received files remain untrusted.
+* Check `partners.roster` for `files.send`, `files.receive`, `files.text` and `files.binary` while the linked runtime is online. `files.scanText` reports whether the guard applies and `files.textBytes` gives the effective text limit. These values describe configured permissions. The guard verifies its capabilities at transfer time. Each message allows 16 files, 256 MiB each and 512 MiB total. Use message.attachments with one workspace-relative path or one attachmentId from the active conversation per entry. Text is optional. Returned files are placed in the sender’s workspace under `.agent-host/attachments/<sessionId>/<sha256>/<name>`. The model receives file metadata and readable paths. Web displays file cards and previews safe formats. The macOS app can open a downloaded file on request.
 
 ## Process protocol
 

@@ -22,9 +22,10 @@ const hash = async (path: string) => {
   return sha.digest("hex");
 };
 
-it.skipIf(!process.env.CLAUDE_CHANNEL_ROOT)(
-  "sends frozen workspace files via OpenSSH and imports reply files into the sender and Web",
-  async () => {
+it.skipIf(!process.env.CLAUDE_CHANNEL_ROOT).each(["unguarded", "guarded", "message-only"])(
+  "checks %s delivery through native partner tools, OpenSSH and Web",
+  async (mode) => {
+    const guarded = mode !== "unguarded";
     const remote = await terminal(resolve(process.env.CLAUDE_CHANNEL_ROOT!), cleanup);
     const cwd = join(remote.home, "sender"),
       token = randomUUID(),
@@ -79,13 +80,17 @@ it.skipIf(!process.env.CLAUDE_CHANNEL_ROOT)(
     const fs=require("node:fs"), v=JSON.parse(fs.readFileSync(0,"utf8"));
     const blocked=v.operation==="file.upload" && v.payload.files.some(f=>fs.readFileSync(f.path,"utf8").includes("PRIVATE"));
     if(v.operation==="file.upload") fs.appendFileSync(process.argv[1],v.phase+" "+blocked+"\\n");
-    console.log(JSON.stringify(v.operation==="capabilities"?{version:1,policyVersion:"test",operations:["agent.message","file.upload"]}:
+    if(v.operation==="agent.message") fs.appendFileSync(process.argv[1],"message "+v.phase+"\\n");
+    const operations=process.argv[2]==="message-only"?["agent.message"]:["agent.message","file.upload"];
+    console.log(JSON.stringify(v.operation==="capabilities"?{version:1,policyVersion:"test",operations}:
       blocked?{version:1,decision:"block",code:"private"}:{version:1,decision:"allow"}));
   `;
     privateFile(join(f.directory, "outbound-guards.json"), {
-      outboundGuards: [{ command: [process.execPath, "-e", script, audit], match: { agentId: id }, timeoutMs: 5000 }],
+      outboundGuards: guarded
+        ? [{ command: [process.execPath, "-e", script, audit, mode], match: { agentId: id }, timeoutMs: 5000 }]
+        : [],
       partnerFiles: {
-        [id]: { send: "allow", receive: true, textBytes: 64, binary: [{ mime: "video/mp4", extension: ".mp4" }] },
+        [id]: { send: true, receive: true, textBytes: 64, binary: [{ mime: "video/mp4", extension: ".mp4" }] },
       },
     });
     await f.restart();
@@ -125,27 +130,47 @@ it.skipIf(!process.env.CLAUDE_CHANNEL_ROOT)(
     expect(roster.partners.find((p: any) => p.id === id || p.name === "Remote").files).toMatchObject({
       send: true,
       receive: true,
-      textBytes: 64,
+      text: true,
+      scanText: guarded,
+      textBytes: guarded ? 64 : 256 * 1024 ** 2,
     });
-    const message = (...attachments: any[]) => call({ message: { to: "Remote", text: "", attachments } });
-    expect(await message({ attachmentId: secret.attachmentId })).toMatchObject({ code: "file_content_blocked" });
-    await writeFile(join(cwd, "large.txt"), "x".repeat(65));
-    expect(await message({ path: "large.txt" })).toMatchObject({ code: "file_text_scan_limit" });
-    await writeFile(join(cwd, "notes.txt"), "ok");
+    const message = (...attachments: any[]) =>
+      call({ message: { to: "Remote", text: guarded ? "" : "Send these files", attachments } });
+    if (mode === "message-only") {
+      expect(await message({ attachmentId: secret.attachmentId })).toMatchObject({ code: "guard_unavailable" });
+      expect(f.mau.partners.messages(alice)).toHaveLength(0);
+      return;
+    }
+    if (guarded) {
+      expect(await message({ attachmentId: secret.attachmentId })).toMatchObject({ code: "file_content_blocked" });
+      await writeFile(join(cwd, "large.txt"), "x".repeat(65));
+      expect(await message({ path: "large.txt" })).toMatchObject({ code: "file_text_scan_limit" });
+    }
+    // Cross the default 16 MiB scan ceiling as well as this peer's configured 64-byte threshold.
+    const notes = guarded ? "ok" : "PRIVATE" + "x".repeat(16 * 1024 ** 2);
+    await writeFile(join(cwd, "notes.txt"), notes);
     const source = join(cwd, "clip.mp4"),
       fd = await open(source, "wx");
     await fd.truncate(Number(process.env.TEST_MIB ?? 1) * 1024 ** 2);
     await fd.write(Buffer.from("000000186674797069736f6d", "hex"));
     await fd.close();
     const sha = await hash(source);
-    const receipt = await message({ path: "notes.txt" }, { path: "clip.mp4" });
+    const receipt = await message(
+      { path: "notes.txt" },
+      { path: "clip.mp4" },
+      ...(guarded ? [] : [{ attachmentId: secret.attachmentId }]),
+    );
     expect(receipt).toMatchObject({ messageId: expect.any(String) });
     held.resolve();
     const request = (await remote.read()).params;
     const { ticket } = request.meta;
     const inbox = join(remote.cwd, "inbox", ticket);
     expect(await hash(join(inbox, "02-clip.mp4"))).toBe(sha);
-    expect(await readFile(join(inbox, "01-notes.txt"), "utf8")).toBe("ok");
+    expect(await hash(join(inbox, "01-notes.txt"))).toBe(await hash(join(cwd, "notes.txt")));
+    if (!guarded) {
+      expect(request.content).toContain("Send these files");
+      expect(await readFile(join(inbox, "03-secret.txt"), "utf8")).toBe("PRIVATE");
+    }
     const out = join(remote.cwd, "outbox", ticket);
     await copyFile(join(inbox, "02-clip.mp4"), join(out, "return.mp4"));
     await writeFile(join(out, "report.html"), "<script>window.foreign = true</script>");
@@ -197,9 +222,17 @@ it.skipIf(!process.env.CLAUDE_CHANNEL_ROOT)(
     expect(await hash(await download.path())).toBe(await hash(files[1].path));
     // The macOS wrapper receives an explicit opt-in for this Blob only. Ordinary Web downloads stay unchanged.
     await page.evaluate(() => {
-      Object.defineProperty(window, "webkit", { value: { messageHandlers: {
-        mauNative: { postMessage: (message: unknown) => { (window as any).opened = message; } },
-      } } });
+      Object.defineProperty(window, "webkit", {
+        value: {
+          messageHandlers: {
+            mauNative: {
+              postMessage: (message: unknown) => {
+                (window as any).opened = message;
+              },
+            },
+          },
+        },
+      });
     });
     await card("preview.webm").click();
     await see(panel.locator("video")).toHaveJSProperty("videoWidth", 300);
@@ -209,7 +242,8 @@ it.skipIf(!process.env.CLAUDE_CHANNEL_ROOT)(
       panel.getByRole("button", { name: "在本机打开", exact: true }).click(),
     ]);
     expect(await page.evaluate(() => (window as any).opened)).toMatchObject({
-      action: "openDownload", url: expect.stringMatching(/^blob:/),
+      action: "openDownload",
+      url: expect.stringMatching(/^blob:/),
     });
     expect(await hash(await opened.path())).toBe(await hash(files[2].path));
     const [upload] = await Promise.all([
@@ -225,9 +259,19 @@ it.skipIf(!process.env.CLAUDE_CHANNEL_ROOT)(
     await see(card("notes.txt")).toBeVisible();
     await see(card("return.mp4")).toBeVisible();
     expect(JSON.stringify([turns[1].input, turns[1].toolOutput, reply.display, reply.text])).not.toContain("window.foreign");
-    expect((await readFile(audit, "utf8")).trim().split("\n")).toEqual(
-      expect.arrayContaining(["preflight true", "preflight false", "dispatch false"]),
-    );
+    if (guarded) {
+      expect((await readFile(audit, "utf8")).trim().split("\n")).toEqual(
+        expect.arrayContaining([
+          "message preflight",
+          "message dispatch",
+          "preflight true",
+          "preflight false",
+          "dispatch false",
+        ]),
+      );
+    } else {
+      await expect(readFile(audit)).rejects.toMatchObject({ code: "ENOENT" });
+    }
   },
   240000,
 );

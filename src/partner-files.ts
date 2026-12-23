@@ -48,54 +48,54 @@ const signature: Record<string, (b: Buffer) => boolean> = {
   "audio/wav": (b) => b.toString("latin1", 0, 4) === "RIFF" && b.toString("latin1", 8, 12) === "WAVE",
   "audio/mpeg": (b) => b.toString("latin1", 0, 3) === "ID3" || (b[0] === 255 && (b[1]! & 224) === 224),
 };
-export const fileRule = z
-  .strictObject({
-    send: z.enum(["deny", "scan", "allow"]).default("deny"),
-    receive: z.boolean().default(false),
-    binary: z
-      .array(
-        z
-          .strictObject({ mime: z.string(), extension: z.string().regex(/^\.[a-z0-9]{1,12}$/) })
-          .refine((pair) => !!signature[pair.mime] && mime[pair.extension] === pair.mime),
-      )
-      .max(32)
-      .default([]),
-    textBytes: z
-      .number()
-      .int()
-      .min(1)
-      .max(ATTACHMENT_LIMITS.uploadBytes)
-      .default(16 * 1024 ** 2),
-    scanTimeoutMs: z.number().int().min(100).max(120000).default(30000),
-  })
-  .refine((value) => value.send === "allow" || !value.binary.length);
+export const fileRule = z.strictObject({
+  send: z.boolean().default(false),
+  receive: z.boolean().default(false),
+  binary: z
+    .array(
+      z
+        .strictObject({ mime: z.string(), extension: z.string().regex(/^\.[a-z0-9]{1,12}$/) })
+        .refine((pair) => !!signature[pair.mime] && mime[pair.extension] === pair.mime),
+    )
+    .max(32)
+    .default([]),
+  textBytes: z
+    .number()
+    .int()
+    .min(1)
+    .max(ATTACHMENT_LIMITS.uploadBytes)
+    .default(16 * 1024 ** 2),
+  scanTimeoutMs: z.number().int().min(100).max(120000).default(30000),
+});
 export type FileRule = z.infer<typeof fileRule>;
 export const closedFiles = fileRule.parse({});
 export const blockFile = (rule: string): never => {
   throw new OutboundBlockedError("policy_block", rule);
 };
-export function fileCapabilities(policy = closedFiles, online = false, scanner = false) {
-  const binary = policy.send === "allow" && online ? policy.binary : [];
+export function fileCapabilities(policy = closedFiles, online = false, guarded = false) {
+  const send = online && policy.send;
   return {
-    send: online && policy.send !== "deny" && (scanner || !!binary.length),
+    send,
     receive: online && policy.receive,
-    text: online && policy.send !== "deny" && scanner,
-    binary,
+    text: send,
+    scanText: send && guarded,
+    binary: send ? policy.binary : [],
     maxFileBytes: ATTACHMENT_LIMITS.uploadBytes,
     maxMessageBytes: ATTACHMENT_LIMITS.messageBytes,
     maxFiles: ATTACHMENT_LIMITS.perMessage,
-    textBytes: policy.textBytes,
+    textBytes: guarded ? policy.textBytes : ATTACHMENT_LIMITS.uploadBytes,
   };
 }
-export async function needsScan(file: FileSnapshot, policy: FileRule): Promise<boolean> {
+
+/** Format permissions apply even when no content guard is installed. */
+export async function classifyFile(
+  file: FileSnapshot,
+  limits: ReturnType<typeof fileCapabilities>,
+): Promise<"text" | "binary"> {
   const ext = extname(file.name).toLowerCase();
   const binary = signature[file.contentType];
   if (binary || signature[fileType(file.name)]) {
-    if (
-      !binary ||
-      policy.send !== "allow" ||
-      !policy.binary.some((item) => item.extension === ext && item.mime === file.contentType)
-    )
+    if (!binary || !limits.binary.some((item) => item.extension === ext && item.mime === file.contentType))
       return blockFile("file_binary_denied");
     const fd = await open(file.path, "r");
     try {
@@ -104,9 +104,9 @@ export async function needsScan(file: FileSnapshot, policy: FileRule): Promise<b
     } finally {
       await fd.close();
     }
-    return false;
+    return "binary";
   }
-  if (file.size > policy.textBytes) return blockFile("file_text_scan_limit");
+  if (limits.scanText && file.size > limits.textBytes) return blockFile("file_text_scan_limit");
   const utf8 = new TextDecoder("utf8", { fatal: true });
   try {
     for await (const chunk of createReadStream(file.path)) {
@@ -118,5 +118,5 @@ export async function needsScan(file: FileSnapshot, policy: FileRule): Promise<b
     if (e instanceof TypeError) return blockFile("file_binary_denied");
     throw e;
   }
-  return true;
+  return "text";
 }

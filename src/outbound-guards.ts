@@ -1,4 +1,4 @@
-import { blockFile, closedFiles, fileRule, fileCapabilities, needsScan, type FileRule } from "./partner-files.js";
+import { blockFile, closedFiles, fileRule, fileCapabilities, classifyFile, type FileRule } from "./partner-files.js";
 import type { LinkFilePolicy, FileSnapshot } from "@agent-router/server";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -95,7 +95,8 @@ export class OutboundGuards {
     const revision = createHash("sha256")
       .update(JSON.stringify([policy, entries]))
       .digest("hex");
-    const { send, receive } = this.files(peer.agentId, true);
+    const limits = fileCapabilities(policy, true, entries.length > 0);
+    const { send, receive } = limits;
     return {
       revision,
       send,
@@ -103,14 +104,13 @@ export class OutboundGuards {
       check: async ({ direction, phase, files }) => {
         if (direction === "receive") return receive ? "allow" : blockFile("file_receive_disabled");
         if (!send) return blockFile("file_send_disabled");
+        const text: FileSnapshot[] = [];
+        for (const file of files) if (await classifyFile(file, limits) === "text") text.push(file);
+        if (!limits.scanText || !text.length) return "allow";
         if (this.scanning >= 4) throw unavailable();
         this.scanning++;
         try {
           const deadline = Date.now() + policy.scanTimeoutMs;
-          const text: FileSnapshot[] = [];
-          for (const file of files) if (await needsScan(file, policy)) text.push(file);
-          if (!text.length) return "allow";
-          if (!entries.length) return blockFile("file_scanner_required");
           const payload = {
             directories: [],
             files: text.map((f) => ({

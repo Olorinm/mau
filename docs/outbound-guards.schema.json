@@ -11,11 +11,12 @@
       "additionalProperties": {
         "type": "object", "additionalProperties": false,
         "properties": {
-          "send": { "enum": ["deny", "scan", "allow"], "default": "deny" },
+          "send": { "type": "boolean", "default": false },
           "receive": { "type": "boolean", "default": false },
-          "textBytes": { "type": "integer", "minimum": 1, "maximum": 268435456, "default": 16777216 },
-          "scanTimeoutMs": { "type": "integer", "minimum": 100, "maximum": 120000, "default": 30000 },
+          "textBytes": { "description": "Per-file UTF-8 scan limit, used only for peers with a matching outbound guard.", "type": "integer", "minimum": 1, "maximum": 268435456, "default": 16777216 },
+          "scanTimeoutMs": { "description": "Total budget for matching file.upload guards in one check.", "type": "integer", "minimum": 100, "maximum": 120000, "default": 30000 },
           "binary": {
+            "description": "Allowed outbound binary formats. Applies with or without guards.",
             "type": "array", "maxItems": 32, "default": [],
             "items": {
               "type": "object", "additionalProperties": false, "required": ["extension", "mime"],
@@ -25,9 +26,7 @@
               }
             }
           }
-        },
-        "if": { "properties": { "binary": { "minItems": 1 } }, "required": ["binary"] },
-        "then": { "required": ["send"], "properties": { "send": { "const": "allow" } } }
+        }
       }
     },
     "outboundGuards": {
