@@ -1921,6 +1921,10 @@
   font-size: 15px;
   padding: 0;
 }
+.thread-question-write :is(input, textarea):focus {
+  outline: none;
+  box-shadow: none;
+}
 .thread-question-write textarea { resize: vertical; max-height: 18dvh; }
 .thread-question-write :is(input, textarea)::placeholder { color: var(--c-muted); opacity: 0.8; }
 .thread-question-actions { display: inline-flex; flex: none; align-items: center; gap: 6px; }

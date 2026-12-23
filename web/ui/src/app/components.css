@@ -40,6 +40,7 @@
 }
 
 .modal-card {
+  outline: 0;
   box-sizing: border-box;
   min-width: 0;
   max-width: 100%;

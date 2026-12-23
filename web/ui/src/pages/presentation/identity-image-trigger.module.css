@@ -52,7 +52,7 @@
   background: var(--c-surface-hover);
   box-shadow: var(--shadow-sm);
   color: var(--c-text-2);
-  outline: 2px solid var(--c-focus-ring);
+  outline: 2px solid var(--c-surface);
 }
 
 .trigger:hover .badge {
@@ -60,6 +60,9 @@
   color: var(--c-text);
 }
 
+.trigger:focus-visible {
+  outline: 0;
+}
 
 .trigger:focus-visible .preview {
   box-shadow: var(--focus-ring);

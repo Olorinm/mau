@@ -199,6 +199,11 @@ button.agent-list-row-main:focus-visible {
   display: inline-flex;
   color: var(--c-text-secondary);
 }
+.agent-select-positioner,
+.agent-select-popup,
+.agent-select-item {
+  outline: 0;
+}
 .agent-select-positioner {
   z-index: calc(var(--z-modal) + 10);
 }
@@ -438,6 +443,9 @@ button.agent-list-row-main:focus-visible {
 .agent-detail-hero > :first-child:not(h2) {
   margin-bottom: 8px;
 }
+.agent-detail-hero :is(h1, h2) {
+  outline: 0;
+}
 .agent-detail-hero h2 {
   margin: 0;
   font-size: var(--fs-page-title);
@@ -481,6 +489,7 @@ button.agent-list-row-main:focus-visible {
 /* Modals */
 .agent-modal,
 .agent-settings-dialog {
+  outline: 0;
   position: fixed;
   top: 50%;
   left: 50%;

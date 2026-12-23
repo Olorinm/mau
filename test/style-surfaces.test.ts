@@ -209,7 +209,13 @@ for (const mode of ["light", "dark", "system"] as const) for (const width of [39
     }
     await capture(page, `${prefix}-settings`); await pageSurface(settings, mode !== "light");
     const language = settings.getByRole("combobox", { name: "语言" }); await language.click();
-    await see(page.getByRole("listbox")).toBeVisible(); await capture(page, `${prefix}-language-menu`);
+    const popup = page.getByRole("listbox");
+    await see(popup).toBeVisible();
+    await page.keyboard.press("ArrowDown");
+    for (const target of [settings, popup, popup.locator("[data-highlighted]").first()]) {
+      await see(target).toHaveCSS("outline-style", "none");
+    }
+    await capture(page, `${prefix}-language-menu`);
     await page.keyboard.press("Escape"); await language.focus();
     await capture(page, `${prefix}-keyboard-focus`);
     await page.evaluate(() => { location.hash = "#/settings/connectors"; });

@@ -20,8 +20,8 @@ p {
   margin: 0;
 }
 
-/* Text controls own their edge. Only keyboard navigation of actions gets a detached ring. */
-:focus-visible:not(:where(input, textarea, select, [contenteditable], [role="combobox"])) {
+/* A low-specificity fallback lets controls with a built-in focus state own their edge. */
+:where(:focus-visible:not(input, textarea, select, [contenteditable], [role="combobox"])) {
   outline: 2px solid var(--c-focus-ring);
   outline-offset: 2px;
 }

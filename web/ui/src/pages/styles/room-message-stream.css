@@ -67,7 +67,8 @@
 }
 
 .room-chat-avatar-button:focus-visible {
-  box-shadow: var(--room-dialog-field-focus-shadow);
+  outline: 0;
+  box-shadow: 0 0 0 2px var(--c-focus-ring);
 }
 
 .room-chat-content {

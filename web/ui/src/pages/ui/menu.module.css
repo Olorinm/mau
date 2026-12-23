@@ -1,3 +1,9 @@
+.positioner,
+.popup,
+.item {
+  outline: 0;
+}
+
 .positioner {
   z-index: var(--z-toast);
   max-width: calc(100vw - var(--sp-6));

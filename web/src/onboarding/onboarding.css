@@ -222,7 +222,7 @@
 .mau-roster-seat { opacity: 0.9; }
 .mau-roster-seat .mau-roster-name { color: var(--c-text-tertiary); font-weight: var(--fw-medium); }
 .mau-roster-seat .mau-roster-preview { color: var(--c-action, var(--c-link)); }
-.mau-roster-seat-figure { display: inline-grid; flex: none; place-items: center; border-radius: 50%; outline: 1px dashed var(--c-line-12); outline-offset: 2px; }
+.mau-roster-seat-figure { display: inline-grid; flex: none; place-items: center; border-radius: 50%; outline: 1px dashed var(--c-line-12); outline-offset: -1px; }
 .mau-roster-seat-figure .agent-pixel-avatar { scale: 0.72; }
 
 @media (max-width: 640px) {
