@@ -62,7 +62,7 @@ it("enabled partner tools cross the native Host call boundary with the run's own
   expect(await host.calls("run")).toEqual(pending); expect(asked).toHaveLength(0); expect(resolved).toHaveLength(0);
   delete pending[0].namespace;
   await host.calls("run");
-  expect(asked).toEqual([[admission, { roster: { owner: "bob" } }, "roster"]]);
+  expect(asked).toEqual([[admission, { roster: { owner: "bob" } }, "roster", "run"]]);
   expect(JSON.parse(resolved[0].contentItems[0].text)).toEqual({ you: { name: "helper" }, partners: [] });
   pending = [{ ...pending[0], id: "create-rule", name: "proactive_work", input: { action: "create", rule: {
     name: "Daily preparation", goal: "Prepare the daily plan", targetSessionId: "owner-main",

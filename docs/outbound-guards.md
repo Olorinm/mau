@@ -15,7 +15,47 @@ Mau reads `outbound-guards.json` beside the service's `mau.json` at startup. The
 }
 ```
 
-Mau ignores unknown top-level adapter settings. Rules and their selectors reject unknown fields. Use a stable agent UUID for a per-agent selector such as `{"agentId":"5c06ee8e-d48a-4e2d-a4e8-f1d48d50ecda"}`. Selectors are exclusive within a rule. Every matching command must allow the operation, in file order. The first rejection or fault stops that check. The list defaults to no protection if the file is absent. An invalid file fails startup. V1 rejects installation on managed or plain HTTP Hosts. A guide path is shown to sending agents. Give them read access to that guide only. Editing the configuration requires restarting Mau. The next eligible roster includes the new hint when its text changes.
+Mau ignores unknown top-level adapter settings. Rules and their selectors reject unknown fields. Use a stable agent UUID for a per-agent selector such as `{"agentId":"5c06ee8e-d48a-4e2d-a4e8-f1d48d50ecda"}`. Selectors are exclusive within a rule. Every matching command must allow the operation, in file order. The first rejection or fault stops that check. With no configuration, ordinary text messages have no guard and Host Link files are disabled in both directions. An invalid file fails startup. V1 rejects installation on managed or plain HTTP Hosts. A guide path is shown to sending agents. Give them read access to that guide only. Editing the configuration requires restarting Mau. The next eligible roster includes the new hint when its text changes.
+
+## File transfers in the owner console
+
+Open an external partner’s profile and choose **Configuration → File transfers**. Receiving and sending are independent. Sending can be off, text only, text and images, text and media, text and PDF, or common files (also includes ZIP). A custom allowlist inherited from configuration is displayed with its extensions. Changing only the receive setting keeps that allowlist. Switching sending off clears the list. When a guard matches, adding unscanned binary formats asks for confirmation. The protection indicator is read-only.
+
+Mau uses the UUID entry in `partnerFiles` as the initial permissions. On the first edit, Mau saves the complete set of permissions (send, receive and binary formats) in its state database. That saved record takes precedence across restarts. Deleting the partner removes it. Guard commands, matching rules, text limits and scan timeouts always come from the trusted configuration file. Changes to those settings require a restart.
+
+The signed-in owner’s Web or Mac client uses `GET` and `PATCH /_mau/v1/agents/:id/files`. A write requires a same-origin browser request. Service tokens, including owner-level service tokens, and access-token scopes cannot change these settings. No partner tool can write them. Each save changes the grant revision immediately. Subsequent requests check the saved permissions and stale grants expire, including after turning a permission back on. Files already transferred are unaffected.
+
+## Partner files over Host Link
+
+The optional `partnerFiles` map controls file permissions by exact partner UUID. Both directions default to false. The first peer below can send and receive text files without a content guard. The second has the same permissions, a matching guard and an MP4 allowlist. Use a guard that implements both operations shown below.
+
+```json
+{
+  "outboundGuards": [
+    {
+      "match": { "agentId": "5c06ee8e-d48a-4e2d-a4e8-f1d48d50ecda" },
+      "command": ["/opt/guards/outbound-guard"],
+      "timeoutMs": 3000
+    }
+  ],
+  "partnerFiles": {
+    "11111111-1111-4111-8111-111111111111": { "send": true, "receive": true },
+    "5c06ee8e-d48a-4e2d-a4e8-f1d48d50ecda": {
+      "send": true,
+      "receive": true,
+      "binary": [{ "extension": ".mp4", "mime": "video/mp4" }],
+      "textBytes": 16777216,
+      "scanTimeoutMs": 30000
+    }
+  }
+}
+```
+
+* `send` allows Mau to send UTF-8 text files. `receive` independently allows files to come back. To receive only, set `{"receive": true}`. Keep `"outboundGuards": []` when the service has no guards. For pre-release configurations, replace the old `"deny"` value with `false` and `"scan"` or `"allow"` with `true`. Verify the guard selectors before migrating a peer that needs scanning.
+* The same `outboundGuards` selectors apply to messages and files. A match runs `agent.message` on messages and `file.upload` on outbound text files. All matches must allow the transfer. Missing `file.upload` support, errors or timeouts stop the transfer. Both `path` and `attachmentId` use frozen snapshots at preflight and before granting HTTP downloads. The guard receives `payload.files` with paths, sizes and SHA-256 digests.
+* Without a match, text files go directly through normal format and size validation up to 256 MiB. Only matched text files use `textBytes` (16 MiB by default, up to 256 MiB) and `scanTimeoutMs` (30 s by default, 100–120000 ms). Oversize text fails with `file_text_scan_limit` before a guard starts. The file scanner has four independent slots.
+* For every peer, binary formats require explicit `binary` entries. The declared MIME, suffix and header signature must agree. Supported formats are PNG, JPEG, GIF, WebP, MP4, QuickTime, WebM, PDF, ZIP, MP3 and WAV. Binary permission allows unscanned contents, including arbitrary embedded data. Enable only trusted formats and destinations. Received files remain untrusted.
+* Check `partners.roster` for `files.send`, `files.receive`, `files.text` and `files.binary` while the linked runtime is online. `files.scanText` reports whether the guard applies and `files.textBytes` gives the effective text limit. These values describe configured permissions. The guard verifies its capabilities at transfer time. Each message allows 16 files, 256 MiB each and 512 MiB total. Use message.attachments with one workspace-relative path or one attachmentId from the active conversation per entry. Text is optional. Returned files are placed in the sender’s workspace under `.agent-host/attachments/<sessionId>/<sha256>/<name>`. The model receives file metadata and readable paths. Web displays file cards and previews safe formats. The macOS app can open a downloaded file on request.
 
 ## Process protocol
 
@@ -62,4 +102,12 @@ A valid refusal gives `policy_block`. A nonzero exit, timeout, invalid response,
 
 ## Delivery
 
-For linked partners, `partners.message` requires explicit text by default. Set `forwardOwner:true` only to include the original words. Managed partners still forward them by default. Discussion keeps verbatim content and preflights all participants before recording the round. An initial `sent` receipt means queued. A dispatch refusal arrives through the normal settlement feed. V1 checks neither inbound replies nor replies to human channels. It provides no control over other SSH clients, network tools, policy code or the operating system.
+A message to a linked partner needs explicit text, an attachment or forwarded owner words. Set `forwardOwner:true` only to include the original words. Managed partners still forward them by default. Discussion keeps verbatim content and preflights all participants before recording the round. An initial `sent` receipt means queued. A dispatch refusal arrives through the normal settlement feed. V1 checks neither inbound replies nor replies to human channels. It provides no control over other SSH clients, network tools, policy code or the operating system.
+
+## Isolated round-trip check
+
+Build the matching Agent Kit packages, install them into Mau and the Claude Channel adapter, build the terminal bundles and run `npm run build:web`. Install ssh2 1.17 in the adapter's test environment and Playwright Chromium in Mau. The opt-in test starts temporary local Hosts, a loopback SSH server and a browser. A scripted local runtime calls the real partners tool and a scripted MCP client answers the installed terminal. No model credentials or deployment are needed.
+
+```sh
+CLAUDE_CHANNEL_ROOT=../claude-channel TEST_MIB=256 npm test -- test/partner-files.test.ts
+```

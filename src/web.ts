@@ -11,6 +11,7 @@ export function webConsole(root: string): express.RequestHandler {
     "connect-src 'self'",
     // blob: shows ledger attachment images, which are fetched with the bearer header (agent-router ADR 0005 16.5).
     "img-src 'self' data: blob:",
+    "media-src 'self' blob:",
     // React and the shared UI set dynamic sizes through style attributes.
     "style-src 'self' 'unsafe-inline'",
     "script-src 'self'",

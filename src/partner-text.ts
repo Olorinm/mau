@@ -19,7 +19,7 @@ export const PARTNERS_DESCRIPTION = [
   "Choose one partner operation. Check roster for duties and recent sessions.",
   "For message, internal partners receive the owner's original request by default. For external partners write a self-contained text. Use forwardOwner only when the original words should be shared. Respect the partner's professional judgment. Reuse the recipient's session for related work.",
   "For discuss, stay neutral. The system sends the owner's words for independent answers and exchanges unedited replies in later rounds. Never prescribe options, priorities or a preferred answer.",
-  "Share file paths only within a shared workspace. Recruit only for ongoing duties and dismiss only at the owner's request.",
+  "Use message.attachments for files. Check roster files before external delivery. Share bare paths only within a shared workspace. Recruit only for ongoing duties and dismiss only at the owner's request.",
   "Delivered results are final. Failed work is not retried automatically.",
 ].join("\n");
 
@@ -49,7 +49,7 @@ export const KERNEL_KEPT = "This partner already runs on a kernel, which cannot 
  * mean and what it cannot see.
  */
 export const EXTERNAL_PARTNERS = "A partner listed with external: true is an agent on the owner's own computer, not in your environment. " +
-  "It cannot access your local files or history. Only reference files it can access. " +
+  "It cannot browse your files or history. Send attachments only when files.send is true. " +
   "With status offline a message waits until that computer reconnects (tell the owner); with status unpaired nothing can be sent. " +
   "It is connected by the owner, cannot be recruited, and does not message other partners.";
 

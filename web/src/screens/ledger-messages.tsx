@@ -46,6 +46,7 @@ import { AgentDetail } from "./agent-detail";
 import { CreateAgentDialog } from "./create-agent";
 import { PurgeChatDialog } from "./purge-chat-dialog";
 import { OPEN_THREADS, newestPages, openThreads, withPage, type ThreadBook } from "./thread-paging";
+import { nativeBridge } from "./resource-open";
 import { AttachmentImage } from "./attachment-image";
 import { liveViewUrl } from "../api/live-view";
 import {OpenWorkspace,WorkspaceSideView,type WorkspaceTarget} from "./workspace";
@@ -326,9 +327,10 @@ function LedgerTurnSurface({ api, chatId, turn, token, fallback, onInsertPrompt,
   return <TaskSurface key={turn.turnId} task={task} token={token} agentId={turn.agentId} fallback={fallback} onInsertPrompt={onInsertPrompt} controls={controls} partnerLink={partnerLink} waiting={waiting} incoming={incoming} />;
 }
 
-async function saveAttachment(api: LedgerApi, ref: AttachmentRef) {
+async function saveAttachment(api: LedgerApi, ref: AttachmentRef, open = false) {
   const url = URL.createObjectURL(await api.downloadAttachment(ref));
   const link = document.createElement("a");
+  if (open) nativeBridge()?.postMessage({ action: "openDownload", url });
   link.href = url; link.download = ref.name; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
@@ -372,7 +374,7 @@ function LedgerAttachments({ api, attachments, onError, onPreview }: { api: Ledg
 export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, limits }: {
   session: Session; initialAgentId?: string | undefined; onStartHandled?(): void;
   /** `GET /me` attachment limits (ADR 0005 16.5). */
-  limits?: { bytes: number; perMessage: number } | undefined;
+  limits?: { bytes: number; perMessage: number; messageBytes?: number } | undefined;
 }) {
   const { t, language } = useI18n();
   const zh = language === "zh-CN";
@@ -416,7 +418,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const limitsRef = useRef(limits);
   limitsRef.current = limits;
   const uploads = useMemo(() => new AttachmentDrafts((file, name, options) => api.uploadAttachment(file, name, options), {
-    limits: () => limitsRef.current ?? { bytes: 25 * 1024 * 1024, perMessage: 10 },
+    limits: () => limitsRef.current ?? { bytes: 256 * 1024 * 1024, perMessage: 16 },
     preview: (file) => URL.createObjectURL(file), revoke: (url) => URL.revokeObjectURL(url),
   }), [api]);
   useSyncExternalStore(uploads.subscribe, uploads.getVersion);
@@ -1053,6 +1055,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         ...(branch && answer && terminalTurn.includes(turn.state) ? { menuActions: [branchAction(name, answer, answersByTurn.get(turn.turnId))] } : {}),
         id: "turn:" + turn.turnId, role: "assistant", title: name,
         avatar: <PartnerAvatar seed={turn.agentId} fallbackName={name} size={28} animated={false} />,
+        attachments: attachmentsOf(answersByTurn.get(turn.turnId)?.attachments ?? []),
         copyText: finals.get(turn.turnId) ?? "",
         body: <LedgerTurnSurface api={api} chatId={chatId} turn={turn} token={session.token}
           delegatedAt={delegatedAt} fallback={finals.get(turn.turnId) ?? ""} onInsertPrompt={insertPrompt} controls={controlsFor(turn)} partnerLink={partnerLink} waiting={waiting} incoming={incoming} />,
@@ -1243,19 +1246,22 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         const { partnerMessage: sent, partnerResults: results } = item.display ?? {};
         const round = item.display?.discussion;
         if (round && results) messages.push(...hostContext(round));
-        const answering = turnsByInput.get(item.eventId) ?? [], incoming = answering.length && !thread?.panel && !round ? incomingRows(item.eventId, item.display, thread?.title, answering[0]?.state === "canceled") : undefined;
+        const answering = turnsByInput.get(item.eventId) ?? [], incoming = !item.attachments.length && answering.length && !thread?.panel && !round ? incomingRows(item.eventId, item.display, thread?.title, answering[0]?.state === "canceled") : undefined;
         if (incoming) { answering.forEach((turn, index) => pushTurn(turn, index === 0 ? incoming : undefined)); continue; }
         if (results) results.forEach((result, index) => {
+          const attachments = attachmentsOf(result.attachmentIds
+            ? item.attachments.filter(ref => result.attachmentIds!.includes(ref.attachmentId))
+            : index === 0 ? item.attachments : []);
           const peer = thread?.panel && peerTurns.get(result.messageId);
-          if (peer) { messages.push({ ...peer, ...resultStatus(result) }); return; }
+          if (peer) { messages.push({ ...peer, attachments, ...resultStatus(result) }); return; }
           messages.push({
-            id: `${item.eventId}:${index}`, role: "assistant", ...partnerAuthor(result.partner),
+            id: `${item.eventId}:${index}`, role: "assistant", attachments, ...partnerAuthor(result.partner),
             ...(result.answer ? { copyText: result.answer, content: <ChatMarkdown markdown={result.answer} /> } : {}), ...resultStatus(result) });
         });
-        else if (sent) messages.push({ id: item.eventId, role: "assistant", copyText: sent.text,
+        else if (sent) messages.push({ id: item.eventId, role: "assistant", attachments: attachmentsOf(item.attachments), copyText: sent.text,
           content: thread?.panel && sent.from.id !== current.agentIds[0] ? <Clamped more={t("threads.more")} less={t("threads.less")}><ChatMarkdown markdown={sent.text} /></Clamped> : <ChatMarkdown markdown={sent.text} />,
           ...partnerAuthor(sent.from), subtitle: t(`partners.intent.${sent.intent}`) });
-        else messages.push({ id: item.eventId, role: "assistant", copyText: item.text, content: item.text,
+        else messages.push({ id: item.eventId, role: "assistant", attachments: attachmentsOf(item.attachments), copyText: item.text, content: item.text,
           ...(item.sender.type === "agent" ? partnerAuthor(item.sender) : { title: t("partners.results"), avatar: actorAvatar(item) }) });
         for (const attached of turnsByInput.get(item.eventId) ?? []) pushTurn(attached);
         continue;
@@ -1857,7 +1863,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
             ) } : sideView?.kind==="workspace"?{inspector:<WorkspaceSideView key={sideView.runId+sideView.path} target={sideView} token={session.token} close={()=>setSideView(undefined)}/>}
               : sideView?.kind === "file" ? { inspector: (
               <FileSideView key={sideView.attachment.attachmentId} api={api} attachment={sideView.attachment} onClose={() => setSideView(undefined)}
-                onDownload={() => void saveAttachment(api, sideView.attachment).catch(setUploadError)} />
+                onDownload={(open) => void saveAttachment(api, sideView.attachment, open).catch(setUploadError)} />
             ) } : sideView?.kind === "document" ? { inspector: (
               <DocumentSideView key={sideView.agentId + sideView.name} session={session} agentId={sideView.agentId} name={sideView.name} onClose={() => setSideView(undefined)} />
             ) } : {})}

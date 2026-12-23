@@ -268,7 +268,8 @@ export class BusinessHost extends SandboxHost {
         if (selected.hash !== hash) throw new RouterError("business_run_request_conflict", 409);
       }
     }
-    const run = await this.submit(selected.request);
+    // The request journal serializes metadata. Reattach only the live Router stream handles on retry.
+    const run = await this.submit(request.files?.length ? { ...selected.request, files: request.files } : selected.request);
     this.freezeSession(sessionKey, selected.request.instructions, selected.added);
     this.saveGrant(run.id, selected.admission);
     // Only an owner's turn has a human's input. Delivered input is a tool output, or text for a runtime that takes no tool output.

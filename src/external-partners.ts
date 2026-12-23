@@ -48,6 +48,14 @@ export class ExternalPartners {
     for (const stop of this.watched.values()) stop();
     this.watched.clear();
   }
+  async supportsFiles(agentId: string) {
+    const link = this.link(agentId);
+    if (!link?.online) return false;
+    try {
+      const health = await this.hosts.http(agentId, "link:" + link.id).request("/v1/health");
+      return health?.capabilities?.streamFiles === true && this.link(agentId)?.id === link.id && this.link(agentId)?.online === true;
+    } catch { return false; }
+  }
   supportsSessions(agentId: string) {
     const link = this.link(agentId);
     return !!link && this.store.get<string>("external_session_links", agentId) === link.id;

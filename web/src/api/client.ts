@@ -48,6 +48,13 @@ export interface AgentSummary {
 }
 export type DeviceConnection = "pairing" | "online" | "offline";
 /** The computer paired with a partner that runs on it. */
+export interface PartnerFileSettings {
+  receive: boolean;
+  send: boolean;
+  binary: string[];
+  guarded: boolean;
+}
+export type PartnerFileChange = { receive: boolean } | { send: boolean; binary?: string[] };
 export interface DeviceView { id: string; name: string; platform: string; kernel: string; online: boolean; pairedAt: string; lastOnlineAt: string | null }
 /** A pairing code and the command that uses it on the computer; the server shows a code only when it makes one. */
 export interface Pairing { code: string; expiresAt: string; command: string }
@@ -303,6 +310,9 @@ export function mauApi(token: string) {
     dismissAgent: (id: string) => request<AgentSummary>(mau + agent(id) + "/dismiss", { token, body: {} }),
     restoreAgent: (id: string) => request<AgentSummary>(mau + agent(id) + "/restore", { token, body: {} }),
     deleteAgent: (id: string) => request<null>(mau + agent(id), { token, method: "DELETE", timeoutMs: 300_000 }),
+    partnerFiles: (id: string) => request<PartnerFileSettings>(mau + agent(id) + "/files", { token }),
+    changePartnerFiles: (id: string, body: PartnerFileChange) =>
+      request<PartnerFileSettings>(mau + agent(id) + "/files", { token, method: "PATCH", body }),
     /** A new pairing code; the computer that pairs with it replaces the one paired before. */
     pairDevice: (id: string) => request<Pairing>(mau + agent(id) + "/device/pair", { token, body: {} }),
     unpairDevice: (id: string) => request<null>(mau + agent(id) + "/device", { token, method: "DELETE" }),

@@ -73,7 +73,7 @@ export class NativePartnerTools implements PartnerTools {
     if (name === "partners") {
       const legacy = admission.kind === "schedule" ? undefined : legacyOperation(raw, sessionTools);
       if (legacy?.threads) return this.partners.executeThread(admission, legacy.threads);
-      return this.partners.execute(admission, legacy?.partners ?? raw, callId);
+      return this.partners.execute(admission, legacy?.partners ?? raw, callId, _runId);
     }
     if (name === "memory") {
       if (admission.kind === "schedule") throw new Error("partner_tool_not_authorized");

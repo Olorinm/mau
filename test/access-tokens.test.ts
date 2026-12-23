@@ -504,3 +504,29 @@ it("mau token creates, lists and revokes, and a service token's commands carry t
   expect((await ok(holder, "whoami")).token).toBeUndefined();
   expect((await ok(owner, "token", "list")).data.map((item: any) => [item.name, Boolean(item.revokedAt), Boolean(item.lastUsedAt)])).toEqual([["printed", false, false], ["agent", true, true]]);
 }, 180_000);
+
+it("only lets the signed-in owner's browser edit an external partner's file permissions", async () => {
+  const f = await mauFixture(cleanup, {}, { edgeIdentity });
+  const { call, service, human, mint } = callers(f);
+  const external = (await f.api("/agents", { name: "Remote", kind: "external" })).data.agent.id;
+  const path = "/_mau/v1/agents/" + external + "/files";
+  const owner = { ...human(), "sec-fetch-site": "same-origin" };
+  const all = (await mint(["chat", "manage", "approve"])).token;
+  for (const headers of [service("ops.alice"), service("ops.alice", all), service("full.alice")]) {
+    expect((await call("PATCH", path, { ...headers, "sec-fetch-site": "same-origin" }, { send: true })).status).toBe(403);
+    expect((await call("GET", path, headers)).status).toBe(403);
+  }
+  for (const headers of [human(), { ...owner, "sec-fetch-site": "cross-site" }, { ...owner, origin: "https://wrong.example.test" },
+      { authorization: "Bearer alice", "sec-fetch-site": "same-origin", origin: "https://wrong.example.test" }]) {
+    expect((await call("PATCH", path, headers, { send: true })).status).toBe(403);
+  }
+  expect((await call("PATCH", path, { ...human("bob@example.test"), "sec-fetch-site": "same-origin" }, { send: true })).status).toBe(404);
+  expect((await call("PATCH", path.replace(external, f.agent.id), owner, { receive: true })).status).toBe(409);
+  for (const bad of [{}, { send: "allow" }, { send: true, guarded: false }, { send: true, textBytes: 1 },
+    { send: true, binary: [".exe"] }, { send: true, binary: [".html"] }, { receive: true, outboundGuards: [] }])
+    expect((await call("PATCH", path, owner, bad)).status).toBe(400);
+  expect(await call("GET", path, owner)).toEqual({ status: 200, data: { guarded: false, send: false, receive: false, binary: [] } });
+  const changed = await call("PATCH", path, owner, { send: true, binary: [".mp4"] });
+  expect(changed).toEqual({ status: 200, data: { send: true, receive: false, binary: [".mp4"], guarded: false } });
+  expect((await call("PATCH", path, owner, { receive: true })).data).toEqual({ ...changed.data, receive: true });
+}, 30_000);

@@ -132,3 +132,133 @@ it("rechecks external policy before fork after the original discussion intent wa
   expect(f.messages()).toHaveLength(0);
   expect(f.mau.partners.sessions.get(receipt.session)).toBeUndefined();
 }, 45_000);
+
+const peer = { ...target, id: "link" };
+function filePolicy(policy: unknown, mode?: string) {
+  const config = guardConfig.parse({ outboundGuards: mode ? [entry(mode)] : [], partnerFiles: { [peer.agentId]: policy } });
+  return new OutboundGuards(config.outboundGuards, config.partnerFiles);
+}
+
+it("defaults closed, restricts the selected peer to incoming files and hides capabilities offline", async () => {
+  const closed = new OutboundGuards([]).linkFilePolicy(peer);
+  const input = { phase: "dispatch", direction: "receive", files: [] } as const;
+  expect(closed).toMatchObject({ send: false, receive: false });
+  await expect(closed.check(input)).rejects.toMatchObject({ rule: "file_receive_disabled" });
+  await expect(closed.check({ ...input, direction: "send" })).rejects.toMatchObject({ rule: "file_send_disabled" });
+  const receive = filePolicy({ receive: true });
+  expect(receive.files(peer.agentId, true)).toMatchObject({ send: false, receive: true, text: false, scanText: false,
+    maxFileBytes: 256 * 1024 ** 2, maxMessageBytes: 512 * 1024 ** 2, maxFiles: 16 });
+  expect(receive.files(peer.agentId, false).receive).toBe(false);
+  expect(receive.files("another", true).receive).toBe(false);
+  const policy = receive.linkFilePolicy(peer);
+  expect(policy.revision).not.toBe(closed.revision);
+  expect(await policy.check(input)).toBe("allow");
+  await expect(policy.check({ ...input, direction: "send" })).rejects.toMatchObject({ rule: "file_send_disabled" });
+  expect(() => filePolicy({ send: true, binary: [{ mime: "video/mp4", extension: ".txt" }] })).toThrow();
+  expect(() => filePolicy({ send: "allow" })).toThrow();
+  expect(filePolicy({}, "allow").files(peer.agentId, true)).toMatchObject({ send: false, receive: false });
+  const disabled = filePolicy({ send: false, binary: [{ mime: "video/mp4", extension: ".mp4" }] });
+  expect(disabled.files(peer.agentId, true)).toMatchObject({ send: false, binary: [] });
+});
+
+it("rejects malformed media, raw binary, excessive UTF-8 and failed file scanners before dispatch", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "guards-files-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "snapshot");
+  const check = (guards: OutboundGuards, body: Buffer, name = "a.txt", contentType = "text/plain") => {
+    writeFileSync(path, body);
+    return guards.linkFilePolicy(peer).check({ direction: "send", phase: "dispatch",
+      files: [{ attachmentId: "id", name, contentType, size: body.length, sha256: "sha", path }] });
+  };
+  const media = filePolicy({ send: true, binary: [{ mime: "video/mp4", extension: ".mp4" }] });
+  const txt = filePolicy({ send: true, textBytes: 16, scanTimeoutMs: 100 }, "timeout");
+  const video = Buffer.from("000000186674797069736f6d", "hex");
+  expect(await check(media, video, "a.mp4", "video/mp4")).toBe("allow");
+  await expect(check(media, Buffer.from("PRIVATE"), "a.mp4", "video/mp4")).rejects.toMatchObject({ rule: "file_type_mismatch" });
+  await expect(check(media, video, "a.mov", "video/mp4")).rejects.toMatchObject({ rule: "file_binary_denied" });
+  await expect(check(txt, video, "a.mp4", "video/mp4")).rejects.toMatchObject({ rule: "file_binary_denied" });
+  await expect(check(txt, video)).rejects.toMatchObject({ rule: "file_binary_denied" });
+  await expect(check(txt, Buffer.of(255))).rejects.toMatchObject({ rule: "file_binary_denied" });
+  await expect(check(txt, Buffer.alloc(17, 65))).rejects.toMatchObject({ rule: "file_text_scan_limit" });
+  await expect(check(txt, Buffer.from("small"))).rejects.toMatchObject({ code: "guard_unavailable" });
+  expect(await check(media, Buffer.from("small"))).toBe("allow");
+  await expect(check(filePolicy({ send: true }), video, "a.mp4", "video/mp4")).rejects.toMatchObject({ rule: "file_binary_denied" });
+  await expect(check(filePolicy({ send: true }), Buffer.of(255))).rejects.toMatchObject({ rule: "file_binary_denied" });
+  await expect(check(filePolicy({ send: true }, "allow"), Buffer.from("small"))).rejects.toMatchObject({ code: "guard_unavailable" });
+});
+
+it("uses the same per-peer guard selection for messages and text files", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "guards-peers-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "snapshot"), other = "11111111-1111-4111-8111-111111111111";
+  const config = guardConfig.parse({
+    outboundGuards: [{ ...entry("exit"), match: { agentId: other } }],
+    partnerFiles: { [peer.agentId]: { send: true, textBytes: 1, scanTimeoutMs: 100 }, [other]: { send: true } },
+  });
+  const guards = new OutboundGuards(config.outboundGuards, config.partnerFiles);
+  expect(guards.factory(peer)).toBeUndefined();
+  expect(guards.factory({ ...peer, agentId: other })).toBeDefined();
+  expect(guards.files(other, true)).toMatchObject({ send: true, text: true, scanText: true, textBytes: 16 * 1024 ** 2 });
+  expect(guards.files(peer.agentId, true)).toMatchObject({ send: true, receive: false, text: true, scanText: false,
+    textBytes: 256 * 1024 ** 2, binary: [] });
+  expect(guards.files(peer.agentId, false)).toMatchObject({ send: false, text: false, scanText: false });
+  const body = Buffer.from("PRIVATE 数据");
+  writeFileSync(path, body);
+  for (const [name, contentType] of [["a.html", "text/html"], ["b.js", "text/javascript"],
+      ["c.md", "text/markdown"], ["d.json", "application/json"]]) {
+    const files = [{ attachmentId: "id", name, contentType, size: body.length, sha256: "sha", path }];
+    for (const phase of ["preflight", "dispatch"] as const) {
+      expect(await guards.linkFilePolicy(peer).check({ direction: "send", phase, files })).toBe("allow");
+    }
+  }
+  const guarded = guards.linkFilePolicy({ ...peer, agentId: other });
+  await expect(guarded.check({ direction: "send", phase: "preflight",
+    files: [{ attachmentId: "id", name: "secret.txt", contentType: "text/plain", size: body.length, sha256: "sha", path }] }))
+    .rejects.toMatchObject({ code: "guard_unavailable" });
+});
+
+it("applies owner settings immediately and preserves them across restarts while reloading trusted guard settings", async () => {
+  const f = await partnersFixture(cleanup);
+  const id = (await f.api("/agents", { name: "External", kind: "external" })).data.agent.id;
+  const path = "/agents/" + id + "/files";
+  const configFile = join(f.directory, "outbound-guards.json");
+  const configure = (textBytes: number, send: boolean) => writeFileSync(configFile, JSON.stringify({
+    outboundGuards: [{ ...entry("allow"), match: { agentId: id } }],
+    partnerFiles: { [id]: { send, textBytes, binary: [{ extension: ".mp4", mime: "video/mp4" }] } },
+  }), { mode: 0o600 });
+  configure(1024, true);
+  await f.restart();
+  const settings = () => f.mau.partners["port"].guards!;
+  const policy = () => settings().linkFilePolicy({ ...peer, agentId: id });
+  const patch = async (body: unknown) => {
+    const response = await fetch(f.base + "/_mau/v1" + path, {
+      method: "PATCH", body: JSON.stringify(body),
+      headers: { authorization: "Bearer alice", "content-type": "application/json", origin: f.base, "sec-fetch-site": "same-origin" },
+    });
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  expect((await f.api(path)).data).toEqual({ guarded: true, send: true, receive: false, binary: [".mp4"] });
+  const initial = policy();
+  expect(await patch({ receive: true })).toEqual({ guarded: true, send: true, receive: true, binary: [".mp4"] });
+  expect(policy().revision).not.toBe(initial.revision);
+  expect(policy().receive).toBe(true);
+  expect(settings().files(id, true).textBytes).toBe(1024);
+  const enabledRevision = policy().revision;
+  await patch({ send: false });
+  await patch({ send: true, binary: [".mp4"] });
+  expect(policy().revision).not.toBe(enabledRevision);
+  const closed = await patch({ send: false });
+  expect(closed).toEqual({ guarded: true, send: false, receive: true, binary: [] });
+  expect(policy().send).toBe(false);
+  await expect(policy().check({ direction: "send", phase: "dispatch", files: [] })).rejects.toMatchObject({ rule: "file_send_disabled" });
+  configure(2048, true);
+  await f.restart();
+  expect((await f.api(path)).data).toEqual(closed);
+  expect(settings().files(id, true)).toMatchObject({ send: false, receive: true, textBytes: 2048 });
+  await patch({ send: true, binary: [".pdf", ".zip"] });
+  configure(4096, false);
+  await f.restart();
+  expect((await f.api(path)).data).toEqual({ guarded: true, send: true, receive: true, binary: [".pdf", ".zip"] });
+  expect(settings().files(id, true)).toMatchObject({ send: true, receive: true, scanText: true, textBytes: 4096 });
+}, 30000);

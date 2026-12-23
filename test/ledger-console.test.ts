@@ -261,15 +261,15 @@ it.skipIf(!built)("with a local login uploads attachments and opens saved images
   // Composer cleared after the send.
   await see(drafts.getByText(/notes\.txt\s*6 B/)).toHaveCount(0);
 
-  // Drag and drop onto the conversation: a file over the advertised 25 MB limit fails without an upload request.
+  // Drag and drop onto the conversation: a file over the advertised 256 MiB limit fails without an upload request.
   const before = uploads.length;
   await page.evaluate(() => {
     const target = document.querySelector(".mau-dropzone .room-chat-stream") ?? document.querySelector(".mau-dropzone *")!, data = new DataTransfer();
-    data.items.add(new File([new Uint8Array(25 * 1024 * 1024 + 1)], "huge.bin", { type: "application/octet-stream" }));
+    data.items.add(new File(Array(257).fill(new Blob([new Uint8Array(1024 ** 2)])), "huge.bin", { type: "application/octet-stream" }));
     target.dispatchEvent(new DragEvent("dragover", { dataTransfer: data, bubbles: true, cancelable: true }));
     target.dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }));
   });
-  await see(page.getByRole("alert").getByText(/huge\.bin：文件超过 25 MB/)).toBeVisible();
+  await see(page.getByRole("alert").getByText(/huge\.bin：文件超过 256 MiB/)).toBeVisible();
   expect(uploads.length).toBe(before);
   await page.getByRole("alert").getByRole("button", { name: "移除", exact: true }).click();
   await see(page.getByText(/huge\.bin/)).toHaveCount(0);

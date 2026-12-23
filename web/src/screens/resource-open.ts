@@ -2,7 +2,7 @@ import type { MessagePart } from "@olorinm/agent-ui";
 import type { ChatResourceAction, ChatResourceRef } from "@olorinm/agent-ui/pages";
 
 type MauNativeMessage =
-  | { action: "openUrl"; url: string }
+  | { action: "openUrl" | "openDownload"; url: string }
   | { action: "openPath" | "revealPath"; path: string };
 
 interface MauNativeBridge {
