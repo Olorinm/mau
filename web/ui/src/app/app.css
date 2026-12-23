@@ -21,7 +21,7 @@ p {
 }
 
 :focus-visible {
-  outline: 2px solid var(--c-accent);
+  outline: 2px solid var(--c-focus-ring);
   outline-offset: 2px;
 }
 
@@ -34,13 +34,6 @@ p {
     scroll-behavior: auto !important;
     transition-duration: 0.01ms !important;
   }
-}
-
-:root[data-resolved-theme="dark"],
-[data-resolved-theme="dark"],
-:root[data-theme="dark"] {
-  /* OpenGrove derives this from a white highlight in both themes; dark ghost buttons need a dark surface. */
-  --dialog-ghost-bg: var(--c-surface);
 }
 
 .agent-app {

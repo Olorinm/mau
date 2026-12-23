@@ -118,30 +118,8 @@ body {
   line-height: var(--lh-normal);
 }
 
-.mau-field input,
-.mau-field select {
-  width: 100%;
-  min-width: 0;
-  height: 36px;
-  border: 1px solid var(--c-border);
-  border-radius: var(--r-md);
-  background: var(--c-bg);
-  color: var(--c-text);
-  font: inherit;
-  font-size: var(--fs-md);
-  font-weight: var(--fw-normal);
-  padding: 0 var(--sp-3);
-}
-
-.mau-field input:focus,
-.mau-field select:focus {
-  border-color: var(--c-accent);
-  outline: 0;
-  box-shadow: 0 0 0 3px var(--c-focus-ring);
-}
-
 .mau-field input[aria-invalid="true"] {
-  border-color: var(--c-error);
+  box-shadow: inset 0 0 0 1px var(--c-error);
 }
 
 .mau-choice {
@@ -248,16 +226,22 @@ body {
 .mau-app-mark > svg { width: 60%; height: 60%; }
 
 /* Origin of an owner message merged into the web DM (Feishu, mail, Matrix …). */
-.mau-channel-badge {
-  display: inline-block;
-  padding: 0 var(--sp-1);
-  border: 1px solid var(--c-border);
-  border-radius: var(--r-md);
-  color: var(--c-text-2);
-  font-size: var(--fs-xs, var(--fs-sm));
+.mau-channel-badge, .mau-topic-hit em, .mau-window .mau-topic-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  background: var(--control-fill);
+  border: 0;
+  border-radius: var(--r-xs);
+  color: var(--c-text-secondary);
+  font: inherit;
+  font-size: var(--fs-caption);
   line-height: 1.5;
   vertical-align: middle;
 }
+.mau-window .mau-topic-link { white-space: normal; cursor: pointer; }
+.mau-window .mau-topic-link:hover { background: var(--control-hover); }
 
 .mau-redacted {
   font-style: italic;
@@ -468,9 +452,6 @@ body {
 }
 /* The composer card is the focus target. app.css loads after the frontend sheet, so its general focus outline
    would otherwise draw a blue box around the text field inside the card. */
-.room-composer .opengrove-question:focus-visible {
-  outline: 0;
-}
 /* The conversation's header: who it is with, and what can be done with it. */
 .room-header.mau-chat-header {
   gap: var(--space-label);
@@ -523,11 +504,11 @@ button.mau-chat-title:enabled:hover {
   display: inline-grid;
   min-width: 18px;
   height: 18px;
-  border-radius: 9px;
-  background: var(--c-accent-solid);
-  color: var(--c-on-accent);
-  font-size: 11px;
-  font-weight: 600;
+  border-radius: var(--r-pill);
+  background: var(--c-surface-active);
+  color: var(--c-text);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
   padding: 0 5px;
   place-items: center;
 }
@@ -586,7 +567,6 @@ button.mau-chat-title:enabled:hover {
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
-  outline: none;
 }
 /* The grip follows the pointer instead of drawing the whole seam: a mark where it would land. */
 .mau-roster-grip {
@@ -1255,7 +1235,7 @@ button.mau-chat-title:enabled:hover {
 /* The composer and the search of the list are capsules of glass. */
 .mau-stage .room-composer .opengrove-composer {
   isolation: isolate;
-  border-radius: 24px;
+  border-radius: var(--r-modal);
 }
 /* In WebKit a backdrop filter on the composer offsets its fixed command and mention menus. */
 .mau-stage .room-composer .opengrove-composer::before {
@@ -1273,16 +1253,6 @@ button.mau-chat-title:enabled:hover {
 .mau-stage .room-composer .opengrove-composer:focus-within {
   box-shadow: none;
 }
-.mau-stage .room-composer .opengrove-primary.opengrove-send:not(:disabled) {
-  color: var(--c-on-accent);
-}
-.mau-roster-top .rooms-search {
-  height: 40px;
-  border-radius: var(--r-pill);
-  background: var(--c-glass);
-  box-shadow: var(--shadow-glass);
-}
-
 /* Apps. An app's mark is its icon, or its first letter on its own colour. */
 .mau-app-mark {
   display: grid;
@@ -1790,12 +1760,7 @@ button.mau-chat-title:enabled:hover {
 .mau-topic-hit > span {min-width:0;display:grid;flex:1;gap:2px}
 .mau-topic-hit strong {color:var(--c-text);font-weight:500;font-size:14px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .mau-topic-hit small,.mau-topic-hit em {font-size:12px;color:var(--c-text-3);font-style:normal}
-.mau-topic-hit em {background:var(--c-fill);border-radius:6px;padding:2px 6px;white-space:nowrap}
-.mau-window .mau-topic-link {display:inline-flex;align-items:center;gap:5px;background:color-mix(in srgb,#7878f0 14%, transparent);color:light-dark(#4f46c2,#c2beff);white-space:normal;border:0;border-radius:999px;font:inherit;font-size:13px;font-weight:500;line-height:1.55;padding:1px 8px;cursor:pointer;vertical-align:middle}
-.mau-topic-link:hover {background:color-mix(in srgb,#7878f0 23%, transparent)}
 .mau-replacement {display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:12px;flex-shrink:0;margin:12px auto 22px;width:min(var(--mau-reading-width,820px),calc(100% - 48px));min-height:62px;border-radius:20px;border:1px solid var(--c-border);background:var(--c-fill);color:var(--c-text-2);font-size:13px;line-height:20px;padding:12px 18px;text-align:center}
-.mau-replacement button {border-radius:999px;background:var(--c-text);color:var(--c-bg);cursor:pointer;font:inherit;font-weight:500;border:none;padding:6px 16px}
-.mau-replacement button:hover {opacity:.82}
 .mau-stage .room-main-panel:has(.mau-dropzone > .mau-connection) { grid-template-rows:auto auto minmax(0,1fr); }
 .mau-stage .mau-connection {margin:0 16px;min-height:30px;flex-shrink:0;font-size:12px;line-height:18px;color:var(--c-text-2);background:color-mix(in srgb,var(--c-text) 4%,transparent);border-radius:10px}
 .mau-stage .mau-connection button {color:var(--c-text-2);font-weight:500}

@@ -35,7 +35,6 @@
   align-items: flex-start;
   gap: 10px;
   min-width: 0;
-  outline: none;
   animation: slide-up var(--dur-normal) var(--ease-entrance);
 }
 
@@ -68,7 +67,6 @@
 }
 
 .room-chat-avatar-button:focus-visible {
-  outline: none;
   box-shadow: var(--room-dialog-field-focus-shadow);
 }
 
@@ -131,7 +129,6 @@
   font-size: var(--fs-base);
   font-weight: var(--fw-normal);
   line-height: var(--lh-tight);
-  outline: none;
   padding: 0;
   text-align: left;
   transition:
@@ -277,7 +274,6 @@
 
 .room-message-toolbar-button:hover,
 .room-message-toolbar-button:focus-visible {
-  outline: none;
   background: var(--c-surface-hover);
   color: var(--c-text);
 }
@@ -490,8 +486,8 @@
 }
 
 .room-run-leading-control:focus-visible {
-  outline: 1px solid color-mix(in srgb, var(--room-stream-status-failed-fg) 42%, transparent);
-  outline-offset: 1px;
+  outline: 2px solid var(--c-focus-ring);
+  outline-offset: 2px;
 }
 
 .room-run-leading-control:disabled {
@@ -731,7 +727,6 @@
 .room-message-file:hover,
 .room-message-file:focus-visible {
   background: var(--c-surface-hover);
-  outline: none;
 }
 
 .room-message-file-icon {

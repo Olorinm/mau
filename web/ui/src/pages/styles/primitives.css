@@ -14,28 +14,6 @@
   box-shadow: none;
 }
 
-/* Button: shared look (radius, weight, transition, focus). Size/padding stay
-   with the view since they depend on the toolbar/row the button sits in.
-   Variants: default (subtle), --primary (semantic accent), --danger. */
-
-.og-button--primary {
-  border-color: var(--button-primary-background-color);
-  background: var(--button-primary-background-color);
-  color: var(--button-primary-text-color);
-}
-
-.og-button--primary:hover,
-.og-button--primary:focus-visible {
-  border-color: var(--button-primary-hover-background-color);
-  background: var(--button-primary-hover-background-color);
-}
-
-.og-button--danger {
-  border-color: transparent;
-  background: var(--c-error);
-  color: var(--og-white);
-}
-
 /* Empty state: quiet centered placeholder for views without content. Illustration
    or icon on top, title + optional description, optional action row. The compact
    variant slims padding for narrow panels and list rows. */

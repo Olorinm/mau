@@ -23,7 +23,6 @@
 .settings-list-row.choice.active {
   border-color: transparent;
   background: color-mix(in srgb, var(--c-text) 7%, var(--c-surface-grouped));
-  outline: 0;
 }
 
 .settings-list-row.choice:disabled {
@@ -152,31 +151,6 @@
   }
 }
 
-.settings-form-actions button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: var(--control-height);
-  border: 0;
-  border-color: var(--og-border);
-  border-radius: var(--r-md);
-  background: var(--c-fill-strong);
-  color: var(--og-text);
-  cursor: pointer;
-  padding: 0 10px;
-  font: inherit;
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-normal);
-  line-height: 1;
-}
-
-.settings-form-actions button:hover,
-.settings-form-actions button:focus-visible {
-  background: var(--settings-button-hover-bg);
-  outline: 0;
-}
-
 .settings-form-grid.compact {
   gap: 8px 10px;
 }
@@ -191,26 +165,6 @@
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-}
-
-.settings-form-actions button.primary {
-  background: var(--og-text);
-  color: var(--og-surface);
-}
-
-.settings-form-actions button.primary.saved {
-  background: var(--og-success);
-}
-
-.settings-form-actions button:disabled {
-  cursor: not-allowed;
-  opacity: 0.62;
-}
-
-.settings-form-actions button.danger {
-  border: 0;
-  background: var(--settings-form-danger-bg);
-  color: var(--settings-form-danger-fg);
 }
 
 /* Appearance preferences */

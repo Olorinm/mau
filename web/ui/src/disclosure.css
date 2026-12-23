@@ -42,7 +42,6 @@
 .og-disclosure-toggle:hover,
 .og-disclosure-toggle:focus-visible {
   color: var(--thread-activity-title-fg);
-  outline: 0;
 }
 
 .og-disclosure-summary {

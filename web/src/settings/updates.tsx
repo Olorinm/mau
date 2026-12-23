@@ -1,3 +1,4 @@
+import { Switch } from "@olorinm/agent-ui/app";
 import { useEffect } from "react";
 import { desktopBridge } from "../api/recovery";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -94,7 +95,7 @@ export function UpdateSettings({ session }: { session: Session }) {
     {update?.currentVersion && <ListRow title={source ? "Mau" : label}
       subtitle={(zh ? "当前版本 " : "Current version ") + "v" + update.currentVersion +
         (source ? (zh ? " · 源码安装" : " · Source installation") : "")}
-      trailing={!source && ready && <button className="mau-update-switch" type="button" role="switch" aria-label={label}
-        disabled={failed} aria-checked={enabled} onClick={() => setPreference("updates.auto", !enabled)} />} />}
+      trailing={!source && ready && <Switch aria-label={label}
+        disabled={failed} checked={enabled} onCheckedChange={value => setPreference("updates.auto", value)} />} />}
   </SettingsSection>;
 }

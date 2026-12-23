@@ -372,7 +372,7 @@ function RoomAgentMessageBody(props: {
           {props.retry ? (
             <button
               type="button"
-              className="ghost-button"
+              className="secondary-button"
               disabled={props.retry.pending}
               onClick={() => void props.retry?.onRetry()}
             >
@@ -382,7 +382,7 @@ function RoomAgentMessageBody(props: {
           {props.cancel ? (
             <button
               type="button"
-              className="ghost-button"
+              className="secondary-button"
               disabled={props.cancel.pending}
               onClick={props.cancel.onCancel}
             >

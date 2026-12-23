@@ -9,23 +9,3 @@
 .mau-settings-warning { color: var(--c-warning); }
 .mau-settings-end { display: flex; justify-content: flex-end; margin-top: var(--space-section); }
 .mau-settings-end .agent-text-button { flex: none; margin: 0; font-size: var(--fs-caption); white-space: nowrap; }
-
-.mau-update-switch {
-  display: flex;
-  align-items: center;
-  width: 34px;
-  height: 20px;
-  padding: 3px;
-  border: 0;
-  border-radius: var(--r-pill);
-  background: var(--c-faint);
-  cursor: pointer;
-}
-.mau-update-switch::before {
-  content: "";
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--og-white);
-}
-.mau-update-switch[aria-checked="true"] { background: var(--c-accent-solid); justify-content: flex-end; }

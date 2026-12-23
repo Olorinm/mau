@@ -43,12 +43,8 @@
 .rooms-member-round-action[data-active="true"] {
   background: var(--rooms-member-action-hover-bg);
   color: var(--og-section-text);
-  outline: none;
 }
 
-.rooms-member-round-action[data-active="true"] {
-  outline: none;
-}
 
 .rooms-member-picker-option .rooms-avatar {
   --avatar-badge-size: var(--sp-2);
@@ -72,7 +68,6 @@
 .rooms-member-row-actions button[data-active="true"] {
   background: var(--c-surface-active);
   color: var(--og-section-text);
-  outline: 0;
 }
 
 .rooms-member-row-actions .rooms-member-row-danger-action:hover,
@@ -116,7 +111,6 @@
 .rooms-mention-option:focus-visible,
 .rooms-mention-option[data-active="true"] {
   background: var(--rooms-member-mention-option-hover-bg);
-  outline: none;
 }
 
 .rooms-mention-all-icon {

@@ -1,3 +1,4 @@
+export { Switch } from "./switch.js";
 export { Button, type ButtonProps } from "./button.js";
 export { Avatar, AvatarBadge, AvatarFallback, AvatarGroup, AvatarGroupCount, AvatarImage } from "./avatar.js";
 export { NameAvatar, NameAvatarFallback, AvvvatarsFallbackContent } from "./name-avatar.js";

@@ -270,7 +270,7 @@ export function RoomHeaderActions(props: {
             </label>
             <div className="modal-actions">
               <button
-                className="ghost-button"
+                className="secondary-button"
                 type="button"
                 onClick={() => setRenameOpen(false)}
               >

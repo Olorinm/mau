@@ -174,7 +174,6 @@
 .room-composer-reply-close:focus-visible {
   background: var(--c-surface-active);
   color: var(--c-text);
-  outline: none;
 }
 
 .room-composer .opengrove-question {
@@ -204,10 +203,10 @@
   display: inline-grid;
   place-items: center;
   flex: 0 0 auto;
-  width: 26px;
-  height: 26px;
-  min-width: 26px;
-  min-height: 26px;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
   border: 0;
   border-radius: var(--rooms-composer-control-radius);
   background: transparent;
@@ -234,5 +233,4 @@
 .room-composer .opengrove-composer-plus:focus-visible {
   background: var(--rooms-composer-control-hover-bg);
   color: var(--rooms-composer-control-hover-fg);
-  outline: 0;
 }

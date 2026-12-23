@@ -30,7 +30,6 @@
   min-height: 40px;
   max-height: 68px;
   border: 0;
-  outline: 0;
   background: transparent;
   padding: 2px 2px 4px;
   color: var(--composer-question-fg);
@@ -55,7 +54,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 34px;
+  min-height: 32px;
 }
 
 .opengrove-composer-footer-left,
@@ -107,7 +106,6 @@
 .opengrove-action.opengrove-composer-plus:focus-visible {
   border-color: transparent;
   background: transparent;
-  outline: 0;
   box-shadow: 0 0 0 2px var(--composer-focus-ring);
 }
 
@@ -115,11 +113,11 @@
   display: inline-grid;
   place-items: center;
   border: 0;
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   border-radius: var(--r-pill);
-  background: var(--composer-send-bg);
-  color: var(--composer-send-fg);
+  background: var(--c-text);
+  color: var(--c-bg);
   box-shadow: none;
 }
 

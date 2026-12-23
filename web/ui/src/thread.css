@@ -499,7 +499,7 @@
 }
 
 .thread-code-header button:focus-visible {
-  outline: 1px solid currentColor;
+  outline: 2px solid var(--c-focus-ring);
 }
 
 .thread-code-block pre {
@@ -1325,7 +1325,6 @@
 .thread-activity-edit-diff-toggle:hover,
 .thread-activity-edit-diff-toggle:focus-visible {
   opacity: 1;
-  outline: 0;
 }
 
 .thread-activity-edit-diff-toggle[aria-expanded="true"] {
@@ -1485,7 +1484,6 @@
 .thread-choice-option:disabled {
   background: var(--c-surface);
   color: var(--thread-choice-option-hover-fg);
-  outline: 0;
 }
 
 .thread-choice-option:disabled {
@@ -1710,7 +1708,6 @@
 .thread-question-card-nav button:focus-visible {
   background: var(--composer-control-hover-bg);
   color: var(--opengrove-text);
-  outline: 0;
 }
 
 .thread-question-card-nav button:disabled {
@@ -1718,42 +1715,10 @@
   opacity: 0.38;
 }
 
-.thread-question-card .primary-button:disabled {
-  border-color: var(--c-line-12);
-  background: var(--c-surface-sunken);
-  color: var(--c-muted);
-  opacity: 1;
-}
-
-.thread-question-card .ghost-button {
-  border-color: var(--c-border);
-  background: var(--c-surface-hover);
-  color: var(--c-text-2);
-}
-
-.thread-question-card .ghost-button:hover,
-.thread-question-card .ghost-button:focus-visible {
-  border-color: var(--c-border-strong);
-  background: var(--c-surface-active);
-  color: var(--c-text);
-  outline: 0;
-}
-
-.thread-question-card .ghost-button:focus-visible {
-  box-shadow: 0 0 0 3px var(--c-focus-ring);
-}
-
-.thread-question-card .ghost-button:disabled {
-  border-color: var(--c-line-12);
-  background: var(--c-surface-sunken);
-  color: var(--c-muted);
-  opacity: 1;
-}
-
 .thread-question-card.is-resolving,
 .thread-question-card.is-resolving .thread-question-option,
 .thread-question-card.is-resolving .thread-question-card-nav button,
-.thread-question-card.is-resolving .ghost-button,
+.thread-question-card.is-resolving .secondary-button,
 .thread-question-card.is-resolving .primary-button,
 .thread-question-card.is-resolving input,
 .thread-question-card.is-resolving textarea {
@@ -1786,7 +1751,6 @@
 .thread-question-option:focus-visible {
   border-color: var(--c-border);
   background: var(--c-surface-active);
-  outline: 0;
 }
 
 .thread-question-option.selected {
@@ -1844,7 +1808,6 @@
 .thread-question-custom-answer input:focus {
   border-color: var(--c-accent);
   box-shadow: 0 0 0 3px var(--c-accent-soft);
-  outline: 0;
 }
 
 .thread-question-custom-answer input:disabled {
@@ -1871,7 +1834,6 @@
   font-size: var(--fs-base);
   line-height: var(--lh-normal);
   padding: 10px 11px;
-  outline: none;
 }
 
 .thread-approval-input:focus {
@@ -1956,7 +1918,6 @@
   color: inherit;
   font: inherit;
   font-size: 15px;
-  outline: 0;
   padding: 0;
 }
 .thread-question-write textarea { resize: vertical; max-height: 18dvh; }

@@ -1,3 +1,4 @@
+import { Button } from "./button.js";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { Select } from "@base-ui/react/select";
 import clsx from "clsx";
@@ -699,21 +700,11 @@ export function ModalActions({
 }) {
   return (
     <>
-      <button
-        type="button"
-        className="agent-pill-button"
-        data-tone={danger ? "danger" : undefined}
-        disabled={disabled || pending}
-        aria-busy={pending || undefined}
-        onClick={onConfirm}
-      >
+      {cancelLabel && onCancel ? <Button onClick={onCancel}>{cancelLabel}</Button> : null}
+      <Button variant={danger ? "secondary" : "primary"} tone={danger ? "danger" : "default"}
+        disabled={disabled || pending} aria-busy={pending || undefined} onClick={onConfirm}>
         {confirmLabel}
-      </button>
-      {cancelLabel && onCancel ? (
-        <button type="button" className="agent-modal-cancel" onClick={onCancel}>
-          {cancelLabel}
-        </button>
-      ) : null}
+      </Button>
     </>
   );
 }

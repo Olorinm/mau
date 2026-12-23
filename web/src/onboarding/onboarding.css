@@ -112,7 +112,7 @@
 .mau-onb-seat-main:is(:hover, :focus-visible) .mau-onb-quip { opacity: 1; scale: 1; translate: -50% 0; }
 
 /* A seat nobody can fill yet: an empty place marked out, its animal asleep. */
-.mau-onb-seat[data-state="waiting"] .mau-onb-seat-figure { outline: 1px dashed var(--c-line-12); outline-offset: 7px; }
+.mau-onb-seat[data-state="waiting"] .mau-onb-seat-figure { outline: 1px dashed var(--c-line-12); outline-offset: 2px; }
 .mau-onb-seat[data-state="waiting"] strong { color: var(--c-text-tertiary); }
 .mau-onb-seat-wait { margin-top: var(--sp-1); color: var(--c-action, var(--c-link)); font-size: var(--fs-caption); }
 .mau-onb-seat-main:hover .mau-onb-seat-wait { text-decoration: underline; text-underline-offset: 3px; }
@@ -222,7 +222,7 @@
 .mau-roster-seat { opacity: 0.9; }
 .mau-roster-seat .mau-roster-name { color: var(--c-text-tertiary); font-weight: var(--fw-medium); }
 .mau-roster-seat .mau-roster-preview { color: var(--c-action, var(--c-link)); }
-.mau-roster-seat-figure { display: inline-grid; flex: none; place-items: center; border-radius: 50%; outline: 1px dashed var(--c-line-12); outline-offset: -1px; }
+.mau-roster-seat-figure { display: inline-grid; flex: none; place-items: center; border-radius: 50%; outline: 1px dashed var(--c-line-12); outline-offset: 2px; }
 .mau-roster-seat-figure .agent-pixel-avatar { scale: 0.72; }
 
 @media (max-width: 640px) {

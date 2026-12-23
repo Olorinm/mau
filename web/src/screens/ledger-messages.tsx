@@ -81,7 +81,7 @@ function InputReplacement({ archived, disabled, onRestore }: {
   return <div role="status" className="mau-replacement" data-archived={archived ? "" : undefined} data-readonly={!archived ? "" : undefined}>
     <span>{archived ? zh ? "此话题已归档。要继续，请先取消归档。" : "This thread is archived. Unarchive it to continue."
       : zh ? "这个对话只能查看，不能在这里回复。" : "This conversation can be read here, not replied to."}</span>
-    {archived && <button type="button" disabled={disabled} onClick={onRestore}>{zh ? "取消归档" : "Unarchive"}</button>}
+    {archived && <Button variant="primary" disabled={disabled} onClick={onRestore}>{zh ? "取消归档" : "Unarchive"}</Button>}
   </div>;
 }
 

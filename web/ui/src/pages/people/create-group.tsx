@@ -83,7 +83,7 @@ export function CreateGroupForm(props: CreateGroupDialogProps) {
         </div>
       </section>
       <div className="modal-actions">
-        <button className="ghost-button" type="button" onClick={() => props.onOpenChange(false)}>
+        <button className="secondary-button" type="button" onClick={() => props.onOpenChange(false)}>
           {t("common.cancel")}
         </button>
         <button

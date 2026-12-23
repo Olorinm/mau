@@ -6,7 +6,7 @@ import { PixelIllustration, type PixelIllustrationName } from "./pixel-illustrat
 export interface EmptyStateAction {
   label: string;
   onClick(): void;
-  variant?: "primary" | "ghost";
+  variant?: "primary" | "secondary";
 }
 
 export interface EmptyStateProps {
@@ -41,7 +41,7 @@ export function EmptyState(props: EmptyStateProps) {
           {props.actions.map((action) => (
             <Button
               key={action.label}
-              variant={action.variant === "primary" ? "primary" : "ghost"}
+              variant={action.variant === "primary" ? "primary" : "secondary"}
               onClick={action.onClick}
             >
               {action.label}

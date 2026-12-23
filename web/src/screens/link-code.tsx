@@ -10,7 +10,7 @@ export function LinkCode({ url }: { url: string | undefined }) {
   return (
     <div className="mau-link-code">
       <QRCodeSVG value={safe} size={184} marginSize={2} aria-hidden="true" />
-      <a className="ghost-button" href={safe} target="_blank" rel="noopener noreferrer">{t("common.open")}</a>
+      <a className="secondary-button" href={safe} target="_blank" rel="noopener noreferrer">{t("common.open")}</a>
     </div>
   );
 }

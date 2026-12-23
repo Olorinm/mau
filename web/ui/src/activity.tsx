@@ -150,7 +150,7 @@ export function InteractionActions({
         {choices.map((choice) => (
           <ChatButton
             key={choice.id}
-            variant={choice.primary ? "primary" : "ghost"}
+            variant={choice.primary ? "primary" : "secondary"}
             disabled={disabled || pending || resolved || choice.disabled}
             title={choice.description}
             onClick={() => choose(choice.id)}

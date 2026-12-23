@@ -74,7 +74,6 @@
 }
 
 .room-header-avatar-button:focus-visible {
-  outline: none;
   box-shadow: var(--room-dialog-field-focus-shadow);
 }
 
@@ -158,16 +157,6 @@
 .room-composer .opengrove-composer:focus-within {
   border-color: var(--room-workspace-composer-focus-border);
   box-shadow: var(--room-workspace-composer-focus-shadow);
-}
-
-.room-composer .opengrove-primary.opengrove-send {
-  width: 28px;
-  height: 28px;
-  color: var(--og-white);
-}
-
-.room-composer .opengrove-primary.opengrove-send:not(:disabled) {
-  background: var(--c-accent-solid);
 }
 
 .room-composer .opengrove-primary.opengrove-send svg {
@@ -307,7 +296,6 @@
 .rooms-command-option:focus-visible,
 .rooms-command-option[data-active="true"] {
   background: var(--rooms-member-mention-option-hover-bg);
-  outline: none;
 }
 
 .rooms-command-option svg,
@@ -397,7 +385,6 @@
 .room-header-tool-button[aria-expanded="true"] {
   background: var(--og-section-hover);
   color: var(--c-text);
-  outline: none;
 }
 
 .room-message-search-popover {
@@ -423,29 +410,6 @@
   background: var(--c-surface);
   box-shadow: none;
   padding: var(--sp-2-5);
-}
-
-.room-message-search-field {
-  display: grid;
-  grid-template-columns: 18px minmax(0, 1fr) 24px;
-  gap: var(--sp-2);
-  align-items: center;
-  min-height: 38px;
-  border: 1px solid color-mix(in srgb, var(--c-border) 48%, transparent);
-  border-radius: var(--r-sm);
-  background: color-mix(in srgb, var(--c-text) 3%, var(--c-surface));
-  color: var(--c-text-3);
-  padding: 0 var(--sp-2);
-}
-
-.room-message-search-field input {
-  min-width: 0;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--c-text);
-  font: inherit;
-  font-size: var(--fs-base);
 }
 
 .room-message-search-field button {
@@ -493,7 +457,6 @@
 .room-message-search-results > button:hover,
 .room-message-search-results > button:focus-visible {
   background: var(--og-section-hover);
-  outline: none;
 }
 
 .room-message-search-results > button > span {
@@ -549,7 +512,6 @@
   min-height: 40px;
   border: 1px solid var(--og-paper-line);
   border-radius: var(--r-sm);
-  outline: 0;
   background: var(--og-paper-board-soft);
   color: var(--c-text);
   font: inherit;
@@ -562,7 +524,7 @@
 
 [data-room-message-id][data-search-highlight="true"] {
   border-radius: var(--r-md);
-  outline: var(--sp-1-5) solid var(--og-section-active);
+  outline: 2px solid var(--c-focus-ring);
   background: var(--og-section-active);
 }
 

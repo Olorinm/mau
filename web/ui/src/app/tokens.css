@@ -18,6 +18,8 @@
   --c-surface-sunken: oklch(96.095% 0.0029 264.54);
   --c-popover: var(--c-surface-raised);
   --c-popover-solid: var(--c-surface-raised);
+  --control-fill: color-mix(in srgb, var(--c-text) 6%, transparent);
+  --control-hover: color-mix(in srgb, var(--c-text) 10%, transparent);
   --c-fill: oklch(from var(--c-text) l c h / 0.05);
   --c-fill-strong: oklch(from var(--c-text) l c h / 0.09);
   --c-text-strong: oklch(21.008% 0.0318 264.66);
@@ -101,17 +103,17 @@
   --fw-normal: 400;
   --fw-medium: 500;
   --fw-semibold: 600;
-  --fw-bold: 600;
+  --fw-bold: var(--fw-semibold);
   --fs-micro: 10px;
-  --fs-2xs: 11px;
+  --fs-2xs: var(--fs-xs);
   --fs-xs: 11px;
-  --fs-sm: 12px;
-  --fs-base: 14px;
-  --fs-md: 14px;
+  --fs-sm: var(--fs-caption);
+  --fs-base: var(--fs-body);
+  --fs-md: var(--fs-body);
   --fs-lg: 16px;
   --fs-xl: 20px;
   --fs-2xl: 24px;
-  --fs-3xl: 24px;
+  --fs-3xl: var(--fs-2xl);
   --lh-tight: 1.25;
   --lh-normal: 1.45;
   --lh-relaxed: 1.6;
@@ -130,12 +132,12 @@
   --sp-9: 36px;
   --sp-10: 40px;
   --r-none: 0;
-  --r-xs: 5px;
-  --r-sm: 8px;
+  --r-xs: 6px;
+  --r-sm: var(--r-xs);
   --r-md: 10px;
-  --r-lg: 12px;
-  --r-xl: 22px;
-  --r-2xl: 24px;
+  --r-lg: 16px;
+  --r-xl: 20px;
+  --r-2xl: var(--r-xl);
   --r-pill: 999px;
   --shadow-border-opacity: 0.06;
   --shadow-blur-opacity: 0.06;
@@ -165,9 +167,9 @@
   --z-overlay: 300;
   --z-modal: 400;
   --z-toast: 500;
-  --button-primary-background-color: var(--c-accent-solid);
-  --button-primary-hover-background-color: color-mix(in srgb, var(--c-accent-solid) 88%, var(--c-overlay-ink));
-  --button-primary-text-color: var(--og-white);
+  --button-primary-background-color: var(--c-text);
+  --button-primary-hover-background-color: color-mix(in srgb, var(--c-text) 86%, transparent);
+  --button-primary-text-color: var(--c-bg);
   --r-app-rail-button: var(--r-lg);
   --r-app-rail-user-menu: var(--r-lg);
   --r-composer-menu: var(--r-lg);
@@ -203,6 +205,8 @@
   --c-surface-sunken: oklch(21.700% 0 0);
   --c-popover: var(--c-surface-raised);
   --c-popover-solid: var(--c-surface-raised);
+  --control-fill: color-mix(in srgb, var(--c-text) 10%, transparent);
+  --control-hover: color-mix(in srgb, var(--c-text) 14%, transparent);
   --c-fill: oklch(from var(--c-text) l c h / 0.07);
   --c-fill-strong: oklch(from var(--c-text) l c h / 0.12);
   --c-text-strong: oklch(93.110% 0 0);
@@ -302,18 +306,18 @@
   --space-row-x: 16px;
   --space-panel-y: 6px;
 
-  --h-control: 36px;
+  --h-control: 32px;
   --h-row: 48px;
   --h-nav-item: 32px;
   --w-settings-nav: 225px;
-  --w-modal: 512px;
+  --w-modal: 520px;
   --size-tile-sm: 32px;
   --size-tile: 40px;
-  --size-circle-button: 30px;
+  --size-circle-button: 32px;
 
   --r-panel: 16px;
   --r-card: 16px;
-  --r-modal: 20px;
+  --r-modal: var(--r-xl);
   --r-nav-item: 10px;
   --r-tile-sm: 8px;
   --r-tile: 10px;
@@ -354,13 +358,12 @@
 [data-density="compact"] {
   --fs-body: 13px;
   --fs-emphasis: 14px;
-  --h-control: 30px;
   --h-row: 36px;
   --space-row-x: 12px;
   --space-panel-y: 4px;
   --space-label: 6px;
   --space-section: 16px;
-  --r-panel: 12px;
+  --r-panel: var(--r-lg);
   --size-tile-sm: 24px;
   --r-tile-sm: 6px;
 }

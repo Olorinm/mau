@@ -11,17 +11,6 @@
   background: var(--c-panel);
   font-weight: var(--fw-normal);
 }
-.rooms-search {
-  min-height: 36px;
-  border-radius: var(--r-pill);
-  background: var(--c-panel);
-  padding: 0 14px;
-}
-.rooms-search:focus-within {
-  background: var(--c-panel);
-  box-shadow: 0 0 0 2px var(--c-focus-ring);
-}
-
 /* Bubbles: grey, generously rounded, 15 px body text. Markdown blocks keep their own spacing. */
 .room-chat-bubble {
   --lh-relaxed: 1.7;

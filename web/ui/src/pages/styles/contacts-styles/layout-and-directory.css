@@ -119,7 +119,6 @@
 .contacts-person-row:focus-visible,
 .contacts-person-row[data-active="true"] {
   background: var(--rooms-blue-soft);
-  outline: none;
 }
 
 .contacts-person-row .rooms-avatar {

@@ -13,7 +13,7 @@ export type ChatTranslate = (
 ) => string;
 export interface ChatButtonProps
   extends ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: "primary" | "ghost";
+  variant?: "primary" | "secondary";
 }
 const defaultTranslate: ChatTranslate = (key, values) =>
   defaultLabels[key].replace(/\{([^}]+)\}/g, (token, name: string) =>
@@ -24,7 +24,7 @@ const Context = createContext<{
   Button: ComponentType<ChatButtonProps>;
 }>({ t: defaultTranslate, Button: DefaultButton });
 function DefaultButton({
-  variant = "ghost",
+  variant = "secondary",
   className,
   ...props
 }: ChatButtonProps) {
@@ -33,7 +33,7 @@ function DefaultButton({
       type="button"
       {...props}
       className={clsx(
-        variant === "primary" ? "primary-button" : "ghost-button",
+        variant === "primary" ? "primary-button" : "secondary-button",
         className,
       )}
     />

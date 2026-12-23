@@ -10,10 +10,10 @@
   }
 }
 
-.modal-overlay {
+.agent-modal-overlay, .modal-overlay {
   position: fixed;
   inset: 0;
-  background: var(--modal-overlay-bg);
+  background: var(--c-scrim);
   z-index: var(--z-overlay);
   animation: fade-in var(--motion-fast) var(--motion-ease-out);
 }
@@ -28,22 +28,24 @@
   pointer-events: none;
 }
 
+.modal-card, .agent-modal {
+  display: grid;
+  gap: var(--sp-4);
+  border: 0;
+  border-radius: var(--r-modal);
+  background: var(--c-page);
+  padding: var(--sp-6);
+  box-shadow: var(--shadow-modal);
+  animation: fade-in var(--motion-normal) var(--motion-ease-out);
+}
+
 .modal-card {
   box-sizing: border-box;
   min-width: 0;
   max-width: 100%;
   position: relative;
-  display: grid;
-  gap: var(--sp-3);
   width: min(720px, 100%);
-  border: 0;
-  border-radius: var(--r-modal);
-  background: var(--c-page);
-  padding: var(--sp-6);
-  box-shadow: var(--shadow-lg);
   pointer-events: auto;
-  outline: 0;
-  animation: scale-in var(--motion-normal) var(--motion-ease-out);
 }
 
 .modal-card[data-compact="true"] {
@@ -111,7 +113,6 @@
 .modal-subpage-header > button:focus-visible {
   background: var(--c-surface-hover);
   color: var(--c-text);
-  outline: none;
 }
 
 .modal-subpage-header h2 {
@@ -146,67 +147,75 @@
 }
 
 
-.ghost-button,
-.primary-button,
-.danger-button {
+:is(.primary-button, .secondary-button, .ghost-button, .icon-button, .agent-text-button, .danger-button) {
+  --button-size: var(--h-control);
   display: inline-flex;
+  box-sizing: border-box;
   align-items: center;
   justify-content: center;
-  min-height: 36px;
-  border: 1px solid transparent;
-  border-radius: var(--r-md);
-  padding: 0 var(--sp-3);
-  cursor: pointer;
-  font: inherit;
-  font-size: var(--fs-base);
-  font-weight: var(--fw-semibold);
-  line-height: 1;
-  transition:
-    background var(--motion-fast) var(--motion-ease),
-    border-color var(--motion-fast) var(--motion-ease),
-    color var(--motion-fast) var(--motion-ease),
-    opacity var(--motion-fast) var(--motion-ease),
-    transform var(--motion-fast) var(--motion-ease);
-}
-
-.ghost-button {
-  border-color: var(--c-border);
-  background: var(--dialog-ghost-bg);
-  color: var(--c-text-3);
-}
-
-.ghost-button:hover {
-  background: var(--c-surface-hover);
+  gap: 6px;
+  height: var(--button-size);
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--control-fill);
   color: var(--c-text);
+  font: inherit;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+  line-height: 1;
+  padding: 0 14px;
+  cursor: pointer;
+  transition: background var(--motion-fast), opacity var(--motion-fast), transform var(--motion-fast);
+  &[data-size="sm"] { --button-size: 28px; padding-inline: 10px; font-size: var(--fs-note); }
+  &[data-size="lg"] { --button-size: 40px; padding-inline: 20px; }
+  &:hover:not(:disabled) { background: var(--control-hover); }
+  &:is(.ghost-button, .agent-text-button, .icon-button) { background: transparent; padding-inline: 8px; }
+  &.icon-button { width: var(--button-size); padding: 0; border-radius: 8px; }
+  &.primary-button { background: var(--c-text); color: var(--c-bg); }
+  &[data-tone="danger"] { background: var(--control-fill); color: var(--c-error); }
+  &.danger-button { background: var(--c-error-solid); color: white; }
+  &:is(.primary-button, .danger-button):hover:not(:disabled) { background: var(--c-text); opacity: .86; }
+  &.danger-button:hover:not(:disabled) { background: var(--c-error-solid); }
+  &:active:not(:disabled) { transform: scale(.98); }
+  &:disabled { opacity: .4; cursor: not-allowed; }
 }
 
-.primary-button {
-  border-color: var(--button-primary-background-color);
-  background: var(--button-primary-background-color);
-  color: var(--button-primary-text-color);
+.agent-switch {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  width: 32px;
+  height: 18px;
+  padding: 2px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--c-faint);
+  cursor: pointer;
+  &::before {
+    content: "";
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--c-bg);
+    transition: transform var(--motion-fast);
+  }
+  &[aria-checked="true"] { background: var(--c-text); }
+  &[aria-checked="true"]::before { transform: translateX(14px); }
+  &:disabled { cursor: default; opacity: .4; }
 }
 
-.primary-button:hover {
-  border-color: var(--button-primary-hover-background-color);
-  background: var(--button-primary-hover-background-color);
-}
-
-.danger-button {
-  border-color: var(--c-error);
-  background: var(--c-error);
-  color: var(--og-white);
-}
-
-.danger-button:hover {
-  border-color: var(--dialog-danger-hover-bg);
-  background: var(--dialog-danger-hover-bg);
-}
-
-.ghost-button:disabled,
-.primary-button:disabled,
-.danger-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
+.agent-field, .mau-field :is(input, select), .partner-dialog-field input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: var(--h-control);
+  border: 0;
+  border-radius: var(--r-md);
+  background: var(--control-fill);
+  color: var(--c-text);
+  font: inherit;
+  font-size: var(--fs-body);
+  padding: 0 12px;
 }
 
 .confirm-dialog {
@@ -648,7 +657,6 @@
 .agent-ui-settings-button:hover,
 .agent-ui-settings-button:focus-visible {
   background: color-mix(in srgb, var(--c-text) 7%, var(--c-surface-grouped));
-  outline: 0;
 }
 
 .agent-ui-settings-button:disabled {

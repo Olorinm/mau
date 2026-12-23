@@ -242,20 +242,8 @@
 }
 .agent-chat button:focus-visible,
 .agent-chat a:focus-visible {
-  outline: 2px solid var(--c-accent);
-  outline-offset: 3px;
-}
-.agent-chat .ghost-button,
-.agent-chat .primary-button {
-  border: 1px solid var(--c-border);
-  border-radius: 8px;
-  padding: 7px 12px;
-  background: var(--c-surface);
-  color: var(--c-text);
-}
-.agent-chat .primary-button {
-  background: var(--c-text);
-  color: var(--c-bg);
+  outline: 2px solid var(--c-focus-ring);
+  outline-offset: 2px;
 }
 .agent-composer-region {
   margin-top: 24px;
@@ -276,7 +264,6 @@
   max-height: 240px;
   resize: vertical;
   border: 0;
-  outline: 0;
   background: transparent;
 }
 .agent-composer-footer,

@@ -8,12 +8,10 @@ export interface ConfirmOptions {
   body?: string;
   confirmLabel?: string;
   cancelLabel?: string;
-  alternateLabel?: string;
   danger?: boolean;
-  alternateDanger?: boolean;
 }
 
-export type ConfirmResult = "primary" | "alternate" | null;
+export type ConfirmResult = "primary" | null;
 export type ConfirmFn = (options: ConfirmOptions) => Promise<ConfirmResult>;
 
 type PendingConfirm = ConfirmOptions & {
@@ -63,21 +61,6 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
           ) : null}
           <div className="modal-actions">
             <Button onClick={() => settle(null)}>{pending?.cancelLabel ?? t("common.cancel")}</Button>
-            {pending?.alternateLabel ? (
-              pending.alternateDanger ? (
-                <button
-                  type="button"
-                  className="danger-button confirm-dialog-alternate"
-                  onClick={() => settle("alternate")}
-                >
-                  {pending.alternateLabel}
-                </button>
-              ) : (
-                <Button className="confirm-dialog-alternate" onClick={() => settle("alternate")}>
-                  {pending.alternateLabel}
-                </Button>
-              )
-            ) : null}
             {pending?.danger ? (
               <button type="button" className="danger-button" onClick={() => settle("primary")}>
                 {pending.confirmLabel ?? t("common.confirm")}
