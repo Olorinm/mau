@@ -47,6 +47,22 @@ for (const engine of [chromium, webkit]) {
     const link = page.locator(".mau-topic-link").first();
     await see(link).toHaveText("飞书多维表共享能力方案");
     await see(link.locator("svg path")).toHaveCount(1);
+    await see(link).toHaveCSS("border-radius", "999px");
+    const linkColor = () => link.evaluate(el => {
+      const ctx = document.createElement("canvas").getContext("2d")!;
+      ctx.fillStyle = getComputedStyle(el).backgroundColor;
+      ctx.fillRect(0, 0, 1, 1);
+      return [...ctx.getImageData(0, 0, 1, 1).data];
+    });
+    const expectPurple = async (opacity: number) => {
+      const [r, g, b, a] = await linkColor();
+      for (const [actual, expected] of [[r, 120], [g, 120], [b, 240], [a, 255 * opacity]])
+        expect(Math.abs(actual! - expected!)).toBeLessThan(5);
+    };
+    await expectPurple(0.14);
+    await link.hover();
+    await expect.poll(async () => (await linkColor())[3]).toBeGreaterThan(56);
+    await expectPurple(0.23);
     await link.click();
     await see(foot).toContainText("此话题已归档。要继续，请先取消归档。");
     await see(page.locator(".room-composer")).toHaveCount(0);
@@ -1179,7 +1195,13 @@ it.skipIf(!built)("falls back to the partner on a failed thread listing and drop
   await seam.press("ArrowLeft");
   await see(row).toBeHidden();
   await see(mark).toBeVisible();
-  await seam.press("ArrowRight");
+  await seam.press("ArrowLeft");
+  const badge = page.locator(".mau-chat-figure .mau-badge");
+  await see(badge).toBeVisible();
+  await see(badge).toHaveCSS("color", "rgb(255, 255, 255)");
+  await see(badge).toHaveCSS("font-weight", "600");
+  await see(badge).toHaveCSS("background-color", /rgb\((91, 91, 214|101, 99, 226)\)/);
+  await page.locator(".mau-chat-title[data-roster-away]").click();
   await row.hover();
   await page.getByRole("button", { name: /^归档话题 ·/ }).click();
   await see(row).toHaveCount(0);

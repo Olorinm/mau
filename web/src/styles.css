@@ -226,7 +226,7 @@ body {
 .mau-app-mark > svg { width: 60%; height: 60%; }
 
 /* Origin of an owner message merged into the web DM (Feishu, mail, Matrix …). */
-.mau-channel-badge, .mau-topic-hit em, .mau-window .mau-topic-link {
+.mau-channel-badge, .mau-topic-hit em {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -240,8 +240,25 @@ body {
   line-height: 1.5;
   vertical-align: middle;
 }
-.mau-window .mau-topic-link { white-space: normal; cursor: pointer; }
-.mau-window .mau-topic-link:hover { background: var(--control-hover); }
+
+.mau-window .mau-topic-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: color-mix(in srgb, #7878f0 14%, transparent);
+  color: light-dark(#4f46c2, #c2beff);
+  white-space: normal;
+  border: 0;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.55;
+  padding: 1px 8px;
+  cursor: pointer;
+  vertical-align: middle;
+}
+.mau-window .mau-topic-link:hover { background: color-mix(in srgb, #7878f0 23%, transparent); }
 
 .mau-redacted {
   font-style: italic;
@@ -505,10 +522,10 @@ button.mau-chat-title:enabled:hover {
   min-width: 18px;
   height: 18px;
   border-radius: var(--r-pill);
-  background: var(--c-surface-active);
-  color: var(--c-text);
+  background: var(--c-accent-solid);
+  color: var(--c-on-accent);
   font-size: var(--fs-xs);
-  font-weight: var(--fw-medium);
+  font-weight: 600;
   padding: 0 5px;
   place-items: center;
 }
