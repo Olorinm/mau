@@ -1,3 +1,4 @@
+import { localKernels } from "./cli/codex.js";
 import { filePermissionPatch } from "./partner-files.js";
 import { preferencePatch } from "./preferences.js";
 import { loginInput, starterPermissionInput, teamInput } from "./starter-teams.js";
@@ -28,7 +29,7 @@ const threadMessage = {
 };
 /** The request bodies of `/_mau/v1` that `src/app.ts` validates itself; the routes parse with these and the reference shows them. */
 export const apiInput = {
-  switchKernel: z.strictObject({kernel:z.enum(["agy","claude","codex"])}),
+  switchKernel: z.strictObject({kernel:z.enum(localKernels)}),
   empty: z.object({}).strict(),
   restart: z.object({ pid: z.number().int().positive(), fromHost: z.boolean(), expectedServer: z.string().regex(/^[a-f0-9]{64}$/).optional(), expected: z.string().regex(/^[a-zA-Z0-9._-]{1,128}$/).optional() }).strict(),
   ruleUpdate: z.object({ expectedVersion: z.number().int().positive(), rule: z.unknown() }).strict(),
@@ -94,7 +95,7 @@ export const mauApiReference: ApiRoute[] = [
   route("GET", "/doctor", "The available runtimes and their authentication status when known."),
   route("GET", "/starter-teams/plan", "Preview the initial team on this service."),
   route("POST", "/starter-teams/apply", "Create the initial team or finish a partial setup.", teamInput, "manage"),
-  route("POST", "/starter-teams/login", "Open Terminal on local macOS to sign in, optionally installing Antigravity, Claude or Codex first.", loginInput, "owner"),
+  route("POST", "/starter-teams/login", "Open Terminal on local macOS to install or sign in to a supported kernel.", loginInput, "owner"),
   route("GET", "/onboarding", "Current team introduction."),
   route("POST", "/onboarding/permission", "Choose the starter team's permission mode in the owner's browser.", starterPermissionInput, "owner"),
   route("POST", "/onboarding/action", "Start, skip or replay the introduction.", guideAction, "manage"),

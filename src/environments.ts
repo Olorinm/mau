@@ -1,13 +1,13 @@
 import { kernelProfile, permissionModes, supportedPermissionModes, type NativePermissionMode } from "./host-permission-profiles.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, rmSync, realpathSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, realpathSync } from "node:fs";
 import { dirname, join, posix, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { RouterError as WorkError, ServiceHttp, HttpAgentHost, type ConnectionConfiguration, type ManagedService } from "@agent-router/server";
 import type { EnvironmentProvider as ComponentProvider, EnvironmentRef as Ref, ModelCredentialInput } from "@olorinm/agent-environment";
-import { findCodex, findTool } from "./cli/codex.js";
+import { findCodex, findTool, isLocalKernel, localKernels } from "./cli/codex.js";
 import { DurableStore } from "./store.js";
 import { DEFAULT_AGENTS_MD } from "./partner-text.js";
 import { privateFile } from "./files.js";
@@ -42,7 +42,7 @@ const anthropicBaseUrl = z.string().max(512).transform(value => value.replace(/\
 export const environmentOptionsSchema = z
   .object({
     execution: z.literal("native").optional(),
-    standby: z.array(z.enum(["agy", "codex", "claude"])).optional(),
+    standby: z.array(z.enum(localKernels)).optional(),
     configFile: z.string().min(1),
     modulePath: z.string().min(1).optional(),
     profiles: z
@@ -176,6 +176,16 @@ type HostRuntimeEntry = {
   permissionRuntimeIds?: Partial<Record<NativePermissionMode, string>>;
   [key: string]: unknown;
 };
+type NativeHost = { stateDirectory?: string; runtimes: HostRuntimeEntry[] };
+function mergeNativeHost(current: NativeHost, master: NativeHost): NativeHost {
+  const { stateDirectory: _state, runtimes, ...settings } = master;
+  return { ...current, ...settings, runtimes: current.runtimes.map(runtime => {
+    const shared = runtimes.find(r => r.id === runtime.id && r.kernel === runtime.kernel);
+    if (!shared) return runtime;
+    const { cwd: _cwd, ...fields } = shared;
+    return { ...runtime, ...fields, ...(fields.env ? { env: { ...runtime.env, ...fields.env } } : {}) };
+  }) };
+}
 function profileModes(runtime: HostRuntimeEntry, reserved: Set<string>) {
   return supportedPermissionModes(runtime).filter(mode => {
     const id = modeRuntimeId(runtime.id, mode);
@@ -444,6 +454,7 @@ export class EnvironmentManager {
     );
     try {
       this.store.acquireLease(this.lease);
+      if (options.execution === "native") this.syncNativeHosts();
     } catch (error) {
       this.store.close();
       throw error;
@@ -1064,9 +1075,9 @@ export class EnvironmentManager {
       throw new WorkError("environment_runtime_profile_mismatch", 409);
     if (this.options.execution === "native") config.runtimes = [main, ...others.filter(runtime => runtime !== undefined)];
     for (const runtime of config.runtimes ?? []) {
-      if (this.options.execution === "native" && this.options.standby?.includes(runtime.id as "agy" | "codex" | "claude")) {
-        const command = runtime.kernel === "codex" ? findCodex()?.command :
-          runtime.kernel === "agy" || runtime.kernel === "claude" ? findTool(runtime.kernel) : undefined;
+      if (this.options.execution === "native" && this.options.standby?.some(id => id === runtime.id) &&
+          isLocalKernel(runtime.kernel) && runtime.kernel !== "pi") {
+        const command = runtime.kernel === "codex" ? findCodex()?.command : findTool(runtime.kernel);
         if (command) runtime.command = command;
       }
       if (runtime.kernel === "claude" && (managed?.anthropic || runtime.env?.ANTHROPIC_API_KEY === "gateway-managed")) {
@@ -1263,6 +1274,44 @@ export class EnvironmentManager {
           if ((error as { code?: string }).code !== "codex_user_not_ready" || Date.now() >= deadline) throw error;
           await delay(1000, undefined, { signal: this.controller.signal });
         }
+      }
+    }
+  }
+  // Native provider.info() and httpEndpoint() can spawn a Host. Update the files under
+  // the coordinator lease before either call, including paused environments without waking them.
+  private syncNativeHosts() {
+    const base = dirname(this.options.configFile), root = join(base, "native-environments");
+    const source = join(base, "native-host.json");
+    if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory() ||
+        !this.options.profiles.some(p => p.hostConfigFile === source)) return;
+    const master = JSON.parse(readFileSync(source, "utf8")) as NativeHost;
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const dir = join(root, entry.name, "files"), file = join(dir, "host.json"), marker = join(dir, "ready.json");
+      try {
+        if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() ||
+            !lstatSync(file, { throwIfNoEntry: false })?.isFile() ||
+            !lstatSync(join(dir, "token"), { throwIfNoEntry: false })?.isFile()) continue;
+        const installed = readFileSync(file, "utf8"), current = JSON.parse(installed) as NativeHost;
+        // The first runtime is the profile's main one. Only add runtimes from its own workspace.
+        const main = current.runtimes[0];
+        const profile = this.options.profiles.find(p => p.hostConfigFile === source &&
+          p.runtimeId === main?.id && p.kernel === main.kernel);
+        const desired = mergeNativeHost(current, master);
+        if (profile && main?.cwd) {
+          const offered = JSON.parse(this.bundle(profile)) as NativeHost;
+          for (const runtime of offered.runtimes)
+            if (!desired.runtimes.some(r => r.id === runtime.id)) desired.runtimes.push({ ...runtime, cwd: main.cwd });
+        }
+        const content = JSON.stringify(desired) === JSON.stringify(current) ? installed : JSON.stringify(desired);
+        const ready = readyManifest(content, readFileSync(join(dir, "token"), "utf8"));
+        if (content !== installed) privateFile(file, content);
+        if (!lstatSync(marker, { throwIfNoEntry: false })?.isFile() || readFileSync(marker, "utf8") !== ready)
+          privateFile(marker, ready);
+      } catch (error) {
+        // An incomplete or corrupt directory must not prevent unrelated Hosts from starting.
+        process.stderr.write(JSON.stringify({ event: "mau.native_host_sync_failed", id: entry.name,
+          error: error instanceof Error ? error.name : "unknown" }) + "\n");
       }
     }
   }

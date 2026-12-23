@@ -322,18 +322,23 @@ it("offers a kernel installed after the first native start, and keeps the profil
   const install = (kernel: string) => writeFileSync(join(bin, kernel), "#!/bin/sh\n", { mode: 0o755 });
   const start = async (workspace?: string) => {
     // Host decides what this machine can run, so the stubbed commands have to be the ones it sees.
-    const saved = process.env.PATH;
+    const saved = process.env.PATH, home = process.env.HOME;
+    process.env.HOME = bin;
     process.env.PATH = bin;
     try {
       const { mau, files: written } = await nativeConfig(files, "@owner:localhost", workspace);
       files.set("mau.json", Buffer.from(JSON.stringify(mau)));
       for (const [key, bytes] of written) files.set(key, bytes);
-    } finally { process.env.PATH = saved; }
+    } finally {
+      process.env.PATH = saved;
+      if (home === undefined) delete process.env.HOME;
+      else process.env.HOME = home;
+    }
     return JSON.parse(files.get("mau.json")!.toString()).environments.profiles as Array<{ id: string; label: string; otherKernels: Array<{ kernel: string }> }>;
   };
   install("codex"); install("agy");
-  // Claude and Pi need no command of their own; the others count when their command is on PATH.
-  expect((await start()).map(p => p.id)).toEqual(["codex", "claude", "pi", "agy"]);
+  // Reserve local CLI slots so existing profiles can pick up new installations without restarting.
+  expect((await start()).map(p => p.id)).toEqual(["codex", "claude", "pi", "agy", "hermes", "opencode"]);
   // Only the profile for which the owner opted in should pause when idle.
   const saved = JSON.parse(files.get("mau.json")!.toString());
   saved.environments.profiles[0].label = "Desk";
@@ -343,15 +348,15 @@ it("offers a kernel installed after the first native start, and keeps the profil
   const profiles = await start();
   expect(profiles[0]).toMatchObject({ idlePauseSeconds: 1800 });
   for (const other of profiles.slice(1)) expect(other).not.toHaveProperty("idlePauseSeconds");
-  expect(profiles.map(p => [p.id, p.label])).toEqual([["codex", "Desk"], ["claude", "claude"], ["pi", "pi"], ["agy", "agy"], ["kimi", "kimi"]]);
-  expect(profiles[0]!.otherKernels.map(other => other.kernel)).toEqual(["claude", "pi", "agy", "kimi"]);
+  expect(profiles.map(p => [p.id, p.label])).toEqual([["codex", "Desk"], ["claude", "claude"], ["pi", "pi"], ["agy", "agy"], ["hermes", "hermes"], ["opencode", "opencode"], ["kimi", "kimi"]]);
+  expect(profiles[0]!.otherKernels.map(other => other.kernel)).toEqual(["claude", "pi", "agy", "hermes", "opencode", "kimi"]);
   // A kernel installed after --workspace chose a project works in that project too.
   const project = temporary();
   await start(project);
   install("opencode");
   await start();
   expect(JSON.parse(files.get("native-host.json")!.toString()).runtimes.map((runtime: { id: string; cwd: string }) => [runtime.id, runtime.cwd]))
-    .toEqual(["codex", "claude", "pi", "agy", "kimi", "opencode"].map(id => [id, realpathSync(project)]));
+    .toEqual(["codex", "claude", "pi", "agy", "hermes", "opencode", "kimi"].map(id => [id, realpathSync(project)]));
   expect(JSON.parse(files.get("providers.json")!.toString()).providers).toMatchObject([{ id: "native", kind: "native", root: "native-environments" }]);
 });
 
@@ -443,3 +448,54 @@ it("discovers a CLI installed outside PATH on a running native Host and keeps th
     expect((await c.run(["api","GET",path])).json.kernel).toBe("agy");
   } finally { expect(await again.stop("SIGINT")).toBe(0); }
 },180_000);
+
+it("synchronizes existing native Hosts before provider access without replacing workspace or permission data", async () => {
+  const { createHash } = await import("node:crypto");
+  const { EnvironmentManager, environmentOptionsSchema } = await import("../src/environments.js");
+  const root = temporary(), master = join(root, "native-host.json");
+  const runtime = { id: "local-agy", kernel: "agy", cwd: ".", command: "new", env: { A: "new" },
+    agyProcessMode: "single", agyToolTransport: "auto" };
+  const save = () => writeFileSync(master, JSON.stringify({ stateDirectory: ".agent-host", interactionTimeoutMs: 600000,
+    runtimes: [runtime, { id: "pi", kernel: "pi", cwd: "." }] }));
+  save();
+  const options = environmentOptionsSchema.parse({ execution: "native", configFile: "providers.json",
+    profiles: [{ ...profile, provider: "native", runtimeId: runtime.id, kernel: "agy", hostConfigFile: master,
+      otherKernels: [{kernel:"pi", runtimeId:"pi"}] }] });
+  const start = async () => {
+    const manager = new EnvironmentManager({} as never, { config } as never, options, root, root,
+      async () => { throw new Error("provider access during startup"); });
+    await manager.close();
+  };
+  const dirs = ["one", "two"].map(name => join(root, "native-environments", name, "files"));
+  const sha = (text:string) => createHash("sha256").update(text).digest("hex");
+  for (const dir of dirs) {
+    mkdirSync(dir, { recursive:true });
+    writeFileSync(join(dir, "token"), "token-" + dir);
+    writeFileSync(join(dir, "ready.json"), "{}");
+    writeFileSync(join(dir, "host.json"), JSON.stringify({ stateDirectory: "host-state", workspaceFiles: true,
+      runtimes: [{ id: runtime.id, kernel: "agy", cwd: dir, command: "old", env: { A:"old", B:"private" },
+        permissionRuntimeIds: { ask: "ask-local" }, allowedSettings: { effort: { values:["high"] } } },
+        { id: "custom", kernel: "agy", cwd: dir, command: "custom" }] }));
+  }
+  symlinkSync(root, join(root, "native-environments", "link"));
+  await start();
+  const read = (dir:string) => JSON.parse(readFileSync(join(dir,"host.json"),"utf8"));
+  for (const dir of dirs) {
+    const content = readFileSync(join(dir, "host.json"), "utf8");
+    expect(read(dir)).toMatchObject({ stateDirectory:"host-state", interactionTimeoutMs:600000, workspaceFiles:true,
+      runtimes: [{ ...runtime, cwd: dir, env:{ A:"new", B:"private" }, permissionRuntimeIds:{ ask:"ask-local" },
+        allowedSettings:{ effort:{ values:["high"] } } }, {id:"custom", command:"custom"}, {id:"pi", cwd:dir}] });
+    expect(read(dir).runtimes[1]).not.toHaveProperty("agyProcessMode");
+    expect(JSON.parse(readFileSync(join(dir,"ready.json"),"utf8"))).toEqual({
+      version:1, configSha256:sha(content), tokenSha256:sha("token-" + dir) });
+  }
+  const stamps = () => dirs.flatMap(dir => ["host.json","ready.json"].map(file => statSync(join(dir,file)).ino));
+  const before = stamps();
+  await start();
+  expect(stamps()).toEqual(before);
+  runtime.agyProcessMode = "per-session";
+  runtime.agyToolTransport = "stdio";
+  save();
+  await start();
+  for (const dir of dirs) expect(read(dir).runtimes[0]).toMatchObject({ ...runtime, cwd:dir });
+});

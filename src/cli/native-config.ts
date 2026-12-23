@@ -2,6 +2,7 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isLocalKernel, localKernels } from "./codex.js";
 import { installedKernels } from "./preflight.js";
 import { DeployError } from "../deploy/source.js";
 
@@ -22,10 +23,13 @@ export async function nativeConfig(existing: Map<string, Buffer>, owner: string,
     // Reserve lazy Host entries for tools installed while the starter page is open.
     // Only the auto-configured local Host can add these, never an explicit --host-config.
     const priorStandby: string[] = previous ? JSON.parse(previous.toString()).environments?.standby ?? [] : [];
-    for (const kernel of new Set([...available, ...installed, "agy", "codex", "claude"])) {
+    for (const kernel of new Set([...available, ...installed, ...localKernels])) {
       const existing = runtimes.find(runtime => runtime.kernel === kernel || runtime.id === kernel);
-      if (!installed.has(kernel) && (!existing || priorStandby.includes(kernel))) standby.push(kernel);
-      const command = kernel === "agy" || kernel === "codex" || kernel === "claude" ? commands[kernel] : undefined;
+      // Host embeds Pi. Its standalone CLI is only needed for the sign-in flow.
+      const legacySlot = (kernel === "hermes" || kernel === "opencode") && existing?.id === kernel && !existing.command;
+      if (kernel !== "pi" && !installed.has(kernel) && (!existing || priorStandby.includes(kernel) || legacySlot))
+        standby.push(kernel);
+      const command = isLocalKernel(kernel) && kernel !== "pi" ? commands[kernel] : undefined;
       if (existing && existing.id === kernel && command && (!existing.command || priorStandby.includes(kernel))) existing.command = command;
       if (!existing)
         runtimes.push({ kernel, id: kernel, cwd: shared.size === 1 ? [...shared][0]! : ".", ...(command ? {command} : {}) });

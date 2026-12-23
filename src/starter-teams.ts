@@ -10,6 +10,7 @@ import { act, finishPermissionQuestion, guideView, welcome } from "./onboarding.
 import type { ModelSettings, ModelOption } from "./model-settings.js";
 import type { DurableStore } from "./store.js";
 import { patchPreferences, recruitmentMode, unchosenPermissionVersion } from "./preferences.js";
+import { isLocalKernel, localKernels } from "./cli/codex.js";
 import { installedKernels, preflight, type ProbeCache } from "./cli/preflight.js";
 
 const spec = z.object({
@@ -34,18 +35,24 @@ export const starterPermissionInput = z.strictObject({
   confirmBypass: z.literal(true).optional(),
 });
 export const loginInput = z.union([
-  z.strictObject({ kernel: z.enum(["agy", "claude", "codex"]) }),
-  z.strictObject({ kernel: z.enum(["agy", "claude", "codex"]), install: z.literal(true) }),
+  z.strictObject({ kernel: z.enum(localKernels) }),
+  z.strictObject({ kernel: z.enum(localKernels), install: z.literal(true) }),
 ]);
 const installCommands = {
   agy: "curl -fsSL https://antigravity.google/cli/install.sh | bash && agy login",
   claude: "curl -fsSL https://claude.ai/install.sh | bash && claude auth login",
   codex: "npm install -g @openai/codex && codex login",
+  pi: "curl -fsSL https://pi.dev/install.sh | sh",
+  hermes: "curl -fsSL https://hermesagent.com/install.sh | bash",
+  opencode: "npm install -g @opencode/cli && opencode auth login",
 };
 const loginCommands: Record<z.infer<typeof loginInput>["kernel"], string> = {
   agy: "agy login",
   claude: "claude auth login",
   codex: "codex login",
+  pi: "pi",
+  hermes: "hermes model",
+  opencode: "opencode auth login",
 };
 const runFile = promisify(execFile);
 const collection = "starter_teams";
@@ -151,7 +158,7 @@ export class StarterTeams {
       return {
         ...item,
         offered: offered.includes(item.kernel),
-        ...(!item.installed && (item.kernel === "agy" || item.kernel === "claude" || item.kernel === "codex")
+        ...(!item.installed && isLocalKernel(item.kernel)
           ? { installCommand: installCommands[item.kernel] } : {}),
         ...(cached ? { modelSource: "saved", models: cached.models, defaultModel: cached.defaultModel } : {}),
       };
@@ -234,7 +241,7 @@ export class StarterTeams {
     // Only fixed commands can be run verbatim. A discovered app path is always a quoted executable.
     const file = !installing && (tools.commands?.[kernel] ?? codex?.command);
     const script = file
-      ? `tell application "Terminal" to do script ((quoted form of item 1 of argv) & "${kernel === "claude" ? " auth login" : " login"}")`
+      ? `tell application "Terminal" to do script ((quoted form of item 1 of argv) & "${command.slice(kernel.length)}")`
       : 'tell application "Terminal" to do script (item 1 of argv)';
     try {
       await runFile(

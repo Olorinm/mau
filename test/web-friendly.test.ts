@@ -285,7 +285,7 @@ it.skipIf(!existsSync(webRoot + "index.html"))("lets the owner copy installation
   });
   await page.goto(f.base);
   const modal = page.locator(".mau-onb-login");
-  const install = modal.getByRole("button", { name: "打开终端安装并登录" });
+  const install = modal.getByRole("button", { name: "打开终端安装" });
   await see(page.locator(".mau-onb-seat-wait").first()).toHaveText("Antigravity · 未安装");
   await page.getByRole("button",{name:"重新检测"}).click();
   await expect.poll(()=>refreshes).toBe(1);

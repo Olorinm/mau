@@ -748,16 +748,42 @@ it.skipIf(!built)("confirms a native kernel change and keeps the transcript", as
   await f.say(f.agent.id,"Keep this");
   await f.until(async()=> (await f.answers(f.agent.id)).includes("Saved reply"),"reply");
   const {page}=await browser(f);
-  await page.route("**/kernels?refresh=1",route=>route.fulfill({json:{kernels:[
-    {kernel:"claude",installed:true,auth:"authenticated"},{kernel:"codex",installed:true,auth:"authenticated"},
-    {kernel:"agy",installed:false,auth:"unknown"},
+  const actions: unknown[] = [];
+  await page.route("**/starter-teams/login", route => {
+    actions.push(route.request().postDataJSON());
+    return route.fulfill({json:{opened:true}});
+  });
+  await page.route("**/kernels*",route=>route.fulfill({json:{canOpenTerminal:true,kernels:[
+    {kernel:"agy",installed:true,auth:"unauthenticated"},
+    {kernel:"claude",installed:true,auth:"authenticated"},{kernel:"codex",installed:true,auth:"checking"},
+    {kernel:"pi",installed:true,auth:"unauthenticated"},
+    {kernel:"hermes",installed:false,auth:"unknown",installCommand:"curl -fsSL https://hermesagent.com/install.sh | bash"},
+    {kernel:"opencode",installed:true,auth:"unauthenticated"},
   ]}}));
   await openChat(page,f,f.agent.id);
   await page.locator('button.mau-chat-title[data-chat-key="agent:'+f.agent.id+'"]').click();
   await profileTab(page,"配置");
   const choice = profile(page).getByRole("combobox",{name:"内核",exact:true});
   await choice.click();
-  await see(page.getByRole("option",{name:/agy/})).toBeDisabled();
+  const popup = page.locator(".agent-select-popup"), options = popup.getByRole("option");
+  await see(options).toHaveCount(6);
+  await see(options.nth(1)).toHaveText("codex");
+  await see(options.nth(1)).toHaveAttribute("aria-selected","true");
+  await see(options.nth(1)).toBeEnabled();
+  await see(popup.getByRole("separator")).toHaveCount(1);
+  expect(await options.evaluateAll(rows => rows.map(row => row.getBoundingClientRect().height))).toEqual(Array(6).fill(32));
+  for (const [kernel, command] of [["pi","pi"], ["hermes","curl -fsSL https://hermesagent.com/install.sh | bash"], ["opencode","opencode auth login"]]) {
+    const install = kernel === "hermes";
+    await options.filter({hasText:kernel}).getByText(install ? "去安装 ↗" : "去登录 ↗").click();
+    const dialog = page.locator(".mau-onb-login");
+    await see(dialog.locator("code")).toHaveText(command);
+    await dialog.getByRole("button", {name:install ? "打开终端安装" : "打开终端登录"}).click();
+    await see(dialog).toHaveCount(0);
+    expect(actions.at(-1)).toEqual(install ? {kernel,install:true} : {kernel});
+    await see(choice).toHaveText("codex");
+    expect(f.mau.environments.kernel(f.agent.id)).toBe("codex");
+    await choice.click();
+  }
   await page.getByRole("option",{name:"claude"}).click();
   await see(page.getByRole("dialog")).toContainText("主对话和已有话题");
   await page.getByRole("button",{name:"确认切换"}).click();

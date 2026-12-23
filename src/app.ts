@@ -734,7 +734,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     const id = String(req.params.id), owner = res.locals.owner;
     nativePartner(owner, id);
     const report = await starter.doctor(owner, req.query.refresh === "1", true);
-    res.json({ kernels: environments.kernels(id).map(kernel => report.kernels.find(k => k.kernel === kernel)
+    res.json({ canOpenTerminal: starter.canOpenTerminal(owner) && !res.locals.principal.operator, kernels: environments.kernels(id).map(kernel => report.kernels.find(k => k.kernel === kernel)
       ?? { kernel, installed:false, auth:"unknown" }) });
   });
   // Only the Router host commits a switch. Record cleanup before editing so a crash

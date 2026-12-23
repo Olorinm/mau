@@ -248,6 +248,45 @@ button.agent-list-row-main:focus-visible {
   font-size: var(--fs-caption);
 }
 
+/* The label establishes the same line box in every row. The smaller action
+   shares its alphabetic baseline, including the arrow. */
+.agent-select-popup[data-single-line] {
+  min-width: 188px;
+}
+.agent-select-divider {
+  height: 1px;
+  margin: 4px 8px;
+  background: var(--c-border-strong);
+}
+.agent-select-popup[data-single-line] .agent-select-item {
+  display: flex;
+  height: 32px;
+  padding-inline: 10px;
+  white-space: nowrap;
+}
+.agent-select-popup[data-single-line] .agent-select-indicator {
+  order: 1;
+}
+.agent-select-popup[data-single-line] .agent-select-item-text {
+  flex: 1;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 20px;
+  line-height: 20px;
+}
+.agent-select-trailing {
+  color: var(--c-text-secondary);
+  font-size: var(--fs-caption);
+  line-height: 16px;
+}
+.agent-select-item[data-action] {
+  cursor: pointer;
+}
+.agent-select-item[data-action] .agent-select-trailing {
+  color: var(--c-action);
+}
+
 /* Segmented control and search */
 .agent-segmented {
   display: flex;

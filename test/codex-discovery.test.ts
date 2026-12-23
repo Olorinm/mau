@@ -73,6 +73,8 @@ it("picks up a newly installed starter CLI and its login without recreating the 
   vi.stubEnv("PATH", bin);
   const find = discovery.findCodex;
   vi.spyOn(discovery, "findCodex").mockImplementation(() => find({path:bin, platform:"linux"}));
+  const findTool = discovery.findTool;
+  vi.spyOn(discovery, "findTool").mockImplementation(name => findTool(name, {path:bin, home:root, platform:"linux", bins:[join(root, ".local/bin")]}));
   const { mau, files } = await nativeConfig(new Map(), "owner", root);
   for (const [file, content] of files) writeFileSync(join(root, file), content);
   const service = { config: { serverName: "localhost" }, agents: () => [], create: vi.fn() };
@@ -87,13 +89,13 @@ it("picks up a newly installed starter CLI and its login without recreating the 
     const claude = install(join(root, ".local/bin/claude"));
     writeFileSync(claude, '#!/bin/sh\necho \'{"loggedIn":true}\'\n');
     expect(env.profiles("owner").map(p => p.kernel)).toEqual(expect.arrayContaining(["agy", "claude"]));
-    expect((await starter.plan("owner")).kernels).toContain("claude");
+    expect((await starter.plan("owner", false, false)).kernels).toContain("claude");
     writeFileSync(agy, "#!/bin/sh\nexit 1\n");
     expect((await preflight()).kernels.find(k => k.kernel === "agy")?.auth).toBe("unauthenticated");
     writeFileSync(agy, '#!/bin/sh\n[ "$*" = "login --status" ] || exit 1\n');
     install(join(bin, "codex"));
     expect((await starter.plan("owner")).kernels).not.toContain("agy");
-    expect((await starter.plan("owner", true)).kernels).toEqual(expect.arrayContaining(["agy", "codex","claude"]));
+    expect((await starter.plan("owner", true, false)).kernels).toEqual(expect.arrayContaining(["agy", "codex","claude"]));
     expect((await starter.plan("owner")).seats[0]).toMatchObject({ kernel: "agy", state: "active" });
   } finally {
     await env.close();
@@ -110,4 +112,43 @@ it("checks executable paths and distinguishes slow probes from unknown login err
   expect(await probeLogin("agy", command, 50)).toBe("timeout");
   writeFileSync(command, "#!/bin/sh\nexit 2\n");
   expect(await probeLogin("agy", command)).toBe("unknown");
+});
+
+it.each([
+  ["pi", "--offline --no-extensions --no-approve --list-models", "provider  model  context\ngoogle    model  16K", "No models available. Use /login"],
+  ["hermes", "status", "Model: demo\n  Providers: OpenAI", "Provider: OpenAI\n  Providers: none connected"],
+  ["opencode", "auth list --format json", '[{"id":"provider"}]', "[]"],
+])("uses %s provider readiness, not merely the status command exit code", async (kernel, args, yes, no) => {
+  const { bin, install } = setup();
+  const path = install(join(bin, kernel));
+  for (const [output, expected] of [[yes, "authenticated"], [no, "unauthenticated"], ["unexpected", "unknown"]]) {
+    writeFileSync(path, `#!/bin/sh
+if [ "$*" = "auth check --provider google --json --no-refresh" ]; then echo '{"status":"ready"}'; exit 0; fi
+[ "$*" = "${args}" ] || exit 2
+echo '${output}'
+`);
+    expect(await probeLogin(kernel, path)).toBe(expected);
+  }
+});
+it("supports OpenCode 1.x and does not infer Hermes login from a preferred provider", async () => {
+  const { bin, install } = setup();
+  const command = install(join(bin, "tool"));
+  writeFileSync(command, '#!/bin/sh\n[ "$*" = "auth list" ] || exit 1\necho "0 credentials, 1 environment variable"\n');
+  expect(await probeLogin("opencode", command)).toBe("authenticated");
+  writeFileSync(command, '#!/bin/sh\necho "Provider: OpenRouter\nProviders: unknown"\n');
+  expect(await probeLogin("hermes", command)).toBe("unknown");
+});
+
+it("does not treat a Pi model catalog with expired credentials as a login", async () => {
+  const { bin, install } = setup();
+  const command = install(join(bin, "pi"));
+  writeFileSync(command, `#!/bin/sh
+if [ "$1" = "auth" ]; then
+  [ "$*" = "auth check --provider demo --json --no-refresh" ] || exit 2
+  echo '{"status":"not_ready"}'; exit 1
+fi
+echo "provider  model
+demo      example"
+`);
+  expect(await probeLogin("pi", command)).toBe("unauthenticated");
 });

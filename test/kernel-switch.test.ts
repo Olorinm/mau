@@ -96,3 +96,19 @@ it("refuses a scheduled run, queued delegation and outstanding connector approva
   await rejected();
   expect(f.mau.environments.kernel(id)).toBe("codex");
 },30000);
+
+it.each(["pi", "hermes", "opencode"])("checks %s credentials again before switching a native partner", async kernel => {
+  const f = await partnersFixture(cleanup, {
+    runtimes: { [kernel]: { kernel } },
+    profile: { otherKernels: [{kernel, runtimeId:kernel}] },
+  });
+  f.mau.environments.options.execution = "native";
+  vi.spyOn(probes, "installedKernels").mockResolvedValue({commands:{[kernel]:"/local/" + kernel}} as never);
+  const probe = vi.spyOn(probes, "probeLogin").mockResolvedValueOnce("unauthenticated").mockResolvedValue("authenticated");
+  const change = () => f.api("/agents/" + f.agent.id + "/kernel", {kernel});
+  expect((await change()).data.error).toBe("environment_kernel_not_ready");
+  expect(f.mau.environments.kernel(f.agent.id)).toBe("codex");
+  expect(await change()).toMatchObject({status:200, data:{kernel}});
+  expect(probe).toHaveBeenCalledWith(kernel, "/local/" + kernel);
+  expect(f.mau.environments.kernel(f.agent.id)).toBe(kernel);
+}, 30000);

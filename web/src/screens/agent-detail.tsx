@@ -341,14 +341,32 @@ export function AgentDetail(props: {
     });
     if (result === "primary") changeKernel.mutate(target);
   };
+  const { refetch: refetchKernels, isEnabled: kernelsEnabled } = availableKernels;
+  useEffect(() => {
+    if (!kernelsEnabled) return;
+    const resume = () => {
+      recheckKernels.current = true;
+      void refetchKernels();
+    };
+    window.addEventListener("focus", resume);
+    return () => window.removeEventListener("focus", resume);
+  }, [kernelsEnabled, refetchKernels]);
   const kernelOptions = (availableKernels.data?.kernels ?? []).map(item => {
-    const disabled = !item.installed || item.auth !== "authenticated";
-    const description = !item.installed ? (zh ? "未安装" : "Not installed") :
-      item.auth === "checking" ? (zh ? "检测中" : "Checking") :
-      item.auth === "timeout" ? (zh ? "检测超时" : "Timed out") :
-      item.auth === "unauthenticated" ? (zh ? "未登录" : "Signed out") : (zh ? "无法验证登录" : "Sign-in unverified");
-    return {value:item.kernel,label:item.kernel,disabled,description:disabled ? description : undefined};
+    const option = { value: item.kernel, label: item.kernel };
+    const checking = item.auth === "checking";
+    if (item.installed && (item.auth === "authenticated" || (checking && item.kernel === kernel)))
+      return option;
+    const info = starterKernels[item.kernel as KernelId];
+    if (checking || !info || (!item.installed && !item.installCommand))
+      return { ...option, disabled: true, trailing: checking ? (zh ? "检测中" : "Checking") :
+        item.installed ? (zh ? "无法验证" : "Unverified") : (zh ? "未安装" : "Not installed") };
+    return { ...option, trailing: item.installed ? (zh ? "去登录 ↗" : "Sign in ↗") : (zh ? "去安装 ↗" : "Install ↗"),
+      onAction: () => setLogin({ ...info, status: !item.installed ? "missing" : item.auth === "unauthenticated" ? "signedOut" :
+        item.auth === "timeout" ? "timeout" : "unknown", ...(item.installCommand ? { installCommand: item.installCommand } : {}) }) };
   });
+  const ready = kernelOptions.filter(option => !("trailing" in option));
+  const pendingKernels = kernelOptions.filter(option => "trailing" in option);
+  const groupedKernels = [...ready, ...pendingKernels.map((option, i) => ({ ...option, divided: i === 0 && ready.length > 0 }))];
   const checks = useMutation({
     mutationFn: () => router.check(agent.id),
     onError: failed,
@@ -556,17 +574,12 @@ export function AgentDetail(props: {
               <ListRow title={zh ? "内核" : "Kernel"}
                 trailing={local ? <SelectMenu label={zh ? "内核" : "Kernel"} value={kernel ?? null}
                   disabled={!kernelOptions.length || changeKernel.isPending || setPermission.isPending || selectModel.isPending}
-                  options={kernelOptions} placeholder={kernel ?? "—"} onChange={value => void confirmKernel(value)} />
+                  singleLine options={groupedKernels} placeholder={kernel ?? "—"} onChange={value => void confirmKernel(value)} />
                   : <span className="mau-profile-value">{kernel ?? "—"}</span>} />
-              {local && availableKernels.data?.kernels.map(item => {
-                const info = starterKernels[item.kernel as KernelId];
-                if (!info || item.kernel === kernel || ["checking","authenticated"].includes(item.auth)) return null;
-                return <ListRow key={item.kernel} tone="action"
-                  title={(item.installed ? (zh ? "登录 " : "Sign in to ") : (zh ? "安装并登录 " : "Install and sign in to ")) + info.product}
-                  onClick={() => setLogin({...info, status:item.installed ? "signedOut" : "missing",
-                    ...(item.installCommand ? {installCommand:item.installCommand} : {})})} />;
-              })}
-              {local && <KernelLoginDialog kernel={login} onClose={() => { setLogin(undefined); recheckKernels.current = true; void availableKernels.refetch(); }} />}
+              {local && <KernelLoginDialog kernel={login}
+                onRun={login && availableKernels.data?.canOpenTerminal
+                  ? () => mau.openKernelTerminal(login.id, login.status === "missing") : undefined}
+                onClose={() => { setLogin(undefined); recheckKernels.current = true; void refetchKernels(); }} />}
               {external ? null : modelRows()}
               {external ? null : (
                 <ListRow

@@ -1,8 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { StarterTeams, loginInput } from "../src/starter-teams.js";
 
-const { execute, desktop, installed } = vi.hoisted(() => ({
+const { execute, desktop, installed, commands } = vi.hoisted(() => ({
   execute: vi.fn(),
+  commands: {} as Record<string,string>,
   desktop: vi.fn(),
   installed: new Set<string>(),
 }));
@@ -13,11 +14,11 @@ vi.mock("node:child_process", async importOriginal => ({
     done(null);
   },
 }));
-vi.mock("../src/cli/codex.js", () => ({ findCodex: desktop }));
+
 vi.mock("../src/cli/preflight.js", () => ({
-  installedKernels: async () => ({ installed, codex: desktop() }),
+  installedKernels: async () => ({ installed, commands, codex: desktop() }),
   preflight: async () => ({
-    kernels: ["agy", "claude", "codex"].map(kernel => ({ kernel, installed: false, auth: "unknown", modelSource: "unknown" })),
+    kernels: ["agy", "claude", "codex", "pi", "hermes", "opencode"].map(kernel => ({ kernel, installed: false, auth: "unknown", modelSource: "unknown" })),
   }),
 }));
 
@@ -30,12 +31,16 @@ afterEach(() => {
   execute.mockReset();
   desktop.mockReset();
   installed.clear();
+  for (const key of Object.keys(commands)) delete commands[key];
 });
 
 it.each([
   ["agy", "curl -fsSL https://antigravity.google/cli/install.sh | bash && agy login"],
   ["claude", "curl -fsSL https://claude.ai/install.sh | bash && claude auth login"],
   ["codex", "npm install -g @openai/codex && codex login"],
+  ["pi", "curl -fsSL https://pi.dev/install.sh | sh"],
+  ["hermes", "curl -fsSL https://hermesagent.com/install.sh | bash"],
+  ["opencode", "npm install -g @opencode/cli && opencode auth login"],
 ])("uses the same allowlisted %s command for display and execution", async (kernel, command) => {
   const starter = local();
   vi.spyOn(starter, "canOpenTerminal").mockReturnValue(true);
@@ -71,7 +76,8 @@ it("keeps login-only commands separate and quotes a bundled Codex executable", a
   expect(execute.mock.calls[1]?.[1].at(-1)).toBe("/Applications/Example App/Codex");
 });
 
-it.each([["agy", "agy login"], ["claude", "claude auth login"], ["codex", "codex login"]])(
+it.each([["agy", "agy login"], ["claude", "claude auth login"], ["codex", "codex login"],
+  ["pi", "pi"], ["hermes", "hermes model"], ["opencode", "opencode auth login"]])(
   "rechecks installation before opening Terminal for %s", async (kernel, command) => {
     const starter = local();
     vi.spyOn(starter, "canOpenTerminal").mockReturnValue(true);
@@ -81,5 +87,17 @@ it.each([["agy", "agy login"], ["claude", "claude auth login"], ["codex", "codex
     expect(execute).not.toHaveBeenCalled();
     await starter.openLoginTerminal("owner", { kernel }, true);
     expect(execute.mock.calls[0]?.[1].at(-1)).toBe(command);
+  },
+);
+
+it.each([["pi", ""], ["opencode", " auth login"], ["hermes", " model"]])(
+  "quotes the discovered %s path and adds only its fixed arguments", async (kernel, args) => {
+    const starter = local();
+    vi.spyOn(starter, "canOpenTerminal").mockReturnValue(true);
+    installed.add(kernel);
+    commands[kernel] = "/a path/'quoted'/" + kernel;
+    await starter.openLoginTerminal("owner", {kernel}, true);
+    expect(execute.mock.calls[0]?.[1]).toContainEqual(expect.stringContaining(`(quoted form of item 1 of argv) & "${args}"`));
+    expect(execute.mock.calls[0]?.[1].at(-1)).toBe(commands[kernel]);
   },
 );

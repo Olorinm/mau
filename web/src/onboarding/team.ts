@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { backgroundRead } from "../api/read-retry";
+import { mauApi } from "../api/client";
 import type { Session } from "../api/session";
 import { refreshPreferences } from "../settings/preferences";
 import { ApiError, request } from "../api/http";
@@ -144,10 +145,7 @@ export function useTeam({ token, owner }: Session, empty: boolean) {
   };
   const openTerminal = async (kernel: KernelInfo) => {
     try {
-      await request(root + "/starter-teams/login", {
-        token,
-        body: { kernel: kernel.id, ...(kernel.status === "missing" ? { install: true } : {}) },
-      });
+      await mauApi(token).openKernelTerminal(kernel.id, kernel.status === "missing");
     } catch (error) {
       if (error instanceof ApiError && error.code === "kernel_installation_changed") void plan.refetch();
       throw error;

@@ -4,7 +4,7 @@
  * (`mau doctor`), and the page always says which one that is.
  */
 export type StarterRole = "leader" | "advisor" | "engineer";
-export type KernelId = "agy" | "claude" | "codex";
+export type KernelId = "agy" | "claude" | "codex" | "pi" | "hermes" | "opencode";
 
 export interface KernelInfo {
   status?: "missing" | "signedOut" | "timeout" | "checking" | "unknown" | "ready";
@@ -20,6 +20,9 @@ export const starterKernels: Record<KernelId, KernelInfo> = {
   agy: { id: "agy", product: "Antigravity", model: "gemini-4-neon", login: "agy login" },
   claude: { id: "claude", product: "Claude", model: "opus-5.5", login: "claude auth login" },
   codex: { id: "codex", product: "Codex", model: "gpt-6.3-astra", login: "codex login" },
+  pi: { id: "pi", product: "Pi", model: "default", login: "pi" },
+  hermes: { id: "hermes", product: "Hermes", model: "default", login: "hermes model" },
+  opencode: { id: "opencode", product: "OpenCode", model: "default", login: "opencode auth login" },
 };
 
 export interface StarterSeatSpec {

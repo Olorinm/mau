@@ -186,6 +186,10 @@ export interface SelectMenuOption<T extends string = string> {
   label: string;
   description?: string | undefined;
   disabled?: boolean | undefined;
+  trailing?: string | undefined;
+  divided?: boolean | undefined;
+  /** Run an action without selecting this option. */
+  onAction?: (() => void) | undefined;
 }
 
 /** Text with a chevron and no border, opening a list of choices (允许 / 请求 / 不允许). */
@@ -197,8 +201,10 @@ export function SelectMenu<T extends string>({
   placeholder,
   disabled,
   readOnly,
+  singleLine,
   className,
 }: {
+  singleLine?: boolean;
   /** `null` while nothing is chosen yet: the trigger shows `placeholder`. */
   value: T | null;
   options: readonly SelectMenuOption<T>[];
@@ -224,8 +230,12 @@ export function SelectMenu<T extends string>({
     <Select.Root
       value={value}
       items={options.map((option) => ({ value: option.value, label: option.label }))}
-      onValueChange={(next) => {
-        if (next !== null && next !== value) onChange(next as T);
+      onValueChange={(next, event) => {
+        const option = options.find(item => item.value === next);
+        if (option?.onAction) {
+          event.cancel();
+          option.onAction();
+        } else if (next !== null && next !== value) onChange(next as T);
       }}
       disabled={disabled}
       modal={false}
@@ -241,17 +251,22 @@ export function SelectMenu<T extends string>({
             fixed to absolute during placement can scroll the entire dialog in WebKit. */}
         <Select.Positioner className="agent-select-positioner" sideOffset={6} align="end" alignItemWithTrigger={false}
           positionMethod={inDialog ? "fixed" : "absolute"}>
-          <Select.Popup className="agent-select-popup">
+          <Select.Popup className="agent-select-popup" data-single-line={singleLine || undefined}>
             {options.map((option) => (
-              <Select.Item key={option.value} value={option.value} disabled={option.disabled} className="agent-select-item">
-                <Select.ItemIndicator className="agent-select-indicator">
-                  <ProductIcon name="check" size={14} />
-                </Select.ItemIndicator>
-                <span className="agent-select-item-text">
-                  <Select.ItemText>{option.label}</Select.ItemText>
-                  {option.description ? <small>{option.description}</small> : null}
-                </span>
-              </Select.Item>
+              <Fragment key={option.value}>
+                {option.divided && <div role="separator" className="agent-select-divider" />}
+                <Select.Item value={option.value} disabled={option.disabled} className="agent-select-item"
+                  data-action={option.onAction ? true : undefined}>
+                  <Select.ItemIndicator className="agent-select-indicator">
+                    <ProductIcon name="check" size={14} />
+                  </Select.ItemIndicator>
+                  <span className="agent-select-item-text">
+                    <Select.ItemText>{option.label}</Select.ItemText>
+                    {option.description ? <small>{option.description}</small> : null}
+                    {option.trailing && <span className="agent-select-trailing">{option.trailing}</span>}
+                  </span>
+                </Select.Item>
+              </Fragment>
             ))}
           </Select.Popup>
         </Select.Positioner>
