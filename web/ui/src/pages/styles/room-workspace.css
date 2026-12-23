@@ -156,7 +156,7 @@
 
 .room-composer .opengrove-composer:focus-within {
   border-color: var(--room-workspace-composer-focus-border);
-  box-shadow: var(--room-workspace-composer-focus-shadow);
+  box-shadow: none;
 }
 
 .room-composer .opengrove-primary.opengrove-send svg {
@@ -519,7 +519,8 @@
 }
 
 .room-rename-dialog input:focus {
-  border-color: var(--c-border-strong);
+  border-color: var(--c-focus-ring);
+  box-shadow: none;
 }
 
 [data-room-message-id][data-search-highlight="true"] {

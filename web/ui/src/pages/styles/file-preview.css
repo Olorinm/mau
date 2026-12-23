@@ -34,6 +34,13 @@
   overflow-wrap: anywhere;
 }
 
+/* These editors are part of the document, with no separate field inside the panel. */
+.markdown-rich-editor .ProseMirror:focus,
+.cm-editor .cm-content:focus {
+  outline: none;
+  box-shadow: none;
+}
+
 /* Crepe resets list padding for its custom list items. We use native markers. */
 .markdown-rich-editor .milkdown .ProseMirror :is(ul, ol) {
   padding-inline-start: 1.6em;

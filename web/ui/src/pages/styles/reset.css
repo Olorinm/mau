@@ -3,12 +3,6 @@ button {
   padding: 0;
 }
 
-/* ── Focus ── */
-:focus-visible {
-  outline: 2px solid var(--c-focus-ring);
-  outline-offset: 2px;
-}
-
 button,
 [role="button"],
 summary,

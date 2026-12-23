@@ -185,8 +185,11 @@ for (const mode of ["light", "dark", "system"] as const) for (const width of [39
       await see(roster).toBeHidden(); await see(composer).toBeVisible();
     }
     await composer.fill("/"); await see(page.getByRole("listbox", { name: "斜杠命令" })).toBeVisible();
-    expect(await composer.evaluate(el => el === document.activeElement && getComputedStyle(el).outlineStyle)).toBe("none");
-    await see(page.locator(".room-composer .opengrove-composer")).toHaveCSS("outline-width", "2px");
+    await see(composer).toBeFocused();
+    for (const part of [composer, page.locator(".room-composer .opengrove-composer")]) {
+      await see(part).toHaveCSS("outline-style", "none");
+      await see(part).toHaveCSS("box-shadow", "none");
+    }
     await capture(page, `${prefix}-commands`);
     await composer.fill("/clear"); await page.getByRole("option", { name: /\/clear/ }).click();
     await see(page.locator(".rooms-command-prefix")).toHaveText("clear");

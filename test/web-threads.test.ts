@@ -31,6 +31,46 @@ const openChat = async (page: Page, f: PartnersFixture, agentId: string) => {
 };
 
 for (const engine of [chromium, webkit]) {
+  it.skipIf(!built)("keeps editing focus inside the control on " + engine.name(), async () => {
+    const f = await partnersFixture(cleanup, { webRoot });
+    const { page, errors } = await browser(f, engine);
+    await openChat(page, f, f.agent.id);
+    const flat = async (element: Locator, inset = false) => {
+      await see(element).toHaveCSS("outline-style", "none");
+      await see(element).toHaveCSS("box-shadow", inset ? /inset/ : "none");
+    };
+    const search = page.locator(".mau-roster-top .rooms-search");
+    const input = search.locator("input");
+    await input.click();
+    await input.fill("订单");
+    await flat(input);
+    await flat(search, true);
+    await input.press("Escape");
+    const composer = page.locator(".room-composer .opengrove-composer");
+    const editor = composer.locator(".opengrove-question");
+    await editor.click();
+    await flat(editor);
+    await flat(composer);
+    await page.locator("[data-roster-add]").click();
+    await page.getByRole("menuitem", { name: "新建伙伴" }).click();
+    const dialog = page.getByRole("dialog", { name: "新建伙伴" });
+    const name = dialog.getByLabel("名称");
+    await name.click();
+    await flat(name, true);
+    await name.press("Tab");
+    const duty = dialog.getByLabel("职责");
+    await see(duty).toBeFocused();
+    await flat(duty, true);
+    await page.keyboard.press("Escape");
+    await see(dialog).toBeHidden();
+    await page.locator('.room-header [aria-label="搜索聊天记录"]').click();
+    const history = page.locator(".room-message-search-field");
+    await history.locator("input").click();
+    await flat(history.locator("input"));
+    await flat(history, true);
+    expect(errors).toEqual([]);
+  });
+
   it.skipIf(!built)("searches and previews archived threads without reopening on " + engine.name(), async () => {
     const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id;
     f.respond(() => "已登记到档案");

@@ -226,8 +226,7 @@
   --room-workspace-composer-surface-bg: var(--c-glass);
   --room-workspace-composer-surface-shadow: var(--shadow-glass);
   /* Focus is the one place a hairline is still the right tool. */
-  --room-workspace-composer-focus-border: transparent;
-  --room-workspace-composer-focus-shadow: var(--shadow-float);
+  --room-workspace-composer-focus-border: var(--c-line-12);
   --room-stream-system-bg: transparent;
   --room-stream-system-fg: var(--c-text-2);
   --room-stream-author-fg: var(--c-text-2);
@@ -366,7 +365,6 @@
   --thread-approval-input-border: oklch(from var(--c-overlay-ink) l c h / 0.16);
   --thread-approval-input-bg: oklch(from var(--c-overlay-highlight) l c h / 0.88);
   --thread-approval-input-focus-border: oklch(from var(--c-overlay-ink) l c h / 0.34);
-  --thread-approval-input-focus-shadow: 0 0 0 3px oklch(from var(--c-overlay-ink) l c h / 0.06);
   --thread-card-bg: oklch(from var(--c-overlay-highlight) l c h / 0.82);
   --thread-card-success-bg: oklch(from var(--c-success) l c h / 0.96);
   --thread-card-warn-bg: oklch(from var(--c-overlay-highlight) l c h / 0.96);
@@ -540,7 +538,6 @@ color-scheme: dark;
   --room-workspace-composer-surface-bg: var(--c-glass);
   --room-workspace-composer-surface-shadow: var(--shadow-glass);
   --room-workspace-composer-focus-border: var(--rooms-dark-border-subtle);
-  --room-workspace-composer-focus-shadow: none;
   --room-stream-system-bg: var(--rooms-dark-surface);
   --room-stream-system-fg: var(--rooms-dark-chat-text);
   --room-stream-author-strong-fg: var(--rooms-dark-chat-strong);

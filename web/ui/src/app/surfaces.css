@@ -313,10 +313,11 @@ button.agent-list-row-main:focus-visible {
   color: var(--c-text-secondary);
 }
 :is(.rooms-search, .room-message-search-field, .agent-search-field):focus-within {
-  outline: 2px solid var(--c-focus-ring);
-  outline-offset: 2px;
+  box-shadow: inset 0 0 0 1px var(--c-line-12);
 }
 :is(.rooms-search, .room-message-search-field, .agent-search-field) input {
+  outline: none;
+  box-shadow: none;
   flex: 1;
   min-width: 0;
   height: 100%;

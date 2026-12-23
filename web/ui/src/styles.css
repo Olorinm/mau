@@ -119,8 +119,6 @@
   --thread-approval-input-focus-border: oklch(
     from var(--c-overlay-ink) l c h / 0.34
   );
-  --thread-approval-input-focus-shadow: 0 0 0 3px
-    oklch(from var(--c-overlay-ink) l c h / 0.06);
   --thread-avatar-assistant-bg: oklch(
     from var(--c-overlay-highlight) l c h / 0.94
   );
@@ -257,6 +255,13 @@
 .agent-composer-input-line {
   display: flex;
   align-items: start;
+}
+.agent-composer:focus-within {
+  border-color: var(--c-focus-ring);
+}
+.agent-composer-input:focus {
+  outline: none;
+  box-shadow: none;
 }
 .agent-composer-input {
   width: 100%;
