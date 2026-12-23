@@ -186,6 +186,7 @@ for (const mode of ["light", "dark", "system"] as const) for (const width of [39
     }
     await composer.fill("/"); await see(page.getByRole("listbox", { name: "斜杠命令" })).toBeVisible();
     expect(await composer.evaluate(el => el === document.activeElement && getComputedStyle(el).outlineStyle)).toBe("none");
+    await see(page.locator(".room-composer .opengrove-composer")).toHaveCSS("outline-width", "2px");
     await capture(page, `${prefix}-commands`);
     await composer.fill("/clear"); await page.getByRole("option", { name: /\/clear/ }).click();
     await see(page.locator(".rooms-command-prefix")).toHaveText("clear");
@@ -200,7 +201,7 @@ for (const mode of ["light", "dark", "system"] as const) for (const width of [39
     if (width === 390) {
       const back = (await settings.locator(".agent-settings-page-header .agent-circle-button").boundingBox())!;
       const close = (await settings.locator(".agent-settings-close").boundingBox())!;
-      expect(close.height).toBe(36);
+      expect(close.height).toBe(32);
       expect(close.y + close.height / 2).toBeCloseTo(back.y + back.height / 2, 1);
     }
     await capture(page, `${prefix}-settings`); await pageSurface(settings, mode !== "light");

@@ -203,6 +203,8 @@ button.agent-list-row-main:focus-visible {
   z-index: calc(var(--z-modal) + 10);
 }
 .agent-select-popup {
+  max-height: min(320px, var(--available-height, calc(100dvh - 24px)));
+  overflow-y: auto;
   min-width: 132px;
   border-radius: var(--r-lg);
   background: var(--c-panel-raised);
@@ -788,7 +790,7 @@ button.agent-list-row-main:focus-visible {
   }
 
   .agent-settings-close {
-    top: calc(env(safe-area-inset-top) + 16px);
+    top: calc(env(safe-area-inset-top) + 34px - var(--size-circle-button) / 2);
     right: 16px;
     left: auto;
   }

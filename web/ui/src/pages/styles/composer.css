@@ -40,6 +40,15 @@
   resize: none;
 }
 
+/* The editor and its controls share one focus boundary. */
+.opengrove-composer:has(.opengrove-question:focus-visible) {
+  outline: 2px solid var(--c-focus-ring);
+  outline-offset: 2px;
+}
+.opengrove-composer .opengrove-question:focus-visible {
+  outline: none;
+}
+
 .opengrove-question::placeholder {
   color: var(--composer-placeholder-fg);
 }

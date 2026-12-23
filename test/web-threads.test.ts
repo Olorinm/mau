@@ -770,9 +770,9 @@ it.skipIf(!built)("keeps touch controls visible and independently tappable witho
     await see(button).toHaveCSS("opacity", "1");
     await checkTarget(button, 22);
   }
-  await checkTarget(page.locator(".opengrove-composer-at"), 26);
-  await checkTarget(page.locator(".opengrove-composer-plus"), 26);
-  await checkTarget(page.locator(".opengrove-send"), 28);
+  await checkTarget(page.locator(".opengrove-composer-at"), 32);
+  await checkTarget(page.locator(".opengrove-composer-plus"), 32);
+  await checkTarget(page.locator(".opengrove-send"), 32);
   const first = (await remove.first().boundingBox())!;
   await page.touchscreen.tap(first.x + first.width / 2 + 20, first.y + first.height / 2);
   await see(remove).toHaveCount(1);

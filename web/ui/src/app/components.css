@@ -174,8 +174,8 @@
   &.primary-button { background: var(--c-text); color: var(--c-bg); }
   &[data-tone="danger"] { background: var(--control-fill); color: var(--c-error); }
   &.danger-button { background: var(--c-error-solid); color: white; }
-  &:is(.primary-button, .danger-button):hover:not(:disabled) { background: var(--c-text); opacity: .86; }
-  &.danger-button:hover:not(:disabled) { background: var(--c-error-solid); }
+  &.primary-button:not([data-tone="danger"]):hover:not(:disabled) { background: var(--c-text); opacity: .86; }
+  &.danger-button:hover:not(:disabled) { background: var(--c-error-solid); opacity: .86; }
   &:active:not(:disabled) { transform: scale(.98); }
   &:disabled { opacity: .4; cursor: not-allowed; }
 }
