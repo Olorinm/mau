@@ -1,7 +1,7 @@
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AgentInteraction, processTimeline, projectHostMessage, projectHostInteraction, placeHostInteraction, type HostInteractionAnswer } from "@olorinm/agent-ui/agent-host";
-import { RunMessage, type ChatResourceAction, type ChatResourceRef, type PartnerLinkResolver, type RunIncoming } from "@olorinm/agent-ui/pages";
+import { SharedChatProvider, RunMessage, type ChatResourceAction, type ChatResourceRef, type PartnerLinkResolver, type RunIncoming } from "@olorinm/agent-ui/pages";
 import { Button, useOptionalToast } from "@olorinm/agent-ui/app";
 import { normalizeFileMarkdownLinks, normalizePartFileLinks, openChatResource } from "./resource-open";
 import { mauApi } from "../api/client";
@@ -51,12 +51,14 @@ function Interaction({ call, claimId, api, active, onAnswered, controls }: {
   const request = describeInteraction({ method: call.name, params: call.input } as NativeRequest);
   const pending = active && call.status === "pending" && Date.parse(call.deadlineAt) > Date.now();
   return <div className="mau-interaction" data-call-id={call.id}>
-    <AgentInteraction requestId={call.id} request={request} disabled={!pending}
-      {...(zh ? { labels: { expired: "请求已结束", details: "请求详情", schema: "表单结构", native: "原生请求", json: "JSON 回答", completed: "已完成此步骤", submit: "提交回答", decline: "拒绝", cancel: "取消请求", invalidForm: "请检查标出的字段", objectRequired: "请填写 JSON 对象" } } : {})}
-      onReply={async (answer: HostInteractionAnswer) => {
-        try { await sendAnswer(api, controls, claimId, call.id, request, answer as InteractionAnswer); }
-        finally { await onAnswered(); }
-      }} />
+    <SharedChatProvider>
+      <AgentInteraction requestId={call.id} request={request} disabled={!pending}
+        {...(zh ? { labels: { expired: "请求已结束", details: "请求详情", schema: "表单结构", native: "原生请求", json: "JSON 回答", multiple: "可多选", completed: "已完成此步骤", submit: "提交回答", decline: "拒绝", cancel: "取消请求", invalidForm: "请检查标出的字段", objectRequired: "请填写 JSON 对象" } } : {})}
+        onReply={async (answer: HostInteractionAnswer) => {
+          try { await sendAnswer(api, controls, claimId, call.id, request, answer as InteractionAnswer); }
+          finally { await onAnswered(); }
+        }} />
+    </SharedChatProvider>
     {!pending ? <p className="mau-muted">{call.status === "completed" ? zh ? "已处理" : "Answered" : zh ? "请求已结束或过期" : "Request closed or expired"}</p> : null}
   </div>;
 }

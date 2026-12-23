@@ -112,6 +112,55 @@ test("native scalar forms show typed fields and preserve complex schemas in the 
   assert.doesNotMatch(fields, /<textarea/);
   assert.match(render({ size: { type: "array", items: { type: "integer" } } }), /<textarea/);
 });
+function renderElicitation(properties) {
+  return renderToStaticMarkup(h(AgentInteraction, {
+    requestId: "form", onReply() {},
+    request: { kind: "form", native: { method: "elicitation/create" }, title: "Questions",
+      schema: { type: "object", properties } },
+  }));
+}
+
+test("AGY pairs a write-in with its question and shows the title instead of the const", () => {
+  const q1 = { type: "string", title: "Time?", oneOf: [{ const: "1", title: "Midnight" }] };
+  const html = renderElicitation({ q1_other: { type: "string", title: "Other" }, q1 });
+  assert.match(html, /thread-question-card/);
+  assert.match(html, /Midnight/);
+  assert.match(html, /<input/);
+  assert.doesNotMatch(html, /JSON response|1 \/ 2/);
+  assert.doesNotMatch(renderElicitation({ q1 }), /<input/);
+});
+
+test("array choices accept MCP titled items without a type and typed enum variants", () => {
+  const options = [{ const: "a", title: "Alpha" }];
+  for (const items of [{ anyOf: options }, { type: "string", oneOf: options }, { type: "string", enum: ["Alpha"] }]) {
+    const html = renderElicitation({ q1: { type: "array", items, minItems: 1, uniqueItems: true } });
+    assert.match(html, /aria-pressed="false"/);
+    assert.match(html, /Alpha/);
+    assert.doesNotMatch(html, /JSON response|<input/);
+  }
+});
+
+test("ordinary titled fields retain values, defaults and native multiple selection", () => {
+  const html = renderElicitation({
+    size: { type: "integer", anyOf: [{ const: 2, title: "Large" }], default: 2 },
+    tags: { type: "array", items: { oneOf: [{ const: "b", title: "Blue" }] } },
+  });
+  assert.match(html, /<option value="2" selected="">Large/);
+  assert.match(html, /<select[^>]*multiple/);
+  assert.match(html, /<option value="b">Blue/);
+});
+
+test("unsupported or ambiguous choices leave the entire schema in the JSON editor", () => {
+  for (const q1 of [
+    { type: "string", oneOf: [{ const: "x", pattern: "x" }] },
+    { type: "string", oneOf: [{ const: false }] },
+    { type: "string", oneOf: [{ const: "x" }, { const: "x" }] },
+    { type: "string", enum: ["x"], anyOf: [{ const: "x" }] },
+    { type: "array", items: { anyOf: [] } },
+    { type: "array", items: { type: "object" } },
+  ]) assert.match(renderElicitation({ q1 }), /JSON response/);
+});
+
 test("events retain native objects, ignore replayed sequences and reject cross-run mixing", () => {
   const native = {
     type: "native.notification",

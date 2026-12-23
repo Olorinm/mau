@@ -476,6 +476,18 @@
 
 :root[data-resolved-theme="dark"] {
 color-scheme: dark;
+  --thread-approval-input-bg: var(--c-fill);
+  --thread-approval-input-border: var(--c-border-strong);
+  --thread-approval-input-focus-border: var(--c-text-2);
+  --thread-choice-bg: var(--c-surface);
+  --thread-choice-option-selected-fg: var(--c-text);
+  --thread-choice-option-selected-bg: var(--c-surface-active);
+  --thread-choice-option-selected-border: var(--c-border-strong);
+  --thread-card-bg: var(--c-surface);
+  --thread-card-approval-bg: var(--c-surface);
+  --thread-card-warn-bg: var(--c-surface);
+  --thread-card-icon-bg: var(--c-surface-hover);
+  --thread-card-description-fg: var(--c-muted);
   --app-rail-button-fg: var(--og-text-muted);
   --app-store-primary-bg: var(--c-surface-hover);
   --app-store-primary-border: var(--c-border-strong);

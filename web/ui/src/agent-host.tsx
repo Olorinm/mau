@@ -8,8 +8,8 @@ import {
 } from "react";
 import { ActivityRow, InteractionActions } from "./activity.js";
 import { QuestionForm, type QuestionAnswers } from "./question-form.js";
+import { formContent, formFields, questionPages, type FormField } from "./elicitation.js";
 import { Disclosure } from "./disclosure.js";
-import { ChatProvider, useChatLabels } from "./provider.js";
 
 const defaultInteractionLabels = {
   expired: "Request is no longer active",
@@ -18,6 +18,7 @@ const defaultInteractionLabels = {
   schema: "Requested schema",
   native: "Native request",
   json: "JSON response",
+  multiple: "Select all that apply",
   unsupportedUrl: "Unsupported URL scheme",
   completed: "I have completed this step",
   submit: "Submit response",
@@ -76,32 +77,24 @@ export function AgentInteraction(props: HostInteractionProps) {
 function InteractionContent(props: HostInteractionProps) {
   const request = props.request;
   const labels = { ...defaultInteractionLabels, ...props.labels };
-  const { t } = useChatLabels();
   if (request.kind === "questions")
     return (
-      <ChatProvider
-        translate={(key, values) =>
-          key === "activity.skip" || key === "activity.skipAll"
-            ? labels.decline
-            : t(key, values)
-        }
-      >
-        <QuestionForm
-          title={request.title}
-          allowSkip={false}
-          disabledReason={props.disabled ? labels.expired : undefined}
-          questions={(request.questions ?? []).map((q) => ({
-            ...q,
-            multiSelect: q.multiple,
-            options: (q.options ?? []).map((option) => ({
-              ...option,
-              value: option.label,
-            })),
-          }))}
-          onAnswer={(answers) => props.onReply({ answers })}
-          onDecline={() => props.onReply({ action: "decline" })}
-        />
-      </ChatProvider>
+      <QuestionForm
+        title={request.title}
+        allowSkip={false}
+        declineLabel={labels.decline}
+        disabledReason={props.disabled ? labels.expired : undefined}
+        questions={(request.questions ?? []).map((q) => ({
+          ...q,
+          multiSelect: q.multiple,
+          options: (q.options ?? []).map((option) => ({
+            ...option,
+            value: option.label,
+          })),
+        }))}
+        onAnswer={(answers) => props.onReply({ answers })}
+        onDecline={() => props.onReply({ action: "decline" })}
+      />
     );
   if (request.kind === "approval")
     return (
@@ -125,7 +118,20 @@ function InteractionContent(props: HostInteractionProps) {
     );
   if (request.kind === "form" && !props.renderNative) {
     const fields = formFields(request.schema);
-    if (fields) return <StructuredForm {...props} fields={fields} />;
+    if (fields) {
+      const questions = questionPages(fields, labels.multiple);
+      if (!questions) return <StructuredForm {...props} fields={fields} />;
+      return <QuestionForm
+        questions={questions}
+        allowSkip={false}
+        disabledReason={props.disabled ? labels.expired : undefined}
+        declineLabel={labels.decline}
+        cancelLabel={labels.cancel}
+        onDecline={() => props.onReply({ action: "decline" })}
+        onCancel={() => props.onReply({ action: "cancel" })}
+        onAnswer={answers => props.onReply({ action: "accept", content: formContent(fields, answers) })}
+      />;
+    }
   }
   return props.renderNative ? (
     props.renderNative(props)
@@ -133,46 +139,20 @@ function InteractionContent(props: HostInteractionProps) {
     <NativeInteraction {...props} />
   );
 }
-interface FormField {
-  name: string; label: string; description?: string; type: "string" | "number" | "integer" | "boolean";
-  required: boolean; options?: Array<string | number | boolean>; initial?: string | number | boolean;
-}
-function formFields(raw: unknown): FormField[] | undefined {
-  if (!raw || typeof raw !== "object" || !("type" in raw) || raw.type !== "object" || !("properties" in raw)
-    || !raw.properties || typeof raw.properties !== "object" || Array.isArray(raw.properties)) return;
-  if (Object.keys(raw).some(key => !["type", "properties", "required", "title", "description", "additionalProperties", "$schema"].includes(key))
-    || "additionalProperties" in raw && typeof raw.additionalProperties !== "boolean") return;
-  const fields: FormField[] = [];
-  const required = "required" in raw && Array.isArray(raw.required) ? raw.required : [];
-  for (const [name, field] of Object.entries(raw.properties)) {
-    if (!field || !["string", "number", "integer", "boolean"].includes(field.type)) return;
-    if (Object.keys(field).some(k => !["type", "enum", "title", "description", "default"].includes(k))) return;
-    const expected = field.type === "integer" ? "number" : field.type;
-    if (field.enum && (!Array.isArray(field.enum) || !field.enum.length || field.enum.some((v: unknown) => typeof v !== expected || v === ""))) return;
-    if (field.default !== undefined && typeof field.default !== expected) return;
-    fields.push({ name, type: field.type, label: typeof field.title === "string" ? field.title : name,
-      description: typeof field.description === "string" ? field.description : undefined, required: required.includes(name), options: field.enum, initial: field.default });
-  }
-  if (required.some(name => !fields.some(field => field.name === name))) return;
-  return fields;
-}
 function StructuredForm({ fields, request, labels: overrides, onReply, disabled }: HostInteractionProps & { fields: FormField[] }) {
   const labels = { ...defaultInteractionLabels, ...overrides };
-  const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(fields
-    .filter(field => field.initial !== undefined).map(field => [field.name, String(field.initial)])));
   const form = useRef<HTMLFormElement>(null);
   return <ActivityRow title={request.title} status="approval">
-    <form ref={form} onSubmit={event => event.preventDefault()}>
+    <form className="thread-structured-form" ref={form} onSubmit={event => event.preventDefault()}>
       {fields.map(field => {
-        const value = values[field.name] ?? "";
-        const props = { value, disabled, required: field.required, onChange: (e: { target: { value: string } }) =>
-          setValues(previous => ({ ...previous, [field.name]: e.target.value })) };
-        const options = field.options ?? (field.type === "boolean" ? [true, false] : undefined);
+        const props = { name: field.name, defaultValue: field.initial, disabled, required: field.required };
+        const options = field.options ?? (field.type === "boolean" ? ["true", "false"].map(value => ({ value, label: value })) : undefined);
         return <label key={field.name}>{field.label}
           {field.description && <small>{field.description}</small>}
-          {options ? <select {...props}><option value=""></option>{options.map(v =>
-            <option value={String(v)} key={String(v)}>{String(v)}</option>)}</select>
-            : <input {...props} type={field.type === "string" ? "text" : "number"} step={field.type === "integer" ? "1" : "any"} />}
+          {options ? <select {...props} multiple={field.multiple}>
+            {!field.multiple && <option value=""></option>}
+            {options.map(option => <option value={option.value} key={option.value}>{option.label}</option>)}
+          </select> : <input {...props} type={field.type === "string" ? "text" : "number"} step={field.type === "integer" ? "1" : "any"} />}
         </label>;
       })}
     </form>
@@ -180,12 +160,15 @@ function StructuredForm({ fields, request, labels: overrides, onReply, disabled 
       { id: "decline", label: labels.decline }, { id: "cancel", label: labels.cancel }]} onChoose={action => {
         if (action === "decline" || action === "cancel") return onReply({ action });
         if (!form.current?.reportValidity()) throw new Error(labels.invalidForm);
-        const content = Object.fromEntries(fields.flatMap(field => {
-          const value = values[field.name];
-          if (value === undefined || value === "") return [];
-          return [[field.name, field.type === "string" ? value : field.type === "boolean" ? value === "true" : Number(value)]];
+        const data = new FormData(form.current);
+        const answers = Object.fromEntries(fields.map(field => {
+          const values = data.getAll(field.name).map(String);
+          if (values.length && (values.length < (field.min ?? 0) || values.length > (field.max ?? Infinity))) {
+            throw new Error(field.label + " · " + labels.invalidForm);
+          }
+          return [field.name, field.multiple ? values : values[0] ?? ""];
         }));
-        return onReply({ action: "accept", content });
+        return onReply({ action: "accept", content: formContent(fields, answers) });
       }} />
   </ActivityRow>;
 }

@@ -17,6 +17,15 @@ import {
 import "../src/styles.css";
 const pixel =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+const single = { type: "string", title: "Time?", oneOf: [{ const: "1", title: "Midnight" }] };
+const other = { type: "string", title: "Other" };
+const forms = {
+  single: { q1: single, q1_other: other },
+  pages: { q1: single, q1_other: other, q2: { type: "array", title: "Topics?", minItems: 2, maxItems: 2,
+    items: { anyOf: [{ const: "a", title: "Alpha" }, { const: "b", title: "Beta" }, { const: "c", title: "Gamma" }] } }, q2_other: other },
+  structured: { size: { type: "integer", oneOf: [{ const: 0, title: "Small" }] },
+    colors: { type: "array", items: { type: "string", enum: ["red", "blue"] } } },
+};
 function Fixture() {
   const [value, setValue] = useState(""),
     [sent, setSent] = useState<string[]>([]);
@@ -47,11 +56,11 @@ function Fixture() {
             { id: "notes", title: "Notes" },
           ],
         }
-      : mode === "form"
+      : mode === "form" || mode in forms
         ? {
             kind: "form" as const,
             title: "Details",
-            schema: { type: "object" },
+            schema: { type: "object", properties: forms[mode as keyof typeof forms] },
             native: { method: "elicitation/create" },
           }
         : mode === "native"
@@ -120,7 +129,7 @@ function Fixture() {
       </ResourceCard>
       <output aria-label="Resource action">{resource}</output>
       <nav>
-        {["approval", "questions", "form", "native"].map((item) => (
+        {["approval", "questions", "form", "native", ...Object.keys(forms)].map((item) => (
           <button
             key={item}
             onClick={() => {

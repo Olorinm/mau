@@ -82,7 +82,68 @@ export async function checkUiBrowser(page) {
   await expect(page.getByLabel("Reply", { exact: true })).toHaveText(
     '{"answers":{"paths":["one,two","three"],"secret":"fixture-answer","notes":"line one\\nline two"}}',
   );
+  const click = name => page.getByRole("button", { name, exact: true }).click();
+  const checkReply = async expected => {
+    const reply = page.getByLabel("Reply", { exact: true });
+    await expect(reply).not.toHaveText("");
+    assert.deepEqual(JSON.parse(await reply.textContent()), expected);
+  };
+  await click("single");
+  await page.getByText("Midnight", { exact: true }).click();
+  await checkReply({ action: "accept", content: { q1: "1" } });
+  await click("single");
+  await page.getByLabel("Time?").fill("1");
+  await click("Submit");
+  await checkReply({ action: "accept", content: { q1_other: "1" } });
+  await click("pages");
+  await page.getByLabel("Time?").fill("later");
+  await click("Continue");
+  await page.getByText("Alpha", { exact: true }).click();
+  await expect(page.getByRole("button", { name: "Submit", exact: true })).toBeDisabled();
+  await page.getByText("Beta", { exact: true }).click();
+  await expect(page.getByRole("button", { name: /Gamma/ })).toBeDisabled();
+  await page.getByLabel("Topics?").fill("a");
+  await click("Previous question");
+  await page.getByText("Midnight", { exact: true }).click();
+  await click("Submit");
+  await checkReply({ action: "accept", content: { q1: "1", q2: ["a", "b"], q2_other: "a" } });
+  for (const [button, action] of [["Cancel request", "cancel"], ["Decline", "decline"]]) {
+    await click("pages");
+    await click(button);
+    await checkReply({ action });
+  }
+  await click("structured");
+  await page.locator("select[name=size]").selectOption({ label: "Small" });
+  await page.locator("select[name=colors]").selectOption(["red", "blue"]);
+  await click("Submit response");
+  await checkReply({ action: "accept", content: { size: 0, colors: ["red", "blue"] } });
   await page.getByRole("button", { name: "form", exact: true }).click();
+  // The standalone .agent-chat theme masks missing console tokens. Sample the
+  // actual fallback outside it, compositing translucent fills over the page.
+  const sheet = await page.addStyleTag({ path: resolve("dist/pages/pages.css") });
+  const colors = await page.locator(".thread-approval-input").evaluate(input => {
+    const root = document.body.appendChild(document.createElement("div"));
+    root.className = "af-scope";
+    const ctx = document.createElement("canvas").getContext("2d");
+    const sample = color => {
+      ctx.fillStyle = color;
+      ctx.fillRect(0, 0, 1, 1);
+      return ctx.getImageData(0, 0, 1, 1).data[0];
+    };
+    const result = ["dark", "light"].map(theme => {
+      root.dataset.resolvedTheme = theme;
+      const field = root.appendChild(input.cloneNode());
+      sample(getComputedStyle(root).getPropertyValue("--c-bg"));
+      const style = getComputedStyle(field);
+      return [sample(style.backgroundColor), sample(style.color)];
+    });
+    root.remove();
+    return result;
+  });
+  await sheet.evaluate(node => node.remove());
+  const [[dark, lightText], [light, darkText]] = colors;
+  assert.ok(dark < 90 && lightText > 150, "dark JSON editor needs light text on a dark fill");
+  assert.ok(light > 200 && darkText < 100, "light JSON editor needs dark text on a light fill");
   await page.getByLabel("JSON response", { exact: true }).fill("[]");
   await page.getByRole("button", { name: "Submit response" }).click();
   await expect(page.getByRole("alert")).toContainText("JSON object");
