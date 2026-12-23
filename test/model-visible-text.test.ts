@@ -83,7 +83,7 @@ it("keeps the tool definitions and memory text a session is fingerprinted by unc
   expect(Object.keys(fields.configure.properties)).toEqual(["name", "permissionMode"]);
   expect(Object.keys(fields.dismiss.properties)).toEqual(["name"]);
   expect(fields.message).toMatchObject({ required: ["to"], additionalProperties: false });
-  expect(Object.keys(fields.message.properties)).toEqual(["to", "text", "forwardOwner", "session", "title"]);
+  expect(Object.keys(fields.message.properties)).toEqual(["attachments", "to", "text", "forwardOwner", "session", "title"]);
   const [firstRound, nextRound] = fields.discuss.anyOf;
   expect(Object.keys(firstRound.properties)).toEqual(["participants", "title", "materials"]);
   expect(firstRound).toMatchObject({ required: ["participants"], additionalProperties: false });
@@ -115,7 +115,7 @@ it("keeps the tool definitions and memory text a session is fingerprinted by unc
   expect(JSON.stringify(degraded.tools)).toBe(JSON.stringify(empty.tools));
   // No partner is named in what a session is fingerprinted by: the roster reaches a turn beside its input.
   expect(JSON.stringify(seen)).not.toContain("korea-trip");
-  expect(sha256(JSON.stringify(seen))).toBe("e6626d41c0bc1d678c6e5d19a22f7287cf81aaa9814ee1ab2d00471b1478c144");
+  expect(sha256(JSON.stringify(seen))).toBe("f4bd833610412a8d84d5e9e9707d9077bd34a2cb60925384c388a50f294f76e7");
 });
 
 it("keeps what a model is told about partners unchanged: the guide, what follows a call, and what is delivered", () => {

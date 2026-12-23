@@ -130,6 +130,8 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
     private var updateAccessory: (controller: NSTitlebarAccessoryViewController, button: NSButton)?
     private var statusItem: NSStatusItem?
     private var serviceStatusMenuItem: NSMenuItem?
+    private var pendingLocalOpen: URL?
+    private var localDownloads = Set<ObjectIdentifier>()
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
     private var isQuitting = false
     private var healthTimer: Timer?
@@ -787,6 +789,10 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
                   Date().timeIntervalSince(lastRestart) >= 10 else { return }
             lastRestart = Date()
             restartServiceAction()
+        case "openDownload":
+            guard let raw = body["url"] as? String, let url = URL(string: raw), url.scheme == "blob",
+                  let source = URL(string: String(raw.dropFirst(5))), isMauLocalOrigin(source) else { return }
+            pendingLocalOpen = url
         case "openUrl":
             guard let raw = body["url"] as? String,
                   let url = URL(string: raw),
@@ -847,6 +853,10 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        if let pendingLocalOpen, navigationAction.request.url == pendingLocalOpen {
+            localDownloads.insert(ObjectIdentifier(download))
+            self.pendingLocalOpen = nil
+        }
         download.delegate = self
     }
 
@@ -983,12 +993,21 @@ final class MauAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
 
     func downloadDidFinish(_ download: WKDownload) {
         let key = ObjectIdentifier(download)
-        if let dest = downloadDestinations.removeValue(forKey: key) {
+        let requested = localDownloads.remove(key) != nil
+        guard let dest = downloadDestinations.removeValue(forKey: key) else { return }
+        let ext = dest.pathExtension.lowercased()
+        if requested && ["html", "htm", "pdf", "txt", "md", "png", "jpg", "jpeg", "mp4", "webm", "mov", "zip"].contains(ext) {
+            openLocalPath(dest.path, reveal: false)
+        } else if requested && ["js", "ts", "py", "json", "css", "swift", "go", "rs", "sh"].contains(ext),
+                  let editor = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.TextEdit") {
+            NSWorkspace.shared.open([dest], withApplicationAt: editor, configuration: NSWorkspace.OpenConfiguration())
+        } else {
             NSWorkspace.shared.activateFileViewerSelecting([dest])
         }
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        localDownloads.remove(ObjectIdentifier(download))
         downloadDestinations.removeValue(forKey: ObjectIdentifier(download))
         showFailure("下载失败，未能保存文件。请检查网络和下载目录权限后重试。")
     }

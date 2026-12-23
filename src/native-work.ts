@@ -74,7 +74,7 @@ export class NativePartnerTools implements PartnerTools {
     if (name === "partners") {
       const legacy = legacyOperation(raw, sessionTools);
       if (legacy?.threads) return this.partners.executeThread(admission, legacy.threads);
-      return this.partners.execute(admission, legacy?.partners ?? raw, callId);
+      return this.partners.execute(admission, legacy?.partners ?? raw, callId, _runId);
     }
     if (name === "memory") {
       try {

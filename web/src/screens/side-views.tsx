@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { nativeBridge } from "./resource-open";
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChatMarkdown } from "@olorinm/agent-ui";
 import { ProductIcon, useToast } from "@olorinm/agent-ui/app";
@@ -90,9 +91,27 @@ export function BrowserSideView({ url, onClose }: { url: string; onClose(): void
 
 const textLimit = 512 * 1024;
 const readable = /\.(?:md|markdown|txt|csv|tsv|log|json|ya?ml|toml|xml|html?|css|[cm]?[jt]sx?|py|go|rs|java|kt|swift|rb|php|sh|sql)$/i;
-/** A message's file beside the conversation: images and text are shown, anything else is offered as a download. */
+/** Object URLs stay scoped to the selected attachment and are released when the panel closes. */
+function AttachmentVideo({ api, attachment }: { api: LedgerApi; attachment: AttachmentRef }) {
+  const { t } = useI18n();
+  const [url, setUrl] = useState<string | null>();
+  const { attachmentId, contentType } = attachment;
+  useEffect(() => {
+    const abort = new AbortController();
+    let src: string | undefined;
+    api.downloadAttachment(attachmentId, abort.signal).then(blob => {
+      if (abort.signal.aborted) return;
+      src = URL.createObjectURL(blob.slice(0, blob.size, contentType));
+      setUrl(src);
+    }).catch(() => { if (!abort.signal.aborted) setUrl(null); });
+    return () => { abort.abort(); if (src) URL.revokeObjectURL(src); };
+  }, [api, attachmentId, contentType]);
+  return url ? <video controls playsInline preload="metadata" style={{ width: "100%" }} src={url} onError={() => setUrl(null)} />
+    : <p className="mau-muted">{url === null ? errorMessage(t, "request_failed") : t("common.loading")}</p>;
+}
+
 export function FileSideView({ api, attachment, onDownload, onClose }: {
-  api: LedgerApi; attachment: AttachmentRef; onDownload(): void; onClose(): void;
+  api: LedgerApi; attachment: AttachmentRef; onDownload(open?: boolean): void; onClose(): void;
 }) {
   const { t, language } = useI18n(), zh = language === "zh-CN";
   const kind = attachmentKind(attachment.contentType);
@@ -106,11 +125,13 @@ export function FileSideView({ api, attachment, onDownload, onClose }: {
   return (
     <aside className="mau-side-card mau-side-view" aria-label={zh ? "文件" : "File"}>
       <SideHead title={attachment.name} detail={formatBytes(attachment.size)} onClose={onClose}>
-        <button type="button" className="mau-side-pill" onClick={onDownload}>{zh ? "下载" : "Download"}</button>
+        {nativeBridge() && <button type="button" className="mau-side-pill" onClick={() => onDownload(true)}>{zh ? "在本机打开" : "Open locally"}</button>}
+        <button type="button" className="mau-side-pill" onClick={() => onDownload()}>{zh ? "下载" : "Download"}</button>
       </SideHead>
       <div className="mau-side-body">
         {kind === "image" ? <AttachmentImage api={api} attachment={attachment}
           fallback={<p className="mau-muted">{zh ? "图片无法显示" : "Image unavailable"}</p>} />
+          : /^video\/(?:mp4|webm|quicktime)$/.test(attachment.contentType) ? <AttachmentVideo api={api} attachment={attachment} />
           : !text ? <p className="mau-muted">{zh ? "这种文件不能在这里预览，可以下载后查看。" : "This kind of file cannot be previewed here. Download it to view it."}</p>
           : tooLarge ? <p className="mau-muted">{zh ? "文件太大，不在这里预览，可以下载后查看。" : "The file is too large to preview here. Download it to view it."}</p>
           : content.isPending ? <p className="mau-muted" role="status">{t("common.loading")}</p>

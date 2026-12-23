@@ -117,7 +117,7 @@ it("serves owner messages through /web history and the event socket to the ledge
       // Phase 4: a raw-body upload, a send that carries it, the Host receiving the bytes, and a same-origin download.
       const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.from("pixels")]);
       const limits = attachmentLimits(me);
-      expect(limits).toMatchObject({ bytes: 25 * 1024 * 1024, perMessage: 10 });
+      expect(limits).toMatchObject({ bytes: 256 * 1024 * 1024, perMessage: 16, messageBytes: 512 * 1024 ** 2 });
       const uploaded = await api.uploadAttachment(new Blob([new Uint8Array(png)], { type: "image/png" }), "截图.png", { maxBytes: limits.bytes });
       expect(uploaded).toMatchObject({ name: "截图.png", contentType: "image/png", size: png.length, url: `/_agent-router/v1/web/attachments/${uploaded.attachmentId}` });
       const notes = await api.uploadAttachment(new Blob(["notes"], { type: "text/plain" }), "notes.txt");

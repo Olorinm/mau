@@ -1,3 +1,4 @@
+import { fileCapabilities, fileType } from "./partner-files.js";
 import { confirmation, ownerDesk, Settlements, transition } from "./owner-questions.js";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -102,7 +103,12 @@ const recruitInput = z.strictObject({
   effort: setting.optional().describe("Effort level. Omit to inherit yours or use the default."),
   permissionMode: permissionMode.optional(),
 });
+const fileInput = z.union([
+  z.strictObject({ path: z.string().min(1).max(4096).describe("Relative path in your active workspace.") }),
+  z.strictObject({ attachmentId: z.string().regex(/^at_[0-9A-Z]{26}$/).describe("A file already available in this conversation.") }),
+]);
 const messageInput = z.strictObject({
+  attachments: z.array(fileInput).min(1).max(16).optional().describe("Files to send. Use one path or attachmentId per entry. Text may be empty. Check roster files before external delivery."),
   to: name.min(1).describe("Current partner name from the roster."),
   text: z.string().max(24_000).optional().describe("Self-contained body for external partners. Optional context when forwarding the owner's words."),
   forwardOwner: z.boolean().optional().describe("Include the owner's exact words. Defaults to true internally and false for external partners."),
@@ -148,7 +154,8 @@ export const threadsInput = oneOperation({
 });
 
 export const collaborationTools = [
-  { name: "partners", description: PARTNERS_DESCRIPTION, inputSchema: z.toJSONSchema(partnersInput), timeoutMs: 30_000 },
+  // One tool call can stage a full batch and run file checks with independent deadlines.
+  { name: "partners", description: PARTNERS_DESCRIPTION, inputSchema: z.toJSONSchema(partnersInput), timeoutMs: 600_000 },
   { name: "threads", description: THREADS_DESCRIPTION, inputSchema: z.toJSONSchema(threadsInput), timeoutMs: 30_000 },
 ];
 
@@ -177,6 +184,7 @@ type Status = "queued" | "sending" | "running" | "settled" | "returning" | "retu
 export interface PartnerMessage {
   id: string; owner: string; from: Party; to: Party; intent: Intent; text: string; status: Status; createdAt: string;
   origin: Origin;
+  delegatedAttachments?: string[];
   /** The sender's execution context id when sent: where the recipient reads earlier turns via `session_search`. */
   sourceSession?: string;
   /** The owner's verbatim words of the turn that sent this message, when sent from an owner turn. */
@@ -195,7 +203,7 @@ export interface PartnerMessage {
   sender: Authorization; grants: Authorization;
   /** The kernel, model and effort the recipient's turn was submitted with. What the kernel then used is not read back. */
   sentTo?: { kernel: string | null; model: string | null; effort: string | null };
-  result?: { status: "completed" | "failed" | "canceled" | "rejected" | "unknown"; answer: string; error?: string; settledAt: string; durationMs: number };
+  result?: { status: "completed" | "failed" | "canceled" | "rejected" | "unknown"; answer: string; outputIds?: string[]; error?: string; settledAt: string; durationMs: number };
   delivery?: { attempts: number; nextAttemptAt: string; batchId?: string; via?: "turn" | "wait" | "notice" | "call"; reason?: string;
     /** The wait call that returned this result to the turn that sent the message. It counts once that call's answer has reached the Host. */
     readBy?: string };
@@ -245,6 +253,7 @@ function sourceWithFiles(ledger: Conversations["ledger"], taskId: string) {
 /** Everything the partners feature needs from the rest of the product; nothing here comes from model arguments. */
 export interface PartnersPort {
   guards?: import("./outbound-guards.js").OutboundGuards;
+  fileCapabilities?(agentId: string): Promise<ReturnType<typeof fileCapabilities>>;
   agents(owner: string): Array<{ id: string; name: string; status: string }>;
   /** Every agent of every owner, for work that is not one owner's (`rotate`). */
   everyone?(): Array<{ id: string; owner: string }>;
@@ -478,7 +487,7 @@ export class Partners {
   }
 
   /** One call of the partners tool. Refusals come back as results the model can act on. */
-  async execute(admission: RunAdmission, raw: unknown, callId: string): Promise<unknown> {
+  async execute(admission: RunAdmission, raw: unknown, callId: string, runId?: string): Promise<unknown> {
     try {
       const { roster, configure, recruit, message, discuss, dismiss } = partnersInput.parse(raw);
       const turn = this.turn(admission);
@@ -500,7 +509,7 @@ export class Partners {
         try { return await this.recruit(admission, turn, recruit); }
         finally { this.recruiting.delete(key); }
       }
-      if (message) return await this.message(admission, turn, message, callId);
+      if (message) return await this.message(admission, turn, message, callId, runId);
       if (discuss) return await this.discuss(admission, turn, discuss);
       if (dismiss) return await this.dismiss(admission, turn, dismiss.name);
       throw new PartnerError("partners_invalid_input");
@@ -600,6 +609,8 @@ export class Partners {
     const mine = this.outstanding(owner, ["sending", "running", "settled", "returning"]).filter(message => message.from.agentId === self.agentId);
     const asked = new Set(this.openCards(owner).map(card => card.messageId));
     const partners = (await this.list(owner, includeDismissed)).filter(partner => partner.id !== self.agentId);
+    const files = new Map(await Promise.all(partners.filter(p => p.external).map(async p =>
+      [p.id, await this.port.fileCapabilities?.(p.id) ?? fileCapabilities()] as const)));
     const recentFor = (partnerId: string) => {
       const seen = new Map<string, PartnerSession>();
       const openedByMe = (id: string) => {
@@ -620,7 +631,7 @@ export class Partners {
       you: { name: self.name, duty: self.duty ?? null },
       partners: partners.map(({ id, sharesEnvironmentOf, ...partner }) => {
         const recent = this.singleConversation(owner, id) || partner.status === "dismissed" ? [] : recentFor(id);
-        return { ...partner, ...(partner.external && !this.singleConversation(owner, id) ? { partnerSessions: true } : {}),
+        return { ...partner, ...(partner.external && { files: files.get(id) }), ...(partner.external && !this.singleConversation(owner, id) ? { partnerSessions: true } : {}),
           // The model reads names. Each member keeps its place, so a roster reads as it did before.
           ...(partner.recruitedBy ? { recruitedBy: partner.recruitedBy.name } : {}),
           model: partner.model ?? "default", effort: partner.effort ?? "default",
@@ -917,19 +928,19 @@ export class Partners {
     const text = direct || reply;
     return text && origin.connectionId === "web" ? discussionQuestion(text) ?? text : text;
   }
-  private async message(admission: RunAdmission, turn: Turn, input: z.infer<typeof messageInput>, callId: string) {
+  private async message(admission: RunAdmission, turn: Turn, input: z.infer<typeof messageInput>, callId: string, runId?: string) {
     const origin = await this.origin(admission, turn);
     const to = this.recipient(admission, input.to);
     const external = this.external(admission.owner, to.agentId);
     const forwardOwner = input.forwardOwner ?? !external;
     const ownerAsked = forwardOwner ? await this.ownerWords(admission, turn, origin) : undefined;
-    if (external && !ownerAsked && !input.text?.trim()) throw new PartnerError("partner_message_empty", {
+    if (external && !ownerAsked && !input.text?.trim() && !input.attachments?.length) throw new PartnerError("partner_message_empty", {
       instruction: "Write a self-contained, sanitized text for this external partner. No original request is attached by default." });
     const intent: Intent = ownerAsked ? "relay" : "ask";
     // Older sessions may still copy the request into text. Keep the owner's original formatting once.
     const text = input.text?.trim() && input.text.trim() !== ownerAsked?.trim() ? input.text : "";
-    if (!ownerAsked || text) this.checkText(text, () => this.external(admission.owner, to.agentId));
-    return this.send(admission, turn, origin, callId, to, intent, text, { session: input.session, title: input.title, ownerAsked });
+    if ((!ownerAsked && !input.attachments?.length) || text) this.checkText(text, () => this.external(admission.owner, to.agentId));
+    return this.send(admission, turn, origin, callId, to, intent, text, { session: input.session, title: input.title, ownerAsked, files: input.attachments, runId });
   }
   /** What a thread takes along from where it was opened, within the size a first turn may have: the latest rounds, each text cut where it is too long. */
   private quoted(rounds: Array<{ by: string; text: string }>, asked: string) {
@@ -1311,10 +1322,32 @@ export class Partners {
     }
   }
   private async send(admission: RunAdmission, turn: Turn, origin: Origin, callId: string, to: Party, intent: Intent, text: string,
-    into: { session?: string | undefined; title?: string | undefined; ownerAsked?: string | undefined } = {}) {
+    into: { session?: string | undefined; title?: string | undefined; ownerAsked?: string | undefined; files?: z.infer<typeof fileInput>[] | undefined; runId?: string | undefined } = {}) {
     const core = await this.port.conversations(admission.agentId);
     const ownerAsked = into.ownerAsked;
     const prepared = this.prepare(admission, turn, origin, callId, to, intent, text, into, ownerAsked, core?.ledger.contextFor(origin.sessionId) ?? origin.sessionId);
+    if (into.files && !this.store.get(MESSAGES, prepared.message.id)) {
+      const { owner, agentId } = admission;
+      if (!into.runId) throw new PartnerError("attachment_export_denied");
+      const caps = this.external(owner, to.agentId) ? await this.port.fileCapabilities?.(to.agentId) ?? fileCapabilities() : undefined;
+      if (caps && !caps.send) throw new PartnerError("file_send_disabled", { status: "blocked", code: "file_send_disabled" });
+      try {
+        const source = await this.port.sessions(owner, agentId), target = await this.port.sessions(owner, to.agentId);
+        const ids: string[] = [];
+        for (const file of into.files) {
+          const staged = "path" in file
+            ? await source.stageFile(into.runId, file.path, fileType(file.path), target, prepared.message.id)
+            : source.shareAttachment(into.runId, file.attachmentId, target, prepared.message.id);
+          ids.push(staged.attachmentId);
+        }
+        const metadata = await target.preflightDelegation(prepared.message.id, ids);
+        prepared.message.delegatedAttachments = ids;
+        if (!prepared.message.text.trim() && !ownerAsked) prepared.message.text = "附件：" + metadata.map(f => f.name).join("、");
+      } catch (error) {
+        const reason = error instanceof OutboundBlockedError ? error.rule ?? error.code : code(error, "attachment_export_denied");
+        throw new PartnerError(reason, { status: "blocked", code: reason });
+      }
+    }
     // Linked runtimes cannot use session_search to recover a truncated request. Check Router's
     // input limit on the complete JSON before reserving a message or creating a thread.
     if (this.external(admission.owner, to.agentId) && Buffer.byteLength(JSON.stringify(externalIncoming(prepared.message))) > 24_000)
@@ -1815,6 +1848,7 @@ export class Partners {
       effort: this.level(message.to.agentId, settings) ?? null };
     const { input, text } = this.outboundBody(message);
     await work.submit({ eventId: workId(message), sessionId, input, json: true,
+      ...(message.delegatedAttachments && { delegatedAttachments: message.delegatedAttachments }),
       sender: { kind: "agent", id: message.from.agentId, name: message.from.name },
       display: { partnerMessage: { id: message.id, intent: message.intent, from: { id: message.from.agentId, name: message.from.name }, text,
         ...(session ? { session: { id: session.id, title: session.title } } : {}) } },
@@ -1824,7 +1858,7 @@ export class Partners {
         ...(grants.expiresAt ? { expiresAt: grants.expiresAt } : {}), ...(grants.maxToolCalls ? { maxToolCalls: grants.maxToolCalls } : {}) } });
     this.transition(message.id, ["sending"], current => ({ ...current, status: "running", sentTo }));
   }
-  private settle(message: PartnerMessage, result: { status: NonNullable<PartnerMessage["result"]>["status"]; answer: string; error?: string }, at = Date.now()) {
+  private settle(message: PartnerMessage, result: { status: NonNullable<PartnerMessage["result"]>["status"]; answer: string; outputIds?: string[]; error?: string }, at = Date.now()) {
     return this.transition(message.id, ["sending", "running"], current => ({ ...current, status: "settled", delivery: { attempts: 0, nextAttemptAt: iso(at) },
       result: { ...result, settledAt: iso(at), durationMs: Math.max(0, at - Date.parse(current.createdAt)) } }));
   }
@@ -2042,7 +2076,9 @@ export class Partners {
     const message = event.eventId.startsWith("pm-") ? this.store.get<PartnerMessage>(MESSAGES, event.eventId.replace(/-remind$/, "")) : undefined;
     if (message) {
       if (event.eventId !== workId(message)) return;
-      const missing = status === "failed" && event.error === "channel_no_reply" || status === "completed" && !event.answer.trim();
+      const outputs = status === "completed" ? event.outputAttachments ?? [] : [];
+      const answer = !event.answer.trim() && outputs.length ? "附件：" + outputs.map(f => f.name).join("、") : event.answer;
+      const missing = status === "failed" && event.error === "channel_no_reply" || status === "completed" && !answer.trim();
       if (message.discussion && missing && !message.remindedAt && Date.now() - Date.parse(message.createdAt) < DISCUSSION_TIMEOUT_MS) {
         const reminder = this.transition(message.id, ["running"], current => ({ ...current, status: "sending", remindedAt: iso(), reminderEvent: true }));
         if (reminder) {
@@ -2051,7 +2087,7 @@ export class Partners {
           return;
         }
       }
-      this.settle(message, { status, answer: event.answer, ...(event.error ? { error: event.error } : status === "unknown" ? { error: "outcome_unknown" } : {}) }, at);
+      this.settle(message, { status, answer, ...(outputs.length && { outputIds: outputs.map(f => f.attachmentId) }), ...(event.error ? { error: event.error } : status === "unknown" ? { error: "outcome_unknown" } : {}) }, at);
       // Repeated after a crash: the cards the run left open are closed whichever reading settled the message.
       if (event.runId) await this.port.closeApprovals(message.to.agentId, event.runId, id => this.desk(message).withdraw(id)).catch(() => undefined);
       return;
@@ -2087,7 +2123,7 @@ export class Partners {
       }
       if (Date.parse(message.delivery!.nextAttemptAt) > now) continue;
       const key = JSON.stringify([message.owner, message.from.agentId, message.origin.sessionId, message.origin.connectionId,
-        message.discussion?.id, message.discussion?.round]);
+        message.discussion?.id, message.discussion?.round, !message.discussion && message.result?.outputIds?.length ? message.id : null]);
       groups.set(key, [...groups.get(key) ?? [], message]);
     }
     for (const group of groups.values()) {
@@ -2145,11 +2181,20 @@ export class Partners {
     const share = Math.floor(SHOWN_ANSWER_BYTES / Math.max(1, messages.length));
     const first = messages[0]?.discussion;
     const context = first?.round === 1 ? this.store.get<{ hostContext: unknown }>("discussion_leader_context", first.id)?.hostContext : undefined;
-    await work.submit({ eventId: batch.id, sessionId: batch.origin.sessionId, input: JSON.stringify(returned(messages, context)), json: true,
+    const copies = new Map<string, string[]>();
+    for (const message of messages) {
+      const ids = message.result?.outputIds;
+      if (!ids?.length) continue;
+      const source = await this.port.sessions(batch.owner, message.to.agentId);
+      const files = source.shareResult(workId(message), work, batch.id, ids);
+      copies.set(message.id, files.map(f => f.attachmentId));
+    }
+    await work.submit({ eventId: batch.id, ...(copies.size && { delegatedAttachments: [...copies.values()].flat() }),
+      sessionId: batch.origin.sessionId, input: JSON.stringify(returned(messages, context)), json: true,
       // What the owner is shown in the sender's conversation: each partner's result, apart from the lines written for the model.
       display: { ...(messages[0]?.discussion ? { discussion: roundView(messages)! } : {}), partnerResults: messages.map(message => {
         const result = message.result!, answer = shortened(result.answer.trim(), share);
-        return { messageId: message.id, partner: { id: message.to.agentId, name: message.to.name }, intent: message.intent, status: result.status,
+        return { messageId: message.id, ...(copies.has(message.id) && { attachmentIds: copies.get(message.id)! }), partner: { id: message.to.agentId, name: message.to.name }, intent: message.intent, status: result.status,
           ...(result.error ? { error: result.error } : {}), answer: answer.text, ...(answer.cut ? { cut: answer.cut } : {}), durationMs: result.durationMs };
       }) },
       // One partner's results are that partner's; several partners' are the system's.

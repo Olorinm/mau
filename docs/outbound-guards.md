@@ -15,7 +15,37 @@ Mau reads `outbound-guards.json` beside the service's `mau.json` at startup. The
 }
 ```
 
-Mau ignores unknown top-level adapter settings. Rules and their selectors reject unknown fields. Use a stable agent UUID for a per-agent selector such as `{"agentId":"5c06ee8e-d48a-4e2d-a4e8-f1d48d50ecda"}`. Selectors are exclusive within a rule. Every matching command must allow the operation, in file order. The first rejection or fault stops that check. The list defaults to no protection if the file is absent. An invalid file fails startup. V1 rejects installation on managed or plain HTTP Hosts. A guide path is shown to sending agents. Give them read access to that guide only. Editing the configuration requires restarting Mau. The next eligible roster includes the new hint when its text changes.
+Mau ignores unknown top-level adapter settings. Rules and their selectors reject unknown fields. Use a stable agent UUID for a per-agent selector such as `{"agentId":"5c06ee8e-d48a-4e2d-a4e8-f1d48d50ecda"}`. Selectors are exclusive within a rule. Every matching command must allow the operation, in file order. The first rejection or fault stops that check. With no configuration, ordinary text messages have no guard and Host Link files are disabled in both directions. An invalid file fails startup. V1 rejects installation on managed or plain HTTP Hosts. A guide path is shown to sending agents. Give them read access to that guide only. Editing the configuration requires restarting Mau. The next eligible roster includes the new hint when its text changes.
+
+## Partner files over Host Link
+
+The optional `partnerFiles` map uses exact partner UUIDs. Omitted peers and omitted directions are denied. The first peer below can only send files back to Mau. For the second peer, Mau can send scanned UTF-8 text and explicitly approved MP4 files. The peer may also return files. Use a guard that implements both operations shown below.
+
+```json
+{
+  "outboundGuards": [
+    {
+      "match": { "agentId": "5c06ee8e-d48a-4e2d-a4e8-f1d48d50ecda" },
+      "command": ["/opt/guards/outbound-guard"],
+      "timeoutMs": 3000
+    }
+  ],
+  "partnerFiles": {
+    "11111111-1111-4111-8111-111111111111": { "receive": true },
+    "5c06ee8e-d48a-4e2d-a4e8-f1d48d50ecda": {
+      "send": "allow",
+      "receive": true,
+      "binary": [{ "extension": ".mp4", "mime": "video/mp4" }],
+      "textBytes": 16777216,
+      "scanTimeoutMs": 30000
+    }
+  }
+}
+```
+
+* Send defaults to “deny”. Use “scan” for UTF-8 text only. “allow” additionally enables listed binary formats. The declared MIME, suffix and header signature must agree. Supported formats are PNG, JPEG, GIF, WebP, MP4, QuickTime, WebM, PDF, ZIP, MP3 and WAV. Binary permission allows unscanned contents, including arbitrary embedded data. Enable only trusted formats and destinations. Received files remain untrusted.
+* Text requires matching guards with file.upload support. Mau checks a frozen snapshot for both path and attachmentId inputs during preflight and again before granting HTTP downloads. A guard receives payload.files with paths, sizes and SHA-256 digests. Missing scanner support, malformed output or timeout fails closed. The independent file check has four slots and a 30 s budget by default (100–120000 ms). The 16 MiB per-text-file limit rejects larger files with file_text_scan_limit before a guard is started. It can be raised to 256 MiB. Ordinary messages retain the shorter timeout below.
+* Check roster files.send, files.receive, files.text and files.binary while the linked runtime is online. Each message allows 16 files, 256 MiB each and 512 MiB total. Use message.attachments with one workspace-relative path or one attachmentId from the active conversation per entry. Text is optional. Returned files are placed in the sender’s workspace under `.agent-host/attachments/<sessionId>/<sha256>/<name>`. The model receives file metadata and readable paths. Web displays file cards and previews safe formats. The macOS app can open a downloaded file on request.
 
 ## Process protocol
 
@@ -62,4 +92,12 @@ A valid refusal gives `policy_block`. A nonzero exit, timeout, invalid response,
 
 ## Delivery
 
-For linked partners, `partners.message` requires explicit text by default. Set `forwardOwner:true` only to include the original words. Managed partners still forward them by default. Discussion keeps verbatim content and preflights all participants before recording the round. An initial `sent` receipt means queued. A dispatch refusal arrives through the normal settlement feed. V1 checks neither inbound replies nor replies to human channels. It provides no control over other SSH clients, network tools, policy code or the operating system.
+A message to a linked partner needs explicit text, an attachment or forwarded owner words. Set `forwardOwner:true` only to include the original words. Managed partners still forward them by default. Discussion keeps verbatim content and preflights all participants before recording the round. An initial `sent` receipt means queued. A dispatch refusal arrives through the normal settlement feed. V1 checks neither inbound replies nor replies to human channels. It provides no control over other SSH clients, network tools, policy code or the operating system.
+
+## Isolated round-trip check
+
+Build the matching Agent Kit packages, install them into Mau and the Claude Channel adapter, build the terminal bundles and run `npm run build:web`. Install ssh2 1.17 in the adapter's test environment and Playwright Chromium in Mau. The opt-in test starts temporary local Hosts, a loopback SSH server and a browser. A scripted local runtime calls the real partners tool and a scripted MCP client answers the installed terminal. No model credentials or deployment are needed.
+
+```sh
+CLAUDE_CHANNEL_ROOT=../claude-channel TEST_MIB=256 npm test -- test/partner-files.test.ts
+```

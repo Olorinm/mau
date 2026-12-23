@@ -1,3 +1,4 @@
+import { Hash } from "fast-sha256";
 import { feature, recording, ms } from "../telemetry";
 import { recovery } from "./recovery";
 import { ApiError, request, type PartnerRef } from "./http";
@@ -24,6 +25,7 @@ export type CardStatus = "pending" | "answered" | "approved" | "rejected" | "exp
 export type PartnerIntent = "relay" | "ask";
 /** One partner's result, handed back in the conversation its message was sent from. */
 export interface PartnerResult {
+  attachmentIds?: string[];
   messageId: string; partner: PartnerRef; intent: PartnerIntent;
   status: "completed" | "failed" | "cancelled" | "canceled" | "rejected" | "unknown";
   /** Why it is not completed: a code (`no_answer_after_48_hours`) or the partner runtime's own words. */
@@ -247,12 +249,12 @@ export function ledgerApi(token: string, base = ledgerBase) {
           Accept: "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}),
           "Content-Type": file.type || "application/octet-stream",
           "X-File-Name": "UTF-8''" + encodeURIComponent(name),
-          "X-Sha256": await sha256Hex(file),
+          "X-Sha256": await sha256Hex(file, signal),
         };
         if (typeof XMLHttpRequest === "function") return xhrUpload(base + "/attachments", file, headers, onProgress, signal);
         const response = await fetch(base + "/attachments", {
           // Same-origin cookies let an edge access gate (Cloudflare Access) pass the request.
-          method: "POST", credentials: "same-origin", redirect: "error", body: await file.arrayBuffer(), headers,
+          method: "POST", credentials: "same-origin", redirect: "error", body: file, headers,
           ...signalOf(signal),
         }).catch(() => { throw new ApiError(signal?.aborted ? "upload_aborted" : "network_error", 0); });
         if (!response.ok) throw await failure(response);
@@ -284,8 +286,17 @@ export interface UploadOptions {
   /** `limits.attachmentBytes`: larger files are refused before any bytes are sent (413 `attachment_too_large`). */
   maxBytes?: number;
 }
-async function sha256Hex(file: Blob): Promise<string> {
-  return [...new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer()))].map((b) => b.toString(16).padStart(2, "0")).join("");
+async function sha256Hex(file: Blob, signal?: AbortSignal): Promise<string> {
+  const hash = new Hash(), reader = file.stream().getReader();
+  try {
+    for (;;) {
+      if (signal?.aborted) throw new ApiError("upload_aborted", 0);
+      const { value, done } = await reader.read();
+      if (done) break;
+      hash.update(value);
+    }
+  } finally { reader.releaseLock(); }
+  return [...hash.digest()].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 function xhrUpload(url: string, file: Blob, headers: Record<string, string>, onProgress: UploadOptions["onProgress"], signal: AbortSignal | undefined): Promise<AttachmentRef> {
   return new Promise((resolve, reject) => {
@@ -329,9 +340,10 @@ export function formatBytes(size: number | null | undefined): string {
   return `${(size / 1024 / 1024).toFixed(size < 10 * 1024 * 1024 ? 1 : 0)} MB`;
 }
 /** Attachment limits from `GET /me` (`limits.attachmentBytes`, `attachmentsPerMessage`), with the ADR defaults. */
-export function attachmentLimits(me: LedgerMe | null | undefined): { bytes: number; perMessage: number; quotaBytes: number | null } {
+export function attachmentLimits(me: LedgerMe | null | undefined): { bytes: number; perMessage: number; messageBytes: number; quotaBytes: number | null } {
   const limits = me?.limits ?? {}, number = (value: unknown, fallback: number) => typeof value === "number" && value > 0 ? value : fallback;
-  return { bytes: number(limits.attachmentBytes, 25 * 1024 * 1024), perMessage: number(limits.attachmentsPerMessage, 10),
+  return { bytes: number(limits.attachmentBytes, 256 * 1024 * 1024), perMessage: number(limits.attachmentsPerMessage, 16),
+    messageBytes: number(limits.attachmentMessageBytes, 512 * 1024 ** 2),
     quotaBytes: typeof limits.attachmentQuotaBytes === "number" ? limits.attachmentQuotaBytes : null };
 }
 
@@ -346,7 +358,7 @@ export interface DraftAttachment {
 }
 interface DraftEntry { item: DraftAttachment; file?: File; abort?: AbortController }
 export interface AttachmentDraftOptions {
-  limits?(): { bytes: number; perMessage: number };
+  limits?(): { bytes: number; perMessage: number; messageBytes?: number };
   preview?(file: File): string | undefined;
   revoke?(url: string): void;
   id?(): string;
@@ -395,7 +407,6 @@ export class AttachmentDrafts {
   }
   add(chatId: string, files: readonly File[]): void {
     if (!files.length) return;
-    const limits = this.options.limits?.() ?? { bytes: 25 * 1024 * 1024, perMessage: 10 };
     const list = this.entries(chatId);
     for (const file of files) {
       const kind = attachmentKind(file.type), name = file.name || "attachment";
@@ -403,16 +414,19 @@ export class AttachmentDrafts {
       const item: DraftAttachment = { id: this.options.id?.() ?? `draft-${++this.next}`, chatId, name, contentType: file.type || "application/octet-stream",
         size: file.size, kind, state: "uploading", loaded: 0, ...(preview ? { previewUrl: preview } : {}) };
       const entry: DraftEntry = { item, file };
-      const counted = list.filter((other) => other.item.state !== "failed").length;
       list.push(entry);
-      if (counted >= limits.perMessage) { this.fail(entry, "too_many_attachments"); continue; }
-      if (file.size > limits.bytes) { this.fail(entry, "attachment_too_large"); continue; }
       this.enqueue(entry);
     }
     this.notify();
   }
   private fail(entry: DraftEntry, error: string) { entry.item = { ...entry.item, state: "failed", error }; }
   private enqueue(entry: DraftEntry) {
+    const limits = this.options.limits?.() ?? attachmentLimits(null);
+    const active = this.entries(entry.item.chatId).filter(other => other.item.state !== "failed");
+    if (active.length > limits.perMessage) return this.fail(entry, "too_many_attachments");
+    if (entry.item.size > limits.bytes) return this.fail(entry, "attachment_too_large");
+    if (active.reduce((n, other) => n + other.item.size, 0) > (limits.messageBytes ?? 512 * 1024 ** 2))
+      return this.fail(entry, "attachments_too_large");
     const chatId = entry.item.chatId, prior = this.queues.get(chatId) ?? Promise.resolve();
     entry.abort = new AbortController();
     const run = prior.then(() => this.send(entry));
@@ -438,7 +452,7 @@ export class AttachmentDrafts {
   /** Upload a failed file again (not for files refused by the limits). */
   retry(chatId: string, id: string) {
     const entry = this.chats.get(chatId)?.find((other) => other.item.id === id);
-    if (!entry || entry.item.state !== "failed" || ["too_many_attachments", "attachment_too_large"].includes(entry.item.error ?? "")) return;
+    if (!entry || entry.item.state !== "failed" || ["too_many_attachments", "attachment_too_large", "attachments_too_large"].includes(entry.item.error ?? "")) return;
     entry.item = { ...entry.item, state: "uploading", loaded: 0 }; delete entry.item.error;
     this.enqueue(entry);
     this.notify();

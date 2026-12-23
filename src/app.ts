@@ -117,6 +117,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     dependencies: {
       ...dependencies.router,
       ...(guards.enabled ? { outboundGuard: guards.factory } : {}),
+      linkFilePolicy: guards.linkFilePolicy,
       // A service token without owner access does more than its default only with an access token of its owner
       // (`Mau-Token`) whose scopes cover the request. Router asks before its CSRF guard, which still applies.
       authorizeOperator: (principal, request) => tokens.authorize(principal, request),
@@ -312,7 +313,8 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   };
   const kernel = (agentId: string) => externals.kernel(agentId) ?? environments.kernel(agentId);
   const partners = new Partners(businessStore, {
-    ...(guards.enabled ? { guards } : {}),
+    guards,
+    fileCapabilities: async agentId => guards.files(agentId, await externals.supportsFiles(agentId)),
     agents: owner => router.service.agents(owner),
     everyone: () => router.service.agents().map(agent => ({ id: agent.id, owner: agent.owner })),
     create: (owner, name) => router.service.create(owner, name),

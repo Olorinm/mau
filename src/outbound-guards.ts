@@ -1,3 +1,5 @@
+import { blockFile, closedFiles, fileRule, fileCapabilities, needsScan, type FileRule } from "./partner-files.js";
+import type { LinkFilePolicy, FileSnapshot } from "@agent-router/server";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
@@ -18,6 +20,7 @@ const rule = z.strictObject({
 export const guardConfig = z.object({
   // Local adapters can extend the envelope. Only validated rules reach the dispatcher.
   outboundGuards: z.array(rule).max(8),
+  partnerFiles: z.record(id, fileRule).optional(),
 });
 type Rule = z.infer<typeof rule>;
 const version = z.literal(1);
@@ -69,7 +72,8 @@ export function readGuards(base: string): OutboundGuards {
     if (!info) return new OutboundGuards([]);
     if (!info.isFile() || info.size > 65536 || (info.mode & 0o077) || info.uid !== process.getuid?.())
       throw new Error("untrusted_guard_config");
-    return new OutboundGuards(guardConfig.parse(JSON.parse(readFileSync(file, "utf8"))).outboundGuards);
+    const config = guardConfig.parse(JSON.parse(readFileSync(file, "utf8")));
+    return new OutboundGuards(config.outboundGuards, config.partnerFiles);
   } catch {
     throw new Error("invalid_outbound_guards_config");
   }
@@ -77,20 +81,93 @@ export function readGuards(base: string): OutboundGuards {
 
 export class OutboundGuards {
   private active = 0;
-  constructor(private readonly entries: Rule[]) {}
-  get enabled() { return this.entries.length > 0; }
+  private scanning = 0;
+  constructor(
+    private readonly entries: Rule[],
+    private readonly policies: Record<string, FileRule> = {},
+  ) {}
+  files(agentId: string, online: boolean) {
+    return fileCapabilities(this.policies[agentId], online, !!this.matches(agentId, true).length);
+  }
+  readonly linkFilePolicy: LinkFilePolicy = (peer) => {
+    const policy = this.policies[peer.agentId] ?? closedFiles;
+    const entries = this.matches(peer.agentId, true);
+    const revision = createHash("sha256")
+      .update(JSON.stringify([policy, entries]))
+      .digest("hex");
+    const { send, receive } = this.files(peer.agentId, true);
+    return {
+      revision,
+      send,
+      receive,
+      check: async ({ direction, phase, files }) => {
+        if (direction === "receive") return receive ? "allow" : blockFile("file_receive_disabled");
+        if (!send) return blockFile("file_send_disabled");
+        if (this.scanning >= 4) throw unavailable();
+        this.scanning++;
+        try {
+          const deadline = Date.now() + policy.scanTimeoutMs;
+          const text: FileSnapshot[] = [];
+          for (const file of files) if (await needsScan(file, policy)) text.push(file);
+          if (!text.length) return "allow";
+          if (!entries.length) return blockFile("file_scanner_required");
+          const payload = {
+            directories: [],
+            files: text.map((f) => ({
+              name: f.name,
+              path: f.path,
+              source: f.path,
+              destination: f.name,
+              bytes: f.size,
+              sha256: f.sha256,
+              contentType: f.contentType,
+              executable: false,
+            })),
+          };
+          for (const entry of entries) {
+            const hello = capabilities.parse(await invoke(entry, { version: 1, operation: "capabilities" }, deadline));
+            if (!hello.operations.includes("file.upload")) throw unavailable();
+            const result = decision.parse(
+              await invoke(
+                entry,
+                {
+                  version: 1,
+                  operation: "file.upload",
+                  phase,
+                  source: "local",
+                  target: { agentId: peer.agentId, owner: peer.owner, external: true, transport: "host-link" },
+                  payload,
+                },
+                deadline,
+              ),
+            );
+            if (result.decision === "block") return blockFile("file_content_blocked");
+          }
+          return "allow";
+        } catch (error) {
+          if (error instanceof OutboundBlockedError) throw error;
+          throw unavailable();
+        } finally {
+          this.scanning--;
+        }
+      },
+    };
+  };
+  get enabled() {
+    return this.entries.length > 0;
+  }
   private matches(id: string, external: boolean) {
-    return this.entries.filter(e => "external" in e.match ? external : e.match.agentId === id);
+    return this.entries.filter((e) => ("external" in e.match ? external : e.match.agentId === id));
   }
   describe(id: string, external: boolean) {
     const matches = this.matches(id, external);
-    return matches.length ? matches.flatMap(e => e.rulesFile ? [e.rulesFile] : []) : undefined;
+    return matches.length ? matches.flatMap((e) => (e.rulesFile ? [e.rulesFile] : [])) : undefined;
   }
-  readonly factory: GuardFactory = target => {
+  readonly factory: GuardFactory = (target) => {
     const entries = this.matches(target.agentId, target.external);
     if (!entries.length) return undefined;
     if (!target.external) throw new RouterError("guard_requires_linked_host", 409);
-    return check => this.run(entries, target, check);
+    return (check) => this.run(entries, target, check);
   };
   private async run(entries: Rule[], target: OutboundTarget, check: OutboundCheck): Promise<"allow"> {
     if (this.active >= 4) throw unavailable();
@@ -99,6 +176,8 @@ export class OutboundGuards {
     let directory: string | undefined;
     try {
       const payload = { ...check.payload };
+      // Authenticated HTTP grants stay inside the adapter. File checks have their own budget.
+      delete payload.linkFiles;
       if (Array.isArray(payload.attachments)) {
         directory = await mkdtemp(join(tmpdir(), "mau-outbound-"));
         const snapshots = [];
@@ -124,8 +203,11 @@ export class OutboundGuards {
       if (error instanceof OutboundBlockedError) throw error;
       throw unavailable();
     } finally {
-      try { if (directory) await rm(directory, { recursive: true, force: true }); }
-      finally { this.active--; }
+      try {
+        if (directory) await rm(directory, { recursive: true, force: true });
+      } finally {
+        this.active--;
+      }
     }
   }
 }

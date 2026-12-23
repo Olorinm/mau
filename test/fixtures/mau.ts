@@ -17,7 +17,7 @@ export const alice = "@alice:example.test",
   root = "/_mau/v1";
 export async function mauFixture(cleanup: Array<() => unknown>, serving: { webRoot?: string; host?: (url: URL, init?: RequestInit) => Response | Promise<Response>;
   guardConfig?: unknown;
-  hostCapabilities?: { runIdempotency?: boolean };
+  hostCapabilities?: { runIdempotency?: boolean; streamFiles?: boolean; inputItems?: boolean };
   /** Members added to the runtime description Host returns, for example `capabilities`. */
   runtime?: Record<string, unknown>;
   /** Other runtimes of the fixture's Host by id, each with its `kernel` and what else its description has. */

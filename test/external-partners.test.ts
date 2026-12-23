@@ -421,7 +421,7 @@ it("pins what a model is told about a partner on the owner's computer, and where
     about: "Your owner paired this computer so that the agents working for them can send you work. Your final answer goes back to the sender, which cannot see this computer: say what you did, what you found and what is still open.",
     sent: "2026-01-02T03:04:05.000Z", message: "Which files changed today?" });
   expect(EXTERNAL_PARTNERS).toBe("A partner listed with external: true is an agent on the owner's own computer, not in your environment. " +
-    "It cannot access your local files or history. Only reference files it can access. " +
+    "It cannot browse your files or history. Send attachments only when files.send is true. " +
     "With status offline a message waits until that computer reconnects (tell the owner); with status unpaired nothing can be sent. " +
     "It is connected by the owner, cannot be recruited, and does not message other partners.");
   expect(NEXT.offline).toBe("That computer is not connected now: the message waits until it is, for at most 48 hours. Tell the owner.");

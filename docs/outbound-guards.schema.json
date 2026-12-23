@@ -5,6 +5,31 @@
   "additionalProperties": true,
   "required": ["outboundGuards"],
   "properties": {
+    "partnerFiles": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": {
+        "type": "object", "additionalProperties": false,
+        "properties": {
+          "send": { "enum": ["deny", "scan", "allow"], "default": "deny" },
+          "receive": { "type": "boolean", "default": false },
+          "textBytes": { "type": "integer", "minimum": 1, "maximum": 268435456, "default": 16777216 },
+          "scanTimeoutMs": { "type": "integer", "minimum": 100, "maximum": 120000, "default": 30000 },
+          "binary": {
+            "type": "array", "maxItems": 32, "default": [],
+            "items": {
+              "type": "object", "additionalProperties": false, "required": ["extension", "mime"],
+              "properties": {
+                "extension": { "type": "string", "pattern": "^\\.[a-z0-9]{1,12}$" },
+                "mime": { "type": "string" }
+              }
+            }
+          }
+        },
+        "if": { "properties": { "binary": { "minItems": 1 } }, "required": ["binary"] },
+        "then": { "required": ["send"], "properties": { "send": { "const": "allow" } } }
+      }
+    },
     "outboundGuards": {
       "type": "array",
       "maxItems": 8,

@@ -899,8 +899,8 @@ it("classifies, formats and reads attachment limits", () => {
   expect(["image/png", "image/jpeg", "image/svg+xml", "text/plain", "application/pdf"].map(attachmentKind)).toEqual(["image", "image", "file", "text", "file"]);
   expect([null, 12, 2048, 3 * 1024 * 1024, 30 * 1024 * 1024].map(formatBytes)).toEqual(["", "12 B", "2.0 KB", "3.0 MB", "30 MB"]);
   expect(attachmentLimits({ person: { id: "p", name: "n" }, ownerId: "o", identities: [],
-    limits: { attachmentBytes: 100, attachmentsPerMessage: 2, attachmentQuotaBytes: 1000 } })).toEqual({ bytes: 100, perMessage: 2, quotaBytes: 1000 });
-  expect(attachmentLimits(undefined)).toEqual({ bytes: 25 * 1024 * 1024, perMessage: 10, quotaBytes: null });
+    limits: { attachmentBytes: 100, attachmentsPerMessage: 2, attachmentQuotaBytes: 1000 } })).toEqual({ bytes: 100, perMessage: 2, messageBytes: 512 * 1024 ** 2, quotaBytes: 1000 });
+  expect(attachmentLimits(undefined)).toEqual({ bytes: 256 * 1024 * 1024, perMessage: 16, messageBytes: 512 * 1024 ** 2, quotaBytes: null });
 });
 
 it("uploads composer files one at a time per chat, with progress, limits, removal, retry and take", async () => {
@@ -1002,4 +1002,14 @@ it("keeps an already read prefix when a reconnect snapshot overlaps in the same 
   await tick();
   expect(texts(client)).toEqual(["a", "b", "c", "d", "e", "f"]);
   expect(client.view(chatId).hasOlder).toBe(false);
+});
+
+it("checks total attachment size before uploading a composer file", async () => {
+  realTimers();
+  const upload = vi.fn(async () => ref("at_one"));
+  const drafts = new AttachmentDrafts(upload, { limits: () => ({ bytes: 4, messageBytes: 5, perMessage: 3 }) });
+  drafts.add(chatId, [new File(["test"], "a.txt"), new File(["42"], "b.txt")]);
+  expect(drafts.list(chatId)[1]?.error).toBe("attachments_too_large");
+  await flush();
+  expect(upload).toHaveBeenCalledTimes(1);
 });
