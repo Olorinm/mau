@@ -32,7 +32,7 @@ import {
 import { TextShimmer } from "../ui/text-shimmer";
 import { TextTransition } from "../ui/text-transition";
 import type { ActivityArtifactCard, ActivityEntry, ActivityItem, ChoiceForm, EditDiffLine } from './activity-model';
-import { createActivityModel } from './activity-model';
+import { createActivityModel, detailWithError } from './activity-model';
 
 
 type PendingActionResult = void | Promise<unknown>;
@@ -400,7 +400,7 @@ function ActivityItemRow(props: {
   const detail = folds || props.item.type==="tool" ? null : shown;
   const title = activityItemTitle(props.item);
   const titleTooltip = choiceForm ? "" : activityItemTitleTooltip(props.item);
-  const fullDetail = opened || (callerDetail?.text ?? (
+  const baseFullDetail = opened || (callerDetail?.text ?? (
     props.detailMode === "full" && !choiceForm ? collapsibleFullDetail(kind, titleTooltip, shown?.title) : ""));
   const artifactCards = props.showArtifactCards === false ? [] : artifactCardsFromItem(props.item);
   const editInfo = kind === "edit" ? editActivityInfo(props.item) : null;
@@ -409,8 +409,9 @@ function ActivityItemRow(props: {
   const editDiff = kind === "edit" ? editDiffFromItem(props.item) : null;
   const [editDiffOpen, setEditDiffOpen] = useState(false);
   const [partnerDetailOpen, setPartnerDetailOpen] = useState(false);
-  const errorText = activityItemError(props.item);
-  const fullErrorText = errorText ? activityItemError(props.item, { full: true }) : "";
+  const fullErrorText = activityItemError(props.item, { full: true });
+  const errorText = partner && fullErrorText ? activityItemError(props.item) : "";
+  const fullDetail = partner ? baseFullDetail : detailWithError(baseFullDetail, fullErrorText);
   const editResources = editInfo
     ? editInfo.fullPaths.map((path, index) => ({
         path,
@@ -514,19 +515,20 @@ function ActivityItemRow(props: {
               {editInfo.removed !== undefined ? (
                 <span className="thread-activity-edit-removed">-{editInfo.removed}</span>
               ) : null}
-              {editDiff && editDiff.length ? (
+              {editDiff?.length || fullErrorText ? (
                 <button
                   type="button"
                   className="thread-activity-edit-diff-toggle"
                   aria-expanded={editDiffOpen}
-                  aria-label={editDiffOpen ? t("activity.collapseDiff") : t("activity.expandDiff")}
+                  aria-label={editDiff?.length ? (editDiffOpen ? t("activity.collapseDiff") : t("activity.expandDiff")) : title}
                   onClick={() => setEditDiffOpen((current) => !current)}
                 >
                   <ChevronRight size={13} strokeWidth={2.1} aria-hidden="true" />
                 </button>
               ) : null}
             </div>
-            {editDiff && editDiff.length && editDiffOpen ? <EditDiffBlock lines={editDiff} /> : null}
+            {editDiffOpen && editDiff?.length ? <EditDiffBlock lines={editDiff} /> : null}
+            {editDiffOpen && fullErrorText ? <pre className="thread-activity-row-full-detail">{fullDetail}</pre> : null}
           </>
         ) : partner ? (
           <>
@@ -557,7 +559,7 @@ function ActivityItemRow(props: {
         ) : undefined
       }
       error={errorText ? rawDiagnosticText(errorText) : undefined}
-      errorTitle={fullErrorText ? rawDiagnosticText(fullErrorText) : undefined}
+      errorTitle={errorText ? rawDiagnosticText(fullErrorText) : undefined}
     >
 
       {artifactCards.length ? (

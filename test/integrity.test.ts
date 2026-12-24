@@ -277,16 +277,18 @@ it("retries failed usage independently, never indexes a failed answer and respec
   }
 });
 it.each([
-  ["started", {}, "interruptedLabel"],
-  ["finished", { rawOutput: { exit_code: 3 } }, "failedToolLabel"],
-  ["finished", { status: "unknown" }, "incompleteLabel"],
-])("does not announce a successful read for %s %j", (phase, native, expected) => {
+  ["started", {}, "interrupted"],
+  ["finished", { rawOutput: { exit_code: 3 } }, "error"],
+  ["finished", { status: "unknown" }, "incomplete"],
+])("retains the read status for %s %j independently of the activity labels", (phase, native, expected) => {
   const parts = projectHostMessage([
     { type: "native.tool", runId: "r", tool: "Read", phase, callId: "c", native },
   ] as never).filter((p) => p.type === "tool");
   const model = createActivityModel((k) => k),
     items = model.buildActivityItems(parts);
   expect(items.length).toBe(1);
-  for (const title of [model.activityItemTitle(items[0]!), model.stageTitle(items), model.summarizeActivityItems(items)])
-    expect(title).toBe("activity." + expected);
+  expect(model.activityItemStatus(items[0]!)).toBe(expected);
+  expect(model.activityItemTitle(items[0]!)).toMatch(/^activity\.readPrefix /);
+  expect(model.stageTitle(items)).toBe("activity.stage.read");
+  expect(model.summarizeActivityItems(items)).toBe("activity.exploredFiles");
 });

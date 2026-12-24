@@ -74,6 +74,13 @@ export interface EditDiffLine {
   kind: EditDiffLineKind;
   text: string;
 }
+
+// Some kernels include the same diagnostic in both the output and the error field.
+export function detailWithError(detail: string, error: string): string {
+  if (!error || detail.includes(error)) return detail;
+  return detail ? `${detail}\n\n${error}` : error;
+}
+
 export function createActivityModel(translate: TranslationFn, options: { resolveArtifactUrl?(id: string): string | undefined } = {}) {
 
 
@@ -151,12 +158,7 @@ function buildActivityRenderNodes(entries:ActivityEntry[]): ActivityRenderNode[]
   return nodes;
 }
 
-function unfinished(item: ActivityItem) {
-  return item.type === "tool" && !["running", "complete", "completed", "success", "succeeded"].includes(activityItemStatus(item));
-}
 function stageTitle(items:ActivityItem[]) {
-  const failure = items.find(unfinished);
-  if (failure) return activityItemTitle(failure);
   const summary = items.flatMap(item=>item.type==="tool" && item.call?.stageSummary?[item.call.stageSummary]:[]).at(-1);
   if(summary) return oneLine(summary,96);
   const counts=new Map<string,number>();
@@ -310,8 +312,6 @@ function summarizeActivityItems(
   if (options.activeChoiceForm) {
     return translate("activity.waitingChoice");
   }
-  const failure = items.find(unfinished);
-  if (failure && !options.active) return activityItemTitle(failure);
   const stats = activityStats(items);
   const fragments: string[] = [];
 
@@ -521,13 +521,6 @@ function activityItemTitle(item: ActivityItem): string {
 
 function stepTitle(item: ActivityItem): string {
   const status = activityItemStatus(item);
-  if (item.type === "tool" && unfinished(item)) {
-    const partner = partnerActivityTitle(item);
-    if (partner) return partner.text;
-    const label = activityTargetLabel(item) || item.call?.toolId || item.result?.toolId || translate("activity.tool");
-    return translate(status === "interrupted" ? "activity.interruptedLabel" :
-      ["failed", "error"].includes(status) ? "activity.failedToolLabel" : "activity.incompleteLabel", { label });
-  }
   if (item.type === "skill") {
     const name = item.part.skillName || item.part.title || item.part.skillId || "skill";
     return `${status === "running" ? translate("activity.loadingPrefix") : translate("activity.usedPrefix")} /${name.replace(/^\//, "")}`;
@@ -679,8 +672,7 @@ function readClusterTitle(items: ActivityItem[]): string {
   const shown = names.slice(0, 3).join(translate("activity.listSeparator"));
   const label = names.length > 3 ? translate("activity.listMore", { items: shown, total: names.length, more: names.length - 3 }) : shown;
   const running = items.some((item) => activityItemStatus(item) === "running");
-  const incomplete = items.some(unfinished);
-  return statusAwareTitle(incomplete ? "incomplete" : running ? "running" : "complete", translate("activity.readingPrefix"), translate("activity.readPrefix"),
+  return statusAwareTitle(running ? "running" : "complete", translate("activity.readingPrefix"), translate("activity.readPrefix"),
     label || translate("activity.file"));
 }
 
@@ -708,20 +700,14 @@ function activityItemOpened(item: ActivityItem): string {
     : readableResultText(item.result?.result);
   // The directory it ran in stands before the prompt, as a shell shows it.
   const cwd = stringValue(native.cwd);
-  return [`${cwd ? `${cwd} ` : ""}$ ${command}`, [item.result?.exitCode ? "exit "+item.result.exitCode : "",formatElapsedMs(item.result?.durationMs)].filter(Boolean).join(" · "),printed.trim().slice(0,32000)].filter(Boolean).join("\n\n");
+  const body = detailWithError(printed.trim().slice(0, 32000), activityItemError(item, { full: true }));
+  const meta = [item.result?.exitCode ? "exit " + item.result.exitCode : "", formatElapsedMs(item.result?.durationMs)];
+  return [`${cwd ? `${cwd} ` : ""}$ ${command}`, meta.filter(Boolean).join(" · "), body].filter(Boolean).join("\n\n");
 }
 
 function statusAwareTitle(status: string, runningPrefix: string, completedPrefix: string, label: string): string {
-  const normalized = status.toLowerCase();
-  if (normalized === "running") {
-    return `${runningPrefix} ${label}`;
-  }
-  if (!["complete", "completed", "success", "succeeded"].includes(normalized)) {
-    return translate("activity.incompleteLabel", { label });
-  }
-  return `${completedPrefix} ${label}`;
+  return `${status.toLowerCase() === "running" ? runningPrefix : completedPrefix} ${label}`;
 }
-
 
 function activityItemDetail(item: ActivityItem): string {
   return activityItemDetailDisplay(item)?.label || "";

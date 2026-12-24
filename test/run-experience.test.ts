@@ -387,6 +387,54 @@ it.skipIf(!existsSync(webRoot + "index.html"))("keeps plan summaries stable and 
   }
 }, 30000);
 
+it.skipIf(!existsSync(webRoot + "index.html"))("keeps tool errors inside expandable rows after a successful retry", async () => {
+  const f = await mauFixture(cleanup, { webRoot });
+  await f.api(f.path, { profileId: "cloud" });
+  await f.settled();
+  const browser = await chromium.launch();
+  cleanup.push(() => browser.close());
+  const page = await browser.newPage({ locale: "zh-CN", reducedMotion: "reduce", extraHTTPHeaders: f.edgeHeaders() });
+  const id = "retry";
+  const ledger = await fakeLedger(page, f.agent.id, () => ({
+    state: "completed", runs: [{ claimId: id, runId: id, phase: "finished" }],
+  }));
+  ledger.ask(id, "检查文件", "running");
+  ledger.reply(id, "已检查");
+  ledger.turn(id, "completed");
+  const error = "Missing input: " + "x".repeat(200) + " (line 42)";
+  const tools = [
+    { tool: "Bash", input: { command: "python3 check.py", description: "检查输入" }, error: "Invalid input", exitCode: 1, content: "checking" },
+    { tool: "Read", input: { file_path: "/repo/input.txt" }, error },
+    { tool: "Bash", input: { command: "pwd" }, exitCode: 0 },
+    { tool: "Edit", input: { file_path: "/repo/check.py" }, error: "No matching lines" },
+  ];
+  const events = tools.map(({ tool, ...native }, index) => ({
+    sequence: index + 1, event: { type: "native.tool", runId: id, phase: "finished", callId: String(index), tool, native },
+  }));
+  await page.route("**/communication/runs/**", route => route.fulfill({ json: new URL(route.request().url()).pathname.endsWith("/events")
+    ? { events, cursor: events.length, hasMore: false }
+    : { claimId: id, runId: id, run: { id, status: "completed" }, calls: [] } }));
+  await signIn(page, f.base);
+  const run = page.locator('.mau-run[data-run-id="retry"]');
+  await run.locator(".og-disclosure--room-run > .og-disclosure-row > button").click();
+  const stage = run.locator(".og-disclosure--exploration .og-disclosure-toggle");
+  await see(stage).toHaveText("已运行 2 条命令 · 已探索 1 个文件");
+  await stage.click();
+  const rows = run.locator(".thread-activity-row");
+  await see(rows).toHaveCount(4);
+  await see(rows.first().locator(".thread-activity-row-title")).toHaveText("检查输入");
+  await see(run.locator(".thread-activity-row-error")).toHaveCount(0);
+  await see(run).not.toContainText(/Invalid input|Missing input|No matching lines/);
+  for (const [index, detail] of [[0, "$ python3 check.py\n\nexit 1\n\nchecking\n\nInvalid input"], [1, error], [3, "No matching lines"]] as const) {
+    const row = rows.nth(index);
+    const button = row.locator(".thread-activity-row-toggle, .thread-activity-edit-diff-toggle");
+    await button.click();
+    await see(row.locator(".thread-activity-row-full-detail")).toHaveText(detail);
+    await button.click();
+    await see(row.locator(".thread-activity-row-full-detail")).toHaveCount(0);
+  }
+}, 30000);
+
 it.skipIf(!existsSync(webRoot + "index.html"))("notices only lost steps, not shortened values, and shows reasoning from completed items", async () => {
   const f = await mauFixture(cleanup, { webRoot });
   await f.api(f.path, { profileId: "cloud" });

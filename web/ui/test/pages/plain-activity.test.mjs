@@ -45,6 +45,43 @@ test("a Claude command is named by the sentence Claude wrote for it", async () =
   assert.deepEqual(titles(zh, [claude("Bash", { command: "cd /repo && git status -sb && git log --oneline | head -30" })]), ["已运行 git status、git log、head"]);
 });
 
+test("a failed attempt keeps its command title, stage summary and retry counts", async () => {
+  const { "zh-CN": zh, en } = await models();
+  const command = "python3 - <<'PY'\nprint(data['price'])\nPY";
+  const description = "检查价格字段";
+  const failed = claude("Bash", { command, description });
+  Object.assign(failed[1].native, { is_error: true, content: "", exit_code: 1, error: "KeyError: price" });
+  const retry = claude("Bash", { command: "pwd" });
+  const group = items(zh, [failed, retry]);
+  assert.equal(zh.activityItemStatus(group[0]), "error");
+  assert.equal(zh.activityItemTitle(group[0]), description);
+  assert.equal(zh.stageTitle(group), "已运行 2 条命令");
+  assert.equal(zh.summarizeActivityItems(group), "已运行 2 条命令");
+  assert.equal(en.summarizeActivityItems(group), "Ran 2 commands");
+  const summary = { type: "tool.summary", callIds: [failed[0].callId, retry[0].callId], summary: "核对价格" };
+  assert.equal(zh.stageTitle(items(zh, [failed, retry, summary])), summary.summary);
+  delete failed[0].native.input.description;
+  const [plain] = items(zh, failed);
+  assert.equal(zh.activityItemTitle(plain), "已运行 python3 脚本");
+  assert.equal(en.activityItemTitle(plain), "Ran a python3 script");
+});
+
+test("opening a failed command includes the exit code, output and complete diagnostic once", async () => {
+  const { "zh-CN": zh } = await models();
+  const error = "Traceback\n" + "x".repeat(240) + "\nKeyError: price";
+  const [start, end] = codex("python3 check.py", [{ type: "unknown" }]);
+  Object.assign(end.native, { status: "failed", exitCode: 3, error });
+  for (const output of ["", "started", "started\n" + error, "x".repeat(32000) + error]) {
+    end.native.aggregatedOutput = output;
+    const [item] = items(zh, [start, end]);
+    const detail = zh.activityItemOpened(item);
+    assert.ok(detail.startsWith("/repo $ python3 check.py\n\nexit 3\n\n"));
+    assert.ok(detail.includes(output.slice(0, 32000)));
+    assert.ok(detail.endsWith(error));
+    assert.equal(detail.split(error).length, 2);
+  }
+});
+
 test("a command without a description is named by the programs it ran", async () => {
   const { "zh-CN": zh, en } = await models();
   const cases = [
@@ -206,8 +243,10 @@ test("an approval that is over is not a record of its own: the step it was about
 
   const input = { command: "cd /repo && git status -sb && git branch -a", description: "查看仓库状态和分支差异" };
   const use = claude("Bash", input).slice(0, 1);
-  const refused = placed([use], "a3", claudeAsk(use[0].callId, input), "canceled").filter((part) => part.type === "tool");
-  assert.deepEqual(zh.buildActivityItems(refused).map(zh.activityItemTitle), ["已停止 · 查看仓库状态和分支差异"]);
+  for (const [status, prefix] of [["rejected", "已拒绝"], ["canceled", "已停止"]]) {
+    const refused = placed([use], "a3", claudeAsk(use[0].callId, input), status).filter((part) => part.type === "tool");
+    assert.deepEqual(zh.buildActivityItems(refused).map(zh.activityItemTitle), [prefix + " · " + input.description]);
+  }
 });
 
 test("an approval without its step is one row before the answer, in the words of a step; a waiting one names its command once", async () => {
