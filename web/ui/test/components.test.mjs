@@ -80,7 +80,7 @@ test("native approval options and scopes remain exact, including an empty allowe
   );
   assert.doesNotMatch(render([]), /Allow once|Always allow|Confirm/);
 });
-test("native questions cannot skip required IDs; secret fields are password inputs", () => {
+test("native questions can be skipped; secret fields are password inputs", () => {
   const html = renderToStaticMarkup(
     h(AgentInteraction, {
       requestId: "call-2",
@@ -97,9 +97,8 @@ test("native questions cannot skip required IDs; secret fields are password inpu
     }),
   );
   assert.match(html, /type="password"/);
-  // No question can be left out on its own: the one way past them declines them all.
-  assert.doesNotMatch(html, />Skip</);
-  assert.match(html, />Decline</);
+  assert.match(html, />Skip</);
+  assert.match(html, /aria-label="Skip all"/);
 });
 test("native scalar forms show typed fields and preserve complex schemas in the JSON editor", () => {
   const render = (properties) => renderToStaticMarkup(h(AgentInteraction, {

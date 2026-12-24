@@ -35,7 +35,7 @@ test("retains approval choice identity/scope and question ids, multiselect and s
  const part = projectHostInteraction("native-call",request,{disabledReason:"Expired"});
  assert.equal(part.approvalId,"native-call"); assert.equal(part.interaction.choices[0].id,"session:opaque"); assert.equal(part.interaction.disabledReason,"Expired");
  const q = projectHostInteraction("q",{kind:"questions",title:"Choose",native:{},questions:[{id:"opaque",title:"Value",secret:true,multiple:true,options:[{label:"x"}]}]});
- assert.equal(q.interaction.questions[0].id,"opaque"); assert.equal(q.interaction.questions[0].secret,true); assert.equal(q.interaction.questions[0].multiSelect,true); assert.equal(q.interaction.allowSkip,false);
+ assert.equal(q.interaction.questions[0].id,"opaque"); assert.equal(q.interaction.questions[0].secret,true); assert.equal(q.interaction.questions[0].multiSelect,true); assert.equal(q.interaction.allowSkip,true);
  assert.equal(projectHostInteraction("url",{kind:"url",title:"Login",native:{}}),undefined);
 });
 const note = (method, params, threadId = "root") => ({type: "native.notification", runId: "run", threadId, notification: {method, params: {threadId, ...params}}});

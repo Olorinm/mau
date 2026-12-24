@@ -289,11 +289,13 @@ it("queues additional messages while four replies are outstanding", async () => 
   expect(await call({ message: { to: "more", text: "Question 6" } })).toMatchObject({ status: "sent" });
   expect(f.messages()).toHaveLength(6);
   expect((await call({ roster: {} })).waitingForReplies).toHaveLength(6);
-  // The partner handles them one after another in its conversation. When one has ended, there is room again.
+  // A settled message still counts toward this sender’s turn budget.
   const first = await f.turnOf(f.partner("trip").id);
   end(first, "Answer 1");
   await f.until(() => f.record(sent[0].messageId).status === "settled", "first settled");
-  expect(await send("Question 5")).toMatchObject({ status: "sent" });
+  for (let n = 7; n <= 16; n++) expect(await send("Question " + n)).toMatchObject({ status: "sent" });
+  expect(await send("Question 17")).toMatchObject({ error: "partner_message_limit_reached" });
+  expect(f.messages()).toHaveLength(16);
   end(turn);
 }, 60_000);
 

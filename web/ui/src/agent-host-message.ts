@@ -233,8 +233,10 @@ export function projectHostMessage(events: readonly HostEvent[], options: { acti
 /** Host request semantics remain in Host. These fields only control original UI cards. */
 export function projectHostInteraction(id: string, request: HostInteraction, options: {status?: string; disabledReason?: string; result?: unknown; multipleLabel?: string} = {}): ToolPart | undefined {
   let questions: QuestionPage[] | undefined;
+  let allowSkip = request.kind === "questions";
   if (request.kind === "form") {
     const fields = formFields(request.schema);
+    allowSkip = Boolean(fields?.every(field => !field.required));
     questions = fields && questionPages(fields, options.multipleLabel ?? "Select all that apply");
     if (!questions) return undefined;
   } else if (request.kind === "questions") {
@@ -258,7 +260,7 @@ export function projectHostInteraction(id: string, request: HostInteraction, opt
     questionId: request.kind === "approval" ? "" : id, questionStatus: status, questionPrompt: request.title,
     questionInput: json({questions}),
     interaction: {
-      disabledReason: options.disabledReason, allowSkip: false,
+      disabledReason: options.disabledReason, allowSkip,
       choices: request.choices?.map(choice => ({id: choice.id, label: choice.label, description: choice.scope, primary: choice.allows && choice.scope === "once"})),
       questions,
     },

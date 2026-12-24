@@ -110,6 +110,7 @@ it("blocks poisoned disk notes in a snapshot without deleting original text", ()
 it("preserves oversized external edits and refuses destructive partial repair", () => {
   const f = fixture(); f.add("Old note"); const external = "External text ".repeat(300); writeFileSync(f.location(), external);
   const snapshot = f.memory.snapshot("alice", "partner", "oversized");
+  expect(snapshot.text).toContain("在第 4000 字处截断");
   expect(snapshot.text).toContain(external.slice(0, 4000)); expect(snapshot.overCapacity).toBe(true);
   expect(() => f.add("New note")).toThrow("memory_capacity_exceeded");
   expect(() => f.memory.mutate("alice", "partner", { action: "remove", old_text: "External" })).toThrow("memory_external_drift");

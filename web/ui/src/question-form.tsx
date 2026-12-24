@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
-import { Check, ChevronLeft, ChevronRight } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, X } from "lucide-react";
 import { ChatButton as Button, useChatLabels } from "./provider.js";
 export type PendingActionResult = void | Promise<unknown>;
 export type QuestionAnswers = Record<string, string | string[]>;
@@ -40,6 +40,7 @@ type QuestionFormProps = {
   pending: boolean;
   error?: ReactNode;
   onDecline?(): void;
+  immediate?: boolean;
   onChoose(value: string): void;
   onWrite(text: string): void;
 });
@@ -135,13 +136,13 @@ export function QuestionForm(props: QuestionFormProps) {
       setPageIndex(incompleteIndex);
       return;
     }
-    if ("onAnswer" in props) runResolution(() => props.onAnswer(nextAnswers));
+    if ("onAnswer" in props) runResolution(() => Object.keys(nextAnswers).length ? props.onAnswer(nextAnswers) : props.onDecline());
   };
   const chooseOption = (option: { value: string; label: string }) => {
     if (disabled) return;
     if (!page) return;
     const value = option.value || option.label;
-    if (direct) return direct.onChoose(value);
+    if (direct?.immediate) return direct.onChoose(value);
     if (page.multiSelect) {
       const selected = currentSelections.includes(value);
       const nextSelections = selected
@@ -157,7 +158,7 @@ export function QuestionForm(props: QuestionFormProps) {
     if (page.customId && !supplement) delete nextAnswers[page.customId];
     setAnswers(nextAnswers);
     setSkippedQuestions((current) => ({ ...current, [page.id]: false }));
-    if (!supplement) advanceOrSubmit(nextAnswers);
+    if (!supplement && canGoForward) setPageIndex(pageIndex + 1);
   };
   const skipCurrentQuestion = () => {
     if (disabled) return;
@@ -181,13 +182,13 @@ export function QuestionForm(props: QuestionFormProps) {
       setPageIndex(incompleteIndex);
       return;
     }
-    if ("onAnswer" in props) runResolution(() => props.onAnswer(nextAnswers));
+    if ("onAnswer" in props) runResolution(() => Object.keys(nextAnswers).length ? props.onAnswer(nextAnswers) : props.onDecline());
   };
   const written = options.length ? currentCustomAnswer.trim() : "";
   const canMoveOn = page && (questionIsDone(page) || (!page.customId && Boolean(written)));
   const moveOn = () => {
     if (disabled || !page || !canMoveOn) return;
-    if (direct) return direct.onWrite(written || currentAnswer.trim());
+    if (direct) return written || !options.length ? direct.onWrite(written || currentAnswer.trim()) : direct.onChoose(currentAnswer);
     if (page.customId || !written) {
       advanceOrSubmit(answers);
       return;
@@ -202,6 +203,7 @@ export function QuestionForm(props: QuestionFormProps) {
   // Skip leaves this question out where each can be left out, and otherwise declines everything that was asked.
   const skipsOne = hasMultipleQuestions && props.allowSkip !== false;
   const decline = props.onDecline;
+  const dismiss = props.onCancel ?? decline;
   const actions = props.disabledReason ? null : (
     <span className="thread-question-actions">
       {decline ? <button
@@ -212,7 +214,7 @@ export function QuestionForm(props: QuestionFormProps) {
       >
         {props.declineLabel ?? (skipsOne || !hasMultipleQuestions ? t("activity.skip") : t("activity.skipAll"))}
       </button> : null}
-      {direct && page?.allowCustom === false ? null : <Button variant="primary" disabled={!canMoveOn || disabled} onClick={moveOn}>
+      {direct?.immediate && page?.allowCustom === false ? null : <Button variant="primary" disabled={!canMoveOn || disabled} onClick={moveOn}>
         {pending ? t("activity.submitting") : canGoForward ? t("activity.continue") : props.submitLabel ?? t("activity.submit")}
       </Button>}
     </span>
@@ -225,10 +227,10 @@ export function QuestionForm(props: QuestionFormProps) {
       )}
       aria-busy={pending || undefined}
       onKeyDown={event => {
-        if (event.key !== "Escape" || !props.onCancel || event.nativeEvent.isComposing || event.defaultPrevented) return;
+        if (event.key !== "Escape" || !dismiss || event.nativeEvent.isComposing || event.defaultPrevented) return;
         event.preventDefault();
         event.stopPropagation();
-        runResolution(props.onCancel);
+        if (direct) dismiss(); else runResolution(dismiss);
       }}
     >
       <div className="thread-question-card-header">
@@ -260,6 +262,10 @@ export function QuestionForm(props: QuestionFormProps) {
               </button>
             </>
           ) : null}
+          {dismiss && !props.disabledReason && !direct?.immediate ? (
+            <button type="button" aria-label={t("activity.skipAll")} title={t("activity.skipAll")}
+              disabled={disabled} onClick={() => direct ? dismiss() : runResolution(dismiss)}><X size={16} /></button>
+          ) : null}
         </div>
       </div>
       <div className="thread-question-options">
@@ -273,7 +279,7 @@ export function QuestionForm(props: QuestionFormProps) {
               className={clsx("thread-question-option", selected ? "selected" : null)}
               key={`${option.value}-${index}`}
               type="button"
-              aria-pressed={page?.multiSelect ? selected : undefined}
+              aria-pressed={selected}
               title={option.description || undefined}
               disabled={disabled || (!selected && currentSelections.length >= (page?.maxSelections ?? Infinity))}
               onClick={() => chooseOption(option)}
@@ -285,7 +291,7 @@ export function QuestionForm(props: QuestionFormProps) {
           );
         })}
       </div>
-      {direct && !decline && page?.allowCustom === false ? null : <div className="thread-question-write">
+      {direct?.immediate && !decline && page?.allowCustom === false ? null : <div className="thread-question-write">
         {options.length && page?.allowCustom !== false && !(page?.customId && page.requireSelection) ? (
           <span className="thread-question-option-index">{options.length + 1}</span>
         ) : null}
@@ -305,7 +311,10 @@ export function QuestionForm(props: QuestionFormProps) {
                 if (!value.trim()) delete next[page.customId];
                 if (!page.multiSelect && !page.requireSelection && value.trim()) delete next[page.id];
                 setAnswers(next);
-              } else if (options.length && page) setCustomAnswers((current) => ({ ...current, [page.id]: value }));
+              } else if (options.length && page) {
+                setCustomAnswers((current) => ({ ...current, [page.id]: value }));
+                if (value && !page.multiSelect) answerCurrentQuestion("");
+              }
               else answerCurrentQuestion(value);
             }}
             onKeyDown={(event) => {

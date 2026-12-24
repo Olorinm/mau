@@ -64,7 +64,7 @@ export async function checkUiBrowser(page) {
   await page.getByRole("button", { name: /three$/ }).click();
   await expect(
     page.getByRole("button", { name: "Skip", exact: true }),
-  ).toHaveCount(0);
+  ).toHaveCount(1);
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(page.getByLabel("Secret", { exact: true })).toHaveAttribute(
     "type",
@@ -90,6 +90,8 @@ export async function checkUiBrowser(page) {
   };
   await click("single");
   await page.getByText("Midnight", { exact: true }).click();
+  await expect(page.getByRole("button", { name: /Midnight/ })).toHaveAttribute("aria-pressed", "true");
+  await click("Submit");
   await checkReply({ action: "accept", content: { q1: "1" } });
   await click("single");
   await page.getByLabel("Time?").fill("1");

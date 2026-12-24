@@ -49,6 +49,7 @@ const THREAD_PAGE = 60, ACTIVE_THREADS = 60;
 const BATCH = 8;
 /** A turn started by a result may message again; this many generations may follow one owner message. */
 const CHAIN_LIMIT = 4;
+const MESSAGES_PER_TURN = 16;
 const SCHEDULE_DISCUSSION_LIMIT = 4;
 /** Hand-overs of a result to its sender's conversation before it is dropped; the delays between them, in seconds. */
 const RETRY_SECONDS = [5, 15, 60, 300, 900, 3600, 10_800];
@@ -1285,7 +1286,7 @@ export class Partners {
       }
     }
     if (this.port.guards && !this.store.get(MESSAGES, prepared.message.id)) await this.preflight(prepared.message, admission);
-    const message = this.reserve(prepared);
+    const message = this.store.transaction(() => this.reserve(prepared));
     if (message !== prepared.message) return this.receipt(message);
     try { await this.submit(message); }
     catch (error) {
@@ -1322,6 +1323,10 @@ export class Partners {
   private reserve({ message, place }: ReturnType<Partners["prepare"]>) {
     const { id, owner, sessionId, origin, from, to, text, ownerAsked } = message;
     if (!this.store.insert(MESSAGES, id, message)) return this.store.get<PartnerMessage>(MESSAGES, id)!;
+    // Count successful reservations, including already returned messages. Retries above consume no slot.
+    const turn = this.store.newest(MESSAGES, [{ members: ["owner"], value: owner }, { members: ["from.agentId"], value: from.agentId },
+      { members: ["origin.taskId"], value: origin.taskId }], MESSAGES_PER_TURN + 1);
+    if (turn.length > MESSAGES_PER_TURN) throw new PartnerError("partner_message_limit_reached", { limit: MESSAGES_PER_TURN });
     if (sessionId && !place?.existing) {
       // Work sent out of a thread: either thread names the other, so the owner can go from one to the other.
       const parent = this.sessions.get(sessionOf(origin.sessionId)), link = parent?.owner === owner && parent.agentId === from.agentId ? { agentId: from.agentId, sessionId: parent.id } : undefined;

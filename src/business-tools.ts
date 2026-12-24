@@ -32,7 +32,6 @@ const sameTool = (definition: Pick<HostTool, "name" | "namespace">, call: HostCa
   definition.name === call.name && (definition.namespace ?? null) === (call.namespace ?? null);
 /** What the product grants a turn that a partner's message started, beyond its tool grants. */
 export interface PartnerAuthority {
-  /** Host wall-clock budget for a long continuation in an owner thread. */
   /** Connected-app writes can ask the owner, as in the owner's turn the message came from. */
   write: boolean;
   /** Where the owner is asked when the turn itself has no owner conversation to ask in. */
@@ -261,7 +260,7 @@ export class BusinessHost extends SandboxHost {
         ...(admission ? { admission } : {}) };
     };
     let selected = requestId ? this.store.get<ReturnType<typeof prepare>>("business_run_requests", requestId) : undefined;
-    if (selected && selected.hash !== hash && selected.hash !== createHash("sha256").update(JSON.stringify(input)).digest("hex")) throw new RouterError("business_run_request_conflict", 409);
+    if (selected && selected.hash !== hash) throw new RouterError("business_run_request_conflict", 409);
     if (!selected) {
       // What the turn is told is read once, with its first request; a retry sends what was saved.
       const added = catalog();
@@ -312,8 +311,11 @@ export class BusinessHost extends SandboxHost {
         if (transition<SiteRequest>(this.store, "browser_site_requests", id, "open", "closed") && value.desk)
           await withdraw(value.desk).catch(() => undefined);
       }
-      for (const { id } of this.store.entriesByStatus<Handoff>("browser_handoffs", ["open"]))
-        if (id.startsWith(prefix)) transition<Handoff>(this.store, "browser_handoffs", id, "open", "closed");
+      for (const { id, value } of this.store.entriesByStatus<Handoff>("browser_handoffs", ["open"])) {
+        if (!id.startsWith(prefix)) continue;
+        await this.cancelHandoff(value);
+        transition<Handoff>(this.store, "browser_handoffs", id, "open", "closed");
+      }
     }
     if (run.status !== "running" && this.partner?.finish) {
       const grant = this.store.get<{ admission?: RunAdmission }>("business_runs", `${this.scope}:${run.id}`);
@@ -672,15 +674,16 @@ export class BusinessHost extends SandboxHost {
   }
   private async answerHandoff(runId: string, callId: string, result: unknown) {
     const key = `${this.scope}:${runId}:${callId}`;
-    const handoff = transition<Handoff>(this.store, "browser_handoffs", key, "open", "closed");
-    if (!handoff || handoff.expiresAt && Date.parse(handoff.expiresAt) <= Date.now()) return;
+    const handoff = this.store.get<Handoff>("browser_handoffs", key);
+    if (!handoff || handoff.status !== "open" || handoff.expiresAt && Date.parse(handoff.expiresAt) <= Date.now()) return;
     const answer = z.object({ answers: z.object({ handoff: z.object({ answers: z.array(z.string()).min(1) }) }) }).safeParse(result).data?.answers.handoff.answers[0];
     if (answer !== handoffCancel) {
       // Router routes the owner's next chat line to an open card; hand that text to the Agent instead of dropping it.
       if (answer) await super.steer(runId, answer).catch(() => undefined);
       return;
     }
-    await this.cancelHandoff(handoff).catch(() => undefined);
+    await this.cancelHandoff(handoff);
+    transition<Handoff>(this.store, "browser_handoffs", key, "open", "closed");
   }
   /** The owner's click on the trusted card is the decision; a connector approval for this exact cancel is granted. */
   private async cancelHandoff(handoff: Handoff) {

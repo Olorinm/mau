@@ -1515,11 +1515,15 @@ button.mau-chat-title:enabled:hover {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
-.mau-approval-dock-body {
-  width: 100%;
-  display: grid;
-  gap: 4px;
+.mau-approval-dock-title > span:last-child, .mau-approval-partner-link {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
+.mau-approval-partner-link { flex: 0 0 auto; max-width: 35%; }
+.mau-approval-dock .room-chat-tools { width: 100%; min-width: 0; }
+.mau-approval-dock summary, .mau-approval-log summary { cursor: pointer; color: var(--c-muted); }
 .mau-approval-dock-error {
   display: inline-flex;
   align-items: center;

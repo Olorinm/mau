@@ -798,7 +798,6 @@ function QuestionRequestCard(props: {
         onDecline={props.onDecline}
         onCancel={props.onCancel}
         declineLabel={props.part.interaction?.allowSkip === false ? t("activity.declineAnswer") : undefined}
-        submitLabel={t("activity.submitAnswer")}
       />
     </SharedChatProvider>
   );

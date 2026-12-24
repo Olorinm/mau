@@ -88,8 +88,6 @@ function InteractionContent(props: HostInteractionProps) {
     return (
       <QuestionForm
         title={request.title}
-        allowSkip={false}
-        declineLabel={labels.decline}
         disabledReason={props.disabled ? labels.expired : undefined}
         questions={(request.questions ?? []).map((q) => ({
           ...q,
@@ -130,9 +128,9 @@ function InteractionContent(props: HostInteractionProps) {
       if (!questions) return <StructuredForm {...props} fields={fields} />;
       return <QuestionForm
         questions={questions}
-        allowSkip={false}
+        allowSkip={fields.every(field => !field.required)}
         disabledReason={props.disabled ? labels.expired : undefined}
-        declineLabel={labels.decline}
+        declineLabel={fields.some(field => field.required) ? labels.decline : undefined}
         onDecline={() => props.onReply({ action: "decline" })}
         onCancel={() => props.onReply({ action: "cancel" })}
         onAnswer={answers => props.onReply({ action: "accept", content: formContent(fields, answers, labels.invalidForm) })}

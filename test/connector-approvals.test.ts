@@ -72,6 +72,7 @@ async function fixture(options: { deadlineMs?: number; files?: boolean; partner?
         return reply(200, await service.approve(verified, AbortSignal.timeout(5000)));
       }
       await verifier.service(new Headers(init?.headers).get("authorization")!.slice(7));
+      if (path[3] === "expire") { service.deny(id, "expired"); return reply(200, { ok: true }); }
       if (path[3] === "deny") { service.deny(id); return reply(200, { ok: true }); }
       const view = await service.operation(id);
       return view ? reply(200, tamper ? tamper(view) : view) : reply(404, { error: "operation_not_found" });
@@ -211,7 +212,7 @@ it("expires an unanswered approval at the tool deadline and refuses a late appro
   await f.host.resolve("run", "mau-approval:call-1", { choice: "once" }); await f.host.settled("run");
   expect(f.grants).toEqual([]); expect(f.executed).toEqual([]);
   expect(f.text()).toMatchObject({ status: "failed", error: "approval_expired" });
-  expect((await f.service.operation(f.text().operationId))?.status).toBe("pending");
+  expect((await f.service.operation(f.text().operationId))?.status).toBe("expired");
 });
 
 it("refuses to approve when the operation changed after the owner saw the card", async () => {
@@ -223,7 +224,7 @@ it("refuses to approve when the operation changed after the owner saw the card",
   expect(f.grants).toEqual([]); expect(f.executed).toEqual([]);
   expect(f.text()).toMatchObject({ status: "failed", error: "operation_changed" });
   f.setTamper(undefined);
-  expect((await f.service.operation(f.text().operationId))?.status).toBe("pending");
+  expect((await f.service.operation(f.text().operationId))?.status).toBe("expired");
   // A view that does not belong to this Agent is never presented.
   f.setTamper(view => ({ ...view, agentId: "someone-else" }));
   f.call("browser__click", { site: "https://shop.example", ref: "other" }, "call-2");
@@ -464,7 +465,7 @@ it("treats a refusal and a timeout at the desk as owner_denied, and withdraws th
   expect(gone.withdrawn).toEqual([gone.only().card.id]); expect(h.executed).toEqual([]);
   const operations = h.store.entries<{ operationId: string; status: string }>("connector_approvals");
   expect(operations.map(row => row.value.status)).toEqual(["settled"]);
-  expect((await h.service.operation(operations[0]!.value.operationId))?.status).toBe("pending");
+  expect((await h.service.operation(operations[0]!.value.operationId))?.status).toBe("expired");
 });
 
 it("refuses at once when there is nowhere to ask the owner, and closes the cards a finished run left open", async () => {
@@ -475,9 +476,9 @@ it("refuses at once when there is nowhere to ask the owner, and closes the cards
   // The call is answered now, not left waiting for a card nobody can see.
   expect(f.text()).toMatchObject({ status: "failed", error: "owner_approval_unavailable", instruction: expect.stringContaining("Do not retry") });
   expect(f.resolved.get("call-1").success).toBe(false); expect(f.executed).toEqual([]);
-  expect((await f.service.operation(f.text().operationId))?.status).toBe("pending");
+  expect((await f.service.operation(f.text().operationId))?.status).toBe("expired");
   expect(f.store.entries("connector_approvals")).toEqual([]);
-  // A run that ended with its card unanswered: the card is withdrawn and the operation denied.
+  // A run that ended with its card unanswered: the card is withdrawn and the operation expires.
   const open = desk(), g = await fixture({ partner: open.partner }); await g.start(partnerAdmission);
   g.call("browser__click", { site: "https://shop.example", ref: "buy" });
   await g.host.calls("run");
@@ -489,7 +490,7 @@ it("refuses at once when there is nowhere to ask the owner, and closes the cards
   expect(withdrawn).toEqual([open.only().card.id]);
   const record = g.store.entries<{ operationId: string; status: string; outcome: unknown }>("connector_approvals")[0]!.value;
   expect(record).toMatchObject({ status: "settled", outcome: { error: "run_ended" } });
-  expect((await g.service.operation(record.operationId))?.status).toBe("pending");
+  expect((await g.service.operation(record.operationId))?.status).toBe("expired");
   // An approval that arrives afterwards finds nothing to approve.
   open.answer("approved");
   await g.host.calls("run"); await g.host.settled("run");

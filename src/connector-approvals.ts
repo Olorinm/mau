@@ -11,7 +11,7 @@ import { browserToolName } from "./connected-apps.js";
 export interface ApprovalPort {
   operation(id: string): Promise<OperationView | undefined>;
   approve(owner: string, id: string, digest: string): Promise<{ outcome?: Record<string, unknown>; refused?: string }>;
-  deny(id: string): Promise<{ refused?: string }>;
+  deny(id: string, reason?: "system"): Promise<{ refused?: string }>;
 }
 export const APPROVAL_PREFIX = "mau-approval:";
 const collection = "connector_approvals";
@@ -58,6 +58,7 @@ export async function closeRunApprovals(store: DurableStore, port: ApprovalPort,
     if (value.agentId !== agentId || value.runId !== runId || (scope ? !id.startsWith(`${scope}:${runId}:`) : !value.desk)) continue;
     const closed = transition<ApprovalRecord>(store, collection, id, "pending", "settled", { outcome: { status: "failed", error: "run_ended", operationId: value.operationId } });
     if (!closed) continue;
+    await port.deny(value.operationId, "system").catch(() => undefined);
     if (value.desk) await withdraw(value.desk).catch(() => undefined);
   }
 }
@@ -75,9 +76,11 @@ export class ConnectorApprovals {
     desk?: ApprovalDesk) {
     const key = this.key(call.runId, call.id), prior = this.store.get<ApprovalRecord>(collection, key);
     if (prior) return prior.status === "settled" ? { settled: true as const } : { pending: true as const };
-    const view = await this.port.operation(pending.operationId);
+    const view = await this.port.operation(pending.operationId).catch(() => undefined);
     if (!view || view.id !== pending.operationId || view.owner !== principal.owner || view.agentId !== principal.agentId || view.status !== "pending" ||
       !principal.connections.includes(view.connectionId) || browserToolName(view.connectionId, view.tool) !== name) {
+      if (!view || (view.id === pending.operationId && view.owner === principal.owner && view.agentId === principal.agentId))
+        await this.port.deny(pending.operationId, "system").catch(() => undefined);
       return { result: { status: "failed", error: "operation_unverifiable", operationId: pending.operationId } };
     }
     // What Router's card shows: the summary, then tool, connection and arguments as JSON.
@@ -95,6 +98,7 @@ export class ConnectorApprovals {
     // Nowhere to ask is a refusal now, never a call left waiting.
     try { await desk.open({ id: record.desk!, summary, connection: view.connectionId, arguments: input.arguments, deadlineAt }); }
     catch {
+      await this.port.deny(pending.operationId, "system").catch(() => undefined);
       this.store.delete(collection, key);
       return { result: { status: "failed", error: "owner_approval_unavailable", operationId: pending.operationId,
         instruction: "The owner could not be asked in the conversation this work came from, so the operation was not run. Do not retry it; say so in your answer." } };
@@ -168,12 +172,14 @@ export class ConnectorApprovals {
   private async outcome(record: ApprovalRecord): Promise<unknown> {
     const view = await this.port.operation(record.operationId);
     if (record.status !== "approved") {
-      if (record.status === "denied" && view?.status === "pending") await this.port.deny(record.operationId);
+      if (view?.status === "pending") await this.port.deny(record.operationId, record.status === "denied" ? undefined : "system");
       return record.status === "expired" ? { status: "failed", error: "approval_expired", operationId: record.operationId } : denied(record);
     }
     if (!view) return { status: "failed", error: "operation_not_found", operationId: record.operationId };
-    if (view.digest !== record.digest || inputDigest(view.input) !== record.inputDigest || view.owner !== record.owner ||
+    if (view.id !== record.operationId || view.digest !== record.digest || inputDigest(view.input) !== record.inputDigest || view.owner !== record.owner ||
       view.agentId !== record.agentId || browserToolName(view.connectionId, view.tool) !== record.name) {
+      if (view.id === record.operationId && view.agentId === record.agentId && view.owner === record.owner && view.status === "pending")
+        await this.port.deny(record.operationId, "system");
       return { status: "failed", error: "operation_changed", operationId: record.operationId };
     }
     const terminal = (current: OperationView) => current.status === "completed" || current.status === "failed" || current.status === "uncertain"

@@ -449,6 +449,32 @@ it("discovers a CLI installed outside PATH on a running native Host and keeps th
   } finally { expect(await again.stop("SIGINT")).toBe(0); }
 },180_000);
 
+it("loads old native directories once, preserving ask, auto and bypass independently of runtime IDs", async () => {
+  const { EnvironmentManager, environmentOptionsSchema } = await import("../src/environments.js");
+  const { DurableStore } = await import("../src/store.js");
+  const root = temporary(), options = environmentOptionsSchema.parse({ execution: "native", configFile: "providers.json",
+    profiles: [{ ...profile, provider: "native" }] });
+  const state = new DurableStore(join(root, "environments.sqlite"), config.serverName);
+  const modes = ["ask", "auto", "bypass"];
+  for (const id of modes) {
+    state.set("environments", id, { agentId: id, operationId: id, phase: "ready", profileId: profile.id });
+    mkdirSync(join(root, id));
+    writeFileSync(join(root, id, "channels.json"), JSON.stringify({ agents: [{ id, connections: [], host: { binding: id, runtimeId: "personal--" + id } }] }));
+  }
+  state.close();
+  const read = ({ id }: { id: string }) => JSON.parse(readFileSync(join(root, id, "channels.json"), "utf8")).agents[0];
+  for (let restart = 0; restart < 2; restart++) {
+    const manager = new EnvironmentManager({ configuration: read, agentDirectory: (id: string) => join(root, id) } as never,
+      { config, agent: (id: string) => ({ id }) } as never, options, root, root);
+    try {
+      for (const id of modes) {
+        expect(read({ id })).toEqual({ id, connections: [], host: { binding: id, runtimeId: "personal" } });
+        expect(manager.permissionMode(id)).toBe(id);
+      }
+    } finally { await manager.close(); }
+  }
+});
+
 it("synchronizes existing native Hosts before provider access without replacing workspace or permission data", async () => {
   const { createHash } = await import("node:crypto");
   const { EnvironmentManager, environmentOptionsSchema } = await import("../src/environments.js");

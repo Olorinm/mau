@@ -139,9 +139,9 @@ export class ConnectorAccounts {
     if (!parsed.success || typeof parsed.data.status !== "string") throw new RouterError("connector_action_unknown", 409);
     return { outcome: parsed.data };
   }
-  async deny(id: string): Promise<{ refused?: string }> {
+  async deny(id: string, reason?: "system"): Promise<{ refused?: string }> {
     if (!operationIdSchema.safeParse(id).success) return { refused: "operation_not_found" };
-    const raw = await this.request(`/v1/operations/${id}/deny`, true, { service: "mau-approvals", status: (_status, body) => ({ refused: errorCode(body) }) });
+    const raw = await this.request(`/v1/operations/${id}/${reason === "system" ? "expire" : "deny"}`, true, { service: "mau-approvals", status: (_status, body) => ({ refused: errorCode(body) }) });
     return raw && typeof raw === "object" && "refused" in raw ? raw as { refused: string } : {};
   }
   private async entries() {

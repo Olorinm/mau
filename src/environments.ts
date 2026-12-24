@@ -441,7 +441,10 @@ export class EnvironmentManager {
     );
     try {
       this.store.acquireLease(this.lease);
-      if (options.execution === "native") this.syncNativeHosts();
+      if (options.execution === "native") {
+        this.normalizeRuntimeIds();
+        this.syncNativeHosts();
+      }
     } catch (error) {
       this.store.close();
       throw error;
@@ -1187,6 +1190,23 @@ export class EnvironmentManager {
   }
   // Native resume starts a Host. Update the files under
   // the coordinator lease first, including paused environments without waking them.
+  private normalizeRuntimeIds() {
+    for (const { id, value: record } of [...this.store.entries<Binding>(collection), ...this.store.entries<SharedBinding>(shared)]) {
+      if (!record.operationId) continue;
+      const agent = this.service.agent(id);
+      const config = this.configuration.configuration(agent), host = config?.host;
+      if (!host || host.binding !== record.operationId) continue;
+      const match = /^(.+)--(ask|auto|bypass)$/.exec(host.runtimeId);
+      if (!match) continue;
+      const owner = this.binding(this.sharedFrom(agent.id) ?? agent.id);
+      const profile = this.options.profiles.find(item => item.id === owner?.profileId);
+      if (!profile || !runtimes(profile).some(item => item.runtimeId === match[1])) continue;
+      // Commit the preference first. A restart before the atomic rename repeats the same assignments.
+      this.store.set(permissions, agent.id, { mode: match[2] });
+      host.runtimeId = match[1]!;
+      privateFile(join(this.configuration.agentDirectory(agent.id), "channels.json"), { agents: [config] });
+    }
+  }
   private syncNativeHosts() {
     const base = dirname(this.options.configFile), root = join(base, "native-environments");
     const source = join(base, "native-host.json");

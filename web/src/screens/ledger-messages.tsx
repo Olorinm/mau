@@ -31,7 +31,7 @@ import { LeaderGuide, LeaderGuideQuestion } from "../onboarding/leader-guide";
 import { DiscussNextStep } from "../onboarding/discuss-next-step";
 import { KernelLoginDialog } from "../onboarding/kernel-login-dialog";
 import { ApiError, type PartnerRef } from "../api/http";
-import { answerInteraction } from "@olorinm/agent-host/interactions";
+import { answerInteraction, describeInteraction, type NativeRequest } from "@olorinm/agent-host/interactions";
 import {
   AttachmentDrafts, LedgerClient, attachmentKind, cardAnswerBody, foldEvents, formatBytes, ledgerApi, partnerThreadChat,
   type AttachmentRef, type Card, type ChatSummary, type LedgerApi, type LedgerBubble, type LedgerChatView, type LedgerFold, type LedgerSocket, type LedgerTurn,
@@ -51,7 +51,7 @@ import { AttachmentImage } from "./attachment-image";
 import { liveViewUrl } from "../api/live-view";
 import {OpenWorkspace,WorkspaceSideView,type WorkspaceTarget} from "./workspace";
 import { BrowserSideView, Clamped, DocumentSideView, type PartnerDocument, FileSideView } from "./side-views";
-import { ApprovalDock, ApprovalParameters, ApprovalProcessGroup, isDockedApprovalCard, localizeApprovalChoices, parseApprovalCard } from "./approval-dock";
+import { ApprovalDock, ApprovalParameters, ApprovalTitle, ApprovalProcessGroup, isDockedApprovalCard, localizeApprovalChoices, parseApprovalCard } from "./approval-dock";
 import { rosterPreview } from "./roster-preview";
 import { ChatRoster, type ChatEntry, type ChatSection, type ThreadRow, ThreadButton, ThreadMark } from "./chat-switcher";
 import { ROSTER_DEFAULT, ROSTER_MAX, ROSTER_MIN, useRosterSeam } from "./roster-seam";
@@ -196,11 +196,7 @@ function requestText(t: Translate, card: Card, zh: boolean): string[] {
   }
   const approval = card.display?.partnerApproval;
   if (!approval) return card.text.split("\n\n");
-  return [t("card.partnerApproval.title", { partner: approval.partner.name }), [
-    t("card.partnerApproval.operation", { from: approval.from.name, summary: approval.summary }),
-    // A connector operation names its connection and arguments; what a partner's kernel asks is its text alone.
-    ...(approval.connection !== undefined ? [t("card.partnerApproval.connection", { connection: approval.connection }), t("card.partnerApproval.arguments", { arguments: approval.arguments ?? "" })] : []),
-  ].join("\n")];
+  return [`${approval.partner.name} · ${approval.summary}`, approval.arguments ?? approval.command ?? ""].filter(Boolean);
 }
 
 /**
@@ -249,9 +245,12 @@ function LedgerCardView({ client, api, chatId, card, answer }: {
       </div>
       {dock(<div className="thread-question-docked" data-card-id={card.cardId}>
         <SharedChatProvider>
-          <QuestionForm key={card.cardId} pending={busy} error={answerError}
+          <QuestionForm immediate={request || card.source === "router"} key={card.cardId} pending={busy} error={answerError}
             questions={[{ id: card.cardId, title: prompt, allowCustom: card.freeText,
               options: choices.map(({ choiceId, label }) => ({ value: choiceId, label })) }]}
+            {...(card.source === "host" && card.kind === "question" ? { onDecline: () => send({
+              result: card.native ? answerInteraction(describeInteraction(card.native as NativeRequest), { action: "cancel" }) : { answers: {} },
+            }) } : {})}
             onChoose={choiceId => send({ choiceId })} onWrite={text => send({ text })} />
         </SharedChatProvider>
       </div>)}
@@ -259,11 +258,10 @@ function LedgerCardView({ client, api, chatId, card, answer }: {
   }
   return <div className="mau-ledger-card" data-density="compact" data-card-id={card.cardId} data-card-status={card.status} data-card-source={card.source}>
     {interruptedWork && !pending ? null : approval ? (
-      <div className="mau-card-text">
-        <strong>{approval.title}</strong>
-        {approval.reason ? <p>{approval.reason}</p> : null}
-        <ApprovalParameters parsed={approval} open />
-      </div>
+      <section className="thread-question-card">
+        <ApprovalTitle parsed={approval} />
+        <ApprovalParameters parsed={approval} />
+      </section>
     ) : request ? <div className="mau-card-text">{rest.length ? <strong>{heading}</strong> : null}<p>{rest.length ? rest.join("\n\n") : heading}</p></div>
       : <ChatMarkdown markdown={live.data?.text ?? card.text} />}
     {pending && card.kind === "sensitive" ? <p className="mau-muted">{zh ? "请在执行内核的原生入口完成敏感输入，不要在聊天中发送密码或令牌。" : "Complete sensitive input in the runtime's native prompt; never send secrets in chat."}</p> : null}

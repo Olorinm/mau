@@ -323,10 +323,9 @@ it.skipIf(!built)("a partner's request for approval is a card in the sender's co
   const first = await request("a", "在 booking.example 提交改期表单", undefined, { site: "https://booking.example", guests: 2, notes: "全".repeat(5000) + "末尾" });
   await see(dock).toHaveCount(1);
   await see(dock.locator(".thread-question-card-title")).toContainText("korea-trip");
-  await see(dock.locator(".thread-question-card-description")).toContainText("trip-browser");
-  await see(dock.locator(".thread-activity-row-title")).toHaveText("在 booking.example 提交改期表单");
+  await see(dock.locator(".thread-question-card-description")).toHaveCount(0);
+  await see(dock.locator(".thread-question-card-title")).toContainText("在 booking.example 提交改期表单");
   await see(dock.locator(".thread-activity-row-full-detail")).toContainText('"site": "https://booking.example"');
-  await dock.locator("summary").click();
   await see(dock.locator("pre")).toBeHidden();
   await dock.locator("summary").click();
   await see(dock.locator("pre")).toContainText("全".repeat(5000) + "末尾");
@@ -346,6 +345,8 @@ it.skipIf(!built)("a partner's request for approval is a card in the sender's co
   // Refused. Long arguments are shown whole inside the native code block.
   const second = await request("b", "给酒店发送确认邮件", undefined, { body: "x".repeat(600) });
   await see(dock).toHaveCount(1);
+  await see(dock.locator("pre")).toBeHidden();
+  await dock.locator("summary").click();
   await see(dock.locator(".thread-activity-row-full-detail")).toContainText(`"body": "${"x".repeat(600)}"`);
   await dock.getByRole("button", { name: "拒绝" }).click();
   await see(dock).toHaveCount(0);
@@ -435,14 +436,15 @@ it.skipIf(!built)("a partner's request is worded in the interface's language fro
   await see(dock).toHaveCount(1);
   await see(dock.locator(".thread-question-card-nav span")).toHaveText("1 / 2");
   await see(dock.locator(".thread-question-card-title")).toContainText("korea-trip");
-  await see(dock.locator(".thread-question-card-description")).toContainText("trip-browser");
-  await see(dock.locator(".thread-activity-row-title")).toHaveText("Submit the change form on booking.example");
+  await see(dock.locator(".thread-question-card-description")).toHaveCount(0);
+  await see(dock.locator(".thread-question-card-title")).toContainText("Submit the change form on booking.example");
+  await see(dock.locator("summary")).toHaveCount(0);
   await see(dock.locator(".thread-activity-row-full-detail")).toContainText('"site": "https://booking.example"');
   await see(dock.locator(".thread-approval-actions button")).toHaveText(["Approve this operation", "Decline this operation"]);
   // Cycle right to the second request, then approve the first.
   await dock.getByRole("button", { name: "Next" }).click();
   await see(dock.locator(".thread-question-card-nav span")).toHaveText("2 / 2");
-  await see(dock.locator(".thread-activity-row-title")).toContainText("需要你批准这个操作");
+  await see(dock.locator(".thread-question-card-title")).toContainText("需要你批准这个操作");
   await see(dock.locator(".thread-approval-actions button")).toHaveText(["批准这次操作", "拒绝这次操作"]);
   await dock.getByRole("button", { name: "Previous" }).click();
   await see(dock.locator(".thread-question-card-nav span")).toHaveText("1 / 2");

@@ -6,7 +6,7 @@ import type { KernelInfo } from "./starter-team";
 import "./onboarding.css";
 
 /**
- * The one next step offered after a teammate answers: rendered with Mau's native `<QuestionForm>` in direct-click
+ * The one next step offered after a teammate answers: rendered with Mau's native `<QuestionForm immediate>` in direct-click
  * mode (`allowCustom: false`). Picking `/discuss` fills an editable line into the composer; nothing sends on its own.
  */
 export function DiscussNextStep({ reviewers, missing, onPrefill, onLogin, onDismiss }: {
@@ -38,7 +38,7 @@ export function DiscussNextStep({ reviewers, missing, onPrefill, onLogin, onDism
   return (
     <div className="mau-question-dock mau-onb-qdock">
       <ChatProvider Button={Button}>
-        <QuestionForm
+        <QuestionForm immediate
           pending={false}
           questions={[{ id: "onboarding-discuss", title, allowCustom: false, options }]}
           onChoose={(choice) => {

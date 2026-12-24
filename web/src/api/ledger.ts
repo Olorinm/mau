@@ -538,6 +538,7 @@ interface ChatState {
   inflight: Map<string, Inflight>;
   /** Live frames past a gap, kept until history fills it. */
   buffered: Map<number, ChatEvent>;
+  requestedSeq?: number;
   repair?: Promise<void>; retry?: unknown;
   olderRequest?: Promise<void>;
   error?: string; view?: LedgerChatView;
@@ -726,7 +727,7 @@ export class LedgerClient {
     const tracked: Promise<void> = run.catch((error: unknown) => {
       state.error = error instanceof ApiError ? error.code : "request_failed";
       // A failed repair with frames still waiting retries on a timer, never in a tight loop.
-      if (state.buffered.size && state.retry === undefined)
+      if ((state.buffered.size || (state.requestedSeq ?? 0) > state.lastSeq) && state.retry === undefined)
         state.retry = this.clock.setTimeout(() => { delete state.retry; void this.repair(state); }, 2000);
     }).finally(() => {
       if (state.repair !== tracked) return;
@@ -734,7 +735,7 @@ export class LedgerClient {
       this.drain(state);
       this.notify();
       // Frames past a gap arrived while the repair ran: repair again unless a retry is already timed.
-      if (state.buffered.size && state.retry === undefined) void this.repair(state);
+      if ((state.buffered.size || (state.requestedSeq ?? 0) > state.lastSeq) && state.retry === undefined) void this.repair(state);
     });
     state.repair = tracked;
     return run;
@@ -753,6 +754,7 @@ export class LedgerClient {
     state.events = keep ? [...state.events.slice(0, overlap), ...page.events] : [...page.events];
     if (!keep) state.olderCursor = page.olderCursor;
     state.lastSeq = page.events.at(-1)?.seq ?? page.lastSeq;
+    if (state.requestedSeq && state.requestedSeq > page.lastSeq) delete state.requestedSeq;
     state.inflight = new Map(page.inflight.map((item) => [item.turnId, item]));
     state.buffered = new Map([...state.buffered].filter(([seq, event]) => seq > state.lastSeq && event.generation === page.generation));
     delete state.error;
@@ -778,7 +780,7 @@ export class LedgerClient {
     this.drain(state);
     delete state.error;
     // History has not reached a buffered frame yet (publication race): try again shortly.
-    if (state.buffered.size && state.retry === undefined)
+    if ((state.buffered.size || (state.requestedSeq ?? 0) > state.lastSeq) && state.retry === undefined)
       state.retry = this.clock.setTimeout(() => { delete state.retry; void this.repair(state); }, 1000);
   }
 
@@ -1203,6 +1205,14 @@ export class LedgerClient {
         return;
       }
       case "chat.event":
+        if (data?.bodyRef && data.bodyRef === data.eventId && typeof data.chatId === "string") {
+          const state = this.states.get(data.chatId);
+          if (state?.loaded && typeof data.seq === "number" && data.seq > state.lastSeq) {
+            state.requestedSeq = Math.max(state.requestedSeq ?? 0, data.seq);
+            void this.repair(state).catch(() => undefined);
+          }
+          return;
+        }
         if (this.ingest(data as unknown as ChatEvent)) this.notify();
         return;
       case "chat.stream": {

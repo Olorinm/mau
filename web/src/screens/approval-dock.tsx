@@ -16,7 +16,6 @@ export function isDockedApprovalCard(card: Card | undefined): card is Card {
 
 export interface ParsedApproval {
   partner?: PartnerRef | undefined;
-  from?: PartnerRef | undefined;
   title: string;
   reason: string;
   connection?: string | undefined;
@@ -56,8 +55,7 @@ export function parseApprovalCard(t: Translate, card: Card): ParsedApproval {
     if (approval.connection !== undefined) {
       return {
         partner: approval.partner,
-        from: approval.from,
-        title: t("card.partnerApproval.title", { partner: approval.partner.name }),
+        title: t("approvals.dock.title"),
         reason: approval.summary,
         connection: approval.connection,
         ...(approval.arguments ? { codeText: formatCodePayload(approval.arguments) } : {}),
@@ -66,8 +64,7 @@ export function parseApprovalCard(t: Translate, card: Card): ParsedApproval {
     const split = approval.command ? { reason: approval.summary, command: approval.command } : splitLegacySummary(approval.summary);
     return {
       partner: approval.partner,
-      from: approval.from,
-      title: t("card.partnerApproval.title", { partner: approval.partner.name }),
+      title: t("approvals.dock.title"),
       reason: split.reason || t("approvals.dock.command"),
       ...(split.command ? { codeText: split.command } : {}),
     };
@@ -75,19 +72,32 @@ export function parseApprovalCard(t: Translate, card: Card): ParsedApproval {
   const split = splitLegacySummary(card.text);
   return {
     title: t("approvals.dock.title"),
-    reason: split.reason || card.text,
+    reason: split.reason || t("approvals.dock.command"),
     ...(split.command ? { codeText: split.command } : {}),
   };
 }
 
-export function ApprovalParameters({ parsed, open = false }: { parsed: ParsedApproval; open?: boolean }) {
+export function ApprovalTitle({ parsed, onOpen }: { parsed: ParsedApproval; onOpen?: (() => void) | undefined }) {
+  const name = parsed.partner?.name;
+  const summary = parsed.reason || parsed.title;
+  const label = [name, summary].filter(Boolean).join(" · ");
+  return <div className="thread-question-card-title mau-approval-dock-title" title={label}>
+    {parsed.partner && <PartnerAvatar seed={parsed.partner.id} fallbackName={name!} size={18} animated={false} />}
+    {name && onOpen ? <button type="button" className="mau-approval-partner-link" onClick={onOpen}>{name}</button> : name}
+    <span>{name ? " · " : ""}{summary}</span>
+  </div>;
+}
+
+export function ApprovalParameters({ parsed }: { parsed: ParsedApproval }) {
   const { t } = useI18n();
-  return parsed.codeText ? (
-    <details className="room-chat-tools" open={open}>
-      <summary>{t(parsed.connection ? "approvals.dock.arguments" : "approvals.dock.command")}</summary>
-      <pre className="thread-activity-row-full-detail">{parsed.codeText}</pre>
-    </details>
-  ) : null;
+  if (!parsed.codeText) return null;
+  const body = <pre className="thread-activity-row-full-detail">{parsed.codeText}</pre>;
+  if (parsed.codeText.length <= 150 && parsed.codeText.split("\n").length <= 5)
+    return <div className="room-chat-tools">{body}</div>;
+  return <details className="room-chat-tools">
+    <summary>{t(parsed.connection ? "approvals.dock.arguments" : "approvals.dock.command")}</summary>
+    {body}
+  </details>;
 }
 
 const statusKeys = {
@@ -151,10 +161,6 @@ export function ApprovalDock({
   const labels = card.display?.partnerApproval?.connection !== undefined
     ? [t("card.partnerApproval.approve"), t("card.partnerApproval.reject")]
     : [];
-  const subtitle = [
-    parsed.from ? t("approvals.dock.from", { from: parsed.from.name }) : "",
-    parsed.connection ?? "",
-  ].filter(Boolean).join(" · ");
   const step = (delta: number) => {
     if (cards.length <= 1) return;
     setIndex((current) => (current + delta + cards.length) % cards.length);
@@ -172,21 +178,7 @@ export function ApprovalDock({
     >
       <section className="thread-question-card mau-approval-dock" data-card-id={card.cardId} data-density="compact">
         <div className="thread-question-card-header">
-          <div>
-            <div className="thread-question-card-title mau-approval-dock-title">
-              {parsed.partner ? (
-                <PartnerAvatar seed={parsed.partner.id} fallbackName={parsed.partner.name} size={18} animated={false} />
-              ) : null}
-              {openPartner && parsed.partner ? (
-                <button type="button" className="mau-approval-partner-link" onClick={openPartner}>
-                  {parsed.title}
-                </button>
-              ) : (
-                <span>{parsed.title}</span>
-              )}
-            </div>
-            {subtitle ? <div className="thread-question-card-description">{subtitle}</div> : null}
-          </div>
+          <ApprovalTitle parsed={parsed} onOpen={openPartner} />
           {cards.length > 1 ? (
             <div className="thread-question-card-nav" aria-label={t("approvals.dock.title")}>
               <button
@@ -210,10 +202,7 @@ export function ApprovalDock({
           ) : null}
         </div>
 
-        <div className="room-chat-tools mau-approval-dock-body">
-          {parsed.reason ? <div className="thread-activity-row-title">{parsed.reason}</div> : null}
-          <ApprovalParameters key={card.cardId} parsed={parsed} open />
-        </div>
+        <ApprovalParameters key={card.cardId} parsed={parsed} />
 
         {card.choices.length && answer?.state !== "stale" ? (
           <ChatProvider Button={Button}>
