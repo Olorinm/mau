@@ -318,8 +318,8 @@
   padding-bottom: 0;
 }
 
-.room-chat-agent-stack > .og-disclosure + .room-chat-bubble,
-.room-chat-agent-stack > .og-disclosure + * {
+.room-chat-agent-stack > .og-disclosure + *,
+.room-chat-agent-stack > .thread-question-summary + * {
   margin-top: 8px;
 }
 
