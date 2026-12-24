@@ -46,11 +46,8 @@ const message = (fields: Partial<PartnerMessage>): PartnerMessage => ({ id: "pm-
   sentTo: { kernel: "codex", model: "large", effort: "high" },
   result: { status: "completed", answer: "Draft: three days in Seoul, two in Busan. Missing: the travel dates.", settledAt: at, durationMs: 42_000 }, ...fields });
 
-it("keeps the tool definitions and memory text a session is fingerprinted by unchanged", async () => {
-  // Host fingerprints a session by its tools and instructions, and Mau freezes both per session. A change to any
-  // name, description, input schema or sentence below breaks existing sessions and needs a planned session rotation.
-  // Changes to partners, threads or proactive_work rotate idle sessions. `Partners.rotate` continues a
-  // partner's conversation in a new window when its session began with another one (`partners.test.ts`).
+it("tracks the model-visible tool definitions and memory wording independently of session storage", async () => {
+  // This snapshot is for reviewing prompt changes. Codex handles native tool changes within its adapter.
   const f = fixture();
   const start = (sessionId: string) => f.host.start({ sessionId, runtimeId: "native", input: "Hello", instructions: "Stable role",
     admission: { kind: "owner", owner, agentId, reference: sessionId } });
@@ -117,9 +114,9 @@ it("keeps the tool definitions and memory text a session is fingerprinted by unc
     scheduledMemory: [scheduled, screened, f.memory.scheduledContext(owner, agentId).text],
   };
   expect(JSON.stringify(degraded.tools)).toBe(JSON.stringify(empty.tools));
-  // No partner is named in what a session is fingerprinted by: the roster reaches a turn beside its input.
+  // Partner names travel with the turn, outside the stable tool descriptions.
   expect(JSON.stringify(seen)).not.toContain("korea-trip");
-  expect(sha256(JSON.stringify(seen))).toBe("5a6999b978bd7578b8d7063e65faa6cb6bc420a0838af440381290edb3a23a9a");
+  expect(sha256(JSON.stringify(seen))).toBe("fff1194389d933d17c63cf400a0c3b9238f2bf90ef419913967cb3cdc831113e");
 });
 
 it("keeps what a model is told about partners unchanged: the guide, what follows a call, and what is delivered", () => {

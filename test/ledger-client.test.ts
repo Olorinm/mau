@@ -212,6 +212,19 @@ it("reads a chat without following it, and follows it from there once it is open
   expect(texts(client)).toEqual(["a", "b", "c", "d", "e", "f"]);
 });
 
+it("fetches oversized WebSocket body references over authenticated history", async () => {
+  const { server, client } = setup();
+  server.append(say("first"), {}, false);
+  await client.openChat(chatId);
+  client.connect(); await tick();
+  const text = "全".repeat(400000);
+  const { eventId, seq, generation } = server.append(say(text), {}, false);
+  server.live.push({ type: "event", event: "chat.event", data: { chatId, eventId, seq, generation, bodyRef: eventId } });
+  await tick();
+  expect(texts(client)[1]?.length).toBe(text.length);
+  expect(server.history.at(-1)).toMatchObject({ after: 1, generation });
+});
+
 it("repairs a seq gap from history and drops the frames it already has", async () => {
   const { server, client } = setup();
   server.append(say("one"), {}, false);

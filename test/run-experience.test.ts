@@ -153,6 +153,9 @@ it.skipIf(!existsSync(webRoot + "index.html"))("shows tool events and streamed t
   calls.push({ id: "question", runId: run!.id, kind: "interaction", name: "item/tool/requestUserInput", input: { questions: [{ id: "destination", question: "选择目录", options: [{ label: "workspace", description: "工作目录" }] }] }, status: "pending", deadlineAt: new Date(Date.now() + 60000).toISOString() });
   const question = page.locator(".thread-question-card"); await see(question).toContainText("选择目录");
   await question.getByText("workspace", { exact: true }).click();
+  await see(question.locator(".thread-question-option")).toHaveAttribute("aria-pressed", "true");
+  expect(decisions).toHaveLength(2);
+  await question.getByRole("button", { name: "提交", exact: true }).click();
   await see(page.locator(".thread-question-summary")).toBeVisible(); expect(decisions[2]).toEqual({ answers: { destination: { answers: ["workspace"] } } });
   if (await processToggle.getAttribute("aria-expanded") === "false") await processToggle.click();
   // A step is a row of its own: nothing groups a single command, and what it printed opens from the row.
@@ -1116,7 +1119,7 @@ it.skipIf(!existsSync(webRoot + "index.html"))("docks AGY elicitation once, send
   await see(next).toBeDisabled();
   await dock.getByText("清晨", { exact: true }).click();
   await next.click();
-  const submit = dock.getByRole("button", { name: "提交回答" });
+  const submit = dock.getByRole("button", { name: "提交", exact: true });
   await see(submit).toBeDisabled();
   await dock.getByText("徒步", { exact: true }).click();
   await dock.getByText("观星", { exact: true }).click();
@@ -1136,6 +1139,30 @@ it.skipIf(!existsSync(webRoot + "index.html"))("docks AGY elicitation once, send
   await see(summaries.nth(2)).toContainText("已取消");
   expect(canceled.result).toEqual({ action: "cancel" });
 
+  const method = "item/tool/requestUserInput";
+  const questions = ["one", "two", "three"].map(id => ({ id, question: id, options: [{ label: "A" }, { label: "B" }] }));
+  const partial = ask("codex-partial", { questions }, method);
+  const skip = dock.getByRole("button", { name: "跳过", exact: true });
+  await skip.click();
+  await see(dock).toContainText("two");
+  await dock.getByText("B", { exact: true }).click();
+  await see(dock).toContainText("three");
+  await dock.getByText("A", { exact: true }).click();
+  expect(partial.result).toBeUndefined();
+  await dock.getByRole("button", { name: "上一题" }).click();
+  await see(dock.locator(".thread-question-option.selected")).toContainText("B");
+  await dock.getByRole("button", { name: "下一题" }).click();
+  await see(dock.locator(".thread-question-option.selected")).toContainText("A");
+  await submit.click();
+  await see(dock).toHaveCount(0);
+  expect(partial.result).toEqual({ answers: { two: { answers: ["B"] }, three: { answers: ["A"] } } });
+  for (const close of [false, true]) {
+    const skipped = ask("codex-skip-" + close, { questions }, method);
+    if (close) await dock.getByRole("button", { name: "全部跳过" }).click();
+    else for (const _ of questions) await skip.click();
+    await see(dock).toHaveCount(0);
+    expect(skipped.result).toEqual({ answers: {} });
+  }
   // Other interactions use the same slot without becoming questionnaire pages.
   const form = ask("structured", { message: "补充信息", requestedSchema: { type: "object", properties: {
     count: { type: "integer", minimum: 0 }, email: { type: "string", format: "email" },
