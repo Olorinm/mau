@@ -1,4 +1,4 @@
-import type { QuestionPage } from "./question-form.js";
+import type { QuestionPage } from "./pending-card.js";
 
 /** Display records only; adapters own event protocols and persistence. */
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
@@ -34,7 +34,7 @@ export type ToolPart = {
   detail?: {label: string; text: string};
   interaction?: {
     disabledReason?: string;
-    choices?: {id: string; label: string; description?: string; primary?: boolean}[];
+    choices?: {id: string; label: string; allows?: boolean}[];
     questions?: QuestionPage[];
     allowSkip?: boolean;
   };

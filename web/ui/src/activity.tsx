@@ -1,7 +1,6 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { ChevronRight, Wrench } from "lucide-react";
-import { ChatButton } from "./provider.js";
 
 /** Tool labels and semantics belong to the caller; this owns the shared layout. */
 export function ActivityRow(props: {
@@ -94,80 +93,6 @@ export function ActivityRow(props: {
         ) : null}
       </div>
     </div>
-  );
-}
-export interface InteractionChoice {
-  id: string;
-  label: string;
-  description?: string;
-  primary?: boolean;
-  disabled?: boolean;
-}
-/** Uses exact caller-provided choice IDs, including native persistence scopes. */
-export function InteractionActions({
-  choices,
-  onChoose,
-  disabled = false,
-}: {
-  choices: InteractionChoice[];
-  onChoose(id: string): void | Promise<unknown>;
-  disabled?: boolean;
-}) {
-  const lock = useRef(false);
-  const [pending, setPending] = useState(false);
-  const [resolved, setResolved] = useState(false);
-  const [error, setError] = useState("");
-  const choose = (id: string) => {
-    if (
-      lock.current ||
-      disabled ||
-      resolved ||
-      !choices.some((c) => c.id === id && !c.disabled)
-    )
-      return;
-    lock.current = true;
-    setPending(true);
-    setError("");
-    Promise.resolve()
-      .then(() => onChoose(id))
-      .then(
-        () => setResolved(true),
-        (reason: unknown) => {
-          setError(reason instanceof Error ? reason.message : String(reason));
-        },
-      )
-      .finally(() => {
-        lock.current = false;
-        setPending(false);
-      });
-  };
-  return (
-    <>
-      <div
-        className="thread-approval-actions compact"
-        aria-busy={pending || undefined}
-      >
-        {choices.map((choice) => (
-          <ChatButton
-            key={choice.id}
-            variant={choice.primary ? "primary" : "secondary"}
-            disabled={disabled || pending || resolved || choice.disabled}
-            title={choice.description}
-            onClick={() => choose(choice.id)}
-          >
-            {choice.label}
-          </ChatButton>
-        ))}
-      </div>
-      {error ? (
-        <div
-          className="thread-activity-row-error thread-approval-error"
-          role="alert"
-        >
-          {error}
-        </div>
-      ) : null}
-    </>
   );
 }
 export function EditDiff({

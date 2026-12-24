@@ -16,7 +16,7 @@ export function useRunPresentation(resolveArtifactUrl?: ResourceOperations["reso
   const { t } = useI18n();
   return useMemo(() => {
     const activity = createActivityModel(t, {resolveArtifactUrl});
-    const run = createRunModel(t, activity);
+    const run = createRunModel(activity);
     const cards = createActivityPresentation(t, activity);
     const room = createRoomRunPresentation(activity, run, cards);
     return { ...activity, ...run, ...cards, ...room };
@@ -57,6 +57,6 @@ export type { ActivityItem, ActivityEntry, ActivityArtifactCard } from "./activi
 export type {ResourceOperations} from "./resource-operations";
 export { PartnerFigureProvider } from "./partner-link";
 export { SharedChatProvider };
-export { InteractionDockProvider, useInteractionDock } from "./interaction-dock";
+export { InteractionDockProvider, useInteractionDock, usePendingQueue } from "./interaction-dock";
 export type { PartnerLinkResolver, PartnerFigureResolver } from "./partner-link";
 export type { RunIncoming } from "./room-run-presentation";

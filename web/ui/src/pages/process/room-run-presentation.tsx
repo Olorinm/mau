@@ -8,6 +8,7 @@ import { Tooltip, type AgentStatePresentation } from '../../app/index';
 import { useI18n, type TranslationFn } from '../presentation/i18n';
 import { TextShimmer } from '../ui/text-shimmer';
 import { ThreadTextBlock } from './message-markdown';
+import { usePendingQueue } from './interaction-dock';
 import type { NotePart } from './parts';
 import type { ActivityEntry, createActivityModel } from './activity-model';
 import type { AssistantPartGroup, createRunModel } from './run-model';
@@ -36,9 +37,9 @@ export interface RunIncoming {
 type RoomPartGroup = AssistantPartGroup;
 type RoomReplyPreview = { text: string; senderName?: string };
 export function createRoomRunPresentation(model: ReturnType<typeof createActivityModel>, run: ReturnType<typeof createRunModel>, presentation: ReturnType<typeof createActivityPresentation>) {
-const { choiceFormFromItem, activityItemStatus } = model;
+const { activityItemStatus, questionPromptLabel } = model;
 const { processGroupsToActivityEntries, processGroupsHaveRunningActivity, isNativeAgentCommentaryNote, isConnectorProcessNote } = run;
-const { AssistantProcessBlock, ApprovalInteractionCard, QuestionInteractionCard, renderActivitySummary } = presentation;
+const { AssistantProcessBlock, PendingApproval, PendingQuestion, QuestionSummary, questionPages, renderActivitySummary } = presentation;
 function RoomTextBubble(props: {
   text: string;
   isUser: boolean;
@@ -145,6 +146,14 @@ function RoomRunLeadingControl(props: { stopped?: boolean; motion?:keyof typeof 
   );
 }
 
+type Waiting = { label: string; open: (() => void) | undefined };
+/** The one line a run keeps for what waits for the owner; it brings the waiting card to the front of the queue. */
+function WaitingLine({ waiting }: { waiting: Waiting }) {
+  return waiting.open
+    ? <button type="button" className="room-run-waiting" onClick={waiting.open}>{waiting.label}</button>
+    : <span className="room-run-waiting">{waiting.label}</span>;
+}
+
 /** One message of another partner, as a step of the reply it started: its figure, who it is, and the message on request. */
 function RoomIncomingRow({ row }: { row: RunIncoming }) {
   const [open, setOpen] = useState(false);
@@ -209,12 +218,8 @@ function RoomAgentMessageBody(props: {
   retry?: { pending: boolean; onRetry(): Promise<void> };
   duration?: string;
   cancel?: RoomRunCancel;
-  activeChoiceFormKey?: string;
-  pendingQuestionIds?: ReadonlySet<string>;
   onResolveApproval(approvalId: string, action: "approve" | "reject" | "cancel", response?: unknown): void | Promise<unknown>;
   onResolveQuestion(questionId: string, action: "answer" | "decline" | "cancel", response?: unknown): void | Promise<unknown>;
-  onInsertPrompt(prompt: string): void;
-  onSubmitPrompt?(prompt: string): void;
   onPreviewImage?(image: ChatImagePayload): void;
   onOpenResource?(resource: ChatResourceRef, action?: ChatResourceAction): void;
   resourceContext?: ChatResourceContext;
@@ -223,11 +228,18 @@ function RoomAgentMessageBody(props: {
 }) {
   const { t } = useI18n();
   const shouldRenderFallbackText = props.fallbackText.trim() && !props.hasTextPart;
-  const entries = processGroupsToActivityEntries(props.processGroups);
-  const choice = props.status === "running" ? entries.findLast(({item})=>choiceFormFromItem(item)) : undefined;
-  const processActivityEntries = entries.filter(e=>e!==choice);
-  const pending = (group:AssistantPartGroup)=>(group.type==="question" && group.part.questionStatus==="pending") ||
-    (group.type==="approval" && group.part.approvalStatus==="pending");
+  const processActivityEntries = processGroupsToActivityEntries(props.processGroups);
+  // What waits for the owner is a card in the conversation's queue; the run keeps one line that opens it.
+  const pendingGroups = props.answerGroups.filter((group): group is Extract<AssistantPartGroup, { type: "question" | "approval" }> =>
+    group.type === "question" || group.type === "approval");
+  const activate = usePendingQueue();
+  const first = pendingGroups[0];
+  const waiting = first ? {
+    label: first.type === "question"
+      ? t("activity.waitingAnswerLabel", { label: questionPages(first.part)[0]?.title?.split("\n")[0] || questionPromptLabel(first.part) })
+      : t("activity.waitingConfirmLabel", { label: model.approvalLabel(first.part) }),
+    open: activate ? () => activate(first.key) : undefined,
+  } : undefined;
   const visibleProcessGroups = props.processGroups.filter((group) =>
     roomPartGroupHasDisplay(group, processActivityEntries),
   );
@@ -275,10 +287,9 @@ function RoomAgentMessageBody(props: {
   };
   return (
     <div className="room-chat-agent-stack" ref={agentStackRef}>
-      {props.answerGroups.filter(pending).map(group=>group.type==="approval" ?
-        <ApprovalInteractionCard key={group.key} part={group.part} onResolveApproval={props.onResolveApproval} /> :
-        group.type==="question" ? <QuestionInteractionCard key={group.key} part={group.part} pendingQuestionIds={props.pendingQuestionIds} onResolveQuestion={props.onResolveQuestion}/> : null)}
-      {choice && <RoomActivityBlock {...props} entries={[choice]} activeChoiceFormKey={choice.groupKey} />}
+      {pendingGroups.map(group => group.type === "approval"
+        ? <PendingApproval key={group.key} queueKey={group.key} part={group.part} onResolveApproval={props.onResolveApproval} />
+        : <PendingQuestion key={group.key} queueKey={group.key} part={group.part} onResolveQuestion={props.onResolveQuestion} />)}
       {props.status==="running" && !!props.plan?.length && <Plan steps={props.plan} live={!props.progressNotice?.stopped} status={props.status} />}
       {hasProcess ? (
         <RoomRunDetailsBlock
@@ -290,29 +301,17 @@ function RoomAgentMessageBody(props: {
           plan={props.plan} groups={visibleProcessGroups}
           status={props.status}
           duration={props.duration}
-          activeChoiceFormKey={props.activeChoiceFormKey}
-          pendingQuestionIds={props.pendingQuestionIds}
-          onResolveApproval={props.onResolveApproval}
-          onResolveQuestion={props.onResolveQuestion}
-          onInsertPrompt={props.onInsertPrompt}
-          onSubmitPrompt={props.onSubmitPrompt}
           onPreviewImage={props.onPreviewImage}
           onOpenResource={props.onOpenResource}
           resourceContext={props.resourceContext}
           progressNotice={props.progressNotice}
           agentPresentation={props.agentPresentation}
           cancel={props.cancel}
+          waiting={waiting}
           live={props.status === "running"}
         />
       ) : null}
-      {props.answerGroups.map((group) => group.type === "question" && !pending(group) ? (
-        <QuestionInteractionCard
-          key={group.key}
-          part={group.part}
-          onResolveQuestion={props.onResolveQuestion}
-        />
-      ) : null)}
-      {props.answerGroups.filter(group=>!pending(group)).map((group) =>
+      {props.answerGroups.map((group) =>
         group.type === "text" ? (
           <RoomTextBubble
             key={group.part.id}
@@ -333,8 +332,6 @@ function RoomAgentMessageBody(props: {
             onOpenResource={props.onOpenResource}
             resourceContext={props.resourceContext}
           />
-        ) : group.type === "approval" ? (
-          <ApprovalInteractionCard key={group.key} part={group.part} onResolveApproval={props.onResolveApproval} />
         ) : null,
       )}
       {shouldRenderFallbackText ? (
@@ -356,14 +353,14 @@ function RoomAgentMessageBody(props: {
             className={props.agentPresentation ? "room-chat-thinking room-chat-agent-live" : "room-chat-thinking"}
             ref={takeMeasureRef()}
           >
-            {props.progressNotice?.label ?? props.agentPresentation?.label ?? <TextShimmer>{t("rooms.thinking")}</TextShimmer>}
+            {waiting ? <WaitingLine waiting={waiting} /> : props.progressNotice?.label ?? props.agentPresentation?.label ?? <TextShimmer>{t("rooms.thinking")}</TextShimmer>}
           </div>
           {props.progressNotice?.action}
         </div>
       ) : null}
       {props.status !== "running" &&
-      (props.statusText || props.retry || props.cancel) &&
-      !visibleProcessGroups.length && (!hasProcess || props.retry || props.cancel) ? (
+      (props.statusText || props.retry) &&
+      !visibleProcessGroups.length && (!hasProcess || props.retry) ? (
         <div className="room-chat-status-row">
           <div className="room-chat-status" data-status={props.status}>
             {props.status === "done" ? <Check size={12} className="room-chat-status-check" aria-hidden="true" /> : null}
@@ -379,16 +376,7 @@ function RoomAgentMessageBody(props: {
               {props.retry.pending ? t("remoteAgent.connecting") : t("common.retry")}
             </button>
           ) : null}
-          {props.cancel ? (
-            <button
-              type="button"
-              className="secondary-button"
-              disabled={props.cancel.pending}
-              onClick={props.cancel.onCancel}
-            >
-              {t("rooms.stopRun")}
-            </button>
-          ) : null}
+
         </div>
       ) : null}
     </div>
@@ -407,12 +395,6 @@ function roomPartGroupHasDisplay(group: RoomPartGroup, activityEntries: Activity
 
 function RoomActivityBlock(props: {
   entries: ActivityEntry[];
-  activeChoiceFormKey?: string;
-  pendingQuestionIds?: ReadonlySet<string>;
-  onResolveApproval(approvalId: string, action: "approve" | "reject" | "cancel", response?: unknown): void | Promise<unknown>;
-  onResolveQuestion(questionId: string, action: "answer" | "decline" | "cancel", response?: unknown): void | Promise<unknown>;
-  onInsertPrompt(prompt: string): void;
-  onSubmitPrompt?(prompt: string): void;
   onOpenResource?(resource: ChatResourceRef, action?: ChatResourceAction): void;
   resourceContext?: ChatResourceContext;
 }) {
@@ -420,17 +402,11 @@ function RoomActivityBlock(props: {
     <div className="room-chat-tools">
       <AssistantProcessBlock
         entries={props.entries}
-        activeChoiceFormKey={props.activeChoiceFormKey}
         renderMode="embedded"
         detailMode="full"
         includeReasoningInSummary={false}
         unwrapEmbeddedList={true}
         showArtifactCards={false}
-        pendingQuestionIds={props.pendingQuestionIds}
-        onResolveApproval={props.onResolveApproval}
-        onResolveQuestion={props.onResolveQuestion}
-        onInsertPrompt={props.onInsertPrompt}
-        onSubmitPrompt={props.onSubmitPrompt}
         onOpenResource={props.onOpenResource}
         resourceContext={props.resourceContext}
       />
@@ -487,35 +463,18 @@ function RoomRunDetailsBlock(props: {
   duration?: string;
   live?: boolean;
   cancel?: RoomRunCancel;
-  activeChoiceFormKey?: string;
-  pendingQuestionIds?: ReadonlySet<string>;
-  onResolveApproval(approvalId: string, action: "approve" | "reject" | "cancel", response?: unknown): void | Promise<unknown>;
-  onResolveQuestion(questionId: string, action: "answer" | "decline" | "cancel", response?: unknown): void | Promise<unknown>;
-  onInsertPrompt(prompt: string): void;
-  onSubmitPrompt?(prompt: string): void;
   onPreviewImage?(image: ChatImagePayload): void;
   onOpenResource?(resource: ChatResourceRef, action?: ChatResourceAction): void;
   resourceContext?: ChatResourceContext;
   progressNotice?: ProgressNotice;
   agentPresentation?: AgentStatePresentation;
+  waiting?: Waiting | undefined;
 }) {
   const { t } = useI18n();
-  const allEntries = processGroupsToActivityEntries(props.groups);
-  const choice = props.live ? allEntries.findLast(({item})=>choiceFormFromItem(item)) : undefined;
-  const activityEntries = allEntries.filter(e=>e!==choice);
+  const activityEntries = processGroupsToActivityEntries(props.groups);
   const items = activityEntries.map((entry) => entry.item);
-  const hasPendingApproval = items.some(
-    (item) => item.type === "approval" && item.part.approvalStatus === "pending" && item.part.approvalId,
-  );
-  const hasPendingQuestion = items.some(
-    (item) => item.type === "question" && item.part.questionStatus === "pending" && item.part.questionId,
-  );
-  const hasActiveChoiceForm = activityEntries.some(
-    ({ groupKey, item }) => groupKey === props.activeChoiceFormKey && Boolean(choiceFormFromItem(item)),
-  );
   const hasRunningActivity = processGroupsHaveRunningActivity(props.groups);
   const live = props.live ?? (props.status === "running" || hasRunningActivity);
-  const shouldOpenByDefault = hasPendingQuestion || hasPendingApproval || hasActiveChoiceForm;
   const incoming = props.incoming ?? [];
   // While the run works, the line names the step in hand and how many are behind it; a run that waits for the
   // owner says so instead.
@@ -527,7 +486,7 @@ function RoomRunDetailsBlock(props: {
   const awaiting=runningItems.length===1 && kind==="collab" && /wait/i.test(String((tool?.input as {action?:string;tool?:string})?.action??(tool?.input as {tool?:string})?.tool));
   const motion=awaiting?"nap":kind==="read"||kind==="search"?"scan":kind==="browser"||kind==="collab"?"chase":kind==="reasoning"?"think":"type";
   const comment=props.groups.findLast(g=>g.type==="note" && isNativeAgentCommentaryNote(g.part));
-  const listening=hasPendingQuestion||hasPendingApproval||props.agentPresentation?.state==="listening";
+  const listening=props.agentPresentation?.state==="listening";
   const label=listening ? props.agentPresentation?.label??t("rooms.statusRunning") :
     props.plan?.find(x=>x.status==="in_progress")?.activeForm || tool?.summary ||
     (comment?.type==="note"?comment.part.text:"") || (focus?model.activityItemTitle(focus):props.agentPresentation?.label) || t("rooms.thinking");
@@ -547,7 +506,10 @@ function RoomRunDetailsBlock(props: {
   const statusLabel = props.statusText || (props.status === "failed" ? t("rooms.runFailed")
     : props.status === "interrupted" ? t("contacts.runStatusInterrupted") : "");
   const notice = live && !listening ? props.progressNotice : undefined;
-  const summaryText = live
+  // Questions and approvals that are over are steps: a run that only asked or only asked leave still has a process.
+  const asked = props.groups.reduce((count, group) => count + (group.type === "question" ? Math.max(1, questionPages(group.part).length) : 0), 0);
+  const allowed = toolCount || total ? 0 : items.filter(item => item.type === "approval" && item.part.approvalStatus === "approved").length;
+  const summaryText = props.waiting && live ? props.waiting.label : live
     ? incoming.length && !items.length && !total
       ? [...origin, ...(props.agentPresentation?.label === (zh ? "正在执行" : "Running") ? [liveSummary] : [])].join(" · ")
       : [liveSummary, props.duration].filter(Boolean).join(" · ")
@@ -556,14 +518,21 @@ function RoomRunDetailsBlock(props: {
       settled ? "" : statusLabel,
       props.duration,
       total ? (settled && done === total ? "✓ " : "") + done + "/" + total + (zh ? " 步" : " steps") : "",
+      asked ? t("activity.questionsAsked", { count: String(asked) }) : "",
+      allowed ? t("activity.approvalsAllowed", { count: String(allowed) }) : "",
       rejected ? (zh ? "已拒绝" : "Declined") : "",
     ].filter(Boolean).join(" · ") || fallback;
+  // A finished run that did nothing but ask keeps its question rows alone: a process around them would say it twice.
+  if (!live && !incoming.length && !total && !props.placeholder && props.groups.length && props.groups.every(group => group.type === "question"))
+    return <div className="room-run-questions">{props.groups.map(group => <QuestionSummary key={group.key} part={group.part} />)}</div>;
   return (
     <Disclosure
       variant="room-run"
       active={live && !notice?.stopped}
-      trailing={notice?.action}
-      defaultOpen={shouldOpenByDefault}
+      trailing={props.waiting?.open && live ? (
+        <button type="button" className="room-run-waiting" onClick={props.waiting.open}>{t("activity.openWaiting")}</button>
+      ) : notice?.action}
+      defaultOpen={false}
       onToggle={props.onProcessToggle}
       leading={
         live || props.cancel ? (
@@ -572,7 +541,7 @@ function RoomRunDetailsBlock(props: {
       }
       summary={
         <span>
-          {notice ? notice.label : live ? <TextShimmer>{summaryText}</TextShimmer> : renderActivitySummary(summaryText)}
+          {notice ? notice.label : props.waiting && live ? summaryText : live ? <TextShimmer>{summaryText}</TextShimmer> : renderActivitySummary(summaryText)}
         </span>
       }
     >
@@ -600,12 +569,6 @@ function renderRoomRunGroup(
   group: RoomPartGroup,
   props: Pick<
     Parameters<typeof RoomRunDetailsBlock>[0],
-    | "activeChoiceFormKey"
-    | "pendingQuestionIds"
-    | "onResolveApproval"
-    | "onResolveQuestion"
-    | "onInsertPrompt"
-    | "onSubmitPrompt"
     | "onPreviewImage"
     | "onOpenResource"
     | "resourceContext"
@@ -621,15 +584,16 @@ function renderRoomRunGroup(
       <div className="room-run-group room-run-group--activity" key={group.key} style={staggerStyle}>
         <RoomActivityBlock
           entries={entries}
-          activeChoiceFormKey={props.activeChoiceFormKey}
-          pendingQuestionIds={props.pendingQuestionIds}
-          onResolveApproval={props.onResolveApproval}
-          onResolveQuestion={props.onResolveQuestion}
-          onInsertPrompt={props.onInsertPrompt}
-          onSubmitPrompt={props.onSubmitPrompt}
           onOpenResource={props.onOpenResource}
           resourceContext={props.resourceContext}
         />
+      </div>
+    );
+  }
+  if (group.type === "question") {
+    return (
+      <div className="room-run-group room-run-group--activity" key={group.key} style={staggerStyle}>
+        <div className="room-chat-tools"><QuestionSummary part={group.part} /></div>
       </div>
     );
   }

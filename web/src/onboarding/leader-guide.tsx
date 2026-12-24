@@ -1,4 +1,4 @@
-import { ChatProvider, QuestionForm } from "@olorinm/agent-ui";
+import { ChatProvider, PendingCard } from "@olorinm/agent-ui";
 import { Button } from "@olorinm/agent-ui/app";
 import type { PartnerRef } from "../api/http";
 import { useI18n } from "../i18n";
@@ -6,7 +6,7 @@ import "./onboarding.css";
 
 /**
  * The Leader's opening line in the conversation. The three interactive starters sit right above the composer
- * in Mau's native `<QuestionForm immediate>` (`allowCustom: false`, direct click fills the composer).
+ * in Mau's native `<PendingCard immediate>` (`allowCustom: false`, direct click fills the composer).
  */
 export function LeaderGuide({ leader }: { leader: PartnerRef }) {
   const { language } = useI18n(), zh = language === "zh-CN";
@@ -51,7 +51,7 @@ export function LeaderGuideQuestion({ teammates, thread, discuss, permission, on
   return (
     <div className="mau-question-dock mau-onb-qdock">
       <ChatProvider Button={Button}>
-        <QuestionForm immediate
+        <PendingCard immediate
           key={permission ? "permission" : "start"}
           onDecline={onSkip}
           pending={skipping || !!permission?.isPending}

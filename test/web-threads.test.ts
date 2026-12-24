@@ -191,7 +191,7 @@ it.skipIf(!built)("docks an interrupted thread above its composer and releases t
     const card = await dock.boundingBox(), composer = await panel.locator(".opengrove-question").boundingBox();
     return !!card && !!composer && card.y + card.height <= composer.y;
   }).toBe(true);
-  await see(panel.locator(".mau-card-actions")).toHaveCount(0);
+  await see(panel.locator(".room-message-stream .thread-question-card")).toHaveCount(0);
   await see(panel.getByText("等待上一轮确认", { exact: true })).toBeVisible();
   await see(panel.locator('.mau-run[aria-label="执行中断，等待确认"]')).toBeVisible();
   await see(panel.getByText("执行中断，等待确认", { exact: true })).toHaveCount(1);

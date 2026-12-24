@@ -1,15 +1,6 @@
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
-import { ActivityRow, InteractionActions } from "./activity.js";
-import { QuestionForm, type QuestionAnswers } from "./question-form.js";
+import { useRef, useState } from "react";
+import { PendingCard, PendingDetail, type QuestionAnswers } from "./pending-card.js";
 import { formContent, formFields, questionPages, type FormField } from "./elicitation.js";
-import { Disclosure } from "./disclosure.js";
 
 const defaultInteractionLabels = {
   expired: "Request is no longer active",
@@ -76,26 +67,24 @@ export interface HostInteractionProps {
   disabled?: boolean;
   labels?: Partial<typeof defaultInteractionLabels>;
   onReply(answer: HostInteractionAnswer): void | Promise<unknown>;
-  renderNative?(props: Omit<HostInteractionProps, "renderNative">): ReactNode;
 }
 export function AgentInteraction(props: HostInteractionProps) {
   return <InteractionContent key={props.requestId} {...props} />;
 }
+/** Every Host request is one PendingCard: questions and forms as pages, the rest as a decision with its details. */
 function InteractionContent(props: HostInteractionProps) {
   const request = props.request;
   const labels = { ...defaultInteractionLabels, ...props.labels };
+  const disabledReason = props.disabled ? labels.expired : undefined;
   if (request.kind === "questions")
     return (
-      <QuestionForm
+      <PendingCard
         title={request.title}
-        disabledReason={props.disabled ? labels.expired : undefined}
+        disabledReason={disabledReason}
         questions={(request.questions ?? []).map((q) => ({
           ...q,
           multiSelect: q.multiple,
-          options: (q.options ?? []).map((option) => ({
-            ...option,
-            value: option.label,
-          })),
+          options: (q.options ?? []).map((option) => ({ ...option, value: option.label })),
         }))}
         onAnswer={(answers) => props.onReply({ answers })}
         onDecline={() => props.onReply({ action: "decline" })}
@@ -103,33 +92,22 @@ function InteractionContent(props: HostInteractionProps) {
     );
   if (request.kind === "approval")
     return (
-      <ActivityRow title={request.title} status="approval">
-        <Disclosure summary={labels.details}>
-          <pre>
-            {JSON.stringify(request.permissions ?? request.native, null, 2)}
-          </pre>
-        </Disclosure>
-        <InteractionActions
-          disabled={props.disabled}
-          choices={(request.choices ?? []).map((choice) => ({
-            id: choice.id,
-            label: choice.label,
-            description: choice.scope,
-            primary: choice.allows && choice.scope === "once",
-          }))}
-          onChoose={(choice) => props.onReply({ choice })}
-        />
-      </ActivityRow>
+      <PendingCard kind="approval" title={request.title} disabledReason={disabledReason}
+        choices={(request.choices ?? []).map((choice) => ({ id: choice.id, label: choice.label, allows: choice.allows !== false }))}
+        onChoose={(choice) => props.onReply({ choice })}>
+        <PendingDetail label={labels.details} text={JSON.stringify(request.permissions ?? request.native, null, 2)} />
+      </PendingCard>
     );
-  if (request.kind === "form" && !props.renderNative) {
+  if (request.kind === "form") {
     const fields = formFields(request.schema);
     if (fields) {
       const questions = questionPages(fields, labels.multiple);
       if (!questions) return <StructuredForm {...props} fields={fields} />;
-      return <QuestionForm
+      return <PendingCard
+        title={request.title}
         questions={questions}
         allowSkip={fields.every(field => !field.required)}
-        disabledReason={props.disabled ? labels.expired : undefined}
+        disabledReason={disabledReason}
         declineLabel={fields.some(field => field.required) ? labels.decline : undefined}
         onDecline={() => props.onReply({ action: "decline" })}
         onCancel={() => props.onReply({ action: "cancel" })}
@@ -137,16 +115,23 @@ function InteractionContent(props: HostInteractionProps) {
       />;
     }
   }
-  return props.renderNative ? (
-    props.renderNative(props)
-  ) : (
-    <NativeInteraction {...props} />
-  );
+  return <NativeInteraction {...props} />;
 }
 function StructuredForm({ fields, request, labels: overrides, onReply, disabled }: HostInteractionProps & { fields: FormField[] }) {
   const labels = { ...defaultInteractionLabels, ...overrides };
   const form = useRef<HTMLFormElement>(null);
-  return <ActivityRow title={request.title} status="approval">
+  return <PendingCard kind="notice" title={request.title} disabledReason={disabled ? labels.expired : undefined}
+    choices={[{ id: "decline", label: labels.decline }, { id: "cancel", label: labels.cancel }, { id: "accept", label: labels.submit, primary: true }]}
+    onChoose={action => {
+      if (action === "decline" || action === "cancel") return onReply({ action });
+      if (!form.current?.reportValidity()) throw new Error(labels.invalidForm);
+      const data = new FormData(form.current);
+      const answers = Object.fromEntries(fields.map(field => {
+        const values = data.getAll(field.name).map(String);
+        return [field.name, field.multiple ? values : values[0] ?? ""];
+      }));
+      return onReply({ action: "accept", content: formContent(fields, answers, labels.invalidForm) });
+    }}>
     <form className="thread-structured-form" ref={form} onSubmit={event => event.preventDefault()}>
       {fields.map(field => {
         const props = { name: field.name, defaultValue: field.initial, disabled, required: field.required && !field.multiple };
@@ -162,80 +147,43 @@ function StructuredForm({ fields, request, labels: overrides, onReply, disabled 
         </label>;
       })}
     </form>
-    <InteractionActions disabled={disabled} choices={[{ id: "accept", label: labels.submit },
-      { id: "decline", label: labels.decline }, { id: "cancel", label: labels.cancel }]} onChoose={action => {
-        if (action === "decline" || action === "cancel") return onReply({ action });
-        if (!form.current?.reportValidity()) throw new Error(labels.invalidForm);
-        const data = new FormData(form.current);
-        const answers = Object.fromEntries(fields.map(field => {
-          const values = data.getAll(field.name).map(String);
-          return [field.name, field.multiple ? values : values[0] ?? ""];
-        }));
-        return onReply({ action: "accept", content: formContent(fields, answers, labels.invalidForm) });
-      }} />
-  </ActivityRow>;
+  </PendingCard>;
 }
 /** Explicit JSON fallback retains forms and unknown native replies without inventing fields. */
-function NativeInteraction({
-  request,
-  onReply,
-  disabled,
-  labels: overrides,
-}: HostInteractionProps) {
+function NativeInteraction({ request, onReply, disabled, labels: overrides }: HostInteractionProps) {
   const labels = { ...defaultInteractionLabels, ...overrides };
   const [text, setText] = useState("{}");
-  const safeUrl =
-    request.url && /^https?:\/\//i.test(request.url) ? request.url : undefined;
+  const safeUrl = request.url && /^https?:\/\//i.test(request.url) ? request.url : undefined;
   return (
-    <ActivityRow title={request.title} status="approval">
-      <Disclosure
-        summary={request.kind === "form" ? labels.schema : labels.native}
-      >
-        <pre>{JSON.stringify(request.schema ?? request.native, null, 2)}</pre>
-      </Disclosure>
+    <PendingCard kind="notice" title={request.title} disabledReason={disabled ? labels.expired : undefined}
+      choices={[
+        { id: "decline", label: labels.decline },
+        { id: "cancel", label: labels.cancel },
+        { id: "accept", label: request.kind === "url" ? labels.completed : labels.submit, primary: true,
+          disabled: request.kind === "url" && !safeUrl },
+      ]}
+      onChoose={(action) => {
+        if (action === "decline" || action === "cancel") return onReply({ action });
+        if (request.kind === "url") return onReply({ action: "accept" });
+        const parsed: Json = JSON.parse(text);
+        if (request.kind === "native") return onReply({ native: parsed });
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(labels.objectRequired);
+        return onReply({ action: "accept", content: parsed });
+      }}>
       {request.kind === "url" ? (
-        safeUrl ? (
-          <a href={safeUrl} target="_blank" rel="noreferrer noopener">
-            {safeUrl}
-          </a>
-        ) : (
-          <p role="alert">{labels.unsupportedUrl}</p>
-        )
+        safeUrl ? <a href={safeUrl} target="_blank" rel="noreferrer noopener">{safeUrl}</a> : <p role="alert">{labels.unsupportedUrl}</p>
       ) : (
-        <label>
-          {labels.json}
-          <textarea
-            className="thread-approval-input"
-            aria-label={labels.json}
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-            disabled={disabled}
-          />
-        </label>
+        <>
+          <PendingDetail label={request.kind === "form" ? labels.schema : labels.native}
+            text={JSON.stringify(request.schema ?? request.native, null, 2)} />
+          <label>
+            {labels.json}
+            <textarea className="thread-approval-input" aria-label={labels.json} value={text}
+              onChange={(event) => setText(event.target.value)} disabled={disabled} />
+          </label>
+        </>
       )}
-      <InteractionActions
-        disabled={disabled}
-        choices={[
-          {
-            id: "accept",
-            label: request.kind === "url" ? labels.completed : labels.submit,
-            disabled: request.kind === "url" && !safeUrl,
-          },
-          { id: "decline", label: labels.decline },
-          { id: "cancel", label: labels.cancel },
-        ]}
-        onChoose={(action) => {
-          if (action === "decline" || action === "cancel")
-            return onReply({ action });
-          if (request.kind === "url") return onReply({ action: "accept" });
-          const parsed: Json = JSON.parse(text);
-          if (request.kind === "native") return onReply({ native: parsed });
-          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-            throw new Error(labels.objectRequired);
-          return onReply({ action: "accept", content: parsed });
-        }}
-      />
-    </ActivityRow>
+    </PendingCard>
   );
 }
 
@@ -277,62 +225,6 @@ export function appendRunEvent<E extends HostEvent>(
         : state.reasoning,
   };
 }
-
-export interface PendingInteraction {
-  id: string;
-  request: HostInteraction;
-  reply(answer: HostInteractionAnswer): void;
-}
-/** Connect directly to Agent Host's onInteraction callback, in either hosting mode. */
-export function useAgentInteractions() {
-  const prefix = useId();
-  const counter = useRef(0);
-  const [pending, setPending] = useState<PendingInteraction[]>([]);
-  const active = useRef(new Map<string, () => void>());
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    // React Strict Mode may replay setup after cleanup without discarding state.
-    setPending((items) => items.filter((item) => active.current.has(item.id)));
-    return () => {
-      mounted.current = false;
-      for (const abort of active.current.values()) abort();
-    };
-  }, []);
-  const onInteraction = useCallback(
-    (
-      request: HostInteraction,
-      { signal }: { signal: AbortSignal },
-    ): Promise<HostInteractionAnswer> => {
-      if (!mounted.current || signal.aborted)
-        return Promise.reject(
-          signal.reason ?? new DOMException("Interaction closed", "AbortError"),
-        );
-      return new Promise((resolve, reject) => {
-        const id = `${prefix}-${++counter.current}`;
-        const finish = (answer?: HostInteractionAnswer) => {
-          if (!active.current.delete(id)) return;
-          signal.removeEventListener("abort", abort);
-          if (mounted.current)
-            setPending((current) => current.filter((item) => item.id !== id));
-          if (answer) resolve(answer);
-          else
-            reject(
-              signal.reason ??
-                new DOMException("Interaction closed", "AbortError"),
-            );
-        };
-        const abort = () => finish();
-        active.current.set(id, abort);
-        signal.addEventListener("abort", abort, { once: true });
-        setPending((current) => [...current, { id, request, reply: finish }]);
-      });
-    },
-    [prefix],
-  );
-  return { pending, onInteraction };
-}
-
 
 export {timeline as processTimeline} from "./process-plan.js";
 export { projectHostMessage, projectHostInteraction, placeHostInteraction } from "./agent-host-message.js";

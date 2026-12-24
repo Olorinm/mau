@@ -11,7 +11,7 @@ import { presentationLabels } from "../../src/pages/presentation/labels.ts";
 const tr = (key, values = {}) =>
   (presentationLabels["zh-CN"][key] ?? key).replace(/\{(\w+)\}/g, (_, name) => String(values[name] ?? ""));
 const model = createActivityModel(tr);
-const surface = createRunModel(tr, model);
+const surface = createRunModel(model);
 
 test("458 anonymized runs preserve edit paths, diffs, stage order and readable titles", () => {
   const runs = JSON.parse(gunzipSync(readFileSync(new URL("./fixtures/process-458.json.gz", import.meta.url))));

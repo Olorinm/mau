@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ChatComposer,
@@ -7,13 +7,9 @@ import {
   Disclosure,
   ImagePreview,
   ResourceCard,
-  InteractionActions,
   type ChatImagePayload,
 } from "@olorinm/agent-ui";
-import {
-  AgentInteraction,
-  useAgentInteractions,
-} from "@olorinm/agent-ui/agent-host";
+import { AgentInteraction } from "@olorinm/agent-ui/agent-host";
 import "../src/styles.css";
 const pixel =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
@@ -35,10 +31,7 @@ function Fixture() {
     [resource, setResource] = useState("");
   const [mode, setMode] = useState("approval"),
     [identity, setIdentity] = useState(1);
-  const [attempts, setAttempts] = useState(0),
-    [theme, setTheme] = useState("light");
-  const { pending, onInteraction } = useAgentInteractions();
-  const controller = useRef<AbortController | null>(null);
+  const [theme, setTheme] = useState("light");
   const request =
     mode === "questions"
       ? {
@@ -148,44 +141,6 @@ function Fixture() {
         onReply={(answer) => setReply(JSON.stringify(answer))}
       />
       <output aria-label="Reply">{reply}</output>
-      <InteractionActions
-        choices={[{ id: "retry", label: "Retry action" }]}
-        onChoose={async () => {
-          setAttempts((n) => n + 1);
-          if (!attempts) throw new Error("Transient failure");
-        }}
-      />
-      <output aria-label="Attempts">{attempts}</output>
-      <button
-        onClick={() => {
-          controller.current = new AbortController();
-          void onInteraction(
-            {
-              kind: "approval",
-              title: "Live request",
-              native: {},
-              choices: [{ id: "live", label: "Live approve" }],
-            },
-            { signal: controller.current.signal },
-          ).then(
-            (answer) => setReply(JSON.stringify(answer)),
-            () => setReply("aborted"),
-          );
-        }}
-      >
-        Start interaction
-      </button>
-      <button onClick={() => controller.current?.abort()}>
-        Abort interaction
-      </button>
-      {pending.map((item) => (
-        <AgentInteraction
-          key={item.id}
-          requestId={item.id}
-          request={item.request}
-          onReply={item.reply}
-        />
-      ))}
       <ChatComposer
         value={value}
         onChange={setValue}

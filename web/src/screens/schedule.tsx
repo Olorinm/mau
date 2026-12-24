@@ -1,4 +1,5 @@
-import { AlarmClock, ChevronRight } from "lucide-react";
+import { AlarmClock } from "lucide-react";
+import { Disclosure } from "@olorinm/agent-ui";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Modal, ProductIcon, SegmentedControl, SelectMenu, Switch, useConfirm } from "@olorinm/agent-ui/app";
@@ -21,12 +22,11 @@ export function alarm(rules?: ScheduleSummary[]) {
   return !rules?.length ? undefined : rules.some(r => r.status === "active") ? "active" : "paused";
 }
 export function ReportDetails({ details }: { details: Collaboration }) {
-  const zh = useI18n().language === "zh-CN";
+  const { t, language } = useI18n(), zh = language === "zh-CN";
   const names = [...new Set(details.replies.map(r => r.name))].join(zh ? "、" : ", ");
-  return <details className="mau-report">
-    <summary>{zh ? `本次与${names}对齐了 ${details.rounds} 轮` : `${names} · ${details.rounds} discussion round(s)`} <ChevronRight size={13} /></summary>
+  return <Disclosure className="mau-report" summary={t("schedule.reportRounds", { names, rounds: details.rounds })}>
     {details.replies.map((r,i) => <p key={i}>{r.round} · {r.name}　{r.summary}</p>)}
-  </details>;
+  </Disclosure>;
 }
 
 export function useRules(session: Session) {
@@ -94,7 +94,7 @@ function editable({ id, version, owner, createdAt, updatedAt, nextAt, activeRun,
 export function Editor({ rule, session, close, initialAgent }: {
   rule?: Rule; session: Session; close(saved?: Rule): void; initialAgent?: string;
 }) {
-  const zh = useI18n().language === "zh-CN", api = mauApi(session.token);
+  const { t, language } = useI18n(), zh = language === "zh-CN", api = mauApi(session.token);
   const [draft, set] = useState<RuleInput>(() => rule ? editable(rule) : {
     name: "", goal: "", agentId: initialAgent ?? "", targetSessionId: "",
     schedule: { type: "daily", at: "09:00" }, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -160,8 +160,7 @@ export function Editor({ rule, session, close, initialAgent }: {
         <input className="agent-field" type="time" aria-label={time} value={s.at} onChange={e => change({ ...s, at: e.target.value })} />}
       <small>{draft.timeZone}</small>
     </div>
-    <details>
-      <summary>{zh ? "高级" : "Advanced"} <ChevronRight size={14} /></summary>
+    <Disclosure className="mau-schedule-advanced" summary={t("schedule.advanced")}>
       {!rule && targets.data && <div className="mau-rule-line">{zh ? "归属对话" : "Conversation"}
         <SelectMenu label={zh ? "归属对话" : "Conversation"} value={draft.targetSessionId}
           options={[{ value: "", label: zh ? "主对话" : "Main conversation" }, ...targets.data.data.filter(t =>
@@ -185,7 +184,7 @@ export function Editor({ rule, session, close, initialAgent }: {
       <label className="mau-rule-line">{zh ? "每次新开话题" : "New thread each run"}
         <Switch checked={draft.session.type === "fresh"} onCheckedChange={on => set({ ...draft,
           session: on ? { type: "fresh" } : rule?.session.type === "conversation" ? rule.session : { type: "rule" } })} /></label>
-    </details>
+    </Disclosure>
     {action.failure}
   </Modal>;
 }

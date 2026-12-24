@@ -286,8 +286,11 @@ it.skipIf(!built)("a rule the Agent created waits as a card in its conversation,
   await openChat(page, f, f.agent.id);
   const card = page.locator(".mau-ledger-card[data-card-source='product']");
   await see(card).toHaveAttribute("data-card-status", "pending");
-  await see(card.locator("strong")).toHaveText("新建定时任务待确认");
-  await see(card.locator("p").first()).toHaveText(["名称：晨间邮件", "时间：每天 09:00（Asia/Shanghai）", "执行内容：汇总未读邮件。\n列出需要回复的。", "可读取的连接：无", "结果发送到：对话"].join("\n"));
+  // The messages keep one line; the card above the composer says what will run.
+  await see(card.locator(".room-run-waiting")).toHaveText("等待你回答 · 新建定时任务待确认");
+  const asked = page.locator(".mau-question-dock .thread-question-card");
+  await see(asked.locator(".thread-question-card-title")).toContainText("新建定时任务待确认");
+  await see(asked.locator(".thread-question-card-description")).toHaveText(["名称：晨间邮件", "时间：每天 09:00（Asia/Shanghai）", "执行内容：汇总未读邮件。\n列出需要回复的。", "可读取的连接：无", "结果发送到：对话"].join("\n"));
   const docked = page.locator(".mau-question-dock .thread-question-docked");
   await see(docked.locator(".thread-question-option-label")).toHaveText(["确认并启用定时任务", "拒绝这个定时任务"]);
   await page.screenshot({ path: "/tmp/sec2-card.png" });
@@ -315,39 +318,42 @@ it.skipIf(!built)("a partner's request for approval is a card in the sender's co
   await openChat(page, f, f.agent.id);
   const request = (id: string, summary: string, deadlineAt?: string, input: unknown = { site: "https://booking.example", guests: 2 }) =>
     f.approval(open.message, { id: id.repeat(40), summary, connection: "trip-browser", arguments: input, ...(deadlineAt ? { deadlineAt } : {}) });
-  const dock = page.locator(".mau-approval-dock");
+  const dock = page.locator('.mau-question-dock .thread-question-card[data-kind="approval"]');
   const log = page.locator(".mau-approval-log");
   const logItems = log.locator(".thread-activity-row");
 
-  // Waiting: pending approvals appear in Mau's native interactive card above the composer with native code blocks.
+  // Waiting: a pending approval is the one card above the composer; long parameters fold, Deny and Allow sit at its bottom right.
   const first = await request("a", "在 booking.example 提交改期表单", undefined, { site: "https://booking.example", guests: 2, notes: "全".repeat(5000) + "末尾" });
   await see(dock).toHaveCount(1);
   await see(dock.locator(".thread-question-card-title")).toContainText("korea-trip");
   await see(dock.locator(".thread-question-card-description")).toHaveCount(0);
   await see(dock.locator(".thread-question-card-title")).toContainText("在 booking.example 提交改期表单");
-  await see(dock.locator(".thread-activity-row-full-detail")).toContainText('"site": "https://booking.example"');
-  await see(dock.locator("pre")).toBeHidden();
-  await dock.locator("summary").click();
-  await see(dock.locator("pre")).toContainText("全".repeat(5000) + "末尾");
-  await see(dock.locator(".thread-approval-actions button")).toHaveText(["允许", "拒绝"]);
+  await see(dock.locator("pre.pending-card-code")).toBeHidden();
+  await dock.locator(".pending-card-body .og-disclosure-toggle").click();
+  await see(dock.locator("pre.pending-card-code")).toContainText('"site": "https://booking.example"');
+  await see(dock.locator("pre.pending-card-code")).toContainText("全".repeat(5000) + "末尾");
+  await see(dock.locator(".pending-card-footer button")).toHaveText(["拒绝", "允许"]);
+  // Nothing of it is in the messages but one line that brings it to the front.
+  await see(page.locator(".room-message-stream .thread-question-card")).toHaveCount(0);
   // The partner that waits says so in the list, where its last message would be.
   if (await page.locator('.mau-roster[data-view="profile"]').count()) await page.locator(".mau-roster-back").click();
   await see(roster(page).locator(`[data-chat-key="agent:${scene.trip.id}"] .mau-roster-note`)).toHaveText("等待批准");
   await see(roster(page).locator(".mau-roster-note")).toHaveCount(1);
-  // Approved in the dock: dock disappears and the resolved item folds into Mau's native process disclosure.
+  // Allowed: the card goes, and the decision is a step of a process row, in the words of a step.
   await dock.getByRole("button", { name: "允许" }).click();
   await see(dock).toHaveCount(0);
   await see(log).toHaveCount(1);
-  await see(log.locator(".og-disclosure-toggle")).toContainText("已批准");
+  await log.locator(".og-disclosure-toggle").first().click();
+  await see(logItems.first()).toContainText("已允许 · korea-trip");
   expect(await first.status()).toBe("approved");
   first.settle();
 
-  // Refused. Long arguments are shown whole inside the native code block.
+  // Refused. Long arguments are shown whole once unfolded.
   const second = await request("b", "给酒店发送确认邮件", undefined, { body: "x".repeat(600) });
   await see(dock).toHaveCount(1);
-  await see(dock.locator("pre")).toBeHidden();
-  await dock.locator("summary").click();
-  await see(dock.locator(".thread-activity-row-full-detail")).toContainText(`"body": "${"x".repeat(600)}"`);
+  await see(dock.locator("pre.pending-card-code")).toBeHidden();
+  await dock.locator(".pending-card-body .og-disclosure-toggle").click();
+  await see(dock.locator("pre.pending-card-code")).toContainText(`"body": "${"x".repeat(600)}"`);
   await dock.getByRole("button", { name: "拒绝" }).click();
   await see(dock).toHaveCount(0);
   expect(await second.status()).toBe("denied");
@@ -361,7 +367,7 @@ it.skipIf(!built)("a partner's request for approval is a card in the sender's co
   expect(await f.web().answerCard(f.chat(f.agent.id), elsewhere, { idempotencyKey: newIdempotencyKey(), choiceId: "0" })).toMatchObject({ status: "accepted" });
   await dock.getByRole("button", { name: "拒绝" }).click();
   await see(dock).toContainText("已在其他地方回答。");
-  await see(dock.locator(".thread-approval-actions button")).toHaveCount(0);
+  await see(dock.locator(".pending-card-footer button")).toHaveCount(0);
   expect(await third.status()).toBe("approved");
   third.settle();
   behind = false;
@@ -376,28 +382,26 @@ it.skipIf(!built)("a partner's request for approval is a card in the sender's co
   await page.reload();
   await see(dock).toHaveCount(0);
   await see(log).toHaveCount(1);
-  await log.locator(".og-disclosure-toggle").click();
+  await log.locator(".og-disclosure-toggle").first().click();
   await see(logItems).toHaveCount(5);
-  const inline = page.locator(".room-message-stream .mau-approval-log details").first();
-  await see(inline.locator("pre")).toBeHidden();
-  await inline.locator("summary").click();
-  await see(inline.locator("pre")).toBeVisible();
-  await see(inline.locator("pre")).toContainText("全".repeat(5000) + "末尾");
-  await inline.locator("summary").click();
-  await see(inline.locator("pre")).toBeHidden();
-  await see(logItems.nth(0)).toContainText("已批准");
+  // What ran opens from its row, whole.
+  const detail = logItems.nth(0).locator(".thread-activity-row-toggle");
+  await detail.click();
+  await see(log.locator(".thread-activity-row-full-detail").first()).toContainText("全".repeat(5000) + "末尾");
+  await detail.click();
+  await see(logItems.nth(0)).toContainText("已允许");
   await see(logItems.nth(1)).toContainText("已拒绝");
-  await see(logItems.nth(2)).toContainText("已批准");
-  await see(logItems.nth(3)).toContainText("已过期");
-  await see(logItems.nth(4)).toContainText("已撤回");
+  await see(logItems.nth(2)).toContainText("已允许");
+  await see(logItems.nth(3)).toContainText("超时未确认");
+  await see(logItems.nth(4)).toContainText("已停止");
   // A card that closes while it is in the dock disappears from the dock once expired.
   const sixth = await request("f", "预订机场大巴", new Date(Date.now() + 1500).toISOString());
   await see(dock).toHaveCount(1);
-  await see(dock.locator(".thread-approval-actions button")).toHaveCount(2);
+  await see(dock.locator(".pending-card-footer button")).toHaveCount(2);
   await f.until(async () => await sixth.status() === "expired", "expired on screen");
   await see(dock).toHaveCount(0);
   await see(logItems).toHaveCount(6);
-  await see(logItems.nth(5)).toContainText("已过期");
+  await see(logItems.nth(5)).toContainText("超时未确认");
   sixth.settle();
   // Nothing waits any more.
   if (await page.locator('.mau-roster[data-view="profile"]').count()) await page.locator(".mau-roster-back").click();
@@ -432,32 +436,33 @@ it.skipIf(!built)("a partner's request is worded in the interface's language fro
     choices: [{ id: "allow", label: "批准这次操作" }, { id: "deny", label: "拒绝这次操作", style: "danger" }], expiresAt: new Date(Date.now() + 120_000).toISOString() });
   const { page, errors } = await browser(f, "en-US");
   await openChat(page, f, f.agent.id);
-  const dock = page.locator(".mau-approval-dock");
+  const dock = page.locator('.mau-question-dock .thread-question-card[data-kind="approval"]');
+  const queue = dock.locator(".pending-card-queue");
   await see(dock).toHaveCount(1);
-  await see(dock.locator(".thread-question-card-nav span")).toHaveText("1 / 2");
+  await see(queue).toHaveText("1 / 2");
   await see(dock.locator(".thread-question-card-title")).toContainText("korea-trip");
   await see(dock.locator(".thread-question-card-description")).toHaveCount(0);
   await see(dock.locator(".thread-question-card-title")).toContainText("Submit the change form on booking.example");
-  await see(dock.locator("summary")).toHaveCount(0);
-  await see(dock.locator(".thread-activity-row-full-detail")).toContainText('"site": "https://booking.example"');
-  await see(dock.locator(".thread-approval-actions button")).toHaveText(["Approve this operation", "Decline this operation"]);
-  // Cycle right to the second request, then approve the first.
-  await dock.getByRole("button", { name: "Next" }).click();
-  await see(dock.locator(".thread-question-card-nav span")).toHaveText("2 / 2");
+  await see(dock.locator(".pending-card-body .og-disclosure-toggle")).toHaveCount(0);
+  await see(dock.locator("pre.pending-card-code")).toContainText('"site": "https://booking.example"');
+  await see(dock.locator(".pending-card-footer button")).toHaveText(["Deny", "Allow"]);
+  // Cycle right to the second request, worded the same way, then approve the first.
+  await dock.getByRole("button", { name: "Next request" }).click();
+  await see(queue).toHaveText("2 / 2");
   await see(dock.locator(".thread-question-card-title")).toContainText("需要你批准这个操作");
-  await see(dock.locator(".thread-approval-actions button")).toHaveText(["批准这次操作", "拒绝这次操作"]);
-  await dock.getByRole("button", { name: "Previous" }).click();
-  await see(dock.locator(".thread-question-card-nav span")).toHaveText("1 / 2");
-  await dock.getByRole("button", { name: "Approve this operation" }).click();
+  await see(dock.locator(".pending-card-footer button")).toHaveText(["Deny", "Allow"]);
+  await dock.getByRole("button", { name: "Previous request" }).click();
+  await see(queue).toHaveText("1 / 2");
+  await dock.getByRole("button", { name: "Allow", exact: true }).click();
   expect(await asked.status()).toBe("approved");
-  // Approving item 1 automatically advances to the remaining request (nav hides when only 1 left).
-  await see(dock.locator(".thread-question-card-nav")).toHaveCount(0);
-  await dock.getByRole("button", { name: "拒绝这次操作" }).click();
+  // Approving item 1 brings the remaining request forward; the pager goes when one is left.
+  await see(queue).toHaveCount(0);
+  await dock.getByRole("button", { name: "Deny", exact: true }).click();
   await see(dock).toHaveCount(0);
   const log = page.locator(".mau-approval-log");
   await see(log).toHaveCount(1);
-  await log.locator(".og-disclosure-toggle").click();
-  await see(log.locator(".thread-activity-row").nth(0)).toContainText("Approved");
+  await log.locator(".og-disclosure-toggle").first().click();
+  await see(log.locator(".thread-activity-row").nth(0)).toContainText("Allowed");
   await see(log.locator(".thread-activity-row").nth(1)).toContainText("Declined");
   expect(errors).toEqual([]);
 }, 90_000);

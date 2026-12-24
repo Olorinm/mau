@@ -33,9 +33,7 @@
 .mau-schedule-editor .mau-rule-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 36px; }
 .mau-rule-line input { max-width: 120px; }
 .mau-rule-line small { margin-left: auto; }
-:is(.mau-schedule-editor, .mau-report) summary { display: flex; align-items: center; gap: 4px; cursor: pointer; }
-:is(.mau-schedule-editor, .mau-report) details[open] summary svg, .mau-report[open] summary svg { transform: rotate(90deg); }
-.mau-schedule-editor summary { padding-block: 4px; }
+.mau-schedule-advanced .og-disclosure-toggle { padding-block: 4px; }
 .mau-schedule-editor [role=alert] { color: var(--c-error); }
 
 /* The account list shares the conversation rail's insets and row rhythm. */

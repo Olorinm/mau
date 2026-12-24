@@ -23,29 +23,6 @@ export type ActivityRenderNode =
   | { type: "item"; entry: ActivityEntry }
   | {type:"stage";key:string;entries:ActivityEntry[]};
 
-export interface ChoiceFormOption {
-  value: string;
-  label: string;
-  description: string;
-  action?: "submit" | "insert";
-}
-
-
-export interface ChoiceFormQuestion {
-  id: string;
-  prompt: string;
-  options: ChoiceFormOption[];
-}
-
-
-export interface ChoiceForm {
-  title: string;
-  instructions: string;
-  submitLabel: string;
-  questions: ChoiceFormQuestion[];
-}
-
-
 export interface ActivityArtifactCard {
   id: string;
   title: string;
@@ -151,7 +128,7 @@ function buildActivityRenderNodes(entries:ActivityEntry[]): ActivityRenderNode[]
     if(pending[0] && groupKey!==pending[0].groupKey) flush();
     const part=item.type==="tool"?item.call??item.result:undefined;
     if(internal.has(activityItemKind(item)) && part?.effect!=="external" && part?.nativeType!=="contextCompaction" &&
-      !part?.approvalStatus && !choiceFormFromItem(item)) pending.push(entry);
+      !part?.approvalStatus) pending.push(entry);
     else { flush(); nodes.push({type:"item",entry}); }
   }
   flush();
@@ -233,85 +210,14 @@ function buildActivityItems(allParts: Array<ToolPart | SkillPart | ReasoningPart
 }
 
 
-function choiceFormFromItem(item: ActivityItem): ChoiceForm | null {
-  if (item.type !== "tool") {
-    return null;
-  }
-  const value = recordValue(item.result?.result);
-  if (stringValue(value.kind) !== "choice_form") {
-    return null;
-  }
-  const questions = Array.isArray(value.questions)
-    ? value.questions
-        .map((question, index) => {
-          const questionValue = recordValue(question);
-          const options = Array.isArray(questionValue.options)
-            ? questionValue.options
-                .map((option, optionIndex) => {
-                  const optionValue = recordValue(option);
-                  const label = stringValue(optionValue.label);
-                  if (!label) {
-                    return null;
-                  }
-                  const action = choiceFormOptionAction(optionValue.action);
-                  return {
-                    value: stringValue(optionValue.value) || String(optionIndex + 1),
-                    label,
-                    description: stringValue(optionValue.description),
-                    ...(action ? { action } : {}),
-                  } satisfies ChoiceFormOption;
-                })
-                .filter((option): option is ChoiceFormOption => Boolean(option))
-            : [];
-          const prompt = stringValue(questionValue.prompt);
-          if (!prompt || !options.length) {
-            return null;
-          }
-          return {
-            id: stringValue(questionValue.id) || `q${index + 1}`,
-            prompt,
-            options,
-          };
-        })
-        .filter((question): question is ChoiceFormQuestion => Boolean(question))
-    : [];
-  if (!questions.length) {
-    return null;
-  }
-  return {
-    title: stringValue(value.title) || translate("activity.pleaseChoose"),
-    instructions: stringValue(value.instructions),
-    submitLabel: stringValue(value.submitLabel) || translate("activity.submit"),
-    questions,
-  };
-}
-
-
-function choiceFormOptionAction(value: unknown): ChoiceFormOption["action"] {
-  return value === "insert" ? "insert" : value === "submit" ? "submit" : undefined;
-}
-
-
 function summarizeActivityItems(
   items: ActivityItem[],
   options: {
     active?: boolean;
-    pendingQuestion?: boolean;
-    pendingApproval?: boolean;
-    activeChoiceForm?: boolean;
     fallbackStatus?: string;
     includeReasoning?: boolean;
   } = {},
 ): string {
-  if (options.pendingQuestion) {
-    return translate("activity.waitingAnswer");
-  }
-  if (options.pendingApproval) {
-    return translate("activity.waitingConfirm");
-  }
-  if (options.activeChoiceForm) {
-    return translate("activity.waitingChoice");
-  }
   const stats = activityStats(items);
   const fragments: string[] = [];
 
@@ -381,15 +287,6 @@ function summarizeActivityItems(
         : translate("activity.updatedPlanCount", { count: stats.planCount }),
     );
   }
-  if (stats.choiceFormCount) {
-    fragments.push(translate("activity.choiceFormCount", { count: stats.choiceFormCount }));
-  }
-  if (stats.questionCount) {
-    fragments.push(translate("activity.questionCount", { count: stats.questionCount }));
-  }
-  if (stats.approvalCount) {
-    fragments.push(translate("activity.approvalCount", { count: stats.approvalCount }));
-  }
   if (!fragments.length) {
     if (options.fallbackStatus) {
       fragments.push(options.fallbackStatus);
@@ -427,9 +324,6 @@ function activityStats(items: ActivityItem[]) {
     planCount: items.filter((item) => activityItemKind(item) === "planning").length,
     memoryCount: items.filter((item) => activityItemKind(item) === "memory").length,
     artifactCount: items.filter((item) => activityItemKind(item) === "artifact").length,
-    choiceFormCount: items.filter((item) => Boolean(choiceFormFromItem(item))).length,
-    questionCount: items.filter((item) => item.type === "question" && item.part.questionStatus === "pending").length,
-    approvalCount: items.filter((item) => item.type === "approval" && item.part.approvalStatus === "pending").length,
     problemCount: items.filter((item) =>
       ["blocked", "incomplete", "rejected", "failed", "error", "interrupted", "canceled", "cancelled", "unknown"].includes(activityItemStatus(item)),
     ).length,
@@ -2382,5 +2276,5 @@ function askUserQuestionItemsFromInput(input: Record<string, unknown>): unknown[
   }
   return [];
 }
-return { stageTitle, partnerActivityTitle, readClusterTitle, activityItemOpened, buildActivityRenderNodes, buildActivityItems, choiceFormFromItem, summarizeActivityItems, primaryActivityKind, activityItemTitle, activityItemDetail, artifactCardsFromItem, activityItemDetailDisplay, activityItemTitleTooltip, activityItemError, activityItemStatus, activityItemKind, isImageArtifactKind, formatElapsedMs, editActivityInfo, editDiffFromItem, questionPromptLabel, buildQuestionResponse };
+return { approvalLabel, formatMessageValue, stageTitle, partnerActivityTitle, readClusterTitle, activityItemOpened, buildActivityRenderNodes, buildActivityItems, summarizeActivityItems, primaryActivityKind, activityItemTitle, activityItemDetail, artifactCardsFromItem, activityItemDetailDisplay, activityItemTitleTooltip, activityItemError, activityItemStatus, activityItemKind, isImageArtifactKind, formatElapsedMs, editActivityInfo, editDiffFromItem, questionPromptLabel, buildQuestionResponse };
 }

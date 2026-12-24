@@ -1,4 +1,4 @@
-import type { QuestionAnswers, QuestionPage } from "./question-form.js";
+import type { QuestionAnswers, QuestionPage } from "./pending-card.js";
 
 type Scalar = string | number | boolean;
 type ScalarType = "string" | "number" | "integer" | "boolean";

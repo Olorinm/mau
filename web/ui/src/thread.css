@@ -930,10 +930,6 @@
   color: var(--thread-activity-fg);
 }
 
-.thread-activity.has-question {
-  width: min(560px, 100%);
-}
-
 .thread-activity-inline {
   display: block;
 }
@@ -1046,10 +1042,6 @@
   padding-left: 12px;
 }
 
-.thread-activity.has-question > .thread-activity-list {
-  padding-left: 0;
-}
-
 .thread-activity-embedded .thread-activity-list {
   margin-top: 0;
 }
@@ -1079,22 +1071,6 @@
   line-height: var(--lh-normal);
 }
 
-.thread-activity-row.is-question {
-  grid-template-columns: minmax(0, 1fr);
-  width: min(560px, 100%);
-  max-width: 100%;
-}
-
-.thread-activity-row.is-choice-form {
-  grid-template-columns: minmax(0, 1fr);
-  width: min(560px, 100%);
-  max-width: 100%;
-}
-
-.thread-activity-row.is-question > .thread-activity-row-icon {
-  display: none;
-}
-
 .thread-activity-row-icon {
   display: inline-flex;
   align-items: center;
@@ -1109,11 +1085,6 @@
   min-width: 0;
 }
 
-.thread-activity-row.is-question .thread-activity-row-body {
-  width: 100%;
-  overflow: visible;
-}
-
 .thread-activity-row-title {
   color: var(--thread-activity-title-fg);
   font-weight: var(--fw-normal);
@@ -1124,20 +1095,6 @@
   margin-top: 2px;
   color: var(--thread-activity-detail-fg);
   font-size: var(--thread-body-font-size);
-  overflow-wrap: anywhere;
-}
-
-.thread-activity-row.is-approval .thread-activity-row-detail {
-  margin-top: 6px;
-  border: 1px solid var(--c-border);
-  border-radius: var(--r-sm);
-  background: var(--room-stream-code-bg, var(--c-surface-hover));
-  padding: 8px 10px;
-  color: var(--c-text);
-  font-family: var(--font-mono);
-  font-size: var(--fs-sm);
-  line-height: 1.5;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
@@ -1388,118 +1345,6 @@
   overflow-wrap: anywhere;
 }
 
-.thread-choice-form {
-  display: grid;
-  gap: 10px;
-  max-width: min(760px, 100%);
-  box-sizing: border-box;
-  margin-top: 10px;
-  border: 1px solid var(--c-line-06);
-  border-radius: var(--r-lg);
-  background: var(--thread-choice-bg);
-  padding: 12px;
-}
-
-.thread-choice-form-header {
-  display: flex;
-  align-items: start;
-  gap: 8px;
-}
-
-.thread-choice-form-kicker {
-  color: var(--c-muted);
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-bold);
-  letter-spacing: var(--letter-spacing);
-  line-height: var(--lh-tight);
-}
-
-.thread-choice-form-title {
-  margin-top: 2px;
-  color: var(--thread-choice-title-fg);
-  font-size: var(--fs-md);
-  font-weight: var(--fw-bold);
-  line-height: var(--lh-tight);
-}
-
-.thread-choice-form-instructions {
-  color: var(--c-muted);
-  font-size: var(--fs-sm);
-  line-height: var(--lh-normal);
-}
-
-.thread-choice-question-list {
-  display: grid;
-  gap: 10px;
-}
-
-.thread-choice-question {
-  display: grid;
-  gap: 7px;
-}
-
-.thread-choice-question-title {
-  color: var(--c-text-3);
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-bold);
-  line-height: var(--lh-tight);
-}
-
-.thread-choice-options {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 8px;
-}
-
-.thread-choice-option {
-  display: flex;
-  align-items: start;
-  flex-direction: column;
-  justify-content: flex-start;
-  gap: 5px;
-  width: 100%;
-  min-height: 58px;
-  border: 1px solid var(--c-line-06);
-  border-radius: var(--r-lg);
-  background: var(--c-bg);
-  padding: 9px 10px;
-  color: var(--thread-choice-option-fg);
-  cursor: pointer;
-  font: inherit;
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-semibold);
-  line-height: var(--lh-tight);
-  text-align: left;
-}
-
-.thread-choice-option small {
-  color: var(--c-muted);
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-medium);
-  line-height: var(--lh-tight);
-}
-
-.thread-choice-option:hover,
-.thread-choice-option:focus-visible,
-.thread-choice-option:disabled {
-  background: var(--c-surface);
-  color: var(--thread-choice-option-hover-fg);
-}
-
-.thread-choice-option:disabled {
-  cursor: default;
-}
-
-.thread-choice-option.selected {
-  border-color: var(--thread-choice-option-selected-border);
-  background: var(--thread-choice-option-selected-bg);
-  color: var(--thread-choice-option-selected-fg);
-}
-
-.thread-approval-actions.compact {
-  margin-top: 8px;
-}
-
 .thread-approval-error {
   color: var(--c-error);
   font-size: var(--fs-sm);
@@ -1516,26 +1361,6 @@
   line-height: var(--lh-normal);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.thread-approval-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.thread-approval-interaction {
-  width: min(560px, 100%);
-  max-width: 100%;
-}
-
-.thread-approval-interaction .thread-activity-row {
-  max-width: 100%;
-}
-
-.thread-approval-input-label.compact {
-  margin-top: 8px;
-  max-width: min(520px, 100%);
 }
 
 .thread-artifact-card-list {
@@ -1709,6 +1534,7 @@
   font-size: var(--fs-sm);
   font-weight: var(--fw-medium);
   line-height: var(--lh-tight);
+  white-space: pre-wrap;
 }
 
 .thread-question-card-nav {
@@ -1941,8 +1767,7 @@
 .thread-question-option-label { font-size: 15px; font-weight: 400; white-space: normal; }
 .thread-question-write { padding-right: 0; flex-wrap: wrap; }
 .thread-question-write:has(:is(input, textarea):focus) { background: var(--c-surface-hover); }
-.thread-question-write :is(input, textarea),
-.thread-question-write-rest {
+.thread-question-write :is(input, textarea) {
   flex: 1;
   min-width: 0;
 }
@@ -1961,7 +1786,7 @@
 }
 .thread-question-write textarea { resize: vertical; max-height: 18dvh; }
 .thread-question-write :is(input, textarea)::placeholder { color: var(--c-muted); opacity: 0.8; }
-.thread-question-actions { margin-inline-start: auto; display: inline-flex; flex: none; align-items: center; gap: 6px; }
+
 .thread-question-skip {
   border: 0;
   border-radius: 999px;
@@ -1976,3 +1801,58 @@
 .thread-question-skip:disabled { cursor: default; opacity: 0.5; }
 
 .thread-question-write input { flex-basis: 170px; }
+
+/* One card waits at a time. The body says what is asked; the footer holds every action, to the right. */
+.pending-card-body { display: grid; gap: 8px; min-width: 0; padding: 0 4px; overflow-wrap: anywhere; }
+.pending-card-body > p { margin: 0; }
+.pending-card-code {
+  margin: 0;
+  max-height: 30dvh;
+  overflow: auto;
+  border-radius: var(--r-md);
+  background: var(--c-surface-hover);
+  padding: 8px 10px;
+  color: var(--c-text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-normal);
+  white-space: pre-wrap;
+}
+.pending-card-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-top: 4px;
+}
+.pending-card-scope {
+  min-width: 0;
+  max-width: 100%;
+  height: 32px;
+  border: 1px solid var(--c-border);
+  border-radius: 999px;
+  background: none;
+  padding: 0 10px;
+  color: var(--c-text-2);
+  font: inherit;
+  font-size: var(--fs-sm);
+}
+.pending-card-queue { display: inline-flex; align-items: center; gap: 2px; color: var(--c-muted); }
+.room-run-questions { display: grid; gap: 6px; min-width: 0; margin-bottom: 6px; }
+
+/* The one line the messages keep for what waits; it brings that card to the front. */
+.room-run-waiting {
+  display: inline-flex;
+  max-width: 100%;
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--c-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: start;
+}
+.room-run-waiting:hover,
+.room-run-waiting:focus-visible { color: var(--c-text); text-decoration: underline; text-underline-offset: 3px; }

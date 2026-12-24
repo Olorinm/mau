@@ -3,7 +3,8 @@ import express from "express";
 import { kernelProfile } from "./host-permission-profiles.js";
 import { rateLimit } from "express-rate-limit";
 import { readFileSync } from "node:fs";
-import { relative,isAbsolute,dirname, resolve, join } from "node:path";
+import { dirname, resolve, join } from "node:path";
+import { workspaceFile } from "./workspace-files.js";
 import { z } from "zod";
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
@@ -854,33 +855,23 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     res.json({ data: partners.messages(res.locals.owner, filter) });
   });
   // The sessions a partner works in beside its conversation with the owner: one for each piece of work a partner sent it.
-  // Resolve the workspace from the owned environment and a run on that Host.
+  // Resolve the workspace from the owned environment and a run on that Host. In a cloud sandbox the run must be on the
+  // Agent's current runtime; on the owner's computer any run on one of its environment's runtimes names a workspace.
   // File traversal, symlinks and stale writes are checked again by Host.
   product.post("/agents/:id/workspace", async (req,res)=>{
     const agentId=router.service.owned(String(req.params.id),res.locals.owner).id;
     const binding=environments.readyBindings().find(b=>b.agentId===agentId);
     if(!binding) throw new RouterError("environment_not_ready",409);
     const {runId,path,save}=apiInput.workspace.parse(req.body);
+    const native=options.environments.execution==="native";
     const http=environments.http(agentId,binding.operationId,false,{activity:false});
     const host=new HttpAgentHost(http);
     const run=await host.get(runId);
-    if(run.id!==runId || run.runtimeId!==binding.runtimeId) throw new RouterError("workspace_unavailable",403);
-    const {cwd}=z.object({cwd:z.string().min(1)}).parse(await host.inspectRuntime(run.runtimeId));
-    const file=isAbsolute(path)?relative(cwd,path):path;
-    if(!file || file.split(/[\\/]/).some(x=>!x || x.startsWith(".")) || file.includes("\0") || isAbsolute(file))
+    if(run.id!==runId || (native ? !environments.runtimeIds(agentId).includes(run.runtimeId) : run.runtimeId!==binding.runtimeId))
       throw new RouterError("workspace_unavailable",403);
-    const endpoint="/v1/sessions/"+encodeURIComponent(run.sessionId)+"/files";
-    const response = save
-      ? await http.request(endpoint, { body: { path: file, encoding: "utf8", content: save.content, expectedRevision: save.revision } })
-          .catch(error => {
-            if (error?.code === "workspace_revision_conflict") throw new RouterError("workspace_revision_conflict", 409);
-            throw error;
-          })
-      : await http.request(endpoint + "?encoding=utf8&path=" + encodeURIComponent(file));
-    const data = z.object({ content: z.string(), revision: z.string() }).parse(response);
-    if(/[\0\ufffd]/.test(data.content)) throw new RouterError("workspace_not_text",415);
-    const localPath = options.environments.execution === "native" && isAbsolute(cwd) ? join(cwd, file) : undefined;
-    res.json({ ...data, localPath });
+    const {cwd}=z.object({cwd:z.string().min(1)}).parse(await host.inspectRuntime(run.runtimeId));
+    res.json(await workspaceFile({ native, cwd, path, save, endpoint: "/v1/sessions/"+encodeURIComponent(run.sessionId)+"/files",
+      request: (endpoint, body) => http.request(endpoint, body === undefined ? undefined : { body }) }));
   });
   product.get("/threads", (req, res) => {
     const id = z.string().regex(/^ps-[a-f0-9]{32}$/);

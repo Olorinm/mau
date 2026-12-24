@@ -615,10 +615,6 @@
   text-decoration-thickness: 1.5px;
 }
 
-.room-chat-tools .thread-choice-form {
-  max-width: 100%;
-}
-
 .room-chat-thinking {
   width: fit-content;
   max-width: 100%;

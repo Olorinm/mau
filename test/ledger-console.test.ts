@@ -80,7 +80,7 @@ it.skipIf(!built)("starts a new chat, answers a card and purges the history from
   await page.reload();
   await page.getByRole("button", { name: "对话", exact: true }).click();
   const shown = page.locator(`.mau-ledger-card[data-card-id="${cardId}"]`);
-  const docked = page.locator(`.thread-question-docked[data-card-id="${cardId}"]`);
+  const docked = page.locator(`.thread-question-docked [data-card-id="${cardId}"]`);
   await see(shown).toContainText("要重新执行吗");
   await see(docked).toContainText("要重新执行吗");
   await page.setViewportSize({ width: 390, height: 550 });

@@ -1,4 +1,4 @@
-import type { QuestionPage } from "./question-form.js";
+import type { QuestionPage } from "./pending-card.js";
 import { formFields, questionPages } from "./elicitation.js";
 import { timeline, mergeBackground } from "./process-plan";
 import type { HostEvent, HostInteraction } from "./agent-host.js";
@@ -261,7 +261,7 @@ export function projectHostInteraction(id: string, request: HostInteraction, opt
     questionInput: json({questions}),
     interaction: {
       disabledReason: options.disabledReason, allowSkip,
-      choices: request.choices?.map(choice => ({id: choice.id, label: choice.label, description: choice.scope, primary: choice.allows && choice.scope === "once"})),
+      choices: request.choices?.map(choice => ({id: choice.id, label: choice.label, allows: choice.allows !== false})),
       questions,
     },
   };

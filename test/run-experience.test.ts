@@ -144,11 +144,14 @@ it.skipIf(!existsSync(webRoot + "index.html"))("shows tool events and streamed t
   await page.reload();
   await see(page.locator(".mau-run")).toContainText("第一段，第二段");
   await page.screenshot({path: "/tmp/mau-run-experience.png", fullPage: true});
-  const approve = page.locator(".thread-approval-interaction").getByRole("button", { name: "允许", exact: true });
+  // What waits is one card above the composer: Deny and Allow at its bottom right.
+  const approval = page.locator('.mau-question-dock .thread-question-card[data-kind="approval"]');
+  await see(approval.locator(".pending-card-footer button")).toHaveText(["拒绝", "允许"]);
+  const approve = approval.getByRole("button", { name: "允许", exact: true });
   await see(approve).toBeEnabled(); await approve.click();
   await see(approve).toHaveCount(0); expect(decisions).toEqual([{ decision: "accept" }]); expect(starts).toBe(1);
   calls.push({ id: "deny", runId: run!.id, kind: "interaction", name: "item/commandExecution/requestApproval", input: { command: "denied-command" }, status: "pending", deadlineAt: new Date(Date.now() + 60000).toISOString() });
-  const deny = page.locator(".thread-approval-interaction").filter({hasText: "denied-command"}).getByRole("button", { name: "拒绝", exact: true }); await see(deny).toBeEnabled(); await deny.click();
+  const deny = approval.filter({hasText: "denied-command"}).getByRole("button", { name: "拒绝", exact: true }); await see(deny).toBeEnabled(); await deny.click();
   await see(deny).toHaveCount(0); expect(decisions[1]).toEqual({ decision: "decline" });
   calls.push({ id: "question", runId: run!.id, kind: "interaction", name: "item/tool/requestUserInput", input: { questions: [{ id: "destination", question: "选择目录", options: [{ label: "workspace", description: "工作目录" }] }] }, status: "pending", deadlineAt: new Date(Date.now() + 60000).toISOString() });
   const question = page.locator(".thread-question-card"); await see(question).toContainText("选择目录");
@@ -156,19 +159,23 @@ it.skipIf(!existsSync(webRoot + "index.html"))("shows tool events and streamed t
   await see(question.locator(".thread-question-option")).toHaveAttribute("aria-pressed", "true");
   expect(decisions).toHaveLength(2);
   await question.getByRole("button", { name: "提交", exact: true }).click();
-  const summary = page.locator(".thread-question-summary");
-  await see(summary.locator("summary")).toContainText("已回答 · ");
+  // An answered question is a row of the process: how many were asked, never the question itself.
+  if (await processToggle.getAttribute("aria-expanded") === "false") await processToggle.click();
+  const summary = page.locator(".mau-run .thread-question-summary");
+  const summaryToggle = summary.locator(".og-disclosure-toggle");
+  await see(summaryToggle).toHaveText("问了 1 个问题");
   await see(summary.locator(".thread-question-summary-body")).toBeHidden();
-  await summary.locator("summary").click();
+  await summaryToggle.click();
+  await see(summary.locator(".thread-question-summary-prompt")).toHaveText("选择目录");
   await see(summary.locator(".thread-question-summary-answer")).toHaveText("workspace");
-  await summary.locator("summary").press("Enter");
+  await summaryToggle.press("Enter");
   await see(summary.locator(".thread-question-summary-body")).toBeHidden();
   expect(decisions[2]).toEqual({ answers: { destination: { answers: ["workspace"] } } });
   if (await processToggle.getAttribute("aria-expanded") === "false") await processToggle.click();
   // A step is a row of its own: nothing groups a single command, and what it printed opens from the row.
-  await see(page.locator(".og-disclosure--exploration")).toHaveCount(0);
+  await see(page.locator(".og-disclosure--exploration:not(.thread-question-summary)")).toHaveCount(0);
   // An answered approval is no card of its own. The step it asked about is that step's row; without one it is a row of the process.
-  await see(page.locator(".thread-approval-interaction")).toHaveCount(0);
+  await see(page.locator('.thread-question-card[data-kind="approval"]')).toHaveCount(0);
   await see(page.locator(".thread-activity-row-title")).toHaveText(["已运行 pwd", "已拒绝 · denied-command"]);
   const detailToggle = page.locator(".thread-activity-row-toggle").first();
   await see(detailToggle).toBeVisible();
@@ -1118,11 +1125,11 @@ it.skipIf(!existsSync(webRoot + "index.html"))("docks AGY elicitation once, send
   const dock = page.locator(".mau-question-dock .thread-question-card");
   await see(dock).toHaveCount(1);
   await see(page.locator(".mau-run .thread-question-card, .mau-interaction")).toHaveCount(0);
-  await see(stream).toContainText("等待你的回应");
+  await see(stream).toContainText("等待你回答 · 出发时间");
   for (const theme of ["light", "dark"] as const) await checkCardEdge(dock, theme, true);
-  await see(dock.locator(".thread-question-actions button")).toHaveText(["拒绝回答", "继续"]);
+  await see(dock.locator(".pending-card-footer button")).toHaveText(["拒绝回答", "下一步"]);
   await dock.getByRole("textbox").fill("六点");
-  const next = dock.getByRole("button", { name: "继续" });
+  const next = dock.getByRole("button", { name: "下一步" });
   await see(next).toBeDisabled();
   await dock.getByText("清晨", { exact: true }).click();
   await next.click();
@@ -1133,12 +1140,16 @@ it.skipIf(!existsSync(webRoot + "index.html"))("docks AGY elicitation once, send
   await see(dock.getByRole("button", { name: /骑行/ })).toBeDisabled();
   await dock.getByRole("textbox").fill("摄影");
   await submit.click();
-  const summaries = stream.locator(".thread-question-summary");
+  // What was asked is a row of the turn's process, titled by how many questions and how they ended.
+  const summaries = stream.locator(".mau-run .thread-question-summary");
+  const process = stream.locator(".mau-run .og-disclosure--room-run > .og-disclosure-row .og-disclosure-toggle").last();
+  const openProcess = async () => { if (await process.getAttribute("aria-expanded") === "false") await process.click(); };
   const openSummary = async (index: number, heading: string) => {
-    const card = summaries.nth(index);
-    await see(card.locator("summary")).toHaveText(heading);
+    await openProcess();
+    const card = summaries.nth(index), toggle = card.locator(".og-disclosure-toggle");
+    await see(toggle).toHaveText(heading);
     await see(card.locator(".thread-question-summary-body")).toBeHidden();
-    await card.locator("summary").click();
+    await toggle.click();
     await see(card.locator(".thread-question-summary-body")).toBeVisible();
     return card;
   };
@@ -1148,11 +1159,13 @@ it.skipIf(!existsSync(webRoot + "index.html"))("docks AGY elicitation once, send
   await see(dock).toHaveCount(0);
   const declined = ask("agy-decline");
   await dock.getByRole("button", { name: "拒绝回答" }).click();
-  await see(summaries.nth(1)).toContainText("已跳过");
+  await openProcess();
+  await see(summaries.nth(1)).toContainText("跳过了 2 个问题");
   expect(declined.result).toEqual({ action: "decline" });
   const canceled = ask("agy-cancel");
   await dock.getByRole("textbox").press("Escape");
-  await see(summaries.nth(2)).toContainText("已取消");
+  await openProcess();
+  await see(summaries.nth(2)).toContainText("已取消提问");
   expect(canceled.result).toEqual({ action: "cancel" });
 
   const method = "item/tool/requestUserInput";
@@ -1171,7 +1184,7 @@ it.skipIf(!existsSync(webRoot + "index.html"))("docks AGY elicitation once, send
   await see(dock.locator(".thread-question-option.selected")).toContainText("A");
   await submit.click();
   await see(dock).toHaveCount(0);
-  const answered = await openSummary(3, "问了 3 个问题");
+  const answered = await openSummary(3, "问了 3 个问题 · 跳过 1 个");
   await see(answered.locator(".thread-question-summary-prompt")).toHaveText(["one", "two", "three"]);
   await see(answered.locator(".thread-question-summary-answer")).toHaveText(["已跳过", "B", "A"]);
   expect(partial.result).toEqual({ answers: { two: { answers: ["B"] }, three: { answers: ["A"] } } });
@@ -1180,7 +1193,7 @@ it.skipIf(!existsSync(webRoot + "index.html"))("docks AGY elicitation once, send
     if (close) await dock.getByRole("button", { name: "全部跳过" }).click();
     else for (const _ of questions) await skip.click();
     await see(dock).toHaveCount(0);
-    const result = await openSummary(close ? 5 : 4, "已跳过 · 3 个问题");
+    const result = await openSummary(close ? 5 : 4, "跳过了 3 个问题");
     await see(result.locator(".thread-question-summary-answer")).toHaveText(["已跳过", "已跳过", "已跳过"]);
     expect(skipped.result).toEqual({ answers: {} });
   }

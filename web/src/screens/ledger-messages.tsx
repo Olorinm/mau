@@ -20,7 +20,7 @@ import {
   type PartnerLinkResolver,
 } from "@olorinm/agent-ui/pages";
 import { Button, Dialog, DialogContent, DialogTitle, PartnerAvatar, choosePixelAvatar, EmptyState, PixelAvatarGroup, ProductIcon, StatusLine, TextButton, ThreadIcon, useCompactLayout, useToast } from "@olorinm/agent-ui/app";
-import { ChatMarkdown, QuestionForm } from "@olorinm/agent-ui";
+import { ChatMarkdown, PendingCard, type ToolPart } from "@olorinm/agent-ui";
 import { usePastes, ContextMeter } from "../experience";
 import { blockBuildReload } from "../build-version";
 import { mauApi, type ThreadHit, type PartnerThread, type ThreadLink } from "../api/client";
@@ -38,9 +38,9 @@ import {
   type MessageDisplay, type PartnerIntent, type PartnerResult, type PendingAnswer,
 } from "../api/ledger";
 import { beforeAccessReloadEvent, reloadDrafts, reloadReplyKeys, saveReloadDrafts, saveReloadReplyKeys, type Session } from "../api/session";
-import { errorMessage, errorSentence, failureMessage, useI18n, type Translate } from "../i18n";
+import { errorMessage, errorSentence, failureMessage, localizeApprovalChoices, useI18n, type Translate } from "../i18n";
 import { TaskSurface, WorkingSurface, type RunControls, type TaskLike } from "./run-surface";
-import { InteractionDockProvider, PartnerFigureProvider, SharedChatProvider, useInteractionDock, type PartnerFigureResolver, type RunIncoming } from "@olorinm/agent-ui/pages";
+import { InteractionDockProvider, PartnerFigureProvider, RunMessage, SharedChatProvider, useInteractionDock, usePendingQueue, type PartnerFigureResolver, type RunIncoming } from "@olorinm/agent-ui/pages";
 import { LedgerCreateGroupDialog, LedgerGroupMembersDialog, useLedgerGroup } from "./ledger-group";
 import { AgentDetail } from "./agent-detail";
 import { CreateAgentDialog } from "./create-agent";
@@ -51,7 +51,8 @@ import { AttachmentImage } from "./attachment-image";
 import { liveViewUrl } from "../api/live-view";
 import {OpenWorkspace,WorkspaceSideView,type WorkspaceTarget} from "./workspace";
 import { BrowserSideView, Clamped, DocumentSideView, type PartnerDocument, FileSideView } from "./side-views";
-import { ApprovalDock, ApprovalParameters, ApprovalTitle, ApprovalProcessGroup, isDockedApprovalCard, localizeApprovalChoices, parseApprovalCard } from "./approval-dock";
+import { ApprovalTitle, LedgerApproval, approvalStep, isDockedApprovalCard, parseApprovalCard } from "./approval-card";
+import { InlineError } from "./inline-error";
 import { rosterPreview } from "./roster-preview";
 import { ChatRoster, type ChatEntry, type ChatSection, type ThreadRow, ThreadButton, ThreadMark } from "./chat-switcher";
 import { ROSTER_DEFAULT, ROSTER_MAX, ROSTER_MIN, useRosterSeam } from "./roster-seam";
@@ -210,76 +211,77 @@ function LedgerCardView({ client, api, chatId, card, answer }: {
   const { t, language } = useI18n(), zh = language === "zh-CN";
   const interruptedWork = card.source === "router" && threadChat(chatId) && !card.canRetry;
   if (interruptedWork) {
-    card = { ...card, text: zh ? "结束本轮后会继续处理排队消息。如需重试，请重新发送。"
-      : "End this turn to continue with queued messages. Send a new message to try again.",
-      choices: [{ choiceId: "1", label: zh ? "结束本轮" : "End turn", style: "primary" }], freeText: false };
+    card = { ...card, text: t("cards.interruptedWork"), choices: [{ choiceId: "1", label: t("cards.endTurn"), style: "primary" }], freeText: false };
   }
   const pending = card.status === "pending";
   const live = useQuery({ queryKey: ["ledger-card", chatId, card.cardId, card.status], enabled: pending && card.source === "mau-handoff",
     queryFn: ({ signal }) => api.card(chatId, card.cardId, signal), retry: false, refetchOnWindowFocus: false });
-  const [draft, setDraft] = useState("");
   const busy = answer?.state === "sending";
   const send = (body: PendingAnswer["body"]) => void client.answerCard(chatId, card.cardId, body).catch(() => undefined);
   const request = card.source === "product", [heading, ...rest] = request ? requestText(t, card, zh) : [];
   const approval = isDockedApprovalCard(card) ? parseApprovalCard(t, card) : undefined;
   const closed = request ? requestStatusKeys[card.status as keyof typeof requestStatusKeys] : undefined;
-  // A partner's request is answered by approving or rejecting, in that order.
-  const labels = card.display?.partnerApproval?.connection !== undefined ? [t("card.partnerApproval.approve"), t("card.partnerApproval.reject")]
-    : card.display?.scheduleConfirmation ? [t("card.schedule.confirm"), t("card.schedule.reject")] : [];
-  const dock = useInteractionDock();
-  const answerError = answer && (answer.state === "failed" || answer.state === "rejected") ? (
-    <p role="alert" className="thread-approval-error">{errorMessage(t, answer.error ?? "request_failed")}
-      {answer.state === "failed" ? <Button onClick={() => send(answer.body)}>{t("common.retry")}</Button> : null}
-      <Button onClick={() => client.dismissAnswer(chatId, card.cardId)}>{zh ? "放弃" : "Dismiss"}</Button>
-    </p>
-  ) : null;
-  // A question that waits for the owner is asked above the composer, in the form every question takes there; the
-  // messages keep one line for it. Sensitive input and the handed-over browser stay where they are.
-  if (dock && pending && !approval && card.kind !== "sensitive" && card.source !== "mau-handoff" && answer?.state !== "stale" && (card.choices.length || card.freeText)) {
-    const choices = localizeApprovalChoices(card.choices.map((choice, index) => ({ ...choice, label: labels[index] ?? choice.label })), zh);
-    const prompt = request ? (rest.length ? rest.join("\n\n") : heading ?? "") : card.text;
-    return <>
-      <div className="mau-ledger-card" data-density="compact" data-card-id={card.cardId} data-card-status={card.status} data-card-source={card.source}>
-        {interruptedWork ? null : request ? <div className="mau-card-text">{rest.length ? <strong>{heading}</strong> : null}<p>{prompt}</p></div> : <ChatMarkdown markdown={card.text} />}
-        <p className="mau-muted mau-card-status">{zh ? "等待你的回答" : "Waiting for your answer"}</p>
-      </div>
-      {dock(<div className="thread-question-docked" data-card-id={card.cardId}>
-        <SharedChatProvider>
-          <QuestionForm immediate={request || card.source === "router"} key={card.cardId} pending={busy} error={answerError}
-            questions={[{ id: card.cardId, title: prompt, allowCustom: card.freeText,
-              options: choices.map(({ choiceId, label }) => ({ value: choiceId, label })) }]}
-            {...(card.source === "host" && card.kind === "question" ? { onDecline: () => send({
-              result: card.native ? answerInteraction(describeInteraction(card.native as NativeRequest), { action: "cancel" }) : { answers: {} },
-            }) } : {})}
-            onChoose={choiceId => send({ choiceId })} onWrite={text => send({ text })} />
-        </SharedChatProvider>
-      </div>)}
-    </>;
+  const text = live.data?.text ?? card.text;
+  const prompt = request ? (rest.length ? rest.join("\n\n") : heading ?? "") : text;
+  // What waits for the owner is a card of the conversation's queue; the messages keep one line that opens it.
+  const waits = pending && answer?.state !== "stale" && (card.kind === "sensitive" || card.choices.length > 0 || card.freeText);
+  const queueKey = waits ? "card:" + card.cardId : undefined;
+  const dock = useInteractionDock(queueKey);
+  const activate = usePendingQueue();
+  const failed = answer && (answer.state === "failed" || answer.state === "rejected") ? answer : undefined;
+  const error = failed ? <InlineError message={errorMessage(t, failed.error ?? "request_failed")}
+    onRetry={failed.state === "failed" ? () => send(failed.body) : undefined} onDismiss={() => client.dismissAnswer(chatId, card.cardId)} /> : undefined;
+  const attributes = { className: "mau-ledger-card", "data-density": "compact", "data-card-id": card.cardId, "data-card-status": card.status, "data-card-source": card.source };
+  if (queueKey) {
+    // A partner's request is answered by approving or rejecting, in that order.
+    const labels = card.display?.partnerApproval?.connection !== undefined ? [t("card.partnerApproval.approve"), t("card.partnerApproval.reject")]
+      : card.display?.scheduleConfirmation ? [t("card.schedule.confirm"), t("card.schedule.reject")] : [];
+    const choices = localizeApprovalChoices(t, card.choices.map((choice, index) => ({ ...choice, label: labels[index] ?? choice.label })));
+    const notice = card.kind === "sensitive" || card.source === "mau-handoff";
+    const summary = firstLine(notice ? text : request ? heading ?? prompt : prompt) || t("cards.request");
+    const pendingCard = notice ? (
+      <PendingCard kind="notice" title={summary} pending={busy} error={error}
+        choices={choices.map((choice, index) => ({ id: choice.choiceId, label: choice.label, primary: index === 0 }))}
+        onChoose={choiceId => send({ choiceId })}>
+        {card.kind === "sensitive" ? <p>{t("cards.sensitive")}</p>
+          : <ChatMarkdown markdown={text.split("\n").map(line => line.trim()).filter(Boolean).filter(line => line !== summary).join("\n\n")} />}
+      </PendingCard>
+    ) : (
+      <PendingCard immediate={request || card.source === "router"} key={card.cardId} pending={busy} error={error}
+        questions={[{ id: card.cardId, title: request && rest.length ? heading ?? prompt : prompt,
+          ...(request && rest.length ? { description: rest.join("\n\n") } : {}), allowCustom: card.freeText,
+          options: choices.map(({ choiceId, label }) => ({ value: choiceId, label })) }]}
+        {...(card.source === "host" && card.kind === "question" ? { onDecline: () => send({
+          result: card.native ? answerInteraction(describeInteraction(card.native as NativeRequest), { action: "cancel" }) : { answers: {} },
+        }) } : {})}
+        onChoose={choiceId => send({ choiceId })} onWrite={text => send({ text })} />
+    );
+    const body = <SharedChatProvider>{pendingCard}</SharedChatProvider>;
+    const waiting = t(notice ? "cards.waitingAction" : "cards.waitingAnswer", { label: summary });
+    return <div {...attributes}>
+      {dock ? <>
+        <button type="button" className="room-run-waiting" onClick={() => activate?.(queueKey)}>{waiting}</button>
+        {dock(<div data-card-id={card.cardId}>{body}</div>)}
+      </> : body}
+    </div>;
   }
-  return <div className="mau-ledger-card" data-density="compact" data-card-id={card.cardId} data-card-status={card.status} data-card-source={card.source}>
-    {interruptedWork && !pending ? null : approval ? (
-      <section className="thread-question-card">
-        <ApprovalTitle parsed={approval} />
-        <ApprovalParameters parsed={approval} />
-      </section>
-    ) : request ? <div className="mau-card-text">{rest.length ? <strong>{heading}</strong> : null}<p>{rest.length ? rest.join("\n\n") : heading}</p></div>
-      : <ChatMarkdown markdown={live.data?.text ?? card.text} />}
-    {pending && card.kind === "sensitive" ? <p className="mau-muted">{zh ? "请在执行内核的原生入口完成敏感输入，不要在聊天中发送密码或令牌。" : "Complete sensitive input in the runtime's native prompt; never send secrets in chat."}</p> : null}
-    {pending && card.kind !== "sensitive" && card.choices.length && answer?.state !== "stale" ? <div className="mau-card-actions">
-      {localizeApprovalChoices(card.choices.map((choice, index) => ({ ...choice, label: labels[index] ?? choice.label })), zh).map((choice) => <TextButton key={choice.choiceId} tone={choice.style === "danger" ? "danger" : "primary"} disabled={busy}
-        onClick={() => send({ choiceId: choice.choiceId })}>{choice.label}</TextButton>)}
-    </div> : null}
-    {pending && card.kind !== "sensitive" && card.freeText ? <form className="mau-card-reply" onSubmit={(event) => {
-      event.preventDefault(); if (draft.trim()) send({ text: draft.trim() }); }}>
-      <input disabled={busy} aria-label={zh ? "回答" : "Answer"} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={zh ? "输入回答…" : "Type an answer…"} />
-      <Button type="submit" disabled={busy || !draft.trim()}>{zh ? "回答" : "Answer"}</Button>
-    </form> : null}
+  // What was asked, and how it ended. Nothing here is answered any more.
+  return <div {...attributes}>
+    {interruptedWork && !pending ? null : approval ? <ApprovalTitle parsed={approval} />
+      : request ? <div className="mau-card-text">{rest.length ? <strong>{heading}</strong> : null}<p>{rest.length ? rest.join("\n\n") : heading}</p></div>
+      : <ChatMarkdown markdown={text} />}
     {card.status !== "pending" ? <p className="mau-muted mau-card-status"><StatusLine tone={card.status === "approved" ? "success" : "neutral"}>
-      {interruptedWork && card.status === "answered" ? (zh ? "已结束本轮，未重试" : "Turn ended without retry")
+      {interruptedWork && card.status === "answered" ? t("cards.turnEnded")
         : closed ? t(closed) : [cardStatusNames[card.status]?.[zh ? 0 : 1] ?? card.status, card.summary].filter(Boolean).join(" · ")}</StatusLine></p> : null}
     {answer?.state === "stale" ? <p className="mau-muted">{t("card.answeredElsewhere")}</p> : null}
-    {answerError}
+    {error}
   </div>;
+}
+
+/** The first line of a request, short enough for the one line the messages keep. */
+function firstLine(text: string): string {
+  const line = text.split("\n").map(item => item.trim()).find(Boolean) ?? "";
+  return line.length > 80 ? line.slice(0, 80) + "…" : line;
 }
 
 /** Curved recall arrow for the message withdraw menu item, matching ThreadIcon's 14px stroke weight. */
@@ -293,9 +295,11 @@ function WithdrawIcon() {
 }
 
 /** One ledger turn rendered with the existing run surface, keyed by turnId. */
-function LedgerTurnSurface({ api, chatId, turn, token, fallback, onInsertPrompt, controls, partnerLink, waiting, incoming, delegatedAt }: {
+function LedgerTurnSurface({ api, chatId, turn, token, fallback, controls, partnerLink, waiting, incoming, delegatedAt, steps }: {
   delegatedAt?: string | undefined;
-  api: LedgerApi; chatId: string; turn: LedgerTurn; token: string; fallback: string; onInsertPrompt(prompt: string): void;
+  api: LedgerApi; chatId: string; turn: LedgerTurn; token: string; fallback: string;
+  /** Approvals the owner decided in the conversation about this turn. */
+  steps?: ToolPart[] | undefined;
   /** What another partner sent that this turn answers. */
   incoming?: RunIncoming[] | undefined;
   /** What a turn that has not started waits for. */
@@ -322,7 +326,7 @@ function LedgerTurnSurface({ api, chatId, turn, token, fallback, onInsertPrompt,
   // keepPreviousData can still describe a running turn after its terminal event arrived.
   const status = terminal ? turn.state : detail.data?.state ?? turn.state;
   const task: TaskLike = { id: turn.turnId, status, error: turn.error, delegatedAt, runs: detail.data?.runs ?? [], cancelRequested: !!(turn.cancelRequested || turn.stoppedByOwner) };
-  return <TaskSurface key={turn.turnId} task={task} token={token} agentId={turn.agentId} fallback={fallback} onInsertPrompt={onInsertPrompt} controls={controls} partnerLink={partnerLink} waiting={waiting} incoming={incoming} />;
+  return <TaskSurface key={turn.turnId} task={task} token={token} agentId={turn.agentId} fallback={fallback} controls={controls} partnerLink={partnerLink} waiting={waiting} incoming={incoming} steps={steps} />;
 }
 
 async function saveAttachment(api: LedgerApi, ref: AttachmentRef, open = false) {
@@ -1024,6 +1028,10 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     const blocked = [...fold.cards.values()].some(card => card.status === "pending" && card.source === "router");
     const answersByTurn = new Map(fold.items.flatMap(item => item.kind === "message" && item.turnId && item.role === "assistant" ? [[item.turnId, item] as const] : []));
     const finals = new Map([...answersByTurn].map(([id, item]) => [id, item.text]));
+    // A decided partner or connector approval of a turn on this page is a step of that turn.
+    const steps = new Map<string, ToolPart[]>();
+    for (const card of fold.cards.values()) if (isDockedApprovalCard(card) && card.status !== "pending" && card.turnId && fold.turns.has(card.turnId))
+      steps.set(card.turnId, [...steps.get(card.turnId) ?? [], approvalStep(t, card)]);
     // Text Router already streamed for a turn stays on screen while its run loads (no blank between the two).
     for (const item of view.inflight) if (!finals.has(item.turnId) && item.text) finals.set(item.turnId, item.text);
     // The run surface answers through the card (one record for every surface); cancel and steer use the turn routes.
@@ -1056,7 +1064,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         attachments: attachmentsOf(answersByTurn.get(turn.turnId)?.attachments ?? []),
         copyText: finals.get(turn.turnId) ?? "",
         body: <LedgerTurnSurface api={api} chatId={chatId} turn={turn} token={session.token}
-          delegatedAt={delegatedAt} fallback={finals.get(turn.turnId) ?? ""} onInsertPrompt={insertPrompt} controls={controlsFor(turn)} partnerLink={partnerLink} waiting={waiting} incoming={incoming} />,
+          delegatedAt={delegatedAt} fallback={finals.get(turn.turnId) ?? ""} steps={steps.get(turn.turnId)} controls={controlsFor(turn)} partnerLink={partnerLink} waiting={waiting} incoming={incoming} />,
       };
     };
   };
@@ -1164,8 +1172,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
           state: withdrawal.state === "sending" ? "pending" : "failed",
           status: withdrawal.state === "sending" ? (zh ? "撤回中…" : "Withdrawing…") : errorMessage(t, withdrawal.error ?? "request_failed"),
           ...(withdrawal.state !== "sending" ? { actions: <>
-            {withdrawal.state === "failed" ? <Button onClick={() => void client.redact(current.chatId, item.eventId).catch(() => undefined)}>{t("common.retry")}</Button> : null}
-            <Button onClick={() => client.dismissRedaction(current.chatId, item.eventId)}>{zh ? "放弃" : "Dismiss"}</Button>
+            {withdrawal.state === "failed" ? <TextButton onClick={() => void client.redact(current.chatId, item.eventId).catch(() => undefined)}>{t("common.retry")}</TextButton> : null}
+            <TextButton onClick={() => client.dismissRedaction(current.chatId, item.eventId)}>{t("common.dismiss")}</TextButton>
           </> } : {}),
         } : {}),
         ...(item.attachments.length || item.quotedAttachments?.length ? { attachments: attachmentsOf([...(item.quotedAttachments ?? []), ...item.attachments]) } : {}),
@@ -1175,6 +1183,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       for (const steered of steeredByTurn.get(attached.turnId) ?? []) messages.push(renderBubble(steered));
       messages.push(turnView(attached, incoming));
     };
+    // Decided approvals of no turn on this page stand together as the process of one row, in the same step rows.
     let resolvedApprovals: Array<{ eventId: string; card: Card }> = [];
     const flushResolvedApprovals = () => {
       if (!resolvedApprovals.length) return;
@@ -1185,7 +1194,10 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         id: "approvals:" + first.eventId,
         role: "assistant",
         title: "",
-        body: <ApprovalProcessGroup cards={batch.map((entry) => entry.card)} onOpenPartner={openPartner} />,
+        body: <div className="mau-approval-log">
+          <RunMessage id={"approvals:" + first.eventId} status="done" parts={batch.map((entry) => approvalStep(t, entry.card))}
+            onResolveApproval={() => undefined} onResolveQuestion={() => undefined} />
+        </div>,
       });
     };
     // Router records the prompt and intermediate answers in a conversation-backed task.
@@ -1202,10 +1214,11 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         flushResolvedApprovals();
         if (thread.root) break;
       }
-      // Pending partner/operation approvals sit in the bottom ApprovalDock in both main chats and threads; resolved ones fold into a compact process row.
+      // A waiting partner or connector approval is a card of the queue; a decided one is a step of its turn, or of one
+      // process row where its turn is not on this page.
       if (!thread?.root && item.kind === "card" && isDockedApprovalCard(item.card)) {
         if (item.card.status === "pending") continue;
-        resolvedApprovals.push({ eventId: item.eventId, card: item.card });
+        if (!(item.card.turnId && fold.turns.has(item.card.turnId))) resolvedApprovals.push({ eventId: item.eventId, card: item.card });
         continue;
       }
       flushResolvedApprovals();
@@ -1312,8 +1325,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         : item.retryAt !== undefined ? (zh ? "发送失败，正在重试…" : "Not sent, retrying…")
         : errorMessage(t, item.error ?? "request_failed"),
       ...(item.state === "failed" || item.state === "rejected" ? { actions: <>
-        {item.state === "failed" ? <Button onClick={() => void client.retry(item.idempotencyKey).catch(() => undefined)}>{t("common.retry")}</Button> : null}
-        <Button onClick={() => client.discard(item.idempotencyKey)}>{zh ? "放弃" : "Dismiss"}</Button>
+        {item.state === "failed" ? <TextButton onClick={() => void client.retry(item.idempotencyKey).catch(() => undefined)}>{t("common.retry")}</TextButton> : null}
+        <TextButton onClick={() => client.discard(item.idempotencyKey)}>{t("common.dismiss")}</TextButton>
       </> } : {}),
     });
     return messages;
@@ -1894,15 +1907,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
                 : !pendingApprovalCards.length && !isThread && discuss && leader ? <DiscussNextStep leader={leader} reviewers={peers.slice(0, 2)}
                   onPrefill={text => { insertPrompt(text.replace("上面的方案", "以下问题").replace("the plan above", "this question") + "\n" + (guide?.question ?? "")); finishGuide(); }}
                   onLogin={kernel => setKernelLogin({ kernel, seat: "" })} onDismiss={finishGuide} /> : null}
-                {pendingApprovalCards.length ? (
-                <ApprovalDock
-                  client={client}
-                  chatId={activeChat.chatId}
-                  cards={pendingApprovalCards}
-                  answers={currentAnswers}
-                  onOpenPartner={openPartner}
-                />
-              ) : null}</>}
+                {pendingApprovalCards.map(card => <LedgerApproval key={card.cardId} client={client} chatId={activeChat.chatId}
+                  card={card} answer={currentAnswers.get(card.cardId)} onOpenPartner={openPartner} />)}</>}
               replacement={archivedTopic && target ? <InputReplacement archived disabled={archiving.has(target.sessionId) || sendDisabled}
                 onRestore={() => archive.mutate({ agentId: target.agentId, id: target.sessionId, archived: false })} />
                 : !activeCanSend && !isThread ? <InputReplacement /> : undefined}

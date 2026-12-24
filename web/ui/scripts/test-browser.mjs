@@ -40,22 +40,16 @@ export async function checkUiBrowser(page) {
   await page.getByRole("button", { name: "More", exact: true }).click();
   await page.getByRole("menuitem", { name: "Download resource" }).click();
   await expect(page.getByLabel("Resource action")).toHaveText("download");
-  await page
-    .getByRole("button", { name: "Always allow", exact: true })
-    .dblclick();
+  // One approval card: the scopes in one menu, Deny and Allow at the bottom right, answered once.
+  const approval = page.locator('.thread-question-card[data-kind="approval"]');
+  await expect(approval.locator(".pending-card-footer button")).toHaveText(["Deny", "Allow"]);
+  await approval.getByLabel("Allow for").selectOption({ label: "Always allow" });
+  const allow = approval.locator(".pending-card-footer button").last();
+  await allow.dblclick();
   await expect(page.getByLabel("Reply", { exact: true })).toHaveText(
     '{"choice":"native-always"}',
   );
-  await expect(
-    page.getByRole("button", { name: "Allow once", exact: true }),
-  ).toBeDisabled();
-  await page.getByRole("button", { name: "Retry action" }).click();
-  await expect(page.getByRole("alert")).toContainText("Transient failure");
-  await page.getByRole("button", { name: "Retry action" }).click();
-  await expect(page.getByLabel("Attempts")).toHaveText("2");
-  await expect(
-    page.getByRole("button", { name: "Retry action" }),
-  ).toBeDisabled();
+  await expect(allow).toBeDisabled();
   await page.getByRole("button", { name: "questions", exact: true }).click();
   const firstOption = page.getByRole("button", { name: /one,two/ });
   await firstOption.click();
@@ -65,13 +59,13 @@ export async function checkUiBrowser(page) {
   await expect(
     page.getByRole("button", { name: "Skip", exact: true }),
   ).toHaveCount(1);
-  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await page.getByRole("button", { name: "Next", exact: true }).click();
   await expect(page.getByLabel("Secret", { exact: true })).toHaveAttribute(
     "type",
     "password",
   );
   await page.getByLabel("Secret", { exact: true }).fill("fixture-answer");
-  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await page.getByRole("button", { name: "Next", exact: true }).click();
   const notes = page.getByRole("textbox", { name: "Notes", exact: true });
   await notes.fill("line one");
   await notes.press("End");
@@ -99,7 +93,7 @@ export async function checkUiBrowser(page) {
   await checkReply({ action: "accept", content: { q1_other: "1" } });
   await click("pages");
   await page.getByLabel("Time?").fill("later");
-  await click("Continue");
+  await click("Next");
   await page.getByText("Alpha", { exact: true }).click();
   await expect(page.getByRole("button", { name: "Submit", exact: true })).toBeDisabled();
   await page.getByText("Beta", { exact: true }).click();
@@ -152,15 +146,6 @@ export async function checkUiBrowser(page) {
   await expect(page.getByLabel("Reply", { exact: true })).toHaveText(
     '{"native":{"decision":{"nativeField":true}}}',
   );
-  await page.getByRole("button", { name: "Start interaction" }).click();
-  await expect(
-    page.getByRole("button", { name: "Live approve" }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Abort interaction" }).click();
-  await expect(page.getByRole("button", { name: "Live approve" })).toHaveCount(
-    0,
-  );
-  await expect(page.getByLabel("Reply", { exact: true })).toHaveText("aborted");
   const input = page.getByRole("textbox", {
     name: "Ask the agent",
     exact: true,

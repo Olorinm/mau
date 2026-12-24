@@ -1406,6 +1406,12 @@ export class EnvironmentManager {
     const profile = record && this.options.profiles.find((p) => p.id === record.profileId);
     return profile ? runtimes(profile).map((item) => item.kernel) : [];
   }
+  /** The runtimes of the Agent's environment, whichever of them it ran on. */
+  runtimeIds(agentId: string) {
+    const record = this.binding(this.sharedFrom(agentId) ?? agentId);
+    const profile = record && this.options.profiles.find((p) => p.id === record.profileId);
+    return profile ? runtimes(profile).map((item) => item.runtimeId) : [];
+  }
   /** Identify the environment-specific model menu shared by partners on the same runtime. */
   modelMenu(agentId: string, requestedKernel?: string) {
     const holder = this.sharedFrom(agentId) ?? agentId, record = this.binding(holder);

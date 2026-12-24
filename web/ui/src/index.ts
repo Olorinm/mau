@@ -20,16 +20,14 @@ export {
   type ChatMarkdownRenderOptions,
 } from "./markdown.js";
 export {
-  QuestionForm,
+  PendingCard,
+  PendingDetail,
+  type PendingCardProps,
+  type PendingChoice,
   type QuestionPage,
   type QuestionAnswers,
-} from "./question-form.js";
-export {
-  ActivityRow,
-  InteractionActions,
-  EditDiff,
-  type InteractionChoice,
-} from "./activity.js";
+} from "./pending-card.js";
+export { ActivityRow, EditDiff } from "./activity.js";
 export {
   ChatMessage,
   ChatTranscript,

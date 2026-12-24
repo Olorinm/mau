@@ -1,5 +1,4 @@
 import type { MessagePart, NotePart, ReasoningPart, SkillPart, TextPart, ToolPart } from './parts';
-import type { TranslationFn } from '../presentation/i18n';
 import type { ActivityEntry } from './activity-model';
 import { createActivityModel } from './activity-model';
 
@@ -12,32 +11,18 @@ export type AssistantPartGroup =
   | { type: "activity"; key: string; parts: Array<ToolPart | SkillPart | ReasoningPart> };
 
 
+/** What waits for the owner stays in `answerGroups`, for the queue; a question or approval that is over is a step. */
 export interface SplitAssistantParts {
   answerGroups: AssistantPartGroup[];
   processGroups: AssistantPartGroup[];
-  segments: AssistantTurnSegment[];
 }
-
-
-export type AssistantTurnSegment =
-  | { type: "content"; key: string; group: AssistantPartGroup }
-  | { type: "process"; key: string; groups: AssistantPartGroup[] };
-
-
-export interface ProcessSummaryFlags {
-  active: boolean;
-  pendingQuestion: boolean;
-  pendingApproval: boolean;
-  activeChoiceForm: boolean;
-}
-export function createRunModel(translate: TranslationFn, activity: ReturnType<typeof createActivityModel>) {
-const { activityItemKind, activityItemStatus, buildActivityItems, summarizeActivityItems } = activity;
+export function createRunModel(activity: ReturnType<typeof createActivityModel>) {
+const { activityItemKind, activityItemStatus, buildActivityItems } = activity;
 
 
 function splitAssistantPartsForSurface(parts: MessagePart[], messageId: string): SplitAssistantParts {
   const answerGroups: AssistantPartGroup[] = [];
   const processGroups: AssistantPartGroup[] = [];
-  const orderedGroups: AssistantPartGroup[] = [];
   // Status/guidance notes are buffered deliberately: low-level notes between
   // tools belong inside the same aggregate and must not split it into multiple
   // bars. Native commentary and compaction remain explicit chronological
@@ -57,12 +42,10 @@ function splitAssistantPartsForSurface(parts: MessagePart[], messageId: string):
         parts: activityParts,
       };
       processGroups.push(group);
-      orderedGroups.push(group);
       activityParts = [];
     }
     if (pendingProcessNotes.length) {
       processGroups.push(...pendingProcessNotes);
-      orderedGroups.push(...pendingProcessNotes);
       pendingProcessNotes.length = 0;
     }
   };
@@ -83,8 +66,7 @@ function splitAssistantPartsForSurface(parts: MessagePart[], messageId: string):
         key: `${messageId}:question-${part.id}`,
         part,
       };
-      answerGroups.push(group);
-      orderedGroups.push(group);
+      (part.questionStatus === "pending" ? answerGroups : processGroups).push(group);
       continue;
     }
     // An approval still waiting is a card to answer; one that is over is a step like any other.
@@ -96,7 +78,6 @@ function splitAssistantPartsForSurface(parts: MessagePart[], messageId: string):
         part,
       };
       answerGroups.push(group);
-      orderedGroups.push(group);
       continue;
     }
     if (part.type === "tool" || part.type === "skill" || part.type === "reasoning") {
@@ -119,7 +100,6 @@ function splitAssistantPartsForSurface(parts: MessagePart[], messageId: string):
           part,
         };
         processGroups.push(group);
-        orderedGroups.push(group);
         continue;
       }
       pushProcessNote(part);
@@ -127,61 +107,14 @@ function splitAssistantPartsForSurface(parts: MessagePart[], messageId: string):
     }
     flushActivity();
     if (part.type === "text") {
-      const group: AssistantPartGroup = { type: "text", part };
-      answerGroups.push(group);
-      orderedGroups.push(group);
+      answerGroups.push({ type: "text", part });
     } else if (part.type === "note") {
-      const group: AssistantPartGroup = { type: "note", key: `${messageId}:note-${part.id}`, part };
-      answerGroups.push(group);
-      orderedGroups.push(group);
+      answerGroups.push({ type: "note", key: `${messageId}:note-${part.id}`, part });
     }
   }
 
   flushActivity();
-  const visibleProcessGroups = hideConnectorTransportNotesWhenNativeActivity(processGroups);
-  const visibleProcessGroupSet = new Set(visibleProcessGroups);
-  const visibleOrderedGroups = orderedGroups.filter(
-    (group) => !processGroups.includes(group) || visibleProcessGroupSet.has(group),
-  );
-  return {
-    answerGroups,
-    processGroups: visibleProcessGroups,
-    segments: assistantTurnSegments(visibleOrderedGroups, visibleProcessGroupSet),
-  };
-}
-
-
-function assistantTurnSegments(
-  groups: AssistantPartGroup[],
-  processGroupSet: ReadonlySet<AssistantPartGroup>,
-): AssistantTurnSegment[] {
-  const segments: AssistantTurnSegment[] = [];
-  let pendingProcessGroups: AssistantPartGroup[] = [];
-  let processSegmentIndex = 0;
-
-  const flushProcessSegment = () => {
-    if (!pendingProcessGroups.length) return;
-    const firstGroup = pendingProcessGroups[0];
-    const firstKey = firstGroup && "key" in firstGroup ? firstGroup.key : `process-${processSegmentIndex}`;
-    segments.push({
-      type: "process",
-      key: `process-segment-${processSegmentIndex++}-${firstKey}`,
-      groups: pendingProcessGroups,
-    });
-    pendingProcessGroups = [];
-  };
-
-  groups.forEach((group, index) => {
-    if (processGroupSet.has(group)) {
-      pendingProcessGroups.push(group);
-      return;
-    }
-    flushProcessSegment();
-    const key = "key" in group ? group.key : `${group.type}-${group.part.id}-${index}`;
-    segments.push({ type: "content", key, group });
-  });
-  flushProcessSegment();
-  return segments;
+  return { answerGroups, processGroups: hideConnectorTransportNotesWhenNativeActivity(processGroups) };
 }
 
 
@@ -255,38 +188,6 @@ function processGroupsToActivityEntries(groups: AssistantPartGroup[]): ActivityE
 }
 
 
-function summarizeProcessGroups(
-  groups: AssistantPartGroup[],
-  flags: ProcessSummaryFlags,
-  t: TranslationFn = translate,
-): string {
-  const entries = processGroupsToActivityEntries(groups);
-  const items = entries.map((entry) => entry.item);
-  if (items.length) {
-    const runningItems = items.filter((item) => activityItemStatus(item) === "running");
-    if (flags.active && runningItems.length) {
-      return summarizeActivityItems(runningItems, {
-        active: true,
-        pendingQuestion: flags.pendingQuestion,
-        pendingApproval: flags.pendingApproval,
-        activeChoiceForm: flags.activeChoiceForm,
-      });
-    }
-    const completedItems = runningItems.length ? items.filter((item) => activityItemStatus(item) !== "running") : items;
-    const summaryItems = completedItems.length ? completedItems : items;
-    return summarizeActivityItems(summaryItems, {
-      active: flags.active && !completedItems.length,
-      pendingQuestion: flags.pendingQuestion,
-      pendingApproval: flags.pendingApproval,
-      activeChoiceForm: flags.activeChoiceForm,
-    });
-  }
-  if (flags.active) {
-    return t("chat.processing");
-  }
-  const noteCount = groups.filter((group) => group.type === "note").length;
-  return t("chat.processNotesRecorded", { count: noteCount });
-}
 
 
 function processGroupsHaveRunningActivity(groups: AssistantPartGroup[]): boolean {
@@ -305,5 +206,5 @@ function hideConnectorTransportNotesWhenNativeActivity(groups: AssistantPartGrou
 function recordLike(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
-return { splitAssistantPartsForSurface, isNativeAgentCommentaryNote, isConnectorProcessNote, isProcessNotePart, processGroupsToActivityEntries, summarizeProcessGroups, processGroupsHaveRunningActivity };
+return { splitAssistantPartsForSurface, isNativeAgentCommentaryNote, isConnectorProcessNote, isProcessNotePart, processGroupsToActivityEntries, processGroupsHaveRunningActivity };
 }

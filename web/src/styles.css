@@ -282,9 +282,6 @@ body {
 .mau-ledger-card { display: grid; gap: var(--sp-2); min-width: 0; font-size: var(--fs-body); }
 /* The message bubble around the card is the panel, in the bubble's own colour: one box, not a box in a box. */
 .mau-stage .room-chat-message .room-chat-bubble:has(> .mau-ledger-card) { width: min(560px, 100%); border-radius: var(--r-panel); padding: 12px var(--space-row-x); white-space: normal; }
-.mau-card-actions { display: flex; flex-wrap: wrap; gap: var(--sp-4); padding: 0 6px; }
-.mau-card-reply { display: flex; gap: var(--sp-2); }
-.mau-card-reply input { flex: 1; min-width: 0; }
 /* A partner's request: its title, then the text as it was written (the arguments of the operation keep every character). */
 .mau-card-text { display: grid; gap: 4px; min-width: 0; }
 .mau-card-text strong { font-weight: var(--fw-semibold); }
@@ -958,6 +955,11 @@ button.mau-chat-title:enabled:hover {
 }
 
 /* A file or the handed-over browser in the card on the right. */
+/* A workspace file the owner can only open with the system: why, where it is, and the two ways to open it. */
+.mau-workspace-unpreviewable { display: grid; gap: var(--sp-2); align-content: start; padding: var(--sp-4); color: var(--c-text-2); }
+.mau-workspace-unpreviewable p { margin: 0; color: var(--c-text); }
+.mau-workspace-unpreviewable code { overflow-wrap: anywhere; color: var(--c-muted); font-size: var(--fs-sm); }
+.mau-workspace-open { display: flex; flex-wrap: wrap; gap: var(--sp-4); }
 .mau-side-view {
   display: flex;
   flex-direction: column;
@@ -1488,15 +1490,8 @@ button.mau-chat-title:enabled:hover {
   z-index: 39;
 }
 
-/* Native interactive card (`.thread-question-card`) placed above the composer for pending partner approvals. */
-.mau-approval-dock-wrap {
-  width: min(var(--mau-reading-width, 820px), calc(100% - 56px));
-  margin: 0 auto 4px;
-}
-.mau-approval-dock-wrap .thread-question-card {
-  margin-top: 0;
-}
-.mau-approval-dock-title {
+/* The title of a partner's approval: what it does, then the partner who asks. */
+.mau-approval-title {
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -1515,20 +1510,13 @@ button.mau-chat-title:enabled:hover {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
-.mau-approval-dock-title > span:last-child, .mau-approval-partner-link {
+.mau-approval-title > span:last-child, .mau-approval-partner-link {
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .mau-approval-partner-link { flex: 0 0 auto; max-width: 35%; }
-.mau-approval-dock .room-chat-tools { width: 100%; min-width: 0; }
-.mau-approval-dock summary, .mau-approval-log summary { cursor: pointer; color: var(--c-muted); }
-.mau-approval-dock-error {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
 
 /* What waits for the owner is asked above the composer, in one form: a question of a run, a question of Router.
    The messages keep one line that says the partner is waiting. */
@@ -1818,17 +1806,19 @@ button.mau-chat-title:enabled:hover {
   box-shadow: 0 10px 38px #0002;
 }
 .mau-input-dock { display: contents; }
-.mau-input-dock > .mau-question-dock:not(:empty) ~ *,
-.mau-question-dock > .thread-question-docked ~ .thread-question-docked { display: none; }
-.mau-input-dock :is(.mau-question-dock, .mau-approval-dock-wrap), .mau-replacement {
+.mau-input-dock > .mau-question-dock:not(:empty) ~ * { display: none; }
+.mau-input-dock .mau-question-dock, .mau-replacement {
   width: min(var(--mau-reading-width, 820px), calc(100% - 56px));
   margin-inline: auto;
   color: var(--c-text-2);
   font-size: 13px;
   line-height: 20px;
 }
-.mau-input-dock :is(.mau-question-dock, .mau-approval-dock-wrap) { margin-bottom: 6px; }
+.mau-input-dock .mau-question-dock { margin-bottom: 6px; }
 .room-chat-system:has(> .mau-chat-info) { justify-self: start; text-align: start; }
 .mau-chat-info { display: block; text-align: start; color: var(--c-text-2); font-size: 13px; line-height: 20px; }
 @media(prefers-reduced-motion:no-preference){.mau-replacement {animation:mauReveal 170ms ease-out}}
 @keyframes mauReveal {from{opacity:.4;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+
+/* A failed action in one line: what went wrong, then Retry and Dismiss where they apply. */
+.mau-inline-error { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }

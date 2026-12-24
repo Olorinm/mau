@@ -40,7 +40,7 @@ it.skipIf(!built)("manages schedules across the task page, partner profile, conv
   await nav.click();
   await see(page.locator(".mau-task-empty")).toContainText("暂无定时任务");
   await button(page.locator(".mau-task-empty"), "新建").click();
-  await see(editor.locator("details")).not.toHaveAttribute("open", "");
+  await see(editor.locator(".mau-schedule-advanced .og-disclosure-toggle")).toHaveAttribute("aria-expanded", "false");
   await editor.locator('input[maxlength="100"]').fill("晨报");
   await editor.locator("textarea").fill("汇总今日异常");
   await button(editor, "创建并启用").click();
@@ -77,7 +77,7 @@ it.skipIf(!built)("manages schedules across the task page, partner profile, conv
   await editor.locator('input[maxlength="100"]').fill("每周检查");
   await editor.locator("textarea").fill("检查订单");
   await button(editor, "每周").click();
-  await editor.locator("summary").click();
+  await editor.locator(".mau-schedule-advanced .og-disclosure-toggle").click();
   await editor.getByRole("combobox", { name: "归属对话" }).click();
   await page.getByRole("option", { name: "排查订单" }).click();
   await button(editor, "创建并启用").click();

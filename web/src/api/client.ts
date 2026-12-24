@@ -257,7 +257,7 @@ export function mauApi(token: string) {
       request<SiteAccess>(mau + "/connector-accounts/" + encodeURIComponent(id) + "/access", { token, method: "PUT", body: change }),
     resetConnectorPolicy: (id: string) => request<ConnectorPolicy>(mau + "/connector-accounts/" + encodeURIComponent(id) + "/policy/reset", { token, body: {} }),
     workspace: (id:string,runId:string,path:string,save?:{content:string;revision:string})=>
-      request<{content:string;revision:string;localPath?:string}>(mau+agent(id)+"/workspace",{token,body:{runId,path,save}}),
+      request<WorkspaceFile>(mau+agent(id)+"/workspace",{token,body:{runId,path,save}}),
     options: () => request<{ environments: EnvironmentProfile[] }>(mau + "/options", { token }),
     agents: () => request<{ data: AgentSummary[] }>(mau + "/agents", { token }).then((r) => r.data),
     agent: (id: string) => request<AgentSummary>(mau + agent(id), { token }),
@@ -346,3 +346,8 @@ export function routerApi(token: string) {
 
 export const isJob = (value: unknown): value is ConnectionJob =>
   typeof value === "object" && value !== null && "state" in value && "expiresAt" in value;
+
+/** A workspace file with its text, or, on the owner's computer, a file that can only be opened with the system. */
+export type WorkspaceFile =
+  | { content: string; revision: string; localPath?: string }
+  | { localPath: string; preview: null; reason: "too_large" | "not_text" | "missing" | "outside" };

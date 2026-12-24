@@ -1,4 +1,4 @@
-import { ActivityRow, InteractionActions, EditDiff, QuestionForm, type QuestionAnswers, type QuestionPage } from "../../index";
+import { ActivityRow, EditDiff, PendingCard, PendingDetail, type PendingChoice, type QuestionPage } from "../../index";
 import { SharedChatProvider } from "./shared-chat-provider";
 import { summarize } from "./format";
 import { useState, type CSSProperties, type ReactNode } from "react";
@@ -31,64 +31,36 @@ import {
 } from "./resource-model";
 import { TextShimmer } from "../ui/text-shimmer";
 import { TextTransition } from "../ui/text-transition";
-import type { ActivityArtifactCard, ActivityEntry, ActivityItem, ChoiceForm, EditDiffLine } from './activity-model';
+import type { ActivityArtifactCard, ActivityEntry, ActivityItem, EditDiffLine } from './activity-model';
 import { createActivityModel, detailWithError } from './activity-model';
 
 
 type PendingActionResult = void | Promise<unknown>;
 export function createActivityPresentation(translate: TranslationFn, model: ReturnType<typeof createActivityModel>) {
-const { partnerActivityTitle, activityItemOpened, activityItemDetailDisplay, activityItemError, activityItemKind, activityItemStatus, activityItemTitle, activityItemTitleTooltip, artifactCardsFromItem, buildActivityRenderNodes, buildActivityItems, buildQuestionResponse, choiceFormFromItem, editActivityInfo, editDiffFromItem, isImageArtifactKind, primaryActivityKind, questionPromptLabel, summarizeActivityItems } = model;
+const { partnerActivityTitle, activityItemOpened, activityItemDetailDisplay, activityItemError, activityItemKind, activityItemStatus, activityItemTitle, activityItemTitleTooltip, artifactCardsFromItem, buildActivityRenderNodes, buildActivityItems, approvalLabel, buildQuestionResponse, editActivityInfo, formatMessageValue, editDiffFromItem, isImageArtifactKind, primaryActivityKind, questionPromptLabel, summarizeActivityItems } = model;
 
 
 function AssistantProcessBlock(props: {
   entries: ActivityEntry[];
-  activeChoiceFormKey?: string;
   openRunningByDefault?: boolean;
   renderMode?: "standalone" | "embedded";
   detailMode?: "summary" | "full";
   includeReasoningInSummary?: boolean;
   unwrapEmbeddedList?: boolean;
   showArtifactCards?: boolean;
-  pendingQuestionIds?: ReadonlySet<string>;
-  onResolveApproval(
-    approvalId: string,
-    action: "approve" | "reject" | "cancel",
-    response?: unknown,
-  ): PendingActionResult;
-  onResolveQuestion(
-    questionId: string,
-    action: "answer" | "decline" | "cancel",
-    response?: unknown,
-  ): PendingActionResult;
-  onInsertPrompt?(prompt: string): void;
-  onSubmitPrompt?(prompt: string): void;
   onOpenResource?(resource: ChatResourceRef, action?: ChatResourceAction): void;
   resourceContext?: ChatResourceContext;
 }) {
-  const hasPendingApproval = props.entries.some(
-    ({ item }) => item.type === "approval" && item.part.approvalStatus === "pending" && item.part.approvalId,
-  );
-  const hasPendingQuestion = props.entries.some(
-    ({ item }) => item.type === "question" && item.part.questionStatus === "pending" && item.part.questionId,
-  );
-  const hasActiveChoiceForm = props.entries.some(
-    ({ groupKey, item }) => groupKey === props.activeChoiceFormKey && Boolean(choiceFormFromItem(item)),
-  );
   const items = props.entries.map(({ item }) => item);
   const hasRunningItem = props.entries.some(({ item }) => activityItemStatus(item) === "running");
   const hasProblem = props.entries.some(({ item }) =>
     ["blocked", "incomplete", "rejected", "failed", "error", "interrupted", "canceled", "cancelled", "unknown"].includes(activityItemStatus(item)),
   );
-  const shouldOpenByDefault =
-    (props.openRunningByDefault && hasRunningItem) || hasPendingQuestion || hasPendingApproval || hasActiveChoiceForm;
-  const { open: detailsOpen, toggle: toggleDetails } = useDisclosure({ defaultOpen: shouldOpenByDefault });
+  const { open: detailsOpen, toggle: toggleDetails } = useDisclosure({ defaultOpen: Boolean(props.openRunningByDefault && hasRunningItem) });
   // A group with a step in hand says that step; the finished ones are counted once it is done.
   const summaryItems = hasRunningItem ? items.filter((item) => activityItemStatus(item) === "running") : items;
   const summary = summarizeActivityItems(summaryItems, {
     active: hasRunningItem,
-    pendingQuestion: hasPendingQuestion,
-    pendingApproval: hasPendingApproval,
-    activeChoiceForm: hasActiveChoiceForm,
     includeReasoning: props.includeReasoningInSummary,
   });
   const summaryKind = primaryActivityKind(summaryItems);
@@ -97,29 +69,18 @@ function AssistantProcessBlock(props: {
     props.renderMode === "embedded" ? "thread-activity-embedded" : null,
     props.entries.length === 1 ? "thread-activity-inline" : null,
     hasProblem ? "tone-warn" : null,
-    hasPendingQuestion || hasPendingApproval ? "tone-approval" : null,
-    hasPendingQuestion ? "has-question" : null,
   );
 
   if (
     props.renderMode === "embedded" &&
-    props.unwrapEmbeddedList &&
-    !hasPendingApproval &&
-    !hasPendingQuestion &&
-    !hasActiveChoiceForm
+    props.unwrapEmbeddedList
   ) {
     return (
       <ActivityEntryList
         entries={props.entries}
-        activeChoiceFormKey={props.activeChoiceFormKey}
         openRunningByDefault={props.openRunningByDefault}
         detailMode={props.detailMode}
         includeReasoningInSummary={props.includeReasoningInSummary}
-        pendingQuestionIds={props.pendingQuestionIds}
-        onResolveApproval={props.onResolveApproval}
-        onResolveQuestion={props.onResolveQuestion}
-        onInsertPrompt={props.onInsertPrompt}
-        onSubmitPrompt={props.onSubmitPrompt}
         onOpenResource={props.onOpenResource}
         resourceContext={props.resourceContext}
         showArtifactCards={props.showArtifactCards}
@@ -146,15 +107,9 @@ function AssistantProcessBlock(props: {
         {detailsOpen ? (
           <ActivityEntryList
             entries={props.entries}
-            activeChoiceFormKey={props.activeChoiceFormKey}
             openRunningByDefault={props.openRunningByDefault}
             detailMode={props.detailMode}
             includeReasoningInSummary={props.includeReasoningInSummary}
-            pendingQuestionIds={props.pendingQuestionIds}
-            onResolveApproval={props.onResolveApproval}
-            onResolveQuestion={props.onResolveQuestion}
-            onInsertPrompt={props.onInsertPrompt}
-            onSubmitPrompt={props.onSubmitPrompt}
             onOpenResource={props.onOpenResource}
             resourceContext={props.resourceContext}
             showArtifactCards={props.showArtifactCards}
@@ -170,12 +125,7 @@ function AssistantProcessBlock(props: {
       <div className={baseClassName} data-active={hasRunningItem ? "true" : "false"} data-open="true">
         <ActivityItemRow
           item={entry.item}
-          choiceFormActive={entry.groupKey === props.activeChoiceFormKey}
           detailMode={props.detailMode}
-          onResolveApproval={props.onResolveApproval}
-          onResolveQuestion={props.onResolveQuestion}
-          onInsertPrompt={props.onInsertPrompt}
-          onSubmitPrompt={props.onSubmitPrompt}
           onOpenResource={props.onOpenResource}
           resourceContext={props.resourceContext}
           showArtifactCards={props.showArtifactCards}
@@ -203,14 +153,9 @@ function AssistantProcessBlock(props: {
         {detailsOpen ? (
           <ActivityEntryList
             entries={props.entries}
-            activeChoiceFormKey={props.activeChoiceFormKey}
             openRunningByDefault={props.openRunningByDefault}
             detailMode={props.detailMode}
             includeReasoningInSummary={props.includeReasoningInSummary}
-            onResolveApproval={props.onResolveApproval}
-            onResolveQuestion={props.onResolveQuestion}
-            onInsertPrompt={props.onInsertPrompt}
-            onSubmitPrompt={props.onSubmitPrompt}
             onOpenResource={props.onOpenResource}
             resourceContext={props.resourceContext}
             showArtifactCards={props.showArtifactCards}
@@ -224,24 +169,10 @@ function AssistantProcessBlock(props: {
 
 function ActivityEntryList(props: {
   entries: ActivityEntry[];
-  activeChoiceFormKey?: string;
   openRunningByDefault?: boolean;
   detailMode?: "summary" | "full";
   includeReasoningInSummary?: boolean;
   showArtifactCards?: boolean;
-  pendingQuestionIds?: ReadonlySet<string>;
-  onResolveApproval(
-    approvalId: string,
-    action: "approve" | "reject" | "cancel",
-    response?: unknown,
-  ): PendingActionResult;
-  onResolveQuestion(
-    questionId: string,
-    action: "answer" | "decline" | "cancel",
-    response?: unknown,
-  ): PendingActionResult;
-  onInsertPrompt?(prompt: string): void;
-  onSubmitPrompt?(prompt: string): void;
   onOpenResource?(resource: ChatResourceRef, action?: ChatResourceAction): void;
   resourceContext?: ChatResourceContext;
 }) {
@@ -253,15 +184,9 @@ function ActivityEntryList(props: {
             <ActivityCluster
               kind={node.type}
               entries={node.entries}
-              activeChoiceFormKey={props.activeChoiceFormKey}
               openRunningByDefault={props.openRunningByDefault}
               detailMode={props.detailMode}
               includeReasoningInSummary={props.includeReasoningInSummary}
-              pendingQuestionIds={props.pendingQuestionIds}
-              onResolveApproval={props.onResolveApproval}
-              onResolveQuestion={props.onResolveQuestion}
-              onInsertPrompt={props.onInsertPrompt}
-              onSubmitPrompt={props.onSubmitPrompt}
               onOpenResource={props.onOpenResource}
               resourceContext={props.resourceContext}
               showArtifactCards={props.showArtifactCards}
@@ -271,13 +196,7 @@ function ActivityEntryList(props: {
           <div key={`${node.entry.groupKey}:${node.entry.item.key}`} style={{ "--i": index } as CSSProperties}>
             <ActivityItemRow
               item={node.entry.item}
-              choiceFormActive={node.entry.groupKey === props.activeChoiceFormKey}
               detailMode={props.detailMode}
-              pendingQuestionIds={props.pendingQuestionIds}
-              onResolveApproval={props.onResolveApproval}
-              onResolveQuestion={props.onResolveQuestion}
-              onInsertPrompt={props.onInsertPrompt}
-              onSubmitPrompt={props.onSubmitPrompt}
               onOpenResource={props.onOpenResource}
               resourceContext={props.resourceContext}
               showArtifactCards={props.showArtifactCards}
@@ -293,24 +212,10 @@ function ActivityEntryList(props: {
 function ActivityCluster(props: {
   kind: "stage";
   entries: ActivityEntry[];
-  activeChoiceFormKey?: string;
   openRunningByDefault?: boolean;
   detailMode?: "summary" | "full";
   includeReasoningInSummary?: boolean;
   showArtifactCards?: boolean;
-  pendingQuestionIds?: ReadonlySet<string>;
-  onResolveApproval(
-    approvalId: string,
-    action: "approve" | "reject" | "cancel",
-    response?: unknown,
-  ): PendingActionResult;
-  onResolveQuestion(
-    questionId: string,
-    action: "answer" | "decline" | "cancel",
-    response?: unknown,
-  ): PendingActionResult;
-  onInsertPrompt?(prompt: string): void;
-  onSubmitPrompt?(prompt: string): void;
   onOpenResource?(resource: ChatResourceRef, action?: ChatResourceAction): void;
   resourceContext?: ChatResourceContext;
 }) {
@@ -337,13 +242,7 @@ function ActivityCluster(props: {
         <div key={`${groupKey}:${item.key}`} style={{ "--i": index } as CSSProperties}>
           <ActivityItemRow
             item={item}
-            choiceFormActive={groupKey === props.activeChoiceFormKey}
             detailMode={props.detailMode}
-            pendingQuestionIds={props.pendingQuestionIds}
-            onResolveApproval={props.onResolveApproval}
-            onResolveQuestion={props.onResolveQuestion}
-            onInsertPrompt={props.onInsertPrompt}
-            onSubmitPrompt={props.onSubmitPrompt}
             onOpenResource={props.onOpenResource}
             resourceContext={props.resourceContext}
             showArtifactCards={props.showArtifactCards}
@@ -359,49 +258,32 @@ function ActivityCluster(props: {
 
 function ActivityItemRow(props: {
   item: ActivityItem;
-  choiceFormActive: boolean;
   detailMode?: "summary" | "full";
   showArtifactCards?: boolean;
-  pendingQuestionIds?: ReadonlySet<string>;
-  onResolveApproval(
-    approvalId: string,
-    action: "approve" | "reject" | "cancel",
-    response?: unknown,
-  ): PendingActionResult;
-  onResolveQuestion(
-    questionId: string,
-    action: "answer" | "decline" | "cancel",
-    response?: unknown,
-  ): PendingActionResult;
-  onInsertPrompt?(prompt: string): void;
-  onSubmitPrompt?(prompt: string): void;
   onOpenResource?(resource: ChatResourceRef, action?: ChatResourceAction): void;
   resourceContext?: ChatResourceContext;
 }) {
   const { t } = useI18n();
   const status = activityItemStatus(props.item);
   const kind = activityItemKind(props.item);
-  const choiceForm = choiceFormFromItem(props.item);
   const callerDetail = props.item.type === "tool" ? props.item.result?.detail ?? props.item.call?.detail : undefined;
   // With the caller's full input and output in the expandable code block, the row keeps a one-line summary.
   const callerSummary = callerDetail && props.item.type === "tool" && !collapsesInlineDetail(kind) && kind !== "edit" && kind !== "partner"
     ? inputSummary(props.item.call?.input ?? props.item.result?.input) : undefined;
-  const shown = choiceForm
-    ? null
-    : callerSummary !== undefined
+  const shown = callerSummary !== undefined
       ? callerSummary ? { label: callerSummary } : null
       : activityItemDetailDisplay(props.item, {
           full: props.detailMode === "full" && !collapsesInlineDetail(kind),
         });
   // A step is one line that says what was done. What it ran, said or printed opens from the row.
-  const opened = choiceForm ? "" : activityItemOpened(props.item);
+  const opened = activityItemOpened(props.item);
   const folds = props.item.type === "reasoning" || (props.item.type === "tool" && FOLDED_KINDS.has(kind)) ||
     (props.item.type === "approval" && props.item.part.approvalStatus !== "pending");
   const detail = folds || props.item.type==="tool" ? null : shown;
   const title = activityItemTitle(props.item);
-  const titleTooltip = choiceForm ? "" : activityItemTitleTooltip(props.item);
+  const titleTooltip = activityItemTitleTooltip(props.item);
   const baseFullDetail = opened || (callerDetail?.text ?? (
-    props.detailMode === "full" && !choiceForm ? collapsibleFullDetail(kind, titleTooltip, shown?.title) : ""));
+    props.detailMode === "full" ? collapsibleFullDetail(kind, titleTooltip, shown?.title) : ""));
   const artifactCards = props.showArtifactCards === false ? [] : artifactCardsFromItem(props.item);
   const editInfo = kind === "edit" ? editActivityInfo(props.item) : null;
   // A partner action names its partner, and the name leads to that partner.
@@ -436,36 +318,9 @@ function ActivityItemRow(props: {
       : ["blocked", "incomplete", "rejected", "failed", "error", "interrupted", "canceled", "cancelled", "unknown"].includes(status)
         ? t("activity.editIncomplete")
         : t("activity.edited");
-  const pendingApprovalPart =
-    props.item.type === "approval" && props.item.part.approvalStatus === "pending" && props.item.part.approvalId
-      ? props.item.part
-      : null;
-  const pendingQuestionPart =
-    props.item.type === "question" && props.item.part.questionStatus === "pending" && props.item.part.questionId
-      ? props.item.part
-      : null;
-  const questionUnavailable = Boolean(
-    pendingQuestionPart && props.pendingQuestionIds && !props.pendingQuestionIds.has(pendingQuestionPart.questionId),
-  );
-  const interactivePart = !questionUnavailable && pendingQuestionPart ? pendingQuestionPart : pendingApprovalPart;
-  if (choiceForm) {
-    return (
-      <div className="thread-activity-row is-choice-form">
-        <div className="thread-activity-row-body">
-          <ChoiceFormBlock
-            form={choiceForm}
-            disabled={!props.choiceFormActive}
-            onInsertPrompt={props.onInsertPrompt}
-            onSubmitPrompt={props.onSubmitPrompt}
-          />
-        </div>
-      </div>
-    );
-  }
   return (
     <ActivityRow
       status={status}
-      className={pendingQuestionPart ? "is-question" : pendingApprovalPart ? "is-approval" : undefined}
       title={props.item.type==="tool" && props.item.call?.server ? <><small className="mau-server">{props.item.call.server}</small>{title}</> : title}
       titleTooltip={titleTooltip || undefined}
       detail={detail ?? undefined}
@@ -569,37 +424,6 @@ function ActivityItemRow(props: {
           resourceContext={props.resourceContext}
         />
       ) : null}
-      {pendingQuestionPart ? (
-        <QuestionRequestCard
-          part={pendingQuestionPart}
-          disabledReason={questionUnavailable ? t("activity.questionExpired") : ""}
-          onAnswer={(answer) => {
-            return props.onResolveQuestion(
-              pendingQuestionPart.questionId,
-              "answer",
-              buildQuestionResponse(pendingQuestionPart, answer),
-            );
-          }}
-          onDecline={() => props.onResolveQuestion(pendingQuestionPart.questionId, "decline")}
-          onCancel={() => props.onResolveQuestion(pendingQuestionPart.questionId, "cancel")}
-        />
-      ) : null}
-      {interactivePart && !pendingQuestionPart ? (
-        <SharedChatProvider>
-          <InteractionActions
-            key={interactivePart.approvalId}
-            disabled={Boolean(interactivePart.interaction?.disabledReason)}
-            choices={interactivePart.interaction?.choices ?? [
-              { id: "approve", label: t("activity.confirm"), primary: true },
-              { id: "reject", label: t("activity.reject") },
-              { id: "cancel", label: t("activity.cancelRun") },
-            ]}
-            onChoose={(action) =>
-              props.onResolveApproval(interactivePart.approvalId, interactivePart.interaction?.choices ? "approve" : action as "approve" | "reject" | "cancel", interactivePart.interaction?.choices ? {choice: action} : undefined)
-            }
-          />
-        </SharedChatProvider>
-      ) : null}
     </ActivityRow>
   );
 }
@@ -692,42 +516,65 @@ function ArtifactCardList(props: {
 }
 
 
-function QuestionInteractionCard(props: {
-  part: ToolPart;
-  pendingQuestionIds?: ReadonlySet<string>;
-  onResolveQuestion(
-    questionId: string,
-    action: "answer" | "decline" | "cancel",
-    response?: unknown,
-  ): PendingActionResult;
-}) {
+type ResolveQuestion = (questionId: string, action: "answer" | "decline" | "cancel", response?: unknown) => PendingActionResult;
+type ResolveApproval = (approvalId: string, action: "approve" | "reject" | "cancel", response?: unknown) => PendingActionResult;
+
+/** A question that waits for the owner: queued above the composer, or in place where the conversation has none. */
+function PendingQuestion(props: { part: ToolPart; queueKey: string; onResolveQuestion: ResolveQuestion }) {
   const { t } = useI18n();
-  const dock = useInteractionDock();
-  const status = props.part.questionStatus || "pending";
-  const pending = status === "pending";
-  const unavailable = Boolean(
-    pending &&
-      props.part.questionId &&
-      props.pendingQuestionIds &&
-      !props.pendingQuestionIds.has(props.part.questionId),
-  );
-
-  if (pending) {
-    const card = (
-      <QuestionRequestCard
-        part={props.part}
-        disabledReason={unavailable ? t("activity.questionExpired") : ""}
-        onAnswer={(answer) =>
-          props.onResolveQuestion(props.part.questionId, "answer", buildQuestionResponse(props.part, answer))
-        }
-        onDecline={() => props.onResolveQuestion(props.part.questionId, "decline")}
-        onCancel={() => props.onResolveQuestion(props.part.questionId, "cancel")}
+  const dock = useInteractionDock(props.queueKey);
+  const part = props.part;
+  const card = (
+    <SharedChatProvider>
+      <PendingCard
+        key={part.questionId}
+        questions={part.interaction?.questions ?? questionPages(part)}
+        allowSkip={part.interaction?.allowSkip}
+        title={questionPromptLabel(part)}
+        disabledReason={part.interaction?.disabledReason}
+        onAnswer={(answer) => props.onResolveQuestion(part.questionId, "answer", buildQuestionResponse(part, answer))}
+        onDecline={() => props.onResolveQuestion(part.questionId, "decline")}
+        onCancel={() => props.onResolveQuestion(part.questionId, "cancel")}
+        declineLabel={part.interaction?.allowSkip === false ? t("activity.declineAnswer") : undefined}
       />
-    );
-    // With a dock, the question waits above the composer; the run's own line already says it waits for the owner.
-    return dock ? dock(<div className="thread-question-docked" data-question-id={props.part.questionId}>{card}</div>) : card;
-  }
+    </SharedChatProvider>
+  );
+  return dock ? dock(card) : card;
+}
 
+/** An approval that waits for the owner: what would run, and Reject / Allow at the bottom right. */
+function PendingApproval(props: { part: ToolPart; queueKey: string; onResolveApproval: ResolveApproval }) {
+  const { t } = useI18n();
+  const dock = useInteractionDock(props.queueKey);
+  const part = props.part;
+  const item = buildActivityItems([part])[0];
+  const native = part.interaction?.choices;
+  const choices: PendingChoice[] = native ?? [
+    { id: "approve", label: t("activity.allow"), allows: true },
+    { id: "reject", label: t("activity.reject"), allows: false },
+  ];
+  const detail = item && activityItemOpened(item) || formatMessageValue(part.approvalInput);
+  const card = (
+    <SharedChatProvider>
+      <PendingCard kind="approval" key={part.approvalId} title={item?.type === "approval" ? approvalLabel(part) : part.title}
+        disabledReason={part.interaction?.disabledReason} choices={choices}
+        onChoose={(choice) => native
+          ? props.onResolveApproval(part.approvalId, "approve", { choice })
+          : props.onResolveApproval(part.approvalId, choice as "approve" | "reject")}>
+        <PendingDetail label={t("approvals.command")} text={detail} />
+      </PendingCard>
+    </SharedChatProvider>
+  );
+  return dock ? dock(card) : card;
+}
+
+/**
+ * A question that is over, as a step of its run: "Asked 3 questions · 1 skipped", opening to each question in bold
+ * with its answer, or "Skipped", below it. The title never repeats a question.
+ */
+function QuestionSummary(props: { part: ToolPart }) {
+  const { t } = useI18n();
+  const status = props.part.questionStatus;
   const pages = questionPages(props.part);
   const rows = pages.map((page) => {
     const answer = status === "declined" || status === "canceled"
@@ -735,23 +582,19 @@ function QuestionInteractionCard(props: {
       : questionAnswerForPage(props.part.result, page, pages.length === 1, t);
     return { id: page.id, prompt: page.title, answer: answer && page.secret ? "••••••••" : answer };
   });
-  const skipped = rows.every((row) => row.answer === undefined);
   const count = String(rows.length);
-  const title = rows.length === 1 ? rows[0]!.prompt : t("activity.questionCount", { count });
-  const heading = status === "canceled" ? t("activity.questionCanceled", { title })
-    : skipped ? t("activity.skippedTitle", { title })
-    : rows.length === 1 ? t("activity.answeredTitle", { title })
-    : t("activity.questionsAsked", { count });
+  const skipped = rows.filter((row) => row.answer === undefined).length;
+  const heading = status === "canceled" ? t("activity.questionCanceled")
+    : skipped === rows.length ? t("activity.questionsSkipped", { count })
+    : [t("activity.questionsAsked", { count }), skipped ? t("activity.skippedCount", { count: String(skipped) }) : ""].filter(Boolean).join(" · ");
   return (
-    <details className="thread-question-summary">
-      <summary>
-        <span>{heading}</span>
-        <ChevronRight size={14} aria-hidden="true" />
-      </summary>
-      <section
-        className="thread-question-summary-body"
-        aria-label={skipped ? t("activity.skippedQuestionAria") : t("activity.answeredQuestionAria")}
-      >
+    <Disclosure variant="exploration" defaultOpen={false} className="thread-question-summary" summary={
+      <>
+        <span className="thread-activity-row-icon" aria-hidden="true"><CircleHelp size={14} /></span>
+        <span className="thread-activity-summary-text">{heading}</span>
+      </>
+    }>
+      <section className="thread-question-summary-body" aria-label={t("activity.answeredQuestionAria")}>
         {rows.map((row) => (
           <div className="thread-question-summary-item" key={row.id}>
             <strong className="thread-question-summary-prompt">{row.prompt}</strong>
@@ -759,59 +602,7 @@ function QuestionInteractionCard(props: {
           </div>
         ))}
       </section>
-    </details>
-  );
-}
-
-
-function ApprovalInteractionCard(props: {
-  part: ToolPart;
-  onResolveApproval(
-    approvalId: string,
-    action: "approve" | "reject" | "cancel",
-    response?: unknown,
-  ): PendingActionResult;
-}) {
-  const item = buildActivityItems([props.part])[0];
-  if (!item || item.type !== "approval") {
-    return null;
-  }
-  return (
-    <div className="thread-approval-interaction">
-      <ActivityItemRow
-        item={item}
-        choiceFormActive={false}
-        detailMode="full"
-        onResolveApproval={props.onResolveApproval}
-        onResolveQuestion={() => undefined}
-      />
-    </div>
-  );
-}
-
-
-function QuestionRequestCard(props: {
-  part: NonNullable<ToolPart>;
-  disabledReason?: string;
-  onAnswer(answer: QuestionAnswers): PendingActionResult;
-  onDecline(): PendingActionResult;
-  onCancel(): PendingActionResult;
-}) {
-  const { t } = useI18n();
-  return (
-    <SharedChatProvider>
-      <QuestionForm
-        key={props.part.questionId}
-        questions={props.part.interaction?.questions ?? questionPages(props.part)}
-        allowSkip={props.part.interaction?.allowSkip}
-        title={questionPromptLabel(props.part)}
-        disabledReason={props.part.interaction?.disabledReason || props.disabledReason}
-        onAnswer={props.onAnswer}
-        onDecline={props.onDecline}
-        onCancel={props.onCancel}
-        declineLabel={props.part.interaction?.allowSkip === false ? t("activity.declineAnswer") : undefined}
-      />
-    </SharedChatProvider>
+    </Disclosure>
   );
 }
 
@@ -994,65 +785,6 @@ function stringValue(value: unknown): string {
 }
 
 
-function ChoiceFormBlock(props: {
-  form: ChoiceForm;
-  disabled?: boolean;
-  onInsertPrompt?(prompt: string): void;
-  onSubmitPrompt?(prompt: string): void;
-}) {
-  const { t } = useI18n();
-  const [answers, setAnswers] = useState<Record<number, string>>({});
-  const [submitted, setSubmitted] = useState(false);
-  const disabled = props.disabled || submitted;
-
-  return (
-    <section className="thread-choice-form">
-      <div className="thread-choice-form-header">
-        <div>
-          <div className="thread-choice-form-kicker">{t("activity.choiceRequired")}</div>
-          <div className="thread-choice-form-title">{props.form.title}</div>
-        </div>
-      </div>
-      {props.form.instructions ? (
-        <div className="thread-choice-form-instructions">{props.form.instructions}</div>
-      ) : null}
-      <div className="thread-choice-question-list">
-        {props.form.questions.map((question, index) => (
-          <div className="thread-choice-question" key={`${question.id || "question"}-${index}`}>
-            <div className="thread-choice-question-title">
-              {index + 1}. {question.prompt}
-            </div>
-            <div className="thread-choice-options">
-              {question.options.map((option) => (
-                <button
-                  key={option.value}
-                  type="button"
-                  className={clsx("thread-choice-option", answers[index] === option.value && "selected")}
-                  disabled={disabled || (option.action !== "insert" && !props.onSubmitPrompt)}
-                  onClick={() => {
-                    setAnswers({ [index]: option.value });
-                    if (option.action === "insert") {
-                      props.onInsertPrompt?.(option.label);
-                      return;
-                    }
-                    if (!props.onSubmitPrompt) return;
-                    setSubmitted(true);
-                    props.onSubmitPrompt(option.label);
-                  }}
-                >
-                  <span>{option.label}</span>
-                  {option.description ? <small>{option.description}</small> : null}
-                </button>
-              ))}
-            </div>
-          </div>
-        ))}
-      </div>
-    </section>
-  );
-}
-
-
 // Render an activity summary string, colouring any "+N" / "-N" edit-diff tokens green/red so the
 // collapsed summary matches the expanded edit row. Other text is emitted verbatim.
 function renderActivitySummary(summary: string): ReactNode {
@@ -1115,5 +847,5 @@ function ActivitySummaryIcon(props: { kind: string }) {
   }
   return <Wrench size={14} />;
 }
-return { AssistantProcessBlock, QuestionInteractionCard, ApprovalInteractionCard, renderActivitySummary };
+return { AssistantProcessBlock, PendingQuestion, PendingApproval, QuestionSummary, questionPages, renderActivitySummary };
 }

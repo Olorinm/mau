@@ -174,7 +174,7 @@ test("a command's result stays with the step it began when the partner spoke in 
   try {
     const { "zh-CN": zh } = await models();
     const { createRunModel } = await import("../../" + file);
-    const run = createRunModel((key) => key, zh);
+    const run = createRunModel(zh);
     const [started, finished] = codex("git status", [{ type: "unknown", command: "git status" }]);
     const parts = projectHostMessage([started, { type: "assistant.delta", runId: "run", text: "先看一下。" }, finished, {...started, callId: "next"}], { active: true });
     const { processGroups } = run.splitAssistantPartsForSurface(parts, "message");
@@ -255,13 +255,13 @@ test("an approval without its step is one row before the answer, in the words of
   const parts = placed([], "a1", codexAsk("exec-gone", command), "approved");
   assert.deepEqual(parts.map((part) => part.type === "tool" ? part.phase : part.type), ["approval", "text"]);
   const [item] = zh.buildActivityItems(parts.filter((part) => part.type === "tool"));
-  assert.equal(zh.activityItemTitle(item), "已确认 · osascript、open");
+  assert.equal(zh.activityItemTitle(item), "已允许 · osascript、open");
   assert.equal(zh.activityItemOpened(item), "/repo $ osascript -e 'tell application id \"com.example.app\" to quit' && open -a /Applications/App.app");
 
   const input = { command: "cd /repo && git status -sb", description: "查看仓库状态" };
   const waiting = placed([], "a2", claudeAsk("toolu_gone", input), "pending");
   assert.deepEqual(waiting.map((part) => part.type === "tool" ? part.phase : part.type), ["text", "approval"]);
   const [card] = zh.buildActivityItems(waiting.filter((part) => part.type === "tool"));
-  assert.equal(zh.activityItemTitle(card), "等待确认 · 查看仓库状态");
+  assert.equal(zh.activityItemTitle(card), "等待你确认 · 查看仓库状态");
   assert.equal(zh.activityItemDetailDisplay(card, { full: true }).label, "cd /repo && git status -sb");
 });

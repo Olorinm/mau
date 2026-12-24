@@ -354,12 +354,6 @@
   --thread-activity-edit-added-fg: var(--c-success);
   --thread-activity-edit-removed-fg: var(--c-error);
   --thread-choice-bg: oklch(from var(--c-overlay-highlight) l c h / 0.92);
-  --thread-choice-title-fg: var(--c-text);
-  --thread-choice-option-fg: var(--c-text);
-  --thread-choice-option-hover-fg: var(--c-text);
-  --thread-choice-option-selected-border: oklch(from var(--c-warning) l c h / 0.44);
-  --thread-choice-option-selected-bg: oklch(from var(--c-warning) l c h / 0.08);
-  --thread-choice-option-selected-fg: var(--c-error);
   --thread-card-description-fg: var(--c-faint);
   --thread-details-border: oklch(from var(--c-overlay-ink) l c h / 0.12);
   --thread-approval-input-border: oklch(from var(--c-overlay-ink) l c h / 0.16);
@@ -481,9 +475,6 @@ color-scheme: dark;
   --thread-approval-input-focus-border: var(--c-text-2);
   /* Cards must contrast with their immediate container. Keep choices transparent on glass. */
   --thread-choice-bg: transparent;
-  --thread-choice-option-selected-fg: var(--c-text);
-  --thread-choice-option-selected-bg: var(--c-surface-active);
-  --thread-choice-option-selected-border: var(--c-border-strong);
   --thread-card-bg: var(--c-fill);
   --thread-card-approval-bg: var(--c-fill);
   --thread-card-warn-bg: var(--c-fill);
