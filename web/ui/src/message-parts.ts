@@ -1,3 +1,5 @@
+import type { QuestionPage } from "./question-form.js";
+
 /** Display records only; adapters own event protocols and persistence. */
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 
@@ -33,7 +35,7 @@ export type ToolPart = {
   interaction?: {
     disabledReason?: string;
     choices?: {id: string; label: string; description?: string; primary?: boolean}[];
-    questions?: {id: string; title: string; description?: string; multiSelect?: boolean; secret?: boolean; options: {value: string; label: string; description?: string}[]}[];
+    questions?: QuestionPage[];
     allowSkip?: boolean;
   };
   id: string;

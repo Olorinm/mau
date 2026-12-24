@@ -62,6 +62,13 @@ export type HostInteractionAnswer =
   | { action: "accept"; content?: { [key: string]: Json | undefined } }
   | { action: "decline" | "cancel" }
   | { native: Json };
+/** Convert only answers from a projected form. Host still owns the native protocol. */
+export function answerForm(request: HostInteraction, answers: QuestionAnswers, invalid?: string) {
+  const fields = request.kind === "form" && formFields(request.schema);
+  if (!fields) throw new Error(invalid ?? "Invalid form");
+  return { action: "accept" as const, content: formContent(fields, answers, invalid) };
+}
+
 export interface HostInteractionProps {
   /** Stable native/remote call identity; changing it resets all local form state. */
   requestId: string;
@@ -126,10 +133,9 @@ function InteractionContent(props: HostInteractionProps) {
         allowSkip={false}
         disabledReason={props.disabled ? labels.expired : undefined}
         declineLabel={labels.decline}
-        cancelLabel={labels.cancel}
         onDecline={() => props.onReply({ action: "decline" })}
         onCancel={() => props.onReply({ action: "cancel" })}
-        onAnswer={answers => props.onReply({ action: "accept", content: formContent(fields, answers) })}
+        onAnswer={answers => props.onReply({ action: "accept", content: formContent(fields, answers, labels.invalidForm) })}
       />;
     }
   }
@@ -145,14 +151,16 @@ function StructuredForm({ fields, request, labels: overrides, onReply, disabled 
   return <ActivityRow title={request.title} status="approval">
     <form className="thread-structured-form" ref={form} onSubmit={event => event.preventDefault()}>
       {fields.map(field => {
-        const props = { name: field.name, defaultValue: field.initial, disabled, required: field.required };
+        const props = { name: field.name, defaultValue: field.initial, disabled, required: field.required && !field.multiple };
         const options = field.options ?? (field.type === "boolean" ? ["true", "false"].map(value => ({ value, label: value })) : undefined);
         return <label key={field.name}>{field.label}
           {field.description && <small>{field.description}</small>}
           {options ? <select {...props} multiple={field.multiple}>
             {!field.multiple && <option value=""></option>}
             {options.map(option => <option value={option.value} key={option.value}>{option.label}</option>)}
-          </select> : <input {...props} type={field.type === "string" ? "text" : "number"} step={field.type === "integer" ? "1" : "any"} />}
+          </select> : <input {...props} type={field.type === "string" ? field.format === "email" ? "email" : "text" : "number"}
+            minLength={field.minLength} maxLength={field.maxLength} min={field.minimum} max={field.maximum}
+            step={field.type === "integer" ? "1" : "any"} />}
         </label>;
       })}
     </form>
@@ -163,12 +171,9 @@ function StructuredForm({ fields, request, labels: overrides, onReply, disabled 
         const data = new FormData(form.current);
         const answers = Object.fromEntries(fields.map(field => {
           const values = data.getAll(field.name).map(String);
-          if (values.length && (values.length < (field.min ?? 0) || values.length > (field.max ?? Infinity))) {
-            throw new Error(field.label + " · " + labels.invalidForm);
-          }
           return [field.name, field.multiple ? values : values[0] ?? ""];
         }));
-        return onReply({ action: "accept", content: formContent(fields, answers) });
+        return onReply({ action: "accept", content: formContent(fields, answers, labels.invalidForm) });
       }} />
   </ActivityRow>;
 }

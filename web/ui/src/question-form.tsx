@@ -13,6 +13,7 @@ export interface QuestionPage {
   allowCustom?: boolean;
   /** A separate schema field keeps a write-in distinct even if it matches an option value. */
   customId?: string;
+  customPlaceholder?: string;
   initial?: string | string[];
   requireSelection?: boolean;
   minSelections?: number;
@@ -27,7 +28,7 @@ type QuestionFormProps = {
   disabledReason?: string;
   allowSkip?: boolean;
   declineLabel?: string;
-  cancelLabel?: string;
+  submitLabel?: string;
   onCancel?(): PendingActionResult;
 } & ({
   questions: QuestionPage[];
@@ -87,7 +88,9 @@ export function QuestionForm(props: QuestionFormProps) {
     if (props.allowSkip !== false && nextSkipped[question.id]) return true;
     const value = nextAnswers[question.id];
     const other = question.customId && answerPresent(nextAnswers[question.customId]);
-    if (Array.isArray(value) && value.length > 0) return value.length >= (question.minSelections ?? 1);
+    if (question.multiSelect && question.minSelections !== undefined) {
+      return (Array.isArray(value) ? value.length : 0) >= question.minSelections;
+    }
     return answerPresent(value) || Boolean(other && !question.requireSelection);
   };
   const firstIncompleteQuestionIndex = (
@@ -150,10 +153,11 @@ export function QuestionForm(props: QuestionFormProps) {
     }
     setCustomAnswers((current) => ({ ...current, [page.id]: "" }));
     const nextAnswers = { ...answers, [page.id]: value };
-    if (page.customId) delete nextAnswers[page.customId];
+    const supplement = page.customId && page.requireSelection;
+    if (page.customId && !supplement) delete nextAnswers[page.customId];
     setAnswers(nextAnswers);
     setSkippedQuestions((current) => ({ ...current, [page.id]: false }));
-    advanceOrSubmit(nextAnswers);
+    if (!supplement) advanceOrSubmit(nextAnswers);
   };
   const skipCurrentQuestion = () => {
     if (disabled) return;
@@ -200,8 +204,6 @@ export function QuestionForm(props: QuestionFormProps) {
   const decline = props.onDecline;
   const actions = props.disabledReason ? null : (
     <span className="thread-question-actions">
-      {props.onCancel && <button type="button" className="thread-question-skip" disabled={disabled}
-        onClick={() => runResolution(() => props.onCancel?.())}>{props.cancelLabel ?? t("common.cancel")}</button>}
       {decline ? <button
         type="button"
         className="thread-question-skip"
@@ -211,7 +213,7 @@ export function QuestionForm(props: QuestionFormProps) {
         {props.declineLabel ?? (skipsOne || !hasMultipleQuestions ? t("activity.skip") : t("activity.skipAll"))}
       </button> : null}
       {direct && page?.allowCustom === false ? null : <Button variant="primary" disabled={!canMoveOn || disabled} onClick={moveOn}>
-        {pending ? t("activity.submitting") : canGoForward ? t("activity.continue") : t("activity.submit")}
+        {pending ? t("activity.submitting") : canGoForward ? t("activity.continue") : props.submitLabel ?? t("activity.submit")}
       </Button>}
     </span>
   );
@@ -222,6 +224,12 @@ export function QuestionForm(props: QuestionFormProps) {
         pending ? "is-resolving" : null,
       )}
       aria-busy={pending || undefined}
+      onKeyDown={event => {
+        if (event.key !== "Escape" || !props.onCancel || event.nativeEvent.isComposing || event.defaultPrevented) return;
+        event.preventDefault();
+        event.stopPropagation();
+        runResolution(props.onCancel);
+      }}
     >
       <div className="thread-question-card-header">
         <div className="thread-question-card-title">
@@ -277,8 +285,8 @@ export function QuestionForm(props: QuestionFormProps) {
           );
         })}
       </div>
-      {direct && !decline && page?.allowCustom === false ? null : <div className={clsx("thread-question-write", props.onCancel && "has-cancel")}>
-        {options.length && page?.allowCustom !== false ? (
+      {direct && !decline && page?.allowCustom === false ? null : <div className="thread-question-write">
+        {options.length && page?.allowCustom !== false && !(page?.customId && page.requireSelection) ? (
           <span className="thread-question-option-index">{options.length + 1}</span>
         ) : null}
         {options.length && page?.allowCustom === false ? <span className="thread-question-write-rest" /> : !options.length && !page?.secret ? (
@@ -295,7 +303,7 @@ export function QuestionForm(props: QuestionFormProps) {
               if (page?.customId) {
                 const next = { ...answers, [page.customId]: value };
                 if (!value.trim()) delete next[page.customId];
-                if (!page.multiSelect && value.trim()) delete next[page.id];
+                if (!page.multiSelect && !page.requireSelection && value.trim()) delete next[page.id];
                 setAnswers(next);
               } else if (options.length && page) setCustomAnswers((current) => ({ ...current, [page.id]: value }));
               else answerCurrentQuestion(value);
@@ -307,7 +315,7 @@ export function QuestionForm(props: QuestionFormProps) {
               }
             }}
             aria-label={page?.title || props.title}
-            placeholder={options.length ? t("activity.customAnswerPlaceholder") : t("activity.answerPlaceholder")}
+            placeholder={options.length ? page?.customPlaceholder || t("activity.customAnswerPlaceholder") : t("activity.answerPlaceholder")}
           />
         )}
         {actions}

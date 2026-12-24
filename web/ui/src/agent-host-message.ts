@@ -1,3 +1,5 @@
+import type { QuestionPage } from "./question-form.js";
+import { formFields, questionPages } from "./elicitation.js";
 import { timeline, mergeBackground } from "./process-plan";
 import type { HostEvent, HostInteraction } from "./agent-host.js";
 import type { JsonValue, MessagePart, ToolPart } from "./message-parts.js";
@@ -229,9 +231,21 @@ export function projectHostMessage(events: readonly HostEvent[], options: { acti
 }
 
 /** Host request semantics remain in Host. These fields only control original UI cards. */
-export function projectHostInteraction(id: string, request: HostInteraction, options: {status?: string; disabledReason?: string; result?: unknown} = {}): ToolPart | undefined {
-  if (request.kind !== "approval" && request.kind !== "questions") return undefined;
-  const status = options.status ?? "pending";
+export function projectHostInteraction(id: string, request: HostInteraction, options: {status?: string; disabledReason?: string; result?: unknown; multipleLabel?: string} = {}): ToolPart | undefined {
+  let questions: QuestionPage[] | undefined;
+  if (request.kind === "form") {
+    const fields = formFields(request.schema);
+    questions = fields && questionPages(fields, options.multipleLabel ?? "Select all that apply");
+    if (!questions) return undefined;
+  } else if (request.kind === "questions") {
+    questions = request.questions?.map(question => ({ ...question, multiSelect: question.multiple,
+      options: (question.options ?? []).map(option => ({...option, value: option.label})) }));
+  } else if (request.kind !== "approval") return undefined;
+  let status = options.status ?? "pending";
+  if (request.kind !== "approval" && (status === "answered" || status === "completed")) {
+    const action = record(options.result).action;
+    status = action === "decline" ? "declined" : action === "cancel" ? "canceled" : "answered";
+  }
   // The kernel names the step it asks about: Codex's item, Claude's tool use, ACP's tool call.
   const asked = record(record(request.native).params);
   const step = text(asked.itemId) || text(asked.toolUseID) || text(record(asked.toolCall).toolCallId);
@@ -241,13 +255,12 @@ export function projectHostInteraction(id: string, request: HostInteraction, opt
     input: json(request.native), result: json(options.result),
     approvalId: request.kind === "approval" ? id : "", approvalStatus: status, approvalReason: request.title,
     approvalInput: json(request.permissions ?? request.native),
-    questionId: request.kind === "questions" ? id : "", questionStatus: status, questionPrompt: request.title,
-    questionInput: json({questions: request.questions}),
+    questionId: request.kind === "approval" ? "" : id, questionStatus: status, questionPrompt: request.title,
+    questionInput: json({questions}),
     interaction: {
       disabledReason: options.disabledReason, allowSkip: false,
       choices: request.choices?.map(choice => ({id: choice.id, label: choice.label, description: choice.scope, primary: choice.allows && choice.scope === "once"})),
-      questions: request.questions?.map(question => ({id: question.id, title: question.title, multiSelect: question.multiple, secret: question.secret,
-        options: (question.options ?? []).map(option => ({...option, value: option.label}))})),
+      questions,
     },
   };
 }

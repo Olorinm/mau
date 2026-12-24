@@ -107,43 +107,20 @@ export async function checkUiBrowser(page) {
   await page.getByText("Midnight", { exact: true }).click();
   await click("Submit");
   await checkReply({ action: "accept", content: { q1: "1", q2: ["a", "b"], q2_other: "a" } });
-  for (const [button, action] of [["Cancel request", "cancel"], ["Decline", "decline"]]) {
-    await click("pages");
-    await click(button);
-    await checkReply({ action });
-  }
+  await click("pages");
+  await expect(page.getByRole("button", { name: "Cancel request" })).toHaveCount(0);
+  await page.getByLabel("Time?").press("Escape");
+  await checkReply({ action: "cancel" });
+  await click("pages");
+  await click("Decline");
+  await checkReply({ action: "decline" });
   await click("structured");
   await page.locator("select[name=size]").selectOption({ label: "Small" });
   await page.locator("select[name=colors]").selectOption(["red", "blue"]);
   await click("Submit response");
   await checkReply({ action: "accept", content: { size: 0, colors: ["red", "blue"] } });
   await page.getByRole("button", { name: "form", exact: true }).click();
-  // The standalone .agent-chat theme masks missing console tokens. Sample the
-  // actual fallback outside it, compositing translucent fills over the page.
-  const sheet = await page.addStyleTag({ path: resolve("dist/pages/pages.css") });
-  const colors = await page.locator(".thread-approval-input").evaluate(input => {
-    const root = document.body.appendChild(document.createElement("div"));
-    root.className = "af-scope";
-    const ctx = document.createElement("canvas").getContext("2d");
-    const sample = color => {
-      ctx.fillStyle = color;
-      ctx.fillRect(0, 0, 1, 1);
-      return ctx.getImageData(0, 0, 1, 1).data[0];
-    };
-    const result = ["dark", "light"].map(theme => {
-      root.dataset.resolvedTheme = theme;
-      const field = root.appendChild(input.cloneNode());
-      sample(getComputedStyle(root).getPropertyValue("--c-bg"));
-      const style = getComputedStyle(field);
-      return [sample(style.backgroundColor), sample(style.color)];
-    });
-    root.remove();
-    return result;
-  });
-  await sheet.evaluate(node => node.remove());
-  const [[dark, lightText], [light, darkText]] = colors;
-  assert.ok(dark < 90 && lightText > 150, "dark JSON editor needs light text on a dark fill");
-  assert.ok(light > 200 && darkText < 100, "light JSON editor needs dark text on a light fill");
+  // The console's editor colours are checked in the actual chat route in run-experience.test.ts.
   await page.getByLabel("JSON response", { exact: true }).fill("[]");
   await page.getByRole("button", { name: "Submit response" }).click();
   await expect(page.getByRole("alert")).toContainText("JSON object");
@@ -212,7 +189,7 @@ async function checkSettingsBrowser(page) {
   const settings = page.getByRole("dialog", { name: "Settings" });
   await expect(settings.getByRole("heading", { name: "Connectors" })).toBeVisible();
   await expect(settings.getByRole("button", { name: "Connectors" })).toHaveAttribute("aria-current", "page");
-  // Design tokens: 36 px fully rounded controls, borderless grey panels, 48 px rows, 20 px modal radius.
+  // Design tokens: 32 px fully rounded controls, borderless grey panels, 48 px rows, 20 px modal radius.
   const metrics = await page.evaluate(() => {
     const style = (selector) => getComputedStyle(document.querySelector(selector));
     const box = (selector) => document.querySelector(selector).getBoundingClientRect();
@@ -221,7 +198,7 @@ async function checkSettingsBrowser(page) {
       panelBorder: style(".agent-group-panel").borderTopWidth, modalRadius: style(".agent-settings-dialog").borderTopLeftRadius,
       nav: box(".agent-settings-nav").width, title: style(".agent-settings-page-header h2").fontSize };
   });
-  assert.deepEqual(metrics, { search: 36, segmented: 36, row: 48, panelRadius: "16px", panelBorder: "0px", modalRadius: "20px", nav: 225, title: "21px" });
+  assert.deepEqual(metrics, { search: 32, segmented: 32, row: 48, panelRadius: "16px", panelBorder: "0px", modalRadius: "20px", nav: 225, title: "21px" });
   await settings.getByRole("searchbox", { name: "Search" }).fill("zzz");
   await expect(settings.getByRole("button", { name: "Browser", exact: true })).toHaveCount(0);
   await settings.getByRole("button", { name: "Clear search" }).click();
@@ -288,6 +265,8 @@ async function checkResolvedThemeDialogs(page) {
       const style = getComputedStyle(element);
       const canvas = document.createElement("canvas").getContext("2d");
       const rgb = (color) => { canvas.fillStyle = color; canvas.fillRect(0, 0, 1, 1); return [...canvas.getImageData(0, 0, 1, 1).data]; };
+      // Buttons use a translucent control fill. Check the painted colour over the real dialog.
+      if (element.matches("button")) rgb(getComputedStyle(element.closest('[role="dialog"]')).backgroundColor);
       const text = element.querySelector("h1, h2, h3, p") ?? element;
       return { background: rgb(style.backgroundColor), text: rgb(getComputedStyle(text).color) };
     });

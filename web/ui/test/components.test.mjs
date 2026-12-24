@@ -5,6 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ChatMarkdown } from "../dist/index.js";
 import {
   AgentInteraction,
+  answerForm,
+  projectHostInteraction,
   createRunView,
   appendRunEvent,
 } from "../dist/agent-host.js";
@@ -199,4 +201,68 @@ test("Markdown preserves rich link labels and data images but not script links o
   assert.match(html, /<strong>Docs<\/strong><\/a>/);
   assert.match(html, /src="data:image\/png;base64,/);
   assert.doesNotMatch(html, /href="javascript:|<script>/);
+});
+
+const form = (properties, required = []) => ({
+  kind: "form", title: "Questions", native: { method: "elicitation/create" },
+  schema: { type: "object", properties, required },
+});
+
+test("form projection keeps write-ins, defaults, selection constraints and wire values", () => {
+  const request = form({
+    q1: { type: "string", title: "Time", oneOf: [{ const: "1", title: "Morning" }] },
+    q1_other: { type: "string" },
+    q2: { type: "array", title: "Topics", description: "Choose two", minItems: 2, maxItems: 2,
+      items: { type: "integer", enum: [1, 2, 3] }, default: [1, 2] },
+    q2_other: { type: "string" },
+    q3_other: { type: "string", title: "Anything else?" },
+  }, ["q1", "q2"]);
+  const part = projectHostInteraction("id", request);
+  assert.equal(part.questionId, "id");
+  const [first, second, last] = part.interaction.questions;
+  assert.equal(first.customId, "q1_other");
+  assert.equal(first.requireSelection, true);
+  assert.equal(first.options[0].value, "1");
+  assert.equal(first.options[0].label, "Morning");
+  assert.equal(second.allowCustom, true);
+  assert.equal(second.minSelections, 2);
+  assert.equal(second.maxSelections, 2);
+  assert.equal(second.description, "Choose two · Select all that apply");
+  assert.deepEqual(second.initial, ["1", "2"]);
+  assert.equal(last.id, "q3_other");
+  assert.equal(last.title, "Anything else?");
+  assert.equal(last.allowCustom, false);
+  const answers = { q1: "1", q1_other: "1", q2: ["2", "3"], q3_other: "text" };
+  assert.deepEqual(answerForm(request, answers), { action: "accept",
+    content: { ...answers, q2: [2, 3] } });
+  assert.throws(() => answerForm(request, { q1_other: "later", q2: ["1", "2"] }));
+  assert.throws(() => answerForm(request, { ...answers, q2: ["1"] }));
+  for (const [action, status] of [["decline", "declined"], ["cancel", "canceled"]]) {
+    assert.equal(projectHostInteraction("id", request, { status: "answered", result: { action } }).questionStatus, status);
+  }
+});
+
+test("required arrays can be empty unless minItems forbids it, including defaults", () => {
+  const q1 = { type: "array", items: { type: "string", enum: ["x"] } };
+  const request = form({ q1 }, ["q1"]);
+  assert.equal(projectHostInteraction("id", request).interaction.questions[0].minSelections, 0);
+  assert.deepEqual(answerForm(request, {}).content, { q1: [] });
+  assert.deepEqual(answerForm(form({ q1 }), { q1: [] }).content, {});
+  assert.match(renderElicitation({ q1: { ...q1, minItems: 1, default: [] } }), /JSON response/);
+});
+
+test("ordinary constraints stay structured and invalid scalar values never reach the host", () => {
+  const properties = { email: { type: "string", minLength: 3, maxLength: 40, format: "email" },
+    count: { type: "integer", minimum: 0, maximum: 10 }, ratio: { type: "number" } };
+  const html = renderElicitation(properties);
+  assert.match(html, /type="email"/);
+  assert.doesNotMatch(html, /JSON response/);
+  const request = form(properties, ["count", "email"]);
+  assert.equal(projectHostInteraction("id", request), undefined);
+  const valid = { email: "a@example.test", count: "0", ratio: "1.5" };
+  assert.deepEqual(answerForm(request, valid).content, { ...valid, count: 0, ratio: 1.5 });
+  for (const bad of [{ count: "1.5" }, { count: "11" }, { count: " " }, { count: "" }, { email: "   " },
+    { email: "" }, { ratio: "NaN" }, { ratio: "Infinity" }, { ratio: "1e309" }]) {
+    assert.throws(() => answerForm(request, { ...valid, ...bad }));
+  }
 });

@@ -3,7 +3,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
-import { chromium, expect as see, type Page, type WebSocketRoute } from "@playwright/test";
+import { chromium, expect as see, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
+import { partnersFixture } from "./fixtures/partners.js";
 import { mauFixture } from "./fixtures/mau.js";
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); vi.unstubAllGlobals(); });
@@ -989,3 +990,159 @@ it.skipIf(!existsSync(webRoot + "index.html"))("stops an invalid first read afte
   await see(surface).toHaveAttribute("aria-label", "正在执行");
   await see(surface.locator(".mau-action")).toHaveCount(1);
 }, 20000);
+
+const agyForm = {
+  mode: "form", message: "请选择时间和主题",
+  requestedSchema: { type: "object", required: ["q1", "q2"], properties: {
+    q1: { type: "string", title: "出发时间", oneOf: [{ const: "1", title: "清晨" }, { const: "2", title: "傍晚" }] },
+    q1_other: { type: "string", title: "补充时间" },
+    q2: { type: "array", title: "活动主题", minItems: 1, maxItems: 2,
+      items: { anyOf: [{ const: "1", title: "徒步" }, { const: "2", title: "观星" }, { const: "3", title: "骑行" }] } },
+    q2_other: { type: "string", title: "其他活动" },
+  } },
+};
+
+// Read the composited pixels across the left edge, including the hairline on white glass.
+async function checkCardEdge(card: Locator, theme: "light" | "dark", docked: boolean) {
+  const page = card.page();
+  await page.emulateMedia({ colorScheme: theme });
+  await see(page.locator("html")).toHaveAttribute("data-theme", theme);
+  await see(card).toBeVisible();
+  await see(card).toHaveCSS("border-left-width", docked ? "0px" : "1px");
+  const tokens = await card.evaluate(el => {
+    const style = getComputedStyle(el);
+    return ["--thread-card-bg", "--c-surface"].map(key => style.getPropertyValue(key).trim());
+  });
+  expect(tokens.every(Boolean)).toBe(true);
+  expect(tokens[0]).not.toBe(tokens[1]);
+  await card.scrollIntoViewIfNeeded();
+  if (process.env.MAU_SHOTS) await page.screenshot({ path: process.env.MAU_SHOTS + "/agy-" + theme + (docked ? "-dock" : "-inline") + ".png" });
+  const box = (await card.boundingBox())!;
+  const png = await page.screenshot({ animations: "disabled", scale: "css",
+    clip: { x: Math.floor(box.x) - 8, y: Math.floor(box.y + box.height / 2), width: 18, height: 1 } });
+  const row = await page.evaluate(async data => {
+    const image = new Image();
+    image.src = "data:image/png;base64," + data;
+    await image.decode();
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    ctx.drawImage(image, 0, 0);
+    return Array.from({ length: image.width }, (_, x) => {
+      const [r, g, b] = ctx.getImageData(x, 0, 1, 1).data;
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    });
+  }, png.toString("base64"));
+  expect(row[0]! > 150).toBe(theme === "light");
+  expect(Math.max(...row.slice(7, 16).map(value => Math.abs(value - row[0]!))), theme + " " + row).toBeGreaterThan(8);
+}
+
+it.skipIf(!existsSync(webRoot + "index.html"))("docks AGY elicitation once, sends typed content, summarizes titles and renders a distinct inline fallback", async () => {
+  const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id;
+  const finish = f.hold();
+  await f.say(id, "规划周末活动");
+  const turn = await f.turnOf(id), run = f.runs.get(turn.runId)!;
+  function ask(callId: string, input: unknown = agyForm, name = "elicitation/create") {
+    const call = { id: callId, runId: turn.runId, kind: "interaction", name, input, status: "pending",
+      deadlineAt: new Date(Date.now() + 90_000).toISOString(), result: undefined as unknown };
+    run.calls.push(call);
+    run.answers.set(callId, result => { call.result = result; });
+    return call;
+  }
+  const first = ask("agy-accept");
+  const instance = await chromium.launch({ headless: true });
+  cleanup.push(() => instance.close());
+  const page = await instance.newPage({ viewport: { width: 1280, height: 900 }, locale: "zh-CN",
+    reducedMotion: "reduce", extraHTTPHeaders: f.edgeHeaders() });
+  page.setDefaultTimeout(8000);
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await signIn(page, f.base);
+  const stream = page.locator(".room-chat-workspace-shell .room-message-stream");
+  const dock = page.locator(".mau-question-dock .thread-question-card");
+  await see(dock).toHaveCount(1);
+  await see(page.locator(".mau-run .thread-question-card, .mau-interaction")).toHaveCount(0);
+  await see(stream).toContainText("等待你的回应");
+  for (const theme of ["light", "dark"] as const) await checkCardEdge(dock, theme, true);
+  await see(dock.locator(".thread-question-actions button")).toHaveText(["拒绝回答", "继续"]);
+  await dock.getByRole("textbox").fill("六点");
+  const next = dock.getByRole("button", { name: "继续" });
+  await see(next).toBeDisabled();
+  await dock.getByText("清晨", { exact: true }).click();
+  await next.click();
+  const submit = dock.getByRole("button", { name: "提交回答" });
+  await see(submit).toBeDisabled();
+  await dock.getByText("徒步", { exact: true }).click();
+  await dock.getByText("观星", { exact: true }).click();
+  await see(dock.getByRole("button", { name: /骑行/ })).toBeDisabled();
+  await dock.getByRole("textbox").fill("摄影");
+  await submit.click();
+  const summaries = stream.locator(".thread-question-summary");
+  await see(summaries.locator(".thread-question-summary-answer")).toHaveText(["清晨、六点", "徒步、观星、摄影"]);
+  expect(first.result).toEqual({ action: "accept", content: { q1: "1", q1_other: "六点", q2: ["1", "2"], q2_other: "摄影" } });
+  await see(dock).toHaveCount(0);
+  const declined = ask("agy-decline");
+  await dock.getByRole("button", { name: "拒绝回答" }).click();
+  await see(summaries.nth(1)).toContainText("已跳过");
+  expect(declined.result).toEqual({ action: "decline" });
+  const canceled = ask("agy-cancel");
+  await dock.getByRole("textbox").press("Escape");
+  await see(summaries.nth(2)).toContainText("已取消");
+  expect(canceled.result).toEqual({ action: "cancel" });
+
+  // Other interactions use the same slot without becoming questionnaire pages.
+  const form = ask("structured", { message: "补充信息", requestedSchema: { type: "object", properties: {
+    count: { type: "integer", minimum: 0 }, email: { type: "string", format: "email" },
+    tags: { type: "array", items: { type: "string", enum: ["alpha"] } },
+  }, required: ["count", "tags"] } });
+  const extra = page.locator(".mau-question-dock .mau-interaction");
+  await see(extra.locator('input[type="email"]')).toBeVisible();
+  await extra.locator('input[name="count"]').fill("1.5");
+  await extra.getByRole("button", { name: "提交回答" }).click();
+  await see(extra.getByRole("alert")).toBeVisible();
+  expect(form.result).toBeUndefined();
+  await extra.locator('input[name="count"]').fill("3");
+  await extra.getByRole("button", { name: "提交回答" }).click();
+  await see(extra).toHaveCount(0);
+  expect(form.result).toEqual({ action: "accept", content: { count: 3, tags: [] } });
+  ask("url", { mode: "url", message: "完成验证", url: "https://example.test/verify" });
+  await see(extra.getByRole("link")).toHaveAttribute("href", "https://example.test/verify");
+  await extra.getByRole("button", { name: "已完成此步骤" }).click();
+  await see(extra).toHaveCount(0);
+  ask("native", {}, "custom/native");
+  const editor = extra.locator(".thread-approval-input");
+  for (const theme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    await see(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await see(editor).toBeVisible();
+    await see.poll(() => editor.evaluate((input, theme) => {
+      const ctx = document.createElement("canvas").getContext("2d")!;
+      const sample = (color: string) => {
+        ctx.fillStyle = color;
+        ctx.fillRect(0, 0, 1, 1);
+        return ctx.getImageData(0, 0, 1, 1).data[0]!;
+      };
+      const ancestors: Element[] = [];
+      for (let el: Element | null = input; el; el = el.parentElement) ancestors.unshift(el);
+      let fill = 0;
+      for (const el of ancestors) fill = sample(getComputedStyle(el).backgroundColor);
+      const ink = sample(getComputedStyle(input).color);
+      return theme === "dark" ? fill < 90 && ink > 150 : fill > 200 && ink < 100;
+    }, theme)).toBe(true);
+  }
+  await extra.getByRole("button", { name: "提交回答" }).click();
+  await see(extra).toHaveCount(0);
+  // A read-only conversation has no composer or portal slot. Keep the real message stream and theme.
+  ask("agy-inline");
+  await see(dock).toBeVisible();
+  await page.route(/\/_agent-router\/v1\/web\/chats(?:\/[^/?]+)?(?:\?|$)/, async route => {
+    const response = await route.fetch(), body = await response.json();
+    for (const chat of body.data ?? [body]) chat.readOnly = true;
+    await route.fulfill({ response, json: body });
+  });
+  await page.reload();
+  await see(page.locator(".mau-replacement[data-readonly]")).toBeVisible();
+  await see(page.locator(".mau-question-dock")).toHaveCount(0);
+  const inline = stream.locator(".mau-run .thread-question-card");
+  for (const theme of ["light", "dark"] as const) await checkCardEdge(inline, theme, false);
+  finish(turn);
+  expect(errors).toEqual([]);
+}, 60_000);

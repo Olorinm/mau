@@ -1,4 +1,4 @@
-import { ActivityRow, InteractionActions, EditDiff, QuestionForm, type QuestionAnswers } from "../../index";
+import { ActivityRow, InteractionActions, EditDiff, QuestionForm, type QuestionAnswers, type QuestionPage } from "../../index";
 import { SharedChatProvider } from "./shared-chat-provider";
 import { summarize } from "./format";
 import { useState, type CSSProperties, type ReactNode } from "react";
@@ -579,6 +579,7 @@ function ActivityItemRow(props: {
             );
           }}
           onDecline={() => props.onResolveQuestion(pendingQuestionPart.questionId, "decline")}
+          onCancel={() => props.onResolveQuestion(pendingQuestionPart.questionId, "cancel")}
         />
       ) : null}
       {interactivePart && !pendingQuestionPart ? (
@@ -718,6 +719,7 @@ function QuestionInteractionCard(props: {
           props.onResolveQuestion(props.part.questionId, "answer", buildQuestionResponse(props.part, answer))
         }
         onDecline={() => props.onResolveQuestion(props.part.questionId, "decline")}
+        onCancel={() => props.onResolveQuestion(props.part.questionId, "cancel")}
       />
     );
     // With a dock, the question waits above the composer; the run's own line already says it waits for the owner.
@@ -739,7 +741,7 @@ function QuestionInteractionCard(props: {
         <div className="thread-question-summary-item" key={row.id}>
           <div className="thread-question-summary-prompt">{row.prompt}</div>
           <div className="thread-question-summary-answer">
-            {canceled ? t("activity.runCanceled") : declined ? t("activity.skipped") : row.answer}
+            {canceled ? t("activity.questionCanceled") : declined ? t("activity.skipped") : row.answer}
           </div>
         </div>
       ))}
@@ -779,7 +781,9 @@ function QuestionRequestCard(props: {
   disabledReason?: string;
   onAnswer(answer: QuestionAnswers): PendingActionResult;
   onDecline(): PendingActionResult;
+  onCancel(): PendingActionResult;
 }) {
+  const { t } = useI18n();
   return (
     <SharedChatProvider>
       <QuestionForm
@@ -790,19 +794,17 @@ function QuestionRequestCard(props: {
         disabledReason={props.part.interaction?.disabledReason || props.disabledReason}
         onAnswer={props.onAnswer}
         onDecline={props.onDecline}
+        onCancel={props.onCancel}
+        declineLabel={props.part.interaction?.allowSkip === false ? t("activity.declineAnswer") : undefined}
+        submitLabel={t("activity.submitAnswer")}
       />
     </SharedChatProvider>
   );
 }
 
 
-function questionPages(part: ToolPart): Array<{
-  id: string;
-  title: string;
-  description: string;
-  multiSelect: boolean;
-  options: Array<{ value: string; label: string; description: string }>;
-}> {
+function questionPages(part: ToolPart): QuestionPage[] {
+  if (part.interaction?.questions?.length) return part.interaction.questions;
   const questionInput = recordValue(part.questionInput);
   const isAskUserQuestion = stringValue(questionInput.toolName) === "AskUserQuestion";
   const containers = [
@@ -888,16 +890,15 @@ function questionAnswerRows(
   return pages.map((page) => ({
     id: page.id,
     prompt: page.title,
-    answer: part.interaction?.questions?.find(question => question.id === page.id)?.secret
-      ? "••••••••" : questionAnswerForPage(part.result, page.id, page.title, pages.length === 1, t),
+    answer: page.secret
+      ? "••••••••" : questionAnswerForPage(part.result, page, pages.length === 1, t),
   }));
 }
 
 
 function questionAnswerForPage(
   response: unknown,
-  questionId: string,
-  questionTitle: string,
+  page: QuestionPage,
   singleQuestion: boolean,
   t: TranslationFn = translate,
 ): string {
@@ -905,6 +906,15 @@ function questionAnswerForPage(
   const root = recordValue(response);
   const answers = recordValue(recordProperty(root, "answers"));
   const content = recordValue(recordProperty(root, "content"));
+  const { id: questionId, title: questionTitle } = page;
+  if (root.action === "accept" && root.content) {
+    const selected = recordProperty(content, questionId);
+    const labels = (selected === undefined ? [] : Array.isArray(selected) ? selected : [selected]).map(value =>
+      page.options.find(option => option.value === String(value))?.label ?? questionAnswerText(value));
+    // A write-in is literal, even if it happens to match an option's wire value.
+    if (page.customId) labels.push(questionAnswerText(recordProperty(content, page.customId)));
+    return labels.filter(Boolean).join("、") || t("activity.skipped");
+  }
   const keyedCandidates = [
     recordProperty(answers, questionId),
     recordProperty(answers, questionTitle),

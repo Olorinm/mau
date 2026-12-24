@@ -1,7 +1,7 @@
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AgentInteraction, processTimeline, projectHostMessage, projectHostInteraction, placeHostInteraction, type HostInteractionAnswer } from "@olorinm/agent-ui/agent-host";
-import { SharedChatProvider, RunMessage, type ChatResourceAction, type ChatResourceRef, type PartnerLinkResolver, type RunIncoming } from "@olorinm/agent-ui/pages";
+import { AgentInteraction, answerForm, processTimeline, projectHostMessage, projectHostInteraction, placeHostInteraction, type HostInteractionAnswer } from "@olorinm/agent-ui/agent-host";
+import { SharedChatProvider, useInteractionDock, RunMessage, type ChatResourceAction, type ChatResourceRef, type PartnerLinkResolver, type RunIncoming } from "@olorinm/agent-ui/pages";
 import { Button, useOptionalToast } from "@olorinm/agent-ui/app";
 import { normalizeFileMarkdownLinks, normalizePartFileLinks, openChatResource } from "./resource-open";
 import { mauApi } from "../api/client";
@@ -12,6 +12,7 @@ import { RunPoll } from "../api/run-poll";
 import { runApi, type RunSnapshot, type RunDetail } from "../api/runs";
 import { errorMessage, errorSentence, useI18n } from "../i18n";
 import {OpenWorkspace} from "./workspace";
+import { formatRunDuration } from "./run-duration";
 import { runDiagnostics } from "./run-diagnostics";
 import { localizeApprovalChoices } from "./approval-dock";
 
@@ -44,23 +45,22 @@ function useStopping(at?: number) {
 const sendAnswer = (api: ReturnType<typeof runApi>, controls: RunControls | undefined, claimId: string, callId: string, request: HostRequest, answer: InteractionAnswer) =>
   controls?.answer ? controls.answer(callId, request, answer) : api.answer(claimId, callId, answerInteraction(request, answer));
 
-function Interaction({ call, claimId, api, active, onAnswered, controls }: {
-  call: RunDetail["calls"][number]; claimId: string; api: ReturnType<typeof runApi>; active: boolean; onAnswered(): Promise<unknown>; controls?: RunControls | undefined;
+function Interaction({ call, request, claimId, api, onAnswered, controls }: {
+  call: RunDetail["calls"][number]; claimId: string; api: ReturnType<typeof runApi>; request: HostRequest; onAnswered(): Promise<unknown>; controls?: RunControls | undefined;
 }) {
   const { language } = useI18n(), zh = language === "zh-CN";
-  const request = describeInteraction({ method: call.name, params: call.input } as NativeRequest);
-  const pending = active && call.status === "pending" && Date.parse(call.deadlineAt) > Date.now();
-  return <div className="mau-interaction" data-call-id={call.id}>
+  const dock = useInteractionDock();
+  const card = <div className="mau-interaction" data-call-id={call.id}>
     <SharedChatProvider>
-      <AgentInteraction requestId={call.id} request={request} disabled={!pending}
+      <AgentInteraction requestId={call.id} request={request}
         {...(zh ? { labels: { expired: "请求已结束", details: "请求详情", schema: "表单结构", native: "原生请求", json: "JSON 回答", multiple: "可多选", completed: "已完成此步骤", submit: "提交回答", decline: "拒绝", cancel: "取消请求", invalidForm: "请检查标出的字段", objectRequired: "请填写 JSON 对象" } } : {})}
         onReply={async (answer: HostInteractionAnswer) => {
           try { await sendAnswer(api, controls, claimId, call.id, request, answer as InteractionAnswer); }
           finally { await onAnswered(); }
         }} />
     </SharedChatProvider>
-    {!pending ? <p className="mau-muted">{call.status === "completed" ? zh ? "已处理" : "Answered" : zh ? "请求已结束或过期" : "Request closed or expired"}</p> : null}
   </div>;
+  return dock ? dock(<div className="thread-question-docked">{card}</div>) : card;
 }
 
 /** The fields a run surface reads; a Router task or a ledger turn (TurnDetail) both provide them. */
@@ -178,8 +178,9 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     const timer = window.setInterval(() => tick(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [delegatedSince]);
-  const elapsed = delegatedSince === undefined ? undefined : Math.max(0, Math.floor((now - delegatedSince) / 1000));
-  const durationLabel = elapsed !== undefined ? Math.floor(elapsed / 60) + "m " + String(elapsed % 60).padStart(2, "0") + "s" : Number.isFinite(duration) ? (zh?"用时 ":"")+Math.max(1,Math.round(duration/1000))+(zh?" 秒":"s") : "";
+  const durationLabel = delegatedSince === undefined
+    ? formatRunDuration(duration, zh, "completed")
+    : formatRunDuration(now - delegatedSince, zh, "live");
   const wake = useMutation({
     mutationFn: async () => {
       const api = mauApi(token);
@@ -226,31 +227,37 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     describeError: (code, tool) => errorSentence(t, code) ?? (/(^|\.)partners$/.test(tool) ? errorMessage(t, code) : undefined)})) : [];
   // Replace partial native text with the delivered message while retaining the process rows.
   const parts = staleRun && fallback ? projected.filter(part => part.type !== "text") : projected;
+  const unprojected: typeof interactions = [];
   for (const {call, request} of delegated ? [] : interactions) {
     const available = active && call.status === "pending" && Date.parse(call.deadlineAt) > Date.now();
     const chosen = request.choices?.find(choice => sameNativeAnswer(answerInteraction(request, {choice: choice.id}), call.result));
     const interactionStatus = call.status === "completed" ? request.kind === "approval" ? chosen ? chosen.allows ? "approved" : "rejected" : "completed" : "answered" : available ? "pending" : "canceled";
     const part = projectHostInteraction(call.id, request, {status: interactionStatus, result: call.result,
+      multipleLabel: zh ? "可多选" : "Select all that apply",
       ...(available ? {} : {disabledReason: zh ? "请求已结束或过期" : "Request closed or expired"})});
     if (part) {
       if (part.phase === "approval" && part.interaction?.choices?.length) {
         part.interaction = { ...part.interaction, choices: localizeApprovalChoices(part.interaction.choices, zh) };
       }
       placeHostInteraction(parts, part);
-    }
+    } else if (available) unprojected.push({ call, request });
   }
   const reply = async (id: string, action: string, response?: unknown) => {
     if (delegated) return;
     const entry = interactions.find(entry => entry.call.id === id);
     if (!entry) throw new Error(zh ? "请求不存在" : "Request unavailable");
-    const answer = action === "answer" || action === "approve" ? response as InteractionAnswer : {action: action === "reject" ? "decline" : action} as InteractionAnswer;
+    let answer: InteractionAnswer = action === "answer" || action === "approve"
+      ? response as InteractionAnswer : { action: action === "reject" ? "decline" : action } as InteractionAnswer;
+    if (entry.request.kind === "form" && "answers" in answer) {
+      answer = answerForm(entry.request, answer.answers, zh ? "请检查回答" : "Check your answer");
+    }
     try { await sendAnswer(api, controls, claimId, id, entry.request, answer); }
     finally { await query.refetch(); }
   };
   return <section className="mau-run" data-density="compact" data-run-id={run?.claimId} aria-label={notice ?? label}>
     {cancel.error && !terminal ? <p role="alert">{zh ? "停止请求未完成" : "Stop request failed"} <Button onClick={() => cancel.mutate()}>{zh ? "重试停止" : "Retry stop"}</Button></p> : null}
-    {!delegated && interactions.filter(({request,call}) => active && call.status==="pending" && Date.parse(call.deadlineAt)>Date.now() && request.kind !== "approval" && request.kind !== "questions").map(({call}) =>
-      <Interaction key={call.id} call={call} claimId={claimId} api={api} active={active} onAnswered={() => query.refetch()} controls={controls} />)}
+    {unprojected.map(({call, request}) =>
+      <Interaction key={call.id} call={call} request={request} claimId={claimId} api={api} onAnswered={() => query.refetch()} controls={controls} />)}
     <RunMessage plan={plan} processSummary={saved ?? (run?.toolCount ? {toolCount: run.toolCount} : {})} duration={durationLabel} id={claimId} parts={parts} fallbackText={!data || staleRun ? normalizeFileMarkdownLinks(fallback) : ""}
       {...(notice ? {progressNotice: {label: notice, stopped: blocked, action: !stoppingNow && (blocked || manual) ? refresh : null}} : {})}
       onProcessToggle={setOpened}

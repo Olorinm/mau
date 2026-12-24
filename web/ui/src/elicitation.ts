@@ -13,6 +13,11 @@ export interface FormField {
   options?: Option[];
   initial?: string | string[];
   multiple: boolean;
+  minLength?: number;
+  maxLength?: number;
+  format?: string;
+  minimum?: number;
+  maximum?: number;
   min?: number;
   max?: number;
 }
@@ -63,7 +68,8 @@ export function formFields(raw: unknown): FormField[] | undefined {
     if (!object(field)) return;
     const multiple = field.type === "array";
     const common = ["type", "title", "description", "default"];
-    const selection = ["type", ...choices, "enumNames"];
+    const selection = ["type", ...choices, "enumNames", "format", "minLength", "maxLength",
+      "pattern", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"];
     const allowed = multiple ? ["items", "minItems", "maxItems", "uniqueItems"] : selection;
     if (!only(field, [...common, ...allowed])) return;
     if ("uniqueItems" in field && typeof field.uniqueItems !== "boolean") return;
@@ -81,10 +87,15 @@ export function formFields(raw: unknown): FormField[] | undefined {
     if (initial !== undefined) {
       if (multiple !== Array.isArray(initial)) return;
       const values = Array.isArray(initial) ? initial : [initial];
-      if (multiple && (new Set(values).size !== values.length || values.length > (max ?? Infinity))) return;
+      if (multiple && (new Set(values).size !== values.length || values.length < (min ?? 0) || values.length > (max ?? Infinity))) return;
       if (values.some(v => !matches(v, type) || (options && !options.some(option => option.value === String(v))))) return;
     }
     fields.push({ name, type, multiple, min, max, options, required: required.includes(name),
+      minLength: typeof field.minLength === "number" ? field.minLength : undefined,
+      maxLength: typeof field.maxLength === "number" ? field.maxLength : undefined,
+      format: typeof field.format === "string" ? field.format : undefined,
+      minimum: typeof field.minimum === "number" ? field.minimum : undefined,
+      maximum: typeof field.maximum === "number" ? field.maximum : undefined,
       label: typeof field.title === "string" ? field.title : name,
       description: typeof field.description === "string" ? field.description : undefined,
       initial: initial === undefined ? undefined : Array.isArray(initial) ? initial.map(String) : String(initial) });
@@ -101,27 +112,49 @@ export function questionPages(fields: FormField[], multiLabel: string): Question
     const other = byName.get(field.name + "_other");
     if (other && (!field.options || other.type !== "string" || other.options || other.required || other.initial)) return;
     if ((!field.options && field.type !== "string") || field.max === 0) return;
-    // A required single choice cannot be replaced by a sibling text field.
-    if (other && field.required && !field.multiple) return;
     pages.push({
       id: field.name, title: field.label, options: field.options ?? [], multiSelect: field.multiple,
       description: [field.description, field.multiple && multiLabel].filter(Boolean).join(" · "),
       allowCustom: !!other, customId: other?.name, initial: field.initial,
-      minSelections: field.min, requireSelection: field.required,
+      customPlaceholder: other && field.required && !field.multiple && other.label !== other.name ? other.label : undefined,
+      minSelections: field.multiple ? field.min ?? 0 : undefined, requireSelection: !field.multiple && field.required,
       maxSelections: field.max,
     });
   }
   return pages;
 }
 
-export function formContent(fields: FormField[], answers: QuestionAnswers) {
+export function formContent(fields: FormField[], answers: QuestionAnswers, invalid = "Invalid answer") {
   const entries: [string, Scalar | Scalar[]][] = [];
   for (const field of fields) {
-    if (!Object.hasOwn(answers, field.name)) continue;
-    const value = answers[field.name];
-    if (value === undefined || value === "" || (Array.isArray(value) && !value.length && !field.required)) continue;
-    const convert = (v: string) => field.type === "string" ? v : field.type === "boolean" ? v === "true" : Number(v);
-    entries.push([field.name, Array.isArray(value) ? value.map(convert) : convert(value)]);
+    const error = () => new Error(field.label + " · " + invalid);
+    const value = Object.hasOwn(answers, field.name) ? answers[field.name] : undefined;
+    const convert = (raw: string): Scalar => {
+      if (!raw.trim() || (field.options && !field.options.some(option => option.value === raw))) throw error();
+      if (field.type === "boolean") {
+        if (raw !== "true" && raw !== "false") throw error();
+        return raw === "true";
+      }
+      if (field.type === "string") {
+        if (raw.length < (field.minLength ?? 0) || raw.length > (field.maxLength ?? Infinity)) throw error();
+        return raw;
+      }
+      const number = Number(raw);
+      if (!matches(number, field.type) || number < (field.minimum ?? -Infinity) || number > (field.maximum ?? Infinity)) throw error();
+      return number;
+    };
+    if (field.multiple) {
+      const values = value ?? [];
+      if (!Array.isArray(values)) throw error();
+      if (!values.length && !field.required) continue;
+      if (values.length < (field.min ?? 0) || values.length > (field.max ?? Infinity)) throw error();
+      entries.push([field.name, values.map(convert)]);
+    } else if (value === undefined || value === "") {
+      if (field.required) throw error();
+    } else {
+      if (Array.isArray(value)) throw error();
+      entries.push([field.name, convert(value)]);
+    }
   }
   return Object.fromEntries(entries);
 }

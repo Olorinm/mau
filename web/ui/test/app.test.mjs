@@ -37,7 +37,7 @@ test("application primitives render without product stores or network access", (
   assert.match(html, /<button class="agent-ui-settings-row agent-ui-settings-row-plain agent-ui-settings-button" type="button">/);
   const leading = renderToStaticMarkup(h(ObjectSettingsRow, { title: "Helper", leading: h("span", null, "A") }));
   assert.match(leading, /class="agent-ui-settings-row">/);
-  assert.match(renderToStaticMarkup(h(Button, { variant: "primary" }, "Create")), /class="primary-button" type="button"/);
+  assert.match(renderToStaticMarkup(h(Button, { variant: "primary" }, "Create")), /class="primary-button" data-size="md" data-tone="default" type="button"/);
 });
 
 test("empty states and partner avatars keep caller-owned labels and deterministic fallbacks", () => {
@@ -125,4 +125,16 @@ test("design-system rows keep the trailing action separate and expose density an
   assert.match(app, /@import "\.\/surfaces\.css";/);
   assert.match(app, /@import "\.\/pixel-avatar\.css";/);
   assert.match(await readFile(new URL("../dist/app/pixel-avatar.css", import.meta.url), "utf8"), /\.agent-pixel-avatar\[data-state="offline"\]/);
+});
+
+test("question cards use a separate fill from the chat stream in both themes", async () => {
+  const css = await readFile(new URL("../src/pages/styles/tokens.css", import.meta.url), "utf8");
+  const boundary = css.lastIndexOf(':root[data-resolved-theme="dark"]');
+  const light = css.slice(0, boundary), dark = css.slice(boundary);
+  for (const theme of [light, dark]) {
+    const fill = theme.match(/--thread-card-bg:\s*([^;]+)/)?.[1];
+    assert.ok(fill);
+    assert.notEqual(fill, "var(--c-surface)");
+  }
+  assert.match(dark, /--thread-choice-bg: transparent;/);
 });

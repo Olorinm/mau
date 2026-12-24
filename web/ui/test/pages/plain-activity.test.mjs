@@ -197,7 +197,7 @@ test("an approval that is over is not a record of its own: the step it was about
   assert.deepEqual(zh.buildActivityItems(allowed.filter((part) => part.type === "tool")).map(zh.activityItemTitle), ["已运行 lsof、grep、kill 等 5 个"]);
 
   const asked = [{ type: "native.tool", runId: "run", phase: "started", callId: step, native: ran[0].native }];
-  for (const [status, zhTitle, enTitle] of [["rejected", "已拒绝 · lsof、grep、kill 等 5 个", "Declined · lsof, grep, kill and 2 more"], ["canceled", "已取消 · lsof、grep、kill 等 5 个", "Canceled · lsof, grep, kill and 2 more"]]) {
+  for (const [status, zhTitle, enTitle] of [["rejected", "已拒绝 · lsof、grep、kill 等 5 个", "Declined · lsof, grep, kill and 2 more"], ["canceled", "已停止 · lsof、grep、kill 等 5 个", "Stopped · lsof, grep, kill and 2 more"]]) {
     const parts = placed([asked], "a2", codexAsk(step, command), status).filter((part) => part.type === "tool");
     assert.deepEqual(parts.map((part) => part.phase), ["call"]);
     assert.deepEqual(zh.buildActivityItems(parts).map(zh.activityItemTitle), [zhTitle]);
@@ -207,7 +207,7 @@ test("an approval that is over is not a record of its own: the step it was about
   const input = { command: "cd /repo && git status -sb && git branch -a", description: "查看仓库状态和分支差异" };
   const use = claude("Bash", input).slice(0, 1);
   const refused = placed([use], "a3", claudeAsk(use[0].callId, input), "canceled").filter((part) => part.type === "tool");
-  assert.deepEqual(zh.buildActivityItems(refused).map(zh.activityItemTitle), ["已取消 · 查看仓库状态和分支差异"]);
+  assert.deepEqual(zh.buildActivityItems(refused).map(zh.activityItemTitle), ["已停止 · 查看仓库状态和分支差异"]);
 });
 
 test("an approval without its step is one row before the answer, in the words of a step; a waiting one names its command once", async () => {
