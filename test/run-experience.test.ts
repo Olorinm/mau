@@ -1155,6 +1155,7 @@ it.skipIf(!existsSync(webRoot + "index.html"))("docks AGY elicitation once, send
   await see(dock.locator(".thread-question-option.selected")).toContainText("A");
   await submit.click();
   await see(dock).toHaveCount(0);
+  await see(summaries.nth(3).locator(".thread-question-summary-answer")).toHaveText(["已跳过", "B", "A"]);
   expect(partial.result).toEqual({ answers: { two: { answers: ["B"] }, three: { answers: ["A"] } } });
   for (const close of [false, true]) {
     const skipped = ask("codex-skip-" + close, { questions }, method);

@@ -905,7 +905,10 @@ function questionAnswerForPage(
 ): string {
   if (response === undefined) return t("activity.answered");
   const root = recordValue(response);
-  const answers = recordValue(recordProperty(root, "answers"));
+  const rawAnswers = recordProperty(root, "answers") ?? recordProperty(recordValue(root.updatedInput), "answers");
+  const wrapper = recordValue(rawAnswers);
+  const answers = Object.keys(wrapper).length === 1 && !Object.hasOwn(wrapper, page.id) && Object.hasOwn(wrapper, "answers")
+    ? recordValue(wrapper.answers) : wrapper;
   const content = recordValue(recordProperty(root, "content"));
   const { id: questionId, title: questionTitle } = page;
   if (root.action === "accept" && root.content) {
@@ -939,6 +942,8 @@ function questionAnswerForPage(
       if (formatted) return formatted;
     }
   }
+  if (root.cancel === true || root.behavior === "deny" || (rawAnswers && typeof rawAnswers === "object" && !Array.isArray(rawAnswers)))
+    return t("activity.skipped");
   return t("activity.answeredNotDisplayable");
 }
 
