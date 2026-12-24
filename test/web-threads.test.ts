@@ -1889,3 +1889,58 @@ it.skipIf(!built)("keeps providers and pricing status in tooltips on single-line
   await see(usage).toContainText("未记录模型");
   expect(errors).toEqual([]);
 }, 45_000);
+
+for (const engine of [chromium, webkit]) it.skipIf(!built)("anchors each historical redelivery of a peer result at its own row in " + engine.name(), async () => {
+  const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id, owner = "@alice:example.test";
+  f.respond(async turn => {
+    if (turn.agentId !== id) return "核对完成。\n\n" + "本周记录已逐项核对。\n\n".repeat(12);
+    if (turn.delivered?.results) return "已收录";
+    await turn.call("partners", { recruit: { name: "分析师", duty: "检查数据" } });
+    await turn.call("partners", { message: { to: "分析师", text: "核对数据" } });
+    return "已交给分析师";
+  });
+  const thread = await f.mau.partners.open(owner, id, "检查报告", "redelivery");
+  await f.until(() => f.messages()[0]?.status === "returned", "returned");
+  const ledger = f.service.hubs.hub(owner).resolve("obs:" + id + ":" + thread.id).ledger;
+  const result = (await f.thread(id, thread.id)).find(e => e.kind === "message" && e.display?.partnerResults)!;
+  const body = ledger.event(result.eventId)!.body;
+  // An older installation could record the same result in four distinct delivery events.
+  for (let i = 1; i < 4; i++) ledger.append(thread.id, {
+    kind: "message", role: "user", senderType: "agent", senderId: result.sender.id, body,
+  });
+  const { page, errors } = await browser(f, engine);
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  await page.setViewportSize({ width: 1280, height: 640 });
+  await openChat(page, f, id);
+  await page.locator(`[data-thread-row="${thread.id}"]`).click();
+  const stream = page.locator(`[data-thread-page="${thread.id}"] .room-message-stream`);
+  const peers = stream.locator('article[data-room-message-id^="peer:"]');
+  await see(peers).toHaveCount(4);
+  await see(peers.last()).toContainText("核对完成");
+  const ids = await stream.locator("[data-room-message-id]").evaluateAll(nodes => nodes.map(n => n.getAttribute("data-room-message-id")));
+  expect(new Set(ids).size).toBe(ids.length);
+  for (const theme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    await see(page.locator("html")).toHaveAttribute("data-theme", theme);
+    // Also exercise the scroll guard independently by injecting an ambiguous anchor into the DOM.
+    const positions = await peers.evaluateAll(async (nodes, duplicate) => {
+      const stream = nodes[0]!.closest<HTMLElement>(".room-message-stream")!;
+      const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      const second = nodes[1]!, original = second.getAttribute("data-room-message-id")!;
+      if (duplicate) second.setAttribute("data-room-message-id", nodes[0]!.getAttribute("data-room-message-id")!);
+      stream.scrollTop = 0;
+      await frame(); await frame();
+      stream.scrollTop += second.getBoundingClientRect().top - stream.getBoundingClientRect().top - 40;
+      await frame(); await frame();
+      const top = stream.scrollTop;
+      stream.scrollTop += 15;
+      await frame(); await frame();
+      const delta = stream.scrollTop - top;
+      second.setAttribute("data-room-message-id", original);
+      return { top, delta };
+    }, theme === "dark");
+    expect(positions.top).toBeGreaterThan(100);
+    expect(positions.delta).toBeCloseTo(15, 0);
+  }
+  expect(errors).toEqual([]);
+}, 60_000);

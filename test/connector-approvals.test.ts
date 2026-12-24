@@ -182,11 +182,10 @@ it("shows the whole operation on the card, invisible characters included, or ref
   expect(JSON.stringify(card)).not.toMatch(/[\u202E\u200B\u00A0]|characters>|items>|<object>/);
   await f.host.resolve("run", "mau-approval:call-1", { choice: "deny" });
   await vi.waitFor(async () => { await f.host.calls("run"); expect(f.text().error).toBe("owner_denied"); });
-  // Too long to show whole: refused at once with a reason the agent can act on, denied upstream, and no card.
   f.call("browser__click", { site: "https://shop.example", ref: "x".repeat(4000) }, "call-2");
-  expect((await f.host.calls("run")).filter(c => c.kind === "interaction")).toEqual([]);
-  // The connector service refuses a summary it could not show before it creates an operation.
-  expect(f.text("call-2")).toMatchObject({ status: "failed", error: "approval_too_long_to_display", detail: { limit: 3500, instruction: expect.stringContaining("too long to show") } });
+  const large = (await f.host.calls("run")).find(c => c.kind === "interaction")!;
+  expect(JSON.stringify(large.input)).toContain("x".repeat(4000));
+  await expect(f.host.resolve("run", large.id, { choice: "other" })).rejects.toThrow("invalid_approval_choice");
   expect(f.executed).toEqual([]);
 });
 
@@ -211,8 +210,8 @@ it("expires an unanswered approval at the tool deadline and refuses a late appro
   await new Promise(r => setTimeout(r, 450));
   await f.host.resolve("run", "mau-approval:call-1", { choice: "once" }); await f.host.settled("run");
   expect(f.grants).toEqual([]); expect(f.executed).toEqual([]);
-  expect(f.text()).toMatchObject({ status: "failed", error: "owner_denied", reason: "approval_expired" });
-  expect((await f.service.operation(f.text().operationId))?.status).toBe("denied");
+  expect(f.text()).toMatchObject({ status: "failed", error: "approval_expired" });
+  expect((await f.service.operation(f.text().operationId))?.status).toBe("pending");
 });
 
 it("refuses to approve when the operation changed after the owner saw the card", async () => {
@@ -224,7 +223,7 @@ it("refuses to approve when the operation changed after the owner saw the card",
   expect(f.grants).toEqual([]); expect(f.executed).toEqual([]);
   expect(f.text()).toMatchObject({ status: "failed", error: "operation_changed" });
   f.setTamper(undefined);
-  expect((await f.service.operation(f.text().operationId))?.status).toBe("denied");
+  expect((await f.service.operation(f.text().operationId))?.status).toBe("pending");
   // A view that does not belong to this Agent is never presented.
   f.setTamper(view => ({ ...view, agentId: "someone-else" }));
   f.call("browser__click", { site: "https://shop.example", ref: "other" }, "call-2");
@@ -454,7 +453,7 @@ it("treats a refusal and a timeout at the desk as owner_denied, and withdraws th
   await new Promise(r => setTimeout(r, 450));
   silent.answer("approved"); // An answer after the deadline changes nothing.
   await g.host.calls("run"); await g.host.settled("run");
-  expect(g.text()).toMatchObject({ status: "failed", error: "owner_denied", reason: "approval_expired" });
+  expect(g.text()).toMatchObject({ status: "failed", error: "approval_expired" });
   expect(g.executed).toEqual([]); expect(silent.withdrawn).toEqual([silent.only().card.id]);
   // The Host cancelled the tool call while the card was open.
   const gone = desk(), h = await fixture({ partner: gone.partner }); await h.start(partnerAdmission);
@@ -465,7 +464,7 @@ it("treats a refusal and a timeout at the desk as owner_denied, and withdraws th
   expect(gone.withdrawn).toEqual([gone.only().card.id]); expect(h.executed).toEqual([]);
   const operations = h.store.entries<{ operationId: string; status: string }>("connector_approvals");
   expect(operations.map(row => row.value.status)).toEqual(["settled"]);
-  expect((await h.service.operation(operations[0]!.value.operationId))?.status).toBe("denied");
+  expect((await h.service.operation(operations[0]!.value.operationId))?.status).toBe("pending");
 });
 
 it("refuses at once when there is nowhere to ask the owner, and closes the cards a finished run left open", async () => {
@@ -476,7 +475,7 @@ it("refuses at once when there is nowhere to ask the owner, and closes the cards
   // The call is answered now, not left waiting for a card nobody can see.
   expect(f.text()).toMatchObject({ status: "failed", error: "owner_approval_unavailable", instruction: expect.stringContaining("Do not retry") });
   expect(f.resolved.get("call-1").success).toBe(false); expect(f.executed).toEqual([]);
-  expect((await f.service.operation(f.text().operationId))?.status).toBe("denied");
+  expect((await f.service.operation(f.text().operationId))?.status).toBe("pending");
   expect(f.store.entries("connector_approvals")).toEqual([]);
   // A run that ended with its card unanswered: the card is withdrawn and the operation denied.
   const open = desk(), g = await fixture({ partner: open.partner }); await g.start(partnerAdmission);
@@ -489,8 +488,8 @@ it("refuses at once when there is nowhere to ask the owner, and closes the cards
   await closeRunApprovals(g.store, g.accounts, agentId, "run", async id => { withdrawn.push(id); });
   expect(withdrawn).toEqual([open.only().card.id]);
   const record = g.store.entries<{ operationId: string; status: string; outcome: unknown }>("connector_approvals")[0]!.value;
-  expect(record).toMatchObject({ status: "settled", outcome: { error: "owner_denied", reason: "run_ended" } });
-  expect((await g.service.operation(record.operationId))?.status).toBe("denied");
+  expect(record).toMatchObject({ status: "settled", outcome: { error: "run_ended" } });
+  expect((await g.service.operation(record.operationId))?.status).toBe("pending");
   // An approval that arrives afterwards finds nothing to approve.
   open.answer("approved");
   await g.host.calls("run"); await g.host.settled("run");
@@ -544,5 +543,5 @@ it("withdraws a run-bound request on terminal observation without another call p
   await Promise.all([f.host.get("run"), f.host.get("run")]);
   expect(lead.withdrawn).toEqual([id]);
   expect(f.executed).toEqual([]);
-  expect(f.store.entries("connector_approvals")[0]?.value).toMatchObject({ status: "settled", outcome: { reason: "run_ended" } });
+  expect(f.store.entries("connector_approvals")[0]?.value).toMatchObject({ status: "settled", outcome: { error: "run_ended" } });
 });

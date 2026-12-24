@@ -25,7 +25,7 @@ const profileId = z.string().min(1).max(48);
 const newAgent = { name: agentProfileName, duty: dutySchema.optional() };
 const threadMessage = {
   key: z.string().min(1).max(160),
-  attachments: z.array(z.string().min(1).max(128)).max(10).optional(),
+  attachments: z.array(z.string().min(1).max(128)).max(16).optional(),
 };
 /** The request bodies of `/_mau/v1` that `src/app.ts` validates itself; the routes parse with these and the reference shows them. */
 export const apiInput = {
@@ -45,7 +45,7 @@ export const apiInput = {
   sessionArchive: z.object({ archived: z.boolean() }).strict(),
   workspace: z.object({runId:z.string().min(1).max(160),path:z.string().min(1).max(4096),
       save:z.object({content:z.string().max(1_000_000),revision:z.string().regex(/^[a-f0-9]{64}$/)}).optional()}).strict(),
-  sessionOpen: z.object({ ...threadMessage, text: z.string().max(16_000),
+  sessionOpen: z.object({ ...threadMessage, text: z.string().max(1_000_000),
     quote: z.object({ by: z.string().max(80), text: z.string().max(64_000), eventId: z.string().min(1).max(160).optional() }).strict()
       .refine(quote => !!quote.text || !!quote.eventId).optional() }).strict(),
   /**
@@ -55,9 +55,8 @@ export const apiInput = {
   newAgent: z.union([z.object({ ...newAgent, profileId, permissionMode: permissionModeSchema.optional() }).strict(),
     z.object({ ...newAgent, shareWith: z.uuid(), kernel: z.string().min(1).max(48).optional(), permissionMode: permissionModeSchema.optional() }).strict(),
     z.object({ ...newAgent, kind: z.literal("external"), ownership: z.enum(["owner", "other"]).default("owner") }).strict()]),
-  partnerEdit: z.object({ name: agentProfileName.optional(), duty: dutySchema.nullable().optional(), permissionMode: permissionModeSchema.optional(), restartPermissionSession: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  partnerEdit: z.object({ name: agentProfileName.optional(), duty: dutySchema.nullable().optional(), permissionMode: permissionModeSchema.optional(),
     figure: z.string().regex(/^[a-z]{1,24}:\d{1,2}$/).nullable().optional() }).strict()
-    .refine(value => !value.restartPermissionSession || value.permissionMode !== undefined)
     .refine(value => value.name !== undefined || value.duty !== undefined || value.permissionMode !== undefined || value.figure !== undefined),
   sshKey: z.object({ publicKey: z.string().max(128) }).strict(),
   environment: z.object({ profileId }).strict(),

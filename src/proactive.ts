@@ -76,7 +76,7 @@ export interface RuleProposal {
   rule: ProactiveRule;
   /** `confirmed`: the owner agreed and the rule is not saved yet (a run of the old version is still in flight). */
   status: "pending" | "confirmed" | "applied" | "rejected" | "expired" | "superseded" | "failed";
-  createdAt: string; expiresAt: string; error?: string;
+  createdAt: string; expiresAt: string | null; error?: string;
 }
 /** The owner's card for a proposal: a request in the owner's conversation with the Agent that belongs to no run. */
 export interface ProactiveConfirmations {
@@ -86,7 +86,7 @@ export interface ProactiveConfirmations {
   withdraw(proposal: RuleProposal): Promise<void>;
 }
 export const confirmationEvent = (proposal: Pick<RuleProposal, "id">) => `mau-rule-confirmation-${proposal.id}`;
-const PROPOSALS = "rule_proposals", CONFIRMATION_DAYS = 3, PENDING_CONFIRMATIONS = 5;
+const PROPOSALS = "rule_proposals", PENDING_CONFIRMATIONS = 5;
 /** The members of a rule that say what it does; everything but its identity, state and timing. */
 const stable = (value: unknown): string => JSON.stringify(value, (_key, item: unknown) => item && typeof item === "object" && !Array.isArray(item)
   ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
@@ -153,6 +153,7 @@ export interface ProactivePort {
 interface Trigger {
   id: string; rule: ProactiveRule; scheduledAt: string; createdAt: string;
   status: "queued" | "checking" | "submitting" | "running" | "completed" | "failed" | "uncertain" | "cancelled";
+  deadlineAt?: string;
   stage?: "precheck" | "agent" | "direct";
   precheck?: { changed: boolean; checkpoint: string; configuration: string };
   executionSessionId?: string; waitingForPartners?: boolean; collaboration?: Collaboration;
@@ -162,7 +163,7 @@ interface Trigger {
 interface Notice { id: string; ruleId: string; runId: string; text: string; authorization: boolean;
   webOnly?: boolean; status: "queued" | "submitted" | "sent" | "uncertain" | "failed" | "cancelled"; externalId?: string; error?: string; }
 const resultSchema = z.object({
-  decision: z.enum(["quiet", "notify", "ask", "blocked"]), reason: z.string().max(2000), summary: z.string().max(12000),
+  decision: z.enum(["quiet", "notify", "ask", "blocked"]), reason: z.string().max(2000), summary: z.string(),
   findings: z.array(z.object({ sourceId: z.string(), entityId: z.string().min(1).max(500), version: z.string().min(1).max(500),
     occurredAt: z.iso.datetime(), evidence: z.string().max(4000), suggestion: z.string().max(4000).optional() }).strict()).max(100).default([]),
   sources: z.array(z.object({ sourceId: z.string(), status: z.enum(["checked", "failed", "reauthorization_required"]),
@@ -274,7 +275,10 @@ export class ProactiveWork {
   notices(owner: string, id: string): Notice[] {
     this.rule(owner, id);
     return this.store.db.prepare("SELECT value FROM documents WHERE collection='notices' AND json_extract(value,'$.ruleId')=? ORDER BY rowid DESC LIMIT 100")
-      .all(id).map(row => JSON.parse(row.value as string));
+      .all(id).map(row => {
+        const notice = JSON.parse(row.value as string) as Notice;
+        return notice.text ? notice : { ...notice, text: this.trigger(notice.runId).result?.summary ?? "" };
+      });
   }
   /** The owner's own save: it takes effect at once, and what the Agent proposed for the rule before it is withdrawn. */
   async save(owner: string, raw: unknown, id?: string, expectedVersion?: number): Promise<ProactiveRule> {
@@ -353,7 +357,7 @@ export class ProactiveWork {
     if (waiting.filter(proposal => !replaces(proposal)).length >= PENDING_CONFIRMATIONS) throw new RouterError("proactive_owner_confirmation_limit", 409);
     this.store.deleteBefore(PROPOSALS, ["applied", "rejected", "expired", "superseded", "failed"], new Date(now.getTime() - 30 * 86400_000).toISOString());
     const proposal: RuleProposal = { ...draft, id: randomUUID(), status: "pending", createdAt: now.toISOString(),
-      expiresAt: new Date(now.getTime() + CONFIRMATION_DAYS * 86400_000).toISOString() };
+      expiresAt: null };
     // The record comes first: a card without one would be a question nobody reads the answer to.
     this.store.set(PROPOSALS, proposal.id, proposal);
     try { await this.port.confirmations.ask(proposal); }
@@ -370,13 +374,11 @@ export class ProactiveWork {
   private async settleProposals() {
     for (const { value } of this.store.entriesByStatus<RuleProposal>(PROPOSALS, ["pending", "confirmed"])) {
       let proposal: RuleProposal | undefined = value;
-      const overdue = Date.parse(proposal.expiresAt) <= this.clock().getTime();
       try {
         if (proposal.status === "pending") {
-          // An unreachable Router is asked again on the next cycle; the deadline still ends the wait.
           const answer = this.port.confirmations ? await this.port.confirmations.answer(proposal).catch(() => "pending" as const) : "expired";
-          if (answer === "pending" && !overdue) continue;
-          proposal = this.moveProposal(proposal.id, "pending", answer === "pending" ? "expired" : answer);
+          if (answer === "pending") continue;
+          proposal = this.moveProposal(proposal.id, "pending", answer);
           if (proposal?.status === "expired") await this.port.confirmations?.withdraw(proposal).catch(() => undefined);
           if (proposal?.status !== "confirmed") continue;
         }
@@ -386,8 +388,7 @@ export class ProactiveWork {
         } else await this.write(proposal.owner, proposal.input, proposal.ruleId, proposal.baseVersion);
         this.moveProposal(proposal.id, "confirmed", "applied");
       } catch (error) {
-        // The old version's run ends first; anything else Router refused is final, and an unreachable service is retried until the deadline.
-        const final = error instanceof RouterError ? error.message !== "proactive_rule_has_active_run" : overdue;
+        const final = error instanceof RouterError ? error.message !== "proactive_rule_has_active_run" : false;
         if (final && proposal) this.moveProposal(proposal.id, "confirmed", "failed", error instanceof Error ? error.message : "proactive_confirmation_failed");
       }
     }
@@ -536,7 +537,7 @@ export class ProactiveWork {
           const ready = this.rule(current.owner, current.id);
           if (!compatible(ready) || ready.status === "paused" || (ready.status !== "active" && !notice.authorization) || inQuietHours(ready, this.clock())) continue;
           // Triggers of rules saved before `notify` carry no target: Router then follows the newest owner conversation.
-          receipt = await this.port.deliver(original, { eventId: notice.id, targetSessionId: original.targetSessionId, text: notice.text,
+          receipt = await this.port.deliver(original, { eventId: notice.id, targetSessionId: original.targetSessionId, text: notice.text || run.result?.summary || "",
             ...(run.collaboration && { collaboration: run.collaboration }),
             ...(original.notify ? { connectionId: original.notify.channel } : {}) });
         }
@@ -608,13 +609,11 @@ export class ProactiveWork {
     if (trigger.cancellationRequested) { this.finishFailure(trigger, "cancelled"); return; }
     if (trigger.status === "uncertain") return;
     if (this.rule(trigger.rule.owner, trigger.rule.id).status !== "active") return;
-    if (this.clock().getTime() >= Date.parse(trigger.createdAt) + trigger.rule.timeoutSeconds * 1000) { this.finishFailure(trigger, "execution_deadline_exceeded"); return; }
     if (!await this.port.authorized(trigger.rule)) { await this.blockedAuthorization(trigger); return; }
     const ready = await this.checked(trigger); if (!ready) return;
     trigger = this.trigger(ready.id);
     const current = this.rule(trigger.rule.owner, trigger.rule.id);
     if (trigger.cancellationRequested || trigger.status === "cancelled" || current.status !== "active" || current.version !== trigger.rule.version) return;
-    if (this.clock().getTime() >= Date.parse(trigger.createdAt) + trigger.rule.timeoutSeconds * 1000) { this.finishFailure(trigger, "execution_deadline_exceeded"); return; }
     if (trigger.rule.execution.type !== "direct") throw new Error("direct_execution_required");
     await this.finish({ ...trigger, stage: "direct" }, { decision: "notify", reason: "direct_message", summary: trigger.rule.execution.message,
       findings: [], sources: [], approvalProposals: [] });
@@ -634,13 +633,7 @@ export class ProactiveWork {
     if (!work && trigger.status === "uncertain") return;
     if (!work && trigger.status === "submitting") { this.uncertain(trigger, "execution_submission_unknown"); return; }
     if (!work && current.status !== "active") return;
-    const deadline = new Date(Date.parse(trigger.createdAt) + trigger.rule.timeoutSeconds * 1000).toISOString();
-    if (this.clock().getTime() >= Date.parse(deadline)) {
-      if (!work) { this.finishFailure(trigger, "execution_deadline_exceeded"); return; }
-      if (!workEnded(work.status)) {
-        await this.port.cancel(trigger.rule, trigger.id); return;
-      }
-    }
+    let deadline = trigger.deadlineAt;
     if (!work) {
       if (!await this.port.authorized(trigger.rule)) {
         await this.blockedAuthorization(trigger);
@@ -661,9 +654,9 @@ export class ProactiveWork {
       }
       trigger = this.trigger(trigger.id);
       if (trigger.cancellationRequested || trigger.status === "cancelled" || this.rule(trigger.rule.owner, trigger.rule.id).status !== "active") return;
-      if (this.clock().getTime() >= Date.parse(deadline)) { this.finishFailure(trigger, "execution_deadline_exceeded"); return; }
+    deadline = new Date(this.clock().getTime() + trigger.rule.timeoutSeconds * 1000).toISOString();
       // Persist before submission. A lost reply is reconciled through the same event identity.
-      this.store.set("triggers", trigger.id, { ...trigger, status: "submitting", stage: "agent", executionSessionId: sessionId });
+      this.store.set("triggers", trigger.id, { ...trigger, status: "submitting", stage: "agent", deadlineAt: deadline, executionSessionId: sessionId });
       this.store.acquireLease(this.lease, this.clock().getTime());
       try { work = await this.port.submit(trigger.rule, { eventId: trigger.id, sessionId,
         ...(policy.type === "conversation" ? { idleOnly: policy.idleOnly } : {}),
@@ -705,9 +698,9 @@ export class ProactiveWork {
     if (collaboration) {
       trigger = { ...trigger, collaboration: collaboration.details, waitingForPartners: collaboration.waiting };
       if (trigger.cancellationRequested || current.status !== "active") { this.finishFailure(trigger, "cancelled"); return; }
-      if (this.clock().getTime() >= Date.parse(deadline)) { this.finishFailure(trigger, "execution_deadline_exceeded"); return; }
       if (collaboration.failed) { this.finishFailure(trigger, "partner_return_failed"); return; }
       if (collaboration.waiting || !collaboration.eventId) {
+        if (deadline && this.clock().getTime() >= Date.parse(deadline)) { this.finishFailure(trigger, "execution_deadline_exceeded"); return; }
         this.store.set("triggers", trigger.id, { ...trigger, status: "running", work });
         return;
       }
@@ -717,7 +710,6 @@ export class ProactiveWork {
       work = resumed;
     }
     try {
-      if (work.answer.length > 100_000) throw new Error("invalid_result");
       const result: Result = trigger.rule.mode === "conversational"
         ? { decision: "notify", reason: "report", summary: work.answer.trim(), findings: [], sources: [], approvalProposals: [] }
         : resultSchema.parse(JSON.parse(work.answer));
@@ -782,7 +774,7 @@ export class ProactiveWork {
         const notificationKey = reauthorization ? [current.id, "authorization", current.version]
           : directMessage || changedReport || current.notifications === "always" ? [trigger.id] : [current.id, result.decision, fresh.length ? fresh.map(f => [f.sourceId, f.entityId, f.version]) : result.summary];
         const id = digest(notificationKey);
-        this.store.insert("notices", id, { id, ruleId: current.id, runId: trigger.id, text: result.summary,
+        this.store.insert("notices", id, { id, ruleId: current.id, runId: trigger.id, text: "",
           authorization: reauthorization, status: "queued" } satisfies Notice);
       }
       this.store.set("triggers", trigger.id, { ...trigger, status: "completed", result, cursorUpdates, completedAt: this.clock().toISOString() });

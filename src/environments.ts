@@ -77,8 +77,8 @@ export const environmentOptionsSchema = z
             directory: remotePath.default("/home/user/.agent-host-service"),
             port: z.number().int().min(1).max(65535).default(37420),
             ssh: z.object({ port: z.number().int().min(1024).max(65535).default(37421) }).strict().optional(),
-            lifetimeSeconds: z.number().int().min(600).max(86400).default(3600),
-            onTimeout: z.enum(["kill", "pause"]).default("kill"),
+            lifetimeSeconds: z.number().int().min(600).max(86400).default(86400),
+            onTimeout: z.enum(["kill", "pause"]).default("pause"),
             idlePauseSeconds: z.number().int().min(600).max(2_592_000).optional(),
             /**
              * The model accounts the provider holds the environment to, per model service. Omitted: the ChatGPT account
@@ -153,50 +153,37 @@ const hash = (value: string | Uint8Array) =>
 const readyManifest = (config: string, token: string) =>
   JSON.stringify({ version: 1, configSha256: hash(config), tokenSha256: hash(token) });
 const collection = "environments", shared = "shared_environments", duties = "agent_duties", permissions = "agent_permissions";
-/** The base runtime retains its operator configuration. Explicit modes require a Host-owned variant. */
 export const permissionModeSchema = z.enum(["default", ...permissionModes]);
 export type PermissionMode = z.infer<typeof permissionModeSchema>;
 type PermissionPreference = { mode: PermissionMode; revision?: string };
-const modeRuntimeId = (id: string, mode: PermissionMode) => mode === "default" ? id : `${id}--${mode}`;
-function variantOf(id: string) {
-  const mode = permissionModes.find(mode => id.endsWith("--" + mode));
-  return mode && { mode, baseId: id.slice(0, -mode.length - 2) };
-}
-function matchesVariant(runtime: { id?: unknown; available?: unknown; permissionVariant?: { baseId?: unknown; mode?: unknown } } | undefined, id: string) {
-  const variant = variantOf(id);
-  return !!variant && runtime?.available === true && runtime.id === id && runtime.permissionVariant?.baseId === variant.baseId && runtime.permissionVariant.mode === variant.mode;
-}
-async function hostOffersMode(http: ServiceHttp, runtimeId: string, headers?: Headers) {
-  const runtime = await http.request("/v1/runtimes/inspect", { body: { runtimeId }, ...(headers && { headers }) }).catch(() => undefined);
-  return matchesVariant(runtime, runtimeId);
-}
 type HostRuntimeEntry = {
   id: string; kernel: string; cwd?: string; args?: string[]; command?: string; env?: Record<string, string>;
   allowedSettings?: Record<string, { values: unknown[]; description?: string }>;
-  permissionRuntimeIds?: Partial<Record<NativePermissionMode, string>>;
+  permissionModes?: NativePermissionMode[];
   [key: string]: unknown;
 };
-type NativeHost = { stateDirectory?: string; runtimes: HostRuntimeEntry[] };
+function configurePermissionModes(runtime: HostRuntimeEntry) {
+  const selected = runtime.permissionModes;
+  runtime.permissionModes = supportedPermissionModes(runtime).filter(mode => !selected || selected.includes(mode));
+}
+type NativeHost = { stateDirectory?: string; interactionTimeoutMs?: number; runtimes: HostRuntimeEntry[] };
 function mergeNativeHost(current: NativeHost, master: NativeHost): NativeHost {
   const { stateDirectory: _state, runtimes, ...settings } = master;
-  return { ...current, ...settings, runtimes: current.runtimes.map(runtime => {
+  const host = { ...current, ...settings, runtimes: current.runtimes.map(runtime => {
     const shared = runtimes.find(r => r.id === runtime.id && r.kernel === runtime.kernel);
     if (!shared) return runtime;
     const { cwd: _cwd, ...fields } = shared;
     return { ...runtime, ...fields, ...(fields.env ? { env: { ...runtime.env, ...fields.env } } : {}) };
   }) };
-}
-function profileModes(runtime: HostRuntimeEntry, reserved: Set<string>) {
-  return supportedPermissionModes(runtime).filter(mode => {
-    const id = modeRuntimeId(runtime.id, mode);
-    return id.length <= 160 && !reserved.has(id);
-  });
+  delete host.interactionTimeoutMs;
+  for (const runtime of host.runtimes) configurePermissionModes(runtime);
+  return host;
 }
 /** One line of plain text saying what a partner is responsible for. */
 export const dutySchema = z.string().trim().min(1).max(200).regex(/^[^\p{Cc}\p{Zl}\p{Zp}]*$/u);
 /**
  * The fixed instructions of a partner in a shared environment: the environment profile's, then who this partner is.
- * Router and Host fingerprint the partner's sessions by this text, so it is written once, when the partner is created.
+ * The Host receives the current role on each turn.
  */
 export const sharedInstructions = (profile: string, name: string, duty?: string) =>
   [...(profile ? [profile] : []), `## Partner identity\n\nName: ${name}\n${duty ? `Duty: ${duty}\n` : ""}\n` +
@@ -585,10 +572,8 @@ export class EnvironmentManager {
     }
     if (mode && mode !== "default") {
       if (record.phase !== "ready") throw new WorkError("environment_not_ready", 409);
-      // Check the variant before reserving a recruit. The active recruiter shares this Host, so it cannot restart here.
-      const runtimeId = modeRuntimeId(runtime.runtimeId, mode);
-      if (runtimes(profile).some(item => item.runtimeId === runtimeId)) throw new WorkError("partner_permission_mode_unavailable", 409);
-      if (!await hostOffersMode(this.http(agentId, record.operationId), runtimeId)) throw new WorkError("partner_permission_mode_unavailable", 409);
+      if (!(await this.liveModes(owner, agentId))[runtime.kernel]?.includes(mode))
+        throw new WorkError("partner_permission_mode_unavailable", 409);
     }
     if (runtime.runtimeId === profile.runtimeId || record.phase !== "ready") return;
     let available = false;
@@ -616,23 +601,7 @@ export class EnvironmentManager {
   }
   /** The committed runtime determines the selected permission mode. */
   permissionMode(agentId: string): PermissionMode {
-    const share = this.sharedBinding(agentId);
-    const holder = share?.sharedFrom ?? agentId;
-    const pending = this.permissionChanges.get(holder);
-    if (pending?.agentId === agentId) return pending.previous;
-    const record = this.binding(holder);
-    if (record) {
-      const host = this.configuration.configuration(this.service.agent(agentId))?.host;
-      if (host?.binding === (share?.operationId ?? record.operationId)) {
-        const profile = this.options.profiles.find(candidate => candidate.id === record.profileId);
-        const base = profile && profileHash(profile) === record.profileHash ? this.runtime(agentId)?.runtimeId : undefined;
-        if (base) return permissionModes.find(mode => host.runtimeId === modeRuntimeId(base, mode)) ?? "default";
-      }
-    }
     return this.store.get<PermissionPreference>(permissions, agentId)?.mode ?? "default";
-  }
-  private effectiveRuntimeId(agentId: string, base: string) {
-    return modeRuntimeId(base, this.permissionMode(agentId));
   }
   /** The partner whose environment this Agent runs in, when it has none of its own. */
   sharedFrom(agentId: string) {
@@ -672,10 +641,9 @@ export class EnvironmentManager {
   plannedModes(profile: Profile): Record<string, NativePermissionMode[]> {
     try {
       const entries: HostRuntimeEntry[] = JSON.parse(readFileSync(profile.hostConfigFile, "utf8")).runtimes;
-      const reserved = new Set(entries.map(entry => entry.id));
       return Object.fromEntries(runtimes(profile).map(({ kernel, runtimeId }) => {
         const entry = entries.find(item => item.id === runtimeId && item.kernel === kernel);
-        return [kernel, entry ? profileModes(entry, reserved) : []];
+        return [kernel, entry ? supportedPermissionModes(entry) : []];
       }));
     } catch { return {}; }
   }
@@ -690,7 +658,7 @@ export class EnvironmentManager {
     const { runtimes: live } = await this.http(holder, record.operationId, false, { activity: false }).request("/v1/runtimes");
     if (!Array.isArray(live)) return {};
     return Object.fromEntries(runtimes(this.profile(record)).map(({ kernel, runtimeId }) => [kernel,
-      permissionModes.filter(mode => live.some(runtime => matchesVariant(runtime, modeRuntimeId(runtimeId, mode)))),
+      permissionModes.filter(mode => live.some(runtime => runtime.id === runtimeId && runtime.permissionModes?.includes(mode))),
     ]));
   }
   private profile(record: Binding): Profile {
@@ -771,7 +739,9 @@ export class EnvironmentManager {
     if (this.configuration.configuration(agent)?.host)
       throw new WorkError("host_already_bound", 409);
     // Validate private local inputs and the requested mode before making a billable request.
-    this.bundle(profile, undefined, permissionMode && permissionMode !== "default" ? modeRuntimeId(profile.runtimeId, permissionMode) : undefined);
+    this.bundle(profile);
+    if (permissionMode && permissionMode !== "default" && !this.plannedModes(profile)[profile.kernel]?.includes(permissionMode))
+      throw new WorkError("partner_permission_mode_unavailable", 409);
     for (const file of privateFiles(profile)) readFileSync(file.source);
     const record: Binding = {
       agentId,
@@ -834,18 +804,24 @@ export class EnvironmentManager {
         if (permissionMode && permissionMode !== "default") this.store.set(permissions, agentId, { mode: permissionMode });
       });
     }
-    const targetRuntimeId = this.effectiveRuntimeId(agentId, share.runtimeId ?? profile.runtimeId);
+    const targetRuntimeId = share.runtimeId ?? profile.runtimeId;
     const host = { binding: share.operationId, runtimeId: targetRuntimeId, instanceName: "channel-host",
       instructions: sharedInstructions(profile.instructions ?? "", agent.name, this.duty(agentId)) };
-    if (this.permissionMode(agentId) !== "default" && record.phase === "ready")
-      await this.ensureRuntimeAvailable(owner, record, profile, targetRuntimeId);
     if (this.configuration.configuration(agent)?.host?.binding !== host.binding || this.configuration.configuration(agent)?.host?.runtimeId !== host.runtimeId)
       await this.configuration.edit(owner, agentId, (config) => { config.host = host; });
     return this.summary(owner, agentId);
   }
-  /** Switch an existing partner's permission mode by updating its Host runtime binding. */
-  async setPermissionMode(owner: string, agentId: string, mode: PermissionMode, restartSession?: string) {
-    await this.withRuntimeLock(owner, agentId, (record, share) => this.changeRuntime(owner, agentId, record, share, mode, restartSession));
+  async setPermissionMode(owner: string, agentId: string, mode: PermissionMode) {
+    this.assertOpen();
+    this.service.owned(agentId, owner);
+    const holder = this.sharedBinding(agentId)?.sharedFrom ?? agentId;
+    if (this.permissionChanges.has(holder)) throw new WorkError("permission_change_in_progress", 409);
+    const kernel = this.kernel(agentId);
+    if (!kernel) throw new WorkError("environment_not_configured", 409);
+    if (mode !== "default" && !(await this.liveModes(owner, agentId))[kernel]?.includes(mode))
+      throw new WorkError("partner_permission_mode_unavailable", 409);
+    this.assertLease();
+    this.store.set(permissions, agentId, { mode, revision: randomUUID() });
   }
   private async withRuntimeLock<T>(owner: string, agentId: string, change: (record: Binding, share?: SharedBinding) => Promise<T>) {
     this.assertOpen();
@@ -881,15 +857,8 @@ export class EnvironmentManager {
       const base = await http.request("/v1/runtimes/inspect", {body:{runtimeId:target.runtimeId}});
       if (!base.available || base.id !== target.runtimeId || (base.kernel && base.kernel !== kernel))
         throw new WorkError("environment_kernel_not_ready", 409);
-      let mode = previous;
-      if (previous !== "default") {
-        const { runtimes: live } = await http.request("/v1/runtimes");
-        if (!Array.isArray(live)) throw new WorkError("environment_not_ready", 409);
-        const variant = modeRuntimeId(target.runtimeId, previous);
-        if (!live.some(item => item.id === variant)) mode = "default";
-        else if (!await hostOffersMode(http, variant)) throw new WorkError("partner_permission_mode_unavailable", 409);
-      }
-      const runtimeId = modeRuntimeId(target.runtimeId, mode);
+      const mode = previous !== "default" && base.permissionModes?.includes(previous) ? previous : "default";
+      const runtimeId = target.runtimeId;
       await this.configuration.edit(owner, agentId, config => {
         this.assertLease();
         checkIdle();
@@ -900,6 +869,7 @@ export class EnvironmentManager {
         host.runtimeId = runtimeId;
       }, undefined, true);
       this.runtime(agentId);
+      this.store.set(permissions, agentId, { mode });
       await afterCommit();
       return { kernel, permissionMode: mode, permissionReset: mode !== previous };
     });
@@ -912,39 +882,6 @@ export class EnvironmentManager {
     if (!current || current.operationId !== record.operationId) throw new WorkError("environment_binding_changed", 409);
     return current;
   }
-  private async changeRuntime(owner: string, agentId: string, record: Binding, share: SharedBinding | undefined, mode: PermissionMode, restartSession?: string) {
-    const agent = this.service.owned(agentId, owner);
-    const profile = this.profile(record);
-    const base = this.runtime(agentId)?.runtimeId ?? share?.runtimeId ?? profile.runtimeId;
-    const runtimeId = modeRuntimeId(base, mode);
-    this.assertLease();
-    if (record.phase !== "ready") throw new WorkError("environment_not_ready", 409);
-    const current = this.configuration.configuration(agent)?.host;
-    if (!current || current.binding !== record.operationId) throw new WorkError("environment_not_ready", 409);
-    if (current.runtimeId === runtimeId) {
-      if (mode !== "default") await this.ensureRuntimeAvailable(owner, record, profile, runtimeId);
-      return;
-    }
-    const revision = this.store.get<PermissionPreference>(permissions, agentId)?.revision;
-    const sessionKey = hash(JSON.stringify([agentId, current.binding, current.runtimeId, runtimeId, revision]));
-    if (restartSession !== undefined && restartSession !== sessionKey) throw new WorkError("permission_session_changed", 409);
-    if (mode !== "default") await this.ensureRuntimeAvailable(owner, record, profile, runtimeId);
-    try {
-      await this.configuration.edit(owner, agentId, config => {
-        this.assertLease();
-        const host = config.host;
-        if (!host || host.binding !== current.binding || host.instanceName !== current.instanceName || host.runtimeId !== current.runtimeId)
-          throw new WorkError("permission_session_changed", 409);
-        host.runtimeId = runtimeId;
-      }, undefined, restartSession !== undefined);
-    } catch (error) {
-      if (!restartSession && error instanceof WorkError && error.message === "host_binding_configuration_changed")
-        throw new WorkError("permission_session_restart_required", 409).with({ permissionSession: sessionKey });
-      throw error;
-    }
-    // Provisioning reads this preference. Once bound, the committed Router host is authoritative.
-    this.store.set(permissions, agentId, { mode, revision: randomUUID() });
-  }
   private async resumeHost(record: Binding, profile: Profile, provider: EnvironmentProvider, managed: GatewayCredentials, id: string) {
     const selection = admitted(profile, managed);
     const options = record.managedProfileKeys && !selection.modelCredentials ? { ...selection, modelCredentials: {} } : selection;
@@ -952,8 +889,8 @@ export class EnvironmentManager {
       throw new WorkError("environment_resume_pending", 409);
   }
   private async ensureHostConfiguration(owner: string, record: Binding, profile: Profile, provider: EnvironmentProvider,
-    managed: GatewayCredentials, id: string, stopWorkers: boolean, requestedId?: string) {
-    const native = this.options.execution === "native", bundled = this.bundle(profile, managed, requestedId);
+    managed: GatewayCredentials, id: string, stopWorkers: boolean) {
+    const native = this.options.execution === "native", bundled = this.bundle(profile, managed);
     const desired = native ? this.nativeHostConfig(record, bundled) : bundled;
     const manifest = readyManifest(desired, readFileSync(this.token(record), "utf8"));
     const directory = native ? await this.environmentDirectory(provider, id) : profile.directory;
@@ -972,25 +909,11 @@ export class EnvironmentManager {
       };
       if (stopWorkers) await this.withStoppedRuntimes(owner, record.agentId, refresh, async () => {});
       else await refresh();
-    } else if (requestedId) throw new WorkError("partner_permission_mode_unavailable", 409);
+    }
     await this.ready(record, profile, provider);
     delete record.hostRestartPending;
     record.managedProfileKeys = Boolean(managed.github || managed.deepseek || managed.anthropic);
     this.save(record);
-  }
-  private async ensureRuntimeAvailable(owner: string, record: Binding, profile: Profile, runtimeId: string) {
-    if (!record.ref) throw new WorkError("environment_not_ready", 409);
-    if (runtimes(profile).some(runtime => runtime.runtimeId === runtimeId)) throw new WorkError("partner_permission_mode_unavailable", 409);
-    const http = this.http(record.agentId, record.operationId);
-    if (!record.hostRestartPending && await hostOffersMode(http, runtimeId)) return;
-    const id = record.ref.id;
-    const provider = await this.provider(record);
-    await this.withStoppedRuntimes(owner, record.agentId, async () => {
-      this.assertLease();
-      const managed = await syncGatewayCredentials(provider, profile);
-      await this.ensureHostConfiguration(owner, record, profile, provider, managed, id, false, runtimeId);
-      if (!await hostOffersMode(http, runtimeId)) throw new WorkError("partner_permission_mode_unavailable", 409);
-    }, async () => {});
   }
   /** Replace a stopped execution environment, retaining the Agent's identity and channels. */
   async replace(owner: string, agentId: string, profileId: string, expectedOperationId: string) {
@@ -1062,7 +985,7 @@ export class EnvironmentManager {
     }, "retirement");
     return this.view(current);
   }
-  private bundle(profile: Profile, managed?: GatewayCredentials, requestedId?: string) {
+  private bundle(profile: Profile, managed?: GatewayCredentials) {
     const content = readFileSync(profile.hostConfigFile, "utf8");
     const config = JSON.parse(content) as {
       interactionTimeoutMs?: number;
@@ -1093,28 +1016,16 @@ export class EnvironmentManager {
         else if (runtime.env?.DEEPSEEK_API_KEY === "gateway-managed") delete runtime.env.DEEPSEEK_API_KEY;
       }
     }
-    // Register permission variants only for managed runtimes that this profile offers.
     const list = config.runtimes ?? [];
-    const existingIds = new Set(list.map((runtime) => runtime.id));
     const offeredIds = new Set(runtimes(profile).map(runtime => runtime.runtimeId));
     for (const runtime of list) {
       if (!offeredIds.has(runtime.id)) continue;
       // The Host intersects these native choices with each model's menu. An explicit owner policy always wins.
       const speeds = kernelProfile(runtime.kernel).speedSettings;
       if (!runtime.allowedSettings && speeds) runtime.allowedSettings = speeds;
-      const supported = profileModes(runtime, existingIds);
-      const ids: Partial<Record<NativePermissionMode, string>> = {};
-      for (const mode of permissionModes) {
-        const id = modeRuntimeId(runtime.id, mode);
-        if (!supported.includes(mode)) {
-          if (id === requestedId) throw new WorkError("partner_permission_mode_unavailable", 409);
-          continue;
-        }
-        ids[mode] = id;
-      }
-      if (Object.keys(ids).length) runtime.permissionRuntimeIds = ids;
+      configurePermissionModes(runtime);
     }
-    config.interactionTimeoutMs ??= 600_000;
+    delete config.interactionTimeoutMs;
     return JSON.stringify(config);
   }
   private launch(
@@ -1190,9 +1101,8 @@ export class EnvironmentManager {
     record.phase = "starting";
     delete record.error;
     this.save(record);
-    const baseId = record.runtimeId ?? profile.runtimeId;
-    const runtimeId = this.effectiveRuntimeId(record.agentId, baseId);
-    const config = this.bundle(profile, managed, runtimeId),
+    const runtimeId = record.runtimeId ?? profile.runtimeId;
+    const config = this.bundle(profile, managed),
       tokenFile = this.token(record);
     let token: string;
     try {
@@ -1206,8 +1116,6 @@ export class EnvironmentManager {
     if (this.options.execution === "native") await this.installNativeHost(provider, id, record, config, token);
     else await this.installSandboxHost(provider, id, profile, config, token, managed);
     await this.ready(record, profile, provider);
-    if (runtimeId !== baseId && !await hostOffersMode(this.http(record.agentId, record.operationId, true), runtimeId))
-      throw new WorkError("partner_permission_mode_unavailable", 409);
     const host = { runtimeId, instanceName: "channel-host",
       instructions: profile.instructions ?? "", binding: record.operationId };
     const configured = this.configuration.configuration(this.service.owned(record.agentId, owner));
@@ -1277,8 +1185,8 @@ export class EnvironmentManager {
       }
     }
   }
-  // Native provider.info() and httpEndpoint() can spawn a Host. Update the files under
-  // the coordinator lease before either call, including paused environments without waking them.
+  // Native resume starts a Host. Update the files under
+  // the coordinator lease first, including paused environments without waking them.
   private syncNativeHosts() {
     const base = dirname(this.options.configFile), root = join(base, "native-environments");
     const source = join(base, "native-host.json");
@@ -1392,13 +1300,6 @@ export class EnvironmentManager {
         const headers = new Headers(endpoint.headers);
         new Headers(request.headers).forEach((v, k) => headers.set(k, v));
         const host = new ServiceHttp(endpoint.url, readFileSync(coordinator.token(record), "utf8").trim());
-        // Previously installed Hosts can still have the same variant ID with only approvals disabled.
-        if (path === "/v1/runs" && request.body && typeof request.body === "object" && "runtimeId" in request.body) {
-          const runtimeId = request.body.runtimeId;
-          if (typeof runtimeId === "string" && variantOf(runtimeId) &&
-              !runtimes(profile).some(runtime => runtime.runtimeId === runtimeId) && !await hostOffersMode(host, runtimeId, headers))
-            throw new WorkError("partner_permission_mode_unavailable", 409);
-        }
         return host.request(path, { ...request, headers });
       }
     })(`https://${agentId}.mau.invalid`, "");
@@ -1447,7 +1348,7 @@ export class EnvironmentManager {
       .filter((record) => record.phase === "ready" && record.ref)
       .flatMap((record) => [record.agentId, ...this.sharedBy(record.agentId)].flatMap((agentId) => {
         const runtime = this.runtime(agentId);
-        return runtime ? [{ agentId, operationId: record.operationId, kernel: runtime.kernel, runtimeId: this.effectiveRuntimeId(agentId, runtime.runtimeId) }] : [];
+        return runtime ? [{ agentId, operationId: record.operationId, kernel: runtime.kernel, runtimeId: runtime.runtimeId }] : [];
       }));
   }
   /** The runtime an Agent runs on and its kernel: the main one of its environment, or the one it was bound to in a shared one. */
@@ -1463,13 +1364,11 @@ export class EnvironmentManager {
       const host = this.configuration.configuration(this.service.agent(agentId))?.host;
       if (host && host.binding === binding.operationId) {
         const id = host.runtimeId;
-        const committed = offered.find(r => r.runtimeId === id) ?? offered.find(r => r.runtimeId === variantOf(id)?.baseId);
+        const committed = offered.find(r => r.runtimeId === id);
         if (committed && committed.runtimeId !== base) {
           this.store.transaction(() => {
             this.assertLease();
             this.store.set(share ? shared : collection, agentId, { ...binding, runtimeId:committed.runtimeId });
-            const mode = permissionModes.find(m => modeRuntimeId(committed.runtimeId,m) === id) ?? "default";
-            this.store.set(permissions, agentId, { mode, revision:randomUUID() });
           });
         }
         if (committed) return committed;

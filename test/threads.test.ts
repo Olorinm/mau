@@ -276,7 +276,7 @@ it("opens one thread for a full-sized owner message and reads the whole question
   expect((await f.api(`/agents/${f.agent.id}/sessions`)).data.data).toEqual([]);
   end(owner);
   const first = await f.turnOf(f.agent.id, 1);
-  expect(first.text).toBe(asked);
+  expect(first.text).toContain("The owner asked:\n" + asked);
   expect(f.forks).toHaveLength(0);
   end(first, answered);
   await f.until(async () => { await f.mau.completedTurns.tick(); return (await f.api(`/agents/${f.agent.id}/sessions`)).data.active[0]?.turns === 1; }, "indexed");

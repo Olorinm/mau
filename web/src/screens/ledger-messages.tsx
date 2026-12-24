@@ -51,7 +51,7 @@ import { AttachmentImage } from "./attachment-image";
 import { liveViewUrl } from "../api/live-view";
 import {OpenWorkspace,WorkspaceSideView,type WorkspaceTarget} from "./workspace";
 import { BrowserSideView, Clamped, DocumentSideView, type PartnerDocument, FileSideView } from "./side-views";
-import { ApprovalDock, ApprovalProcessGroup, isDockedApprovalCard, localizeApprovalChoices, parseApprovalCard } from "./approval-dock";
+import { ApprovalDock, ApprovalParameters, ApprovalProcessGroup, isDockedApprovalCard, localizeApprovalChoices, parseApprovalCard } from "./approval-dock";
 import { rosterPreview } from "./roster-preview";
 import { ChatRoster, type ChatEntry, type ChatSection, type ThreadRow, ThreadButton, ThreadMark } from "./chat-switcher";
 import { ROSTER_DEFAULT, ROSTER_MAX, ROSTER_MIN, useRosterSeam } from "./roster-seam";
@@ -262,7 +262,7 @@ function LedgerCardView({ client, api, chatId, card, answer }: {
       <div className="mau-card-text">
         <strong>{approval.title}</strong>
         {approval.reason ? <p>{approval.reason}</p> : null}
-        {approval.codeText ? <div className="room-chat-tools"><pre className="thread-activity-row-full-detail">{approval.codeText}</pre></div> : null}
+        <ApprovalParameters parsed={approval} open />
       </div>
     ) : request ? <div className="mau-card-text">{rest.length ? <strong>{heading}</strong> : null}<p>{rest.length ? rest.join("\n\n") : heading}</p></div>
       : <ChatMarkdown markdown={live.data?.text ?? card.text} />}
@@ -318,12 +318,12 @@ function LedgerTurnSurface({ api, chatId, turn, token, fallback, onInsertPrompt,
   // fit a whole page in the viewport and trigger a spurious request for older messages.
   if (!detail.data && !incoming) {
     if (!terminal && !detail.error) return <WorkingSurface key={turn.turnId} fallback={fallback} waiting={waiting} controls={controls} />;
-    if (!fallback) return null;
+    if (!fallback && !turn.error) return null;
     if (!terminal) return <ChatMarkdown markdown={fallback} />;
   }
   // keepPreviousData can still describe a running turn after its terminal event arrived.
   const status = terminal ? turn.state : detail.data?.state ?? turn.state;
-  const task: TaskLike = { id: turn.turnId, status, delegatedAt, runs: detail.data?.runs ?? [], cancelRequested: !!(turn.cancelRequested || turn.stoppedByOwner) };
+  const task: TaskLike = { id: turn.turnId, status, error: turn.error, delegatedAt, runs: detail.data?.runs ?? [], cancelRequested: !!(turn.cancelRequested || turn.stoppedByOwner) };
   return <TaskSurface key={turn.turnId} task={task} token={token} agentId={turn.agentId} fallback={fallback} onInsertPrompt={onInsertPrompt} controls={controls} partnerLink={partnerLink} waiting={waiting} incoming={incoming} />;
 }
 
@@ -956,9 +956,9 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     if (!note.text) return {};
     return note.failed ? { state: "failed", status: <span {...(note.code ? { title: note.code } : {})}>{note.text}</span> } : { state: "note", status: note.text };
   };
-  const hostContext = (round: NonNullable<MessageDisplay["discussion"]>): MessageView[] => {
+  const hostContext = (round: NonNullable<MessageDisplay["discussion"]>, eventId?: string): MessageView[] => {
     if (!round.background || !threadAgent) return [];
-    return [{ id: "host:" + round.discussionId + ":" + round.round, role: "assistant",
+    return [{ id: eventId ? "host:" + eventId : "host:" + round.discussionId + ":" + round.round, role: "assistant",
       ...partnerAuthor({ id: threadAgent, name: agentName(threadAgent) }), copyText: round.background,
       content: <ChatMarkdown markdown={round.background} /> }];
   };
@@ -1111,6 +1111,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     }
   }
   const transcript = (current: ChatSummary, view: LedgerChatView, fold: LedgerFold, thread?: ThreadMode): MessageView[] => {
+    // Preserve the expanded live discussion row when the first result replaces it.
+    const discussionPeers = new Set<string>();
     const answers = new Map(view.answers.map((item) => [item.cardId, item]));
     const redactions = new Map(view.redactions.map((item) => [item.eventId, item]));
     const messages: MessageView[] = [];
@@ -1245,7 +1247,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       if (item.kind === "message" && item.role === "user" && item.origin === "delegation" && !item.redacted) {
         const { partnerMessage: sent, partnerResults: results } = item.display ?? {};
         const round = item.display?.discussion;
-        if (round && results) messages.push(...hostContext(round));
+        if (round && results) messages.push(...hostContext(round, item.eventId));
         const answering = turnsByInput.get(item.eventId) ?? [], incoming = !item.attachments.length && answering.length && !thread?.panel && !round ? incomingRows(item.eventId, item.display, thread?.title, answering[0]?.state === "canceled") : undefined;
         if (incoming) { answering.forEach((turn, index) => pushTurn(turn, index === 0 ? incoming : undefined)); continue; }
         if (results) results.forEach((result, index) => {
@@ -1253,7 +1255,13 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
             ? item.attachments.filter(ref => result.attachmentIds!.includes(ref.attachmentId))
             : index === 0 ? item.attachments : []);
           const peer = thread?.panel && peerTurns.get(result.messageId);
-          if (peer) { messages.push({ ...peer, attachments, ...resultStatus(result) }); return; }
+          if (peer) {
+            // A child turn is reusable, but each ledger delivery needs its own React key and scroll anchor.
+            const id = round && !discussionPeers.has(peer.id) ? peer.id : `peer:${item.eventId}:${index}`;
+            if (round) discussionPeers.add(peer.id);
+            messages.push({ ...peer, id, attachments, ...resultStatus(result) });
+            return;
+          }
           messages.push({
             id: `${item.eventId}:${index}`, role: "assistant", attachments, ...partnerAuthor(result.partner),
             ...(result.answer ? { copyText: result.answer, content: <ChatMarkdown markdown={result.answer} /> } : {}), ...resultStatus(result) });
@@ -1394,7 +1402,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     });
   }
   for (const [id] of activeDelegations) {
-    if (deliveries.has(id)) continue;
+    if (deliveries.has(id) || members.some(member => member.messageId === id)) continue;
     panelMessages.push(peerTurns.get(id) ?? {
       id: "peer:" + id, role: "assistant", ...partnerAuthor(delegationMembers.get(id)!),
       body: <WorkingSurface waiting={zh ? "已提交，等待确认" : "Submitted, awaiting confirmation"} />,

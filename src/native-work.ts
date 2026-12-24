@@ -14,24 +14,6 @@ const awaitingOwner = (proposal: RuleProposal) => ({ status: "awaiting_owner_con
     : `Nothing is saved or changed yet${proposal.kind === "create" ? "" : ": the rule keeps its saved version and state"}. The owner was shown a confirmation card in their private conversation with you, with the schedule, the full instruction, the connections and the destination. The rule is saved, enabled, only when the owner confirms that card. Do not repeat this call, do not call resume and do not ask for confirmation in chat; tell the owner to answer the card.` });
 const required = (value: string | undefined, name: string) => { if (!value) throw new Error(`${name}_required`); return value; };
 
-/** Interpret flat calls only when this run's frozen schema actually advertised the action. */
-function legacyOperation(raw: unknown, sessionTools?: () => PartnerTools["definitions"]) {
-  if (!sessionTools || !raw || typeof raw !== "object" || !("action" in raw)) return;
-  const { action, ...fields } = raw as Record<string, unknown>;
-  if (typeof action !== "string") return;
-  const catalog = sessionTools();
-  const schema = catalog.find(tool => tool.name === "partners")?.inputSchema as
-    { properties?: { action?: { enum?: string[] } } } | undefined;
-  if (!schema?.properties?.action?.enum?.includes(action)) return;
-  if (action !== "thread" && action !== "steer" && action !== "status" && action !== "rename")
-    return { partners: { [action]: fields } };
-  if (catalog.some(tool => tool.name === "threads")) return;
-  if (action === "thread") return { threads: { open: fields } };
-  const key = action === "rename" ? "title" : "session";
-  if (Object.keys(fields).length === 1 && key in fields) return { threads: { [action]: fields[key] } };
-}
-
-/** Product tools compose native operations; no model argument may choose owner, Host or runtime. */
 export class NativePartnerTools implements PartnerTools {
   readonly definitions;
   constructor(private readonly owner: string, private readonly agentId: string, private readonly partners: Partners,
@@ -46,7 +28,8 @@ export class NativePartnerTools implements PartnerTools {
   }
   private mine(admission: RunAdmission) { return this.enabled && admission.owner === this.owner && admission.agentId === this.agentId; }
   context(admission: RunAdmission, _input = "", sessionKey?: string) {
-    if (!this.mine(admission) || admission.kind === "schedule" || !sessionKey) return undefined;
+    if (!this.mine(admission) || !sessionKey) return undefined;
+    if (admission.kind === "schedule") return this.facts.existingSnapshot(this.owner, this.agentId, sessionKey);
     const snapshot = this.facts.snapshot(this.owner, this.agentId, sessionKey);
     return snapshot.usage.used ? snapshot : undefined;
   }
@@ -54,6 +37,9 @@ export class NativePartnerTools implements PartnerTools {
   scheduledContext(admission: RunAdmission) {
     if (!this.mine(admission) || admission.kind !== "schedule") return undefined;
     return this.facts.scheduledContext(this.owner, this.agentId);
+  }
+  inheritMemory(source: string, target: string) {
+    this.facts.inheritSnapshot(this.owner, this.agentId, source, target);
   }
   inheritRoster(source: string, target: string) {
     this.partners.inheritRoster(this.owner, this.agentId, source, target);
@@ -67,13 +53,11 @@ export class NativePartnerTools implements PartnerTools {
     if (this.mine(admission)) await this.partners.finishThread(admission, completed);
   }
   observe(run: { id: string; status: string }) { if (this.enabled) this.partners.observe(this.agentId, run); }
-  async execute(name: string, raw: unknown, admission: RunAdmission, callId: string, _runId?: string, sessionTools?: () => PartnerTools["definitions"]): Promise<unknown> {
+  async execute(name: string, raw: unknown, admission: RunAdmission, callId: string, _runId?: string): Promise<unknown> {
     if (!this.mine(admission) || !scheduledTool(admission, name)) throw new Error("partner_tool_not_authorized");
     if (name === "threads") return this.partners.executeThread(admission, raw);
     if (name === "partners") {
-      const legacy = admission.kind === "schedule" ? undefined : legacyOperation(raw, sessionTools);
-      if (legacy?.threads) return this.partners.executeThread(admission, legacy.threads);
-      return this.partners.execute(admission, legacy?.partners ?? raw, callId, _runId);
+      return this.partners.execute(admission, raw, callId, _runId);
     }
     if (name === "memory") {
       if (admission.kind === "schedule") throw new Error("partner_tool_not_authorized");

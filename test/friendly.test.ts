@@ -135,7 +135,7 @@ it("keeps a blank room empty and resumes interrupted setup after restarting Mau"
   expect((await f.api("/starter-teams/login", { kernel: "claude" })).status).toBe(403);
 }, 60000);
 
-const bypassHost = { "personal--bypass": { available: true, permissionVariant: { mode: "bypass", baseId: "personal" } } };
+const bypassHost = { personal: { permissionModes: ["bypass"] } };
 const authorize = { version: 1, preferenceVersion: 0, choice: "bypass", confirmBypass: true };
 const permissionPath = "/onboarding/permission";
 const choose = (base: string, body: unknown) => fetch(base + "/_mau/v1" + permissionPath, {
@@ -146,8 +146,8 @@ const choose = (base: string, body: unknown) => fetch(base + "/_mau/v1" + permis
 it("only accepts an explicit owner confirmation and changes just supported starter members, once", async () => {
   const f = await partnersFixture(cleanup, {
     runtimes: {
-      ...bypassHost, claude: { kernel: "claude", model: "claude-main" },
-      "personal--ask": { available: true, permissionVariant: { mode: "ask", baseId: "personal" } },
+      claude: { kernel: "claude", model: "claude-main" },
+      personal: { permissionModes: ["ask", "bypass"] },
     },
     profile: { otherKernels: [{ kernel: "claude", runtimeId: "claude" }] },
   });
@@ -166,7 +166,7 @@ it("only accepts an explicit owner confirmation and changes just supported start
   expect(f.mau.environments.permissionMode(data.members.advisor.id)).toBe("default");
   for (const { id } of [data.members.leader, data.members.engineer]) {
     expect(f.mau.environments.permissionMode(id)).toBe("bypass");
-    expect(f.mau.router.connections.configuration(f.service.owned(id, alice))?.host?.runtimeId).toBe("personal--bypass");
+    expect(f.mau.router.connections.configuration(f.service.owned(id, alice))?.host?.runtimeId).toBe("personal");
   }
   expect((await choose(f.base, authorize)).status).toBe(409);
   expect((await f.api("/onboarding/action", { action: "replay", version: 2, key: "repeat" })).data.permissionVersion).toBeUndefined();

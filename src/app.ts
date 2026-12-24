@@ -26,7 +26,6 @@ import { routerAdmission } from "./run-admission.js";
 import { OWNER_STARTED } from "./partner-sessions.js";
 import { ProactiveWork, type ProactiveRule, confirmationCard, confirmationEvent, type ProactivePort } from "./proactive.js";
 import { NativePartnerTools } from "./native-work.js";
-import { PARTNERS_DESCRIPTION } from "./partner-text.js";
 import { Partners, PartnerError, environmentPresence } from "./partners.js";
 import { homedir } from "node:os";
 import { localOwner } from "./local-login.js";
@@ -149,9 +148,8 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
       assertReady: (id, binding) => environments.assertReady(id, binding),
       wake: (id, binding) => environments.wake(id, binding),
       host: (id, binding) => business.host(id, router.service.agent(id).owner, binding, environments.http(id, binding),
-        // Existing sessions keep their original tool catalog until they rotate.
         (base, catalog) => environments.turnInstructions(id, base, options.nativeWork.partnerTools &&
-          catalog.some(tool => tool.name === "partners" && tool.description === PARTNERS_DESCRIPTION))),
+          catalog.some(tool => tool.name === "partners")), () => environments.permissionMode(id)),
       http: (id, binding) => environments.http(id, binding),
     },
   });
@@ -355,7 +353,8 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
       const trigger = proactive.source(id);
       if (!trigger?.executionSessionId) return;
       const { rule } = trigger;
-      const expiresAt = new Date(Date.parse(trigger.createdAt) + rule.timeoutSeconds * 1000).toISOString();
+      const expiresAt = trigger.deadlineAt;
+      if (!expiresAt) return;
       const admission = { kind: "schedule" as const, owner: rule.owner, agentId: rule.agentId, reference: id, expiresAt,
         maxToolCalls: rule.maxToolCalls, toolGrants: { connectedApps: { connections: rule.connections, operations: rule.operations } } };
       if (!proactive.allows(admission) || Date.parse(expiresAt) <= Date.now()) return;
@@ -364,7 +363,6 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     guards,
     fileCapabilities: async agentId => guards.files(agentId, await externals.supportsFiles(agentId)),
     agents: owner => router.service.agents(owner),
-    everyone: () => router.service.agents().map(agent => ({ id: agent.id, owner: agent.owner })),
     create: (owner, name) => router.service.create(owner, name),
     sessions,
     conversations: async agentId => (await routerOf(agentId))?.communication,
@@ -391,7 +389,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     dismissed: (owner, agentId) => externals.unpair(owner, agentId),
     assertShareable: (owner, holder, kernel, mode) => environments.assertShareable(owner, holder, kernel, mode),
     share: (owner, agentId, holder, duty, kernel, mode) => environments.beginShared(owner, agentId, holder, duty, kernel, mode),
-    setPermissionMode: (owner, agentId, mode, restart) => environments.setPermissionMode(owner, agentId, mode, restart),
+    setPermissionMode: (owner, agentId, mode) => environments.setPermissionMode(owner, agentId, mode),
     permissionMode: agentId => environments.permissionMode(agentId),
     permissionModes: (owner, agentId) => environments.liveModes(owner, agentId),
     models: (owner, agentId) => modelSettings.view(owner, agentId),
@@ -793,11 +791,10 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   product.get("/agents/:id", (req, res) => res.json(summary(res.locals.owner, String(req.params.id))));
   product.patch("/agents/:id", async (req, res) => {
     const owner = res.locals.owner as string, id = String(req.params.id);
-    const { name, duty, permissionMode, restartPermissionSession, figure } = apiInput.partnerEdit.parse(req.body);
+    const { name, duty, permissionMode, figure } = apiInput.partnerEdit.parse(req.body);
     if (permissionMode !== undefined) {
       if (externals.has(id)) throw new RouterError("not_available_for_external_partner", 409);
-      await environments.setPermissionMode(owner, id, permissionMode, restartPermissionSession);
-      await partners.clearPermissionRequest(owner, id);
+      await environments.setPermissionMode(owner, id, permissionMode);
     }
     if (figure !== undefined) {
       router.service.owned(id, owner);
@@ -937,7 +934,6 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   product.get("/agents/:id/model-settings", async (req, res) => res.json(await modelSettings.view(res.locals.owner, String(req.params.id))));
   product.put("/agents/:id/model-settings", async (req, res) => res.json(await modelSettings.select(res.locals.owner, String(req.params.id), req.body)));
   // What a partner can use of the owner's connector connections. Every call of `connected_apps` reads it, so a change
-  // needs no restart; the tool itself is added to a conversation at its first turn (`business_session_catalog`).
   const connectors = (owner: string, id: string) => ({ connections: connectedApps.connections(id, owner) });
   product.get("/agents/:id/connectors", (req, res) => {
     const owner = res.locals.owner as string;

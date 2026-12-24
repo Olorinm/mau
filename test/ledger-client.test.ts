@@ -79,7 +79,7 @@ class FakeLedger implements LedgerTransport {
   }
   /** Append a durable event. `publish: false` simulates a frame lost on the way to this socket. */
   append(body: ChatEventBody, extra: Partial<ChatEvent> = {}, publish = true): ChatEvent {
-    const chat = this.chat(chatId);
+    const chat = this.chat(extra.chatId ?? chatId);
     const event = { chatId, seq: ++chat.lastSeq, generation: chat.generation, eventId: "ev_" + chat.lastSeq + "_" + chat.generation,
       at: new Date(0).toISOString(), sender: agent, ...extra, ...body } as ChatEvent;
     chat.events.push(event);
@@ -1045,4 +1045,41 @@ it("checks total attachment size before uploading a composer file", async () => 
   expect(drafts.list(chatId)[1]?.error).toBe("attachments_too_large");
   await flush();
   expect(upload).toHaveBeenCalledTimes(1);
+});
+
+it("retries an identical read after the first receipt is lost", async () => {
+  const { server, client } = setup();
+  const read = vi.spyOn(server, "read").mockRejectedValueOnce(new Error("offline"));
+  await expect(client.markRead(chatId, 7)).rejects.toThrow("offline");
+  await client.markRead(chatId, 7);
+  await client.markRead(chatId, 7);
+  expect(read).toHaveBeenCalledTimes(2);
+});
+it("discards stale tickets and recovers when the server never says hello", async () => {
+  const { server, client } = setup();
+  const ticket = Promise.withResolvers<{ ticket: string }>();
+  vi.spyOn(server, "socketTicket").mockReturnValueOnce(ticket.promise);
+  client.connect(); client.disconnect(); client.connect();
+  await Promise.resolve(); await Promise.resolve();
+  const socket = server.live;
+  socket.onmessage = () => {};
+  ticket.resolve({ ticket: "stale" });
+  await tick(16_000);
+  expect(server.sockets).toHaveLength(2);
+  expect(server.live).not.toBe(socket);
+  client.disconnect();
+});
+it("subscribes to the newest 200 chats and pulls overflow after reconnect", async () => {
+  const { server, client } = setup();
+  for (let n = 0; n < 205; n++) await client.openChat("dm:" + n);
+  client.connect(); await tick();
+  expect(server.live.subscriptions.size).toBe(200);
+  expect(server.live.subscriptions.has("dm:204")).toBe(true);
+  server.append(say("older"), { chatId: "dm:0" }, false);
+  await tick(30_000);
+  expect(client.view("dm:0").lastSeq).toBe(1);
+  await client.openChat("dm:0");
+  expect(server.live.subscriptions.has("dm:0")).toBe(true);
+  expect(server.live.subscriptions.size).toBe(200);
+  client.disconnect();
 });

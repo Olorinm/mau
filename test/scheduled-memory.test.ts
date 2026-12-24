@@ -85,14 +85,14 @@ it("reads owner feedback on the next event while reusing the same scheduled sess
   expect(view(second).revision).toBe(createHash("sha256").update(readFileSync(f.path)).digest("hex"));
 });
 
-it("keeps an owner conversation's frozen memory and tool catalog but supplies current read-only preferences to scheduled turns", async () => {
+it("keeps an owner conversation's frozen memory but supplies current read-only preferences to scheduled turns", async () => {
   const f = fixture(); await f.host.connect();
   f.memory.mutate(owner, agentId, { action: "add", content: "Original preference." });
   await f.host.start({ sessionId: "owner-main", runtimeId: "native", instructions: "Stable role", input: "Hello", requestKey: "owner-first", admission: ownerAdmission });
   const original = f.requests[0]; f.memory.mutate(owner, agentId, { action: "replace", old_text: "Original preference.", content: "Current preference." });
   const scheduled = await f.host.start(request("next", "owner-main")), body = f.requests[1];
   expect(body.instructions).toBe(original.instructions); expect(body.instructions).toContain("Original preference.");
-  expect(body.tools).toEqual(original.tools); expect(view(body).text).toContain("Current preference.");
+  expect(body.tools).toBeUndefined(); expect(view(body).text).toContain("Current preference.");
   const execute = vi.spyOn(f.partner, "execute");
   f.setCalls([{ id: "write-attempt", runId: scheduled.id, kind: "tool", name: "memory", status: "pending",
     deadlineAt: new Date(Date.now() + 60_000).toISOString(), input: { action: "add", content: "Scheduled mutation" } }]);
@@ -110,11 +110,12 @@ it("persists the first view across a lost response and restart without rereading
   const nextBytes = readFileSync(f.path); writeFileSync(f.path, Buffer.from([0xff]));
   const restarted = f.reopen(), read = vi.spyOn(restarted.partner, "scheduledContext"); await restarted.host.connect();
   await restarted.host.start(request("lost")); expect(f.requests[1]).toEqual(original); expect(read).not.toHaveBeenCalled();
-  await expect(restarted.host.start({ ...request("lost"), instructions: "Changed role" })).rejects.toThrow("business_run_request_conflict");
+  await restarted.host.start({ ...request("lost"), instructions: "Changed role" });
+  expect(f.requests[2]).toEqual(original);
   expect(read).not.toHaveBeenCalled();
   writeFileSync(f.path, nextBytes); await restarted.host.start(request("next"));
-  expect(read).toHaveBeenCalledTimes(1); expect(view(f.requests[2]).text).toContain("Next event view.");
-  expect(f.requests[2].instructions).toBe(original.instructions);
+  expect(read).toHaveBeenCalledTimes(1); expect(view(f.requests[3]).text).toContain("Next event view.");
+  expect(f.requests[3].instructions).toBe(original.instructions);
 });
 
 it("filters poisoned notes and omits an over-capacity memory from scheduled input without changing its bytes", async () => {
@@ -128,7 +129,7 @@ it("filters poisoned notes and omits an over-capacity memory from scheduled inpu
   expect(readFileSync(f.path, "utf8")).toBe(poisoned);
   writeFileSync(f.path, oversized);
   await f.host.start(request("oversized")); const omitted = view(f.requests[1]);
-  expect(omitted.text).toContain("[NOT LOADED:"); expect(omitted.text).toContain("the owner can review and repair it in their conversation");
+  expect(omitted.text).toContain("x".repeat(4000));
   expect(omitted.text).not.toContain(oversized); expect(omitted).toMatchObject({ blocked: 0, overCapacity: true });
   expect(readFileSync(f.path, "utf8")).toBe(oversized);
 });

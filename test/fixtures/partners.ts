@@ -174,7 +174,7 @@ export async function partnersFixture(cleanup: Array<() => unknown>, options: { 
     /** The admission Router gave the owner's turn the Host is running, for calling the partners tool as that turn. */
     admission: async (turn: Turn) => {
       const sessions = (await f.service.runtime(turn.agentId)).extension!.sessions!;
-      const run = sessions.list().flatMap(session => session.runs).find(item => item.runId === turn.runId)!;
+      const run = await until(() => sessions.list().flatMap(session => session.runs).find(item => item.runId === turn.runId), "Router run claim");
       return { kind: "owner" as const, owner: "@alice:example.test", agentId: turn.agentId, reference: run.taskId };
     },
     /** Let partner deliveries run for a while, for asserting that something did not happen. */

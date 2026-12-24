@@ -146,7 +146,13 @@ export class SessionHistory {
   append(owner: string, agent: string, session: string, source: string, text: string) {
     if(this.erased(owner,agent,session))return;
     this.assertOwned(owner, agent);
-    if (!text || Buffer.byteLength(text) > 2_000_000) return;
+    if (!text) return;
+    if (Buffer.byteLength(text) > 2_000_000) {
+      const chunks = text.match(/[\s\S]{1,500000}/gu)!;
+      this.store.transaction(() => chunks.forEach((chunk, index) =>
+        this.append(owner, agent, session, source + "#" + index, chunk)));
+      return;
+    }
     const id = createHash("sha256").update(JSON.stringify([owner, agent, session, source])).digest("hex");
     this.store.db.prepare(`INSERT INTO memory_history(id,owner,agent,session,source,text,created) VALUES(?,?,?,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET text=excluded.text`).run(id, owner, agent, session, source, text, new Date().toISOString());

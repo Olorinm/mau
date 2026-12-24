@@ -13,7 +13,7 @@ export const connectedAppsSchema = readClientSchema.extend({
 export const connectorAssignmentInput = z.object({ connections: z.array(connectionId).max(64) }).strict();
 export const connectedAppInput = z.object({ action: z.enum(["tools", "call"]), name: z.string().max(64).optional(),
   arguments: z.record(z.string(), z.unknown()).optional() }).strict();
-export const connectedAppDefinition = { name: "connected_apps", timeoutMs: 600_000,
+export const connectedAppDefinition = { name: "connected_apps", timeoutMs: null,
   description: "Use the connections assigned to this partner. List tools with action=tools, then call one with its name and arguments. The connector applies the owner's allow, ask or deny setting before execution. Requests for approval wait for the owner's decision.",
   inputSchema: z.toJSONSchema(connectedAppInput) };
 interface ConnectedAppScope { connections: string[]; operations?: string[] | undefined; }

@@ -84,6 +84,8 @@ export function readGuards(base: string, store?: DurableStore): OutboundGuards {
 
 export class OutboundGuards {
   private active = 0;
+  private readonly waiting: Array<() => void> = [];
+  private readonly supported = new WeakMap<Rule, Promise<z.infer<typeof capabilities>>>();
   private scanning = 0;
   constructor(
     private readonly entries: Rule[],
@@ -200,8 +202,8 @@ export class OutboundGuards {
     return (check) => this.run(entries, target, check);
   };
   private async run(entries: Rule[], target: OutboundTarget, check: OutboundCheck): Promise<"allow"> {
-    if (this.active >= 4) throw unavailable();
-    this.active++;
+    if (this.active >= 4) await new Promise<void>(resolve => this.waiting.push(resolve));
+    else this.active++;
     const deadline = Date.now() + 10000;
     let directory: string | undefined;
     try {
@@ -223,7 +225,13 @@ export class OutboundGuards {
       }
       for (const entry of entries) {
         const limit = Math.min(deadline, Date.now() + entry.timeoutMs);
-        const hello = capabilities.parse(await invoke(entry, { version: 1, operation: "capabilities" }, limit));
+        let pending = this.supported.get(entry);
+        if (!pending) {
+          pending = invoke(entry, { version: 1, operation: "capabilities" }, limit).then(value => capabilities.parse(value));
+          this.supported.set(entry, pending);
+          void pending.catch(() => this.supported.delete(entry));
+        }
+        const hello = await pending;
         if (!hello.operations.includes(check.operation)) throw unavailable();
         const result = decision.parse(await invoke(entry, { version: 1, ...check, target, payload }, limit));
         if (result.decision === "block") throw new OutboundBlockedError("policy_block", result.code);
@@ -236,7 +244,8 @@ export class OutboundGuards {
       try {
         if (directory) await rm(directory, { recursive: true, force: true });
       } finally {
-        this.active--;
+        const next = this.waiting.shift();
+        if (next) next(); else this.active--;
       }
     }
   }

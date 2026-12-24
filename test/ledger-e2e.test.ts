@@ -53,7 +53,7 @@ it("serves owner messages through /web history and the event socket to the ledge
   const chatId = `dm:${f.agent.id}`;
   const api = ledgerApi("alice", f.base + "/_agent-router/v1/web");
   const me = await api.me();
-  expect(me.limits).toMatchObject({ textBytes: 24_000 });
+  expect(me.limits).toMatchObject({ textBytes: 1_000_000 });
   expect(await api.openDm(f.agent.id)).toMatchObject({ chatId, kind: "dm" });
   // A message stored by another client of the same owner (another tab): read from history, then pushed live.
   const elsewhere = (text: string) => api.send(chatId, { idempotencyKey: newIdempotencyKey(), text });

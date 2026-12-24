@@ -18,7 +18,7 @@ export interface FeishuApplication { appId: string; appSecret: string; domain: "
 const operationIdSchema = z.string().regex(/^[A-Za-z0-9-]{1,64}$/);
 const operationViewSchema = z.object({ id: z.string(), owner: z.string(), agentId: z.string(), connectionId: z.string(), tool: z.string(),
   digest: z.string().regex(/^[0-9a-f]{64}$/), status: z.enum(["pending", "executing", "completed", "failed", "uncertain", "denied", "expired"]),
-  summary: z.string().max(4000), input: z.unknown(), createdAt: z.string(), expiresAt: z.string(),
+  summary: z.string(), input: z.unknown(), createdAt: z.string(), expiresAt: z.string().nullable(),
   outcome: z.record(z.string(), z.unknown()).optional() }).passthrough();
 export type OperationView = z.infer<typeof operationViewSchema>;
 const settingSchema = z.enum(["allow", "ask", "deny"]);

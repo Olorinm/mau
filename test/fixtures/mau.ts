@@ -121,10 +121,10 @@ export async function mauFixture(cleanup: Array<() => unknown>, serving: { webRo
         // A Host with one runtime describes it whatever is asked for; one with several answers for the one named.
         const runtimeId = serving.runtimes ? String(JSON.parse(String(init?.body)).runtimeId) : "personal";
         if (runtimeId !== "personal" && !serving.runtimes?.[runtimeId]) return Response.json({ error: "runtime_not_found" }, { status: 404 });
-        return Response.json({ id: runtimeId, cwd: "/home/user/workspace", available: true, ...(runtimeId === "personal" ? serving.runtime : serving.runtimes![runtimeId]) });
+        return Response.json({ id: runtimeId, cwd: "/home/user/workspace", available: true, ...(runtimeId === "personal" ? { ...serving.runtime, ...serving.runtimes?.personal } : serving.runtimes![runtimeId]) });
       }
       if (url.pathname.endsWith("/runtimes"))
-        return Response.json({ runtimes: [{ id: "personal" }, ...Object.entries(serving.runtimes ?? {}).map(([id, runtime]) => ({ id, ...runtime }))] });
+        return Response.json({ runtimes: [{ id: "personal", ...serving.runtime, ...serving.runtimes?.personal }, ...Object.entries(serving.runtimes ?? {}).filter(([id]) => id !== "personal").map(([id, runtime]) => ({ id, ...runtime }))] });
       if (serving.host) return serving.host(url, init);
       return Response.json({ error: "fixture_unknown_path" }, { status: 404 });
     },
@@ -136,7 +136,7 @@ export async function mauFixture(cleanup: Array<() => unknown>, serving: { webRo
     stateDirectory: "state",
     runtimes: serving.hostConfigRuntimes ?? [
       { id: "personal", kernel: "codex", cwd: "/home/user/workspace" },
-      ...Object.entries(serving.runtimes ?? {}).filter(([, runtime]) => !runtime.permissionVariant).map(([id, runtime]) => ({ id, kernel: runtime.kernel, cwd: "/home/user/workspace" })),
+      ...Object.entries(serving.runtimes ?? {}).filter(([id]) => id !== "personal").map(([id, runtime]) => ({ id, kernel: runtime.kernel, cwd: "/home/user/workspace" })),
     ],
   });
   const access = await accessIssuer(cleanup);

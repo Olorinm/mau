@@ -95,8 +95,8 @@ it("a restarted Host log is not replayed and failed deliveries are retried", asy
   expect(f.deliver).toHaveBeenLastCalledWith({ eventId: "wake-retry-turn", targetSessionId: "c-main", text: "Done" });
 });
 
-it("running native threads keep the environment awake up to a bounded window; unready environments are skipped", async () => {
-  const f = fixture({ keepAliveMs: 60_000 });
+it("running native threads keep the environment awake until idle; unready environments are skipped", async () => {
+  const f = fixture();
   await f.relay.tick();
   f.push(status("thread-child", "active"));
   await f.relay.tick();
@@ -104,12 +104,12 @@ it("running native threads keep the environment awake up to a bounded window; un
   f.advance(30_000); await f.relay.tick();
   expect(f.touch).toHaveBeenCalledTimes(2);
   f.advance(31_000); await f.relay.tick();
-  expect(f.touch).toHaveBeenCalledTimes(2);
+  expect(f.touch).toHaveBeenCalledTimes(3);
   f.push(status("thread-child", "idle"));
   await f.relay.tick();
   f.push(status("thread-child", "active"));
   await f.relay.tick();
-  expect(f.touch).toHaveBeenCalledTimes(3);
+  expect(f.touch).toHaveBeenCalledTimes(4);
 
   f.state.ready = false;
   const calls = f.touch.mock.calls.length;

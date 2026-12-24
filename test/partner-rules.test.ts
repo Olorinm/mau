@@ -124,7 +124,7 @@ it("refuses at once a message to a partner that cannot be woken, and enforces me
     instruction: expect.stringContaining("Nothing was sent") });
   expect(f.messages()).toEqual([]);
   await call({ recruit: { name: "trip", duty } });
-  expect(await call({ message: { to: "trip", text: "x".repeat(16_001) } })).toMatchObject({ isError: true, error: "partner_message_too_large", limitBytes: 16_000 });
+  expect(await call({ message: { to: "trip", text: "x".repeat(26_001) } })).toMatchObject({ status: "sent" });
   expect((await call({ message: { to: "trip", text: "Read the notes." } })).status).toBe("sent");
   end(turn);
 }, 60_000);
@@ -270,7 +270,7 @@ it("works only from the owner's private conversation: other owner turns read the
   expect(f.service.agents(alice)).toHaveLength(1); expect(f.messages()).toEqual([]);
 }, 60_000);
 
-it("refuses a further message when four of a sender's messages wait for replies, and does not queue it", async () => {
+it("queues additional messages while four replies are outstanding", async () => {
   const f = await partnersFixture(cleanup), end = f.hold();
   const { turn, call } = await ownerTurn(f, f.agent.id);
   await call({ recruit: { name: "trip", duty } });
@@ -284,13 +284,11 @@ it("refuses a further message when four of a sender's messages wait for replies,
   expect(sent.map(result => result.status)).toEqual(["sent", "sent", "sent", "sent"]);
   expect((await call({ roster: {} })).partners).toMatchObject([{ name: "trip", status: "working", waiting: { messages: 4 } }]);
   expect(await f.mau.partners.turnContext(admitted, true, "session")).toEqual({});
-  expect(await send("Question 5")).toMatchObject({ isError: true, error: "partner_message_limit_reached",
-    waiting: sent.map(result => ({ messageId: result.messageId, to: "trip" })), instruction: expect.stringContaining("Nothing was queued") });
+  expect(await send("Question 5")).toMatchObject({ status: "sent" });
   expect(await call({ recruit: { name: "more", duty: "Helps" } })).toMatchObject({ status: "recruited" });
-  expect(await call({ message: { to: "more", text: "Question 6" } })).toMatchObject({ isError: true, error: "partner_message_limit_reached" });
-  expect(f.messages()).toHaveLength(4);
-  expect((await call({ roster: {} })).waitingForReplies).toHaveLength(4);
-  expect((await f.api("/partners")).data.data.find((partner: { name: string }) => partner.name === "trip")).toMatchObject({ status: "working", waiting: { messages: 4, approvals: 0 } });
+  expect(await call({ message: { to: "more", text: "Question 6" } })).toMatchObject({ status: "sent" });
+  expect(f.messages()).toHaveLength(6);
+  expect((await call({ roster: {} })).waitingForReplies).toHaveLength(6);
   // The partner handles them one after another in its conversation. When one has ended, there is room again.
   const first = await f.turnOf(f.partner("trip").id);
   end(first, "Answer 1");

@@ -38,7 +38,7 @@ import {
   type PartnerFileChange,
   type PermissionMode,
 } from "../api/client";
-import { changePermissionMode, permissionOptions, permissionLabel } from "./permission-mode";
+import { permissionOptions, permissionLabel } from "./permission-mode";
 import { ApiError } from "../api/http";
 import type { Session } from "../api/session";
 import { errorMessage, failureMessage, useI18n } from "../i18n";
@@ -292,7 +292,7 @@ export function AgentDetail(props: {
     onError: (error) => { choosePixelAvatar(agent.id, props.summary.figure ?? undefined); failed(error); },
   });
   const setPermission = useMutation({
-    mutationFn: (mode: PermissionMode) => changePermissionMode(mau, agent.id, mode, confirm, t, kernel),
+    mutationFn: (mode: PermissionMode) => mau.editAgent(agent.id, { permissionMode: mode }),
     onSuccess: (updated, mode) => {
       if (!updated) return;
       queries.setQueryData<AgentSummary[]>(["agents", props.session.owner], (list) =>

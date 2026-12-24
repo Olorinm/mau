@@ -191,11 +191,9 @@ was sent in:
   operation's summary, its connection and its arguments, with 批准这次操作 and 拒绝这次操作. That text is what a channel
   shows; the card also carries the same as members (`card.display.partnerApproval`: `partner`, `from`, `messageId`,
   `summary`, `connection`, `arguments`), from which the console words the card in the interface language. Arguments
-  are never shortened: an operation whose summary and arguments do not fit the card (3500 characters) is refused
-  with `approval_too_long_to_display` before any card is shown.
+  can be expanded in full. Approval verifies the digest of the complete operation.
 - The partner's tool call waits. Approval runs the operation once with the grant bound to what the card showed, and
-  the result goes to the partner. A refusal returns `owner_denied`. No answer before the call's deadline is a refusal
-  (`reason: approval_expired`).
+  the result goes to the partner. A refusal returns `owner_denied`. There is no default deadline while the owner decides. Ending a run withdraws its open requests.
 - The card is withdrawn when the partner's call is cancelled and when its turn ends; the operation is denied.
 - When the owner cannot be asked there (the sender or its conversation is gone, the card cannot be recorded), the
   call fails at once with `owner_approval_unavailable` and the operation is denied. It is never left waiting.

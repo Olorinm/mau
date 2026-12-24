@@ -26,12 +26,13 @@ const feishuDefinition = { name: "feishu_bot_read", timeoutMs: 90_000,
   description: "Read Feishu resources using the existing bot's permissions through the server-side official CLI. Start with args=[\"skills\",\"read\",\"lark-shared\"] and the relevant domain skill, or args=[\"--help\"]. Inspect a command with args=[\"schema\",\"drive files list\"]. Avoid the full schema catalog. Pass args without the executable, --as, --profile, shell syntax or local paths. Writes are refused. Sending replies/files in the current conversation uses the separate channel tool.",
   inputSchema: z.toJSONSchema(feishuInput) };
 type BotReader = Pick<FeishuBotReader, "read">;
-// Native tool catalogs are frozen per session, so older sessions still list removed tools.
+// Older Codex threads may still offer removed dynamic tools.
 // Answer those calls at once instead of leaving them pending until Host's deadline.
 const sameTool = (definition: Pick<HostTool, "name" | "namespace">, call: HostCall) =>
   definition.name === call.name && (definition.namespace ?? null) === (call.namespace ?? null);
 /** What the product grants a turn that a partner's message started, beyond its tool grants. */
 export interface PartnerAuthority {
+  /** Host wall-clock budget for a long continuation in an owner thread. */
   /** Connected-app writes can ask the owner, as in the owner's turn the message came from. */
   write: boolean;
   /** Where the owner is asked when the turn itself has no owner conversation to ask in. */
@@ -48,6 +49,7 @@ export interface PartnerTools {
    * Roster changes and session continuation. `tools` names the session's original product tools.
    */
   turnContext?(admission: RunAdmission, sessionId: string, tools: string[]): Promise<Record<string, unknown>>;
+  inheritMemory?(source: string, target: string): void;
   inheritRoster?(source: string, target: string): void;
   /** Defined only for a turn a partner's message started: one that handles the message, or one that hands its result over. */
   authority?(admission: RunAdmission): PartnerAuthority | undefined;
@@ -57,7 +59,7 @@ export interface PartnerTools {
   finish?(admission: RunAdmission, completed: boolean): Promise<void>;
   /** The result of a call of one of these tools has reached the Host. */
   delivered?(name: string, admission: RunAdmission, callId: string): void;
-  execute(name: string, input: unknown, admission: RunAdmission, callId: string, runId: string, sessionTools?: () => HostTool[]): Promise<unknown>;
+  execute(name: string, input: unknown, admission: RunAdmission, callId: string, runId: string): Promise<unknown>;
 }
 type CurrentInstructions = (base: string, catalog: readonly HostTool[]) => string;
 export class BusinessTools {
@@ -98,7 +100,7 @@ export class BusinessTools {
   private skills?: (agentId: string, owner: string, binding: string) => Promise<unknown>;
   /** The connectors' skills and CLI commands are brought into the environment before a run starts. */
   setSkills(sync: (agentId: string, owner: string, binding: string) => Promise<unknown>) { this.skills = sync; }
-  host(agentId: string, owner: string, binding: string, http: ServiceHttp, instructions?: CurrentInstructions): HostPort {
+  host(agentId: string, owner: string, binding: string, http: ServiceHttp, instructions?: CurrentInstructions, permission?: () => string): HostPort {
     const entry = this.readers.get(agentId);
     const bot = entry?.owner === owner ? entry.reader : undefined, appReader = this.apps?.reader(agentId, owner);
     const partner = this.partnerTools?.(agentId, owner);
@@ -106,6 +108,7 @@ export class BusinessTools {
     if (!bot && !appReader && !partner) {
       const host = new SandboxHost(http);
       host.currentInstructions = instructions;
+      host.permission = permission;
       if (prepare) host.beforeStart = prepare;
       return host;
     }
@@ -120,6 +123,7 @@ export class BusinessTools {
         ...(this.ownerPrivate ? { ownerPrivate: this.ownerPrivate } : {}),
         ...(files ? { files: () => files(agentId, binding) } : {}) } : undefined);
     host.currentInstructions = instructions;
+    host.permission = permission;
     if (prepare) host.beforeStart = prepare;
     return host;
   }
@@ -134,7 +138,7 @@ export interface SitePort { allowSite(owner: string, connection: string, site: s
  */
 interface SiteRequest {
   desk?: string; status: "open" | "decided" | "running" | "closed"; choice?: "task" | "always" | "deny";
-  runId: string; callId: string; deadlineAt: string; owner: string; agentId: string; connections: string[];
+  runId: string; callId: string; deadlineAt: string | null; owner: string; agentId: string; connections: string[];
   connection: string; site: string; command: string; task: string;
   name: string; arguments: Record<string, unknown>; scope?: { connections: string[]; operations?: string[] | undefined }; write: boolean;
 }
@@ -165,9 +169,10 @@ const approvalUnavailableHere = (refusal: Record<string, unknown>) => {
     instruction: "The owner cannot approve here. Do not retry in this task; tell the owner it needs their approval in their own conversation, or that they can allow it in Mau's connector settings." };
 };
 const approvalRequired = z.object({ status: z.literal("approval_required"), operationId: z.string().min(1).max(64),
-  expiresAt: z.string().optional() }).passthrough();
+  expiresAt: z.string().nullable().optional() }).passthrough();
 class SandboxHost extends HttpAgentHost {
   currentInstructions?: CurrentInstructions | undefined;
+  permission?: (() => string) | undefined;
   beforeStart?: () => Promise<unknown>;
   override async start(input: Parameters<HostPort["start"]>[0]) {
     return this.submit({ ...input, instructions: this.currentInstructions?.(input.instructions, []) ?? input.instructions });
@@ -175,7 +180,8 @@ class SandboxHost extends HttpAgentHost {
   protected async submit(input: Parameters<HostPort["start"]>[0]) {
     await this.beforeStart?.().catch((error: unknown) => console.warn(JSON.stringify({ event: "agent_skills_sync_failed",
       error: error instanceof Error ? error.message : "unknown" })));
-    return super.start(input);
+    const mode = this.permission?.();
+    return super.start(mode && mode !== "default" ? { ...input, settings: { ...input.settings, permissionMode: mode } } : input);
   }
 }
 
@@ -202,9 +208,10 @@ export class BusinessHost extends SandboxHost {
     const admission = this.admission(supplied);
     if (supplied && !admission) throw new RouterError("business_run_admission_invalid", 403);
     const requestId = input.requestKey ? `${this.scope}:${input.runtimeId}:${input.requestKey}` : undefined;
-    const hash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+    const { sessionId, mode, input: text, inputItems, toolOutput, files, attachments } = request;
+    const hash = createHash("sha256").update(JSON.stringify({ sessionId, mode, text, inputItems, toolOutput,
+      files: files?.map(file => file.attachmentId), attachments })).digest("hex");
     const sessionKey = `${this.scope}:${input.sessionId}`;
-    /** The session's product tools: the ones it began with, or for a new session the ones this turn is admitted to. */
     const partnerTurn = admission && this.partner?.authority?.(admission);
     const catalog = () => {
       // A partner's message opens the same session an owner's message would: the whole catalog. Calls stay bound to the run's grants.
@@ -220,20 +227,16 @@ export class BusinessHost extends SandboxHost {
           return { ...tool, description: "Consult permitted colleagues. Choose roster, message or discuss. End the turn after sending.",
             inputSchema: { ...schema, properties: { roster, message, discuss } } };
         }) : [])];
-      return this.store.get<typeof proposed>("business_session_catalog", sessionKey) ?? proposed;
+      return proposed;
     };
-    const fixedInstructions = (added: ReturnType<typeof catalog>) => {
-      const frozen = this.store.get<string>("business_session_instructions", sessionKey);
-      if (frozen !== undefined) return frozen;
-      // Earlier releases persisted only the memory portion of the session.
-      const previous = this.store.get<string>("business_session_memory", sessionKey);
-      const snapshot = previous === undefined && admission ? this.partner?.context(admission, input.input, sessionKey) : undefined;
-      const memory = previous ?? (snapshot && typeof snapshot === "object" && "text" in snapshot && typeof snapshot.text === "string" ? snapshot.text : "");
+    const instructionsFor = (added: ReturnType<typeof catalog>) => {
+      const snapshot = admission ? this.partner?.context(admission, input.input, sessionKey) : undefined;
+      const memory = snapshot && typeof snapshot === "object" && "text" in snapshot && typeof snapshot.text === "string" ? snapshot.text : "";
       const duty = this.currentInstructions?.(request.instructions, added) ?? request.instructions;
       return [duty, memory].filter(Boolean).join("\n\n");
     };
     const prepare = (added: ReturnType<typeof catalog>, told: Record<string, unknown>) => {
-      const instructions = fixedInstructions(added);
+      const instructions = instructionsFor(added);
       // Admission is consumed here; native model input cannot grant itself access.
       const scheduledMemory = admission?.kind === "schedule" ? this.partner?.scheduledContext?.(admission) : undefined;
       let toolOutput = request.toolOutput;
@@ -249,7 +252,8 @@ export class BusinessHost extends SandboxHost {
       const context = request.context;
       const base = context == null ? {} : typeof context === "object" && !Array.isArray(context) ? context : { data: context };
       // Consume the web command before native kernels can interpret it as a slash command of their own.
-      const forwarded = { ...request, ...(told.discussion ? { input: discussionQuestion(request.input) ?? request.input } : {}),
+      const forwarded = { ...request, ...(admission?.expiresAt && { deadlineAt: admission.expiresAt }),
+        ...(told.discussion ? { input: discussionQuestion(request.input) ?? request.input } : {}),
         instructions, ...(added.length ? { tools: [...(request.tools ?? []), ...added] } : {}),
         ...(toolOutput ? { toolOutput } : {}),
         ...(Object.keys(extra).length ? { context: { ...base, ...extra } } : {}) };
@@ -257,7 +261,7 @@ export class BusinessHost extends SandboxHost {
         ...(admission ? { admission } : {}) };
     };
     let selected = requestId ? this.store.get<ReturnType<typeof prepare>>("business_run_requests", requestId) : undefined;
-    if (selected && selected.hash !== hash) throw new RouterError("business_run_request_conflict", 409);
+    if (selected && selected.hash !== hash && selected.hash !== createHash("sha256").update(JSON.stringify(input)).digest("hex")) throw new RouterError("business_run_request_conflict", 409);
     if (!selected) {
       // What the turn is told is read once, with its first request; a retry sends what was saved.
       const added = catalog();
@@ -270,19 +274,12 @@ export class BusinessHost extends SandboxHost {
     }
     // The request journal serializes metadata. Reattach only the live Router stream handles on retry.
     const run = await this.submit(request.files?.length ? { ...selected.request, files: request.files } : selected.request);
-    this.freezeSession(sessionKey, selected.request.instructions, selected.added);
     this.saveGrant(run.id, selected.admission);
     // Only an owner's turn has a human's input. Delivered input is a tool output, or text for a runtime that takes no tool output.
     this.store.set("business_turn_inputs", `${this.scope}:${run.id}`, { sessionKey, sessionId: input.sessionId,
       input: input.toolOutput ? JSON.stringify(input.toolOutput) : input.input, inputRole: delivered(selected.admission, input.toolOutput) ? "tool" : "user" });
     await this.observed(run);
     return run;
-  }
-  private freezeSession(key: string, instructions: string, tools: unknown) {
-    this.store.transaction(() => {
-      this.store.insert("business_session_instructions", key, instructions);
-      this.store.insert("business_session_catalog", key, tools);
-    });
   }
   override async findRun(runtimeId: string, requestKey: string) {
     const run = await super.findRun(runtimeId, requestKey);
@@ -291,7 +288,6 @@ export class BusinessHost extends SandboxHost {
         "business_run_requests", `${this.scope}:${runtimeId}:${requestKey}`);
       if (pending) {
         if (run.runtimeId !== runtimeId || run.sessionId !== pending.request.sessionId) throw new RouterError("business_run_scope_mismatch", 409);
-        this.freezeSession(pending.sessionKey, pending.request.instructions, pending.added);
         this.store.set("business_turn_inputs", `${this.scope}:${run.id}`, { sessionKey: pending.sessionKey, sessionId: pending.request.sessionId,
           input: pending.request.toolOutput ? JSON.stringify(pending.request.toolOutput) : pending.request.input, inputRole: delivered(pending.admission, pending.request.toolOutput) ? "tool" : "user" });
         this.saveGrant(run.id, pending.admission);
@@ -353,11 +349,7 @@ export class BusinessHost extends SandboxHost {
       throw error;
     });
     if (input.action === "fork" && input.sessionId && input.targetSessionId) {
-      // A native fork inherits the exact prompt and catalog. Permissions are checked per run.
-      for (const collection of ["business_session_catalog", "business_session_instructions", "business_session_memory"]) {
-        const value = this.store.get(collection, `${this.scope}:${input.sessionId}`);
-        if (value !== undefined) this.store.set(collection, `${this.scope}:${input.targetSessionId}`, value);
-      }
+      this.partner?.inheritMemory?.(`${this.scope}:${input.sessionId}`, `${this.scope}:${input.targetSessionId}`);
       // A fork at an earlier entry may predate the last roster sent to the source.
       if (!input.entryId && !input.beforeEntryId) this.partner?.inheritRoster?.(input.sessionId, input.targetSessionId);
     }
@@ -409,20 +401,26 @@ export class BusinessHost extends SandboxHost {
               if (productTool && prior.result !== undefined) delivered = () => this.partner?.delivered?.(call.name, admission, call.id);
             } else {
             // A call past its deadline is not started. One that waits for the owner is ended by its approval record above.
-            if (!(Date.parse(call.deadlineAt) > Date.now())) throw new Error("business_tool_not_authorized");
+            if (call.deadlineAt !== null && !(Date.parse(call.deadlineAt) > Date.now())) throw new Error("business_tool_not_authorized");
             const scheduleKey = this.partner?.scheduleId?.(admission);
             const count = scheduleKey ? this.store.get<number>("schedule_calls", scheduleKey) ?? 0 : grant.count;
-            if (count >= (admission.maxToolCalls ?? 1000)) throw new Error("business_tool_budget_exhausted");
+            if (admission.maxToolCalls !== undefined && count >= admission.maxToolCalls) throw new Error("business_tool_budget_exhausted");
             this.store.transaction(() => {
               if (scheduleKey) this.store.set("schedule_calls", scheduleKey, count + 1);
-              this.store.set("business_runs", grantKey, { ...grant, count: grant.count + 1 });
+              else if (admission.maxToolCalls !== undefined) this.store.set("business_runs", grantKey, { ...grant, count: count + 1 });
               this.store.set("business_call_receipts", receiptKey, { hash });
             });
             if (productTool) {
-              result = await this.partner!.execute(call.name, call.input, admission, call.id, id, () => {
-                const key = this.store.get<{ sessionKey: string }>("business_turn_inputs", grantKey)?.sessionKey;
-                return key ? this.store.get<HostTool[]>("business_session_catalog", key) ?? [] : [];
-              });
+              const read = call.name === "session_search" && z.object({ action: z.literal("read"),
+                sessionId: z.string().startsWith("result:"), textOffset: z.number().int().nonnegative().default(0) }).safeParse(call.input);
+              if (read && read.success) {
+                const { sessionId, textOffset } = read.data;
+                const receipt = this.store.get<{ result?: unknown }>("business_call_receipts", `${grantKey}:${sessionId.slice(7)}`);
+                const text = JSON.stringify(receipt?.result);
+                const end = textOffset + 32_768;
+                result = text ? { text: text.slice(textOffset, end), ...(end < text.length && { nextOffset: end }) }
+                  : { isError: true, error: "result_not_found" };
+              } else result = await this.partner!.execute(call.name, call.input, admission, call.id, id);
               delivered = () => this.partner?.delivered?.(call.name, admission, call.id);
             } else if (call.name === connectedAppDefinition.name) {
               const parsed = connectedAppInput.safeParse(call.input);
@@ -483,7 +481,11 @@ export class BusinessHost extends SandboxHost {
     const { [IMAGE_ITEMS]: _images, ...visible } = result && typeof result === "object" && !Array.isArray(result) ? result as Record<string, unknown> : { value: result };
     const body = result && typeof result === "object" && !Array.isArray(result) ? visible : result;
     let text = JSON.stringify(body);
-    if (text.length > 1_000_000) text = JSON.stringify({ isError: true, error: "business_result_too_large", instruction: "Narrow the query." });
+    if (Buffer.byteLength(text) > 1_000_000) {
+      // The immutable receipt precedes delivery. Read pages only within this run's grant.
+      text = JSON.stringify({ reference: "result:" + callId, bytes: Buffer.byteLength(text),
+        instruction: "In this run use session_search with action=read, sessionId=reference and textOffset=nextOffset for each following page." });
+    }
     const value = { success: !(body as any)?.isError && !["failed", "uncertain", "unconfirmed", "unknown"].includes((body as any)?.status),
       contentItems: [{ type: "inputText" as const, text }, ...images.map(imageUrl => ({ type: "inputImage" as const, imageUrl }))] };
     try { await super.resolve(runId, callId, value); }
@@ -584,12 +586,12 @@ export class BusinessHost extends SandboxHost {
       if (value.status !== "open") { void this.settleSite(id).catch(() => undefined); continue; }
       if (!callPending(value, hostCalls)) {
         if (value.desk) await this.desk(runId)?.withdraw(value.desk).catch(() => undefined);
-        if (this.decideSite(id, "deny")) await this.settleSite(id, "expired").catch(() => undefined);
+        transition<SiteRequest>(this.store, "browser_site_requests", id, "open", "closed");
         continue;
       }
       if (value.desk) {
         const choice = await this.desk(runId)?.choice?.(value.desk).catch(() => undefined);
-        if (choice && this.decideSite(id, choice === "task" || choice === "always" ? choice : "deny")) await this.settleSite(id);
+        if ((choice === "task" || choice === "always" || choice === "deny") && this.decideSite(id, choice)) await this.settleSite(id);
         continue;
       }
       cards.push({ id: SITE_PREFIX + value.callId, runId, kind: "interaction", name: handoffMethod, status: "pending", deadlineAt: value.deadlineAt,
@@ -600,18 +602,14 @@ export class BusinessHost extends SandboxHost {
   private decideSite(id: string, choice: NonNullable<SiteRequest["choice"]>) {
     return transition<SiteRequest>(this.store, "browser_site_requests", id, "open", "decided", { choice });
   }
-  /** The owner's choice on a site card. Anything but the two allowing choices, a typed line included, is a refusal. */
   private async answerSite(runId: string, callId: string, result: unknown) {
     const id = `${this.scope}:${runId}:${callId}`, record = this.store.get<SiteRequest>("browser_site_requests", id);
     if (!record || record.desk || record.status !== "open") return;
-    const answer = siteAnswer(result), choice = answer === SITE_CHOICES.task ? "task" : answer === SITE_CHOICES.always ? "always" : "deny";
-    // A permission is recorded only for a command that still waits for it.
-    const live = callPending(record, await super.calls(runId));
-    if (!this.decideSite(id, live ? choice : "deny")) return;
-    // Recording the permission and running the command again happen outside Router's input handling.
-    void this.settleSite(id, live ? undefined : "expired").catch(() => undefined);
-    // Router routes the owner's next chat line to an open card; hand that text to the Agent instead of dropping it.
-    if (answer && !Object.values(SITE_CHOICES).includes(answer as never)) await super.steer(runId, answer).catch(() => undefined);
+    const answer = siteAnswer(result);
+    const choice = answer === SITE_CHOICES.task ? "task" : answer === SITE_CHOICES.always ? "always" : answer === SITE_CHOICES.deny ? "deny" : undefined;
+    if (!choice) throw new RouterError("invalid_site_choice", 400);
+    if (callPending(record, await super.calls(runId)) && this.decideSite(id, choice))
+      void this.settleSite(id).catch(() => undefined);
   }
   private settleSite(id: string, reason?: string): Promise<void> {
     return this.siteWork.run(id, () => this.settleSiteOnce(id, reason));
@@ -649,6 +647,12 @@ export class BusinessHost extends SandboxHost {
     try {
       return await finishBrowser(found.tool, outcome, this.apps?.files, handoff => {
         const key = `${this.scope}:${call.runId}:${call.id}`;
+        if (found.tool === "handoff_status") {
+          for (const {id, value} of this.store.entriesByStatus<Handoff>("browser_handoffs", ["open"])) {
+            if (id.startsWith(`${this.scope}:${call.runId}:`) && value.handoffId === handoff.handoffId && value.connection === found.connection)
+              transition<Handoff>(this.store, "browser_handoffs", id, "open", "closed");
+          }
+        }
         this.store.insert("browser_handoffs", key, { ...handoff, connection: found.connection, runId: call.runId, callId: call.id, status: "open" } satisfies Handoff);
       });
     } catch (error) {
@@ -660,7 +664,7 @@ export class BusinessHost extends SandboxHost {
     const prefix = `${this.scope}:${runId}:`, cards: HostCall[] = [];
     for (const { id, value } of this.store.entriesByStatus<Handoff>("browser_handoffs", ["open"])) {
       if (!id.startsWith(prefix)) continue;
-      if (Date.parse(value.expiresAt) <= Date.now()) { transition<Handoff>(this.store, "browser_handoffs", id, "open", "closed"); continue; }
+      if (value.expiresAt && Date.parse(value.expiresAt) <= Date.now()) { transition<Handoff>(this.store, "browser_handoffs", id, "open", "closed"); continue; }
       cards.push({ id: HANDOFF_PREFIX + value.callId, runId, kind: "interaction", name: handoffMethod, status: "pending", deadlineAt: value.expiresAt,
         input: handoffCardInput(value, handoffCancel) });
     }
@@ -669,7 +673,7 @@ export class BusinessHost extends SandboxHost {
   private async answerHandoff(runId: string, callId: string, result: unknown) {
     const key = `${this.scope}:${runId}:${callId}`;
     const handoff = transition<Handoff>(this.store, "browser_handoffs", key, "open", "closed");
-    if (!handoff || Date.parse(handoff.expiresAt) <= Date.now()) return;
+    if (!handoff || handoff.expiresAt && Date.parse(handoff.expiresAt) <= Date.now()) return;
     const answer = z.object({ answers: z.object({ handoff: z.object({ answers: z.array(z.string()).min(1) }) }) }).safeParse(result).data?.answers.handoff.answers[0];
     if (answer !== handoffCancel) {
       // Router routes the owner's next chat line to an open card; hand that text to the Agent instead of dropping it.

@@ -18,7 +18,7 @@ interface NativeRelayPort {
   touch(agentId: string): void;
   record?(owner: string, agentId: string, sessionId: string, source: string, text: string): void;
 }
-interface NativeRelayOptions { intervalMs?: number; keepAliveMs?: number; clock?: () => number }
+interface NativeRelayOptions { intervalMs?: number; clock?: () => number }
 
 const page = z.object({
   epoch: z.string(), cursor: z.number().int().nonnegative(), hasMore: z.boolean(), historyTruncated: z.boolean().optional(),
@@ -28,7 +28,7 @@ const turnSchema = z.object({ id: z.string().min(1), status: z.string().optional
   items: z.array(z.record(z.string(), z.unknown())).default([]) }).passthrough();
 interface Turn { agentId: string; owner: string; sessionId: string; threadId: string; turnId: string; text: string;
   status: "queued" | "delivered" | "managed" | "empty" | "failed"; attempts: number }
-interface Live { threads: Map<string, { sessionId: string | null; checkedAt: number }>; active: Set<string>; activeSince?: number }
+interface Live { threads: Map<string, { sessionId: string | null; checkedAt: number }>; active: Set<string>; }
 
 /**
  * Delivers Codex turns that Router did not start (a root woken by its subagent's result) to the
@@ -142,7 +142,7 @@ export class NativeRelay {
     return live.threads.get(threadId)!.sessionId;
   }
   private async drain() {
-    for (const { id, value: turn } of this.store.entriesByStatus<Turn>("native_relay_turns", ["queued"]).slice(0, 20)) {
+    for (const { id, value: turn } of this.store.entriesByStatus<Turn>("native_relay_turns", ["queued"])) {
       if (this.closed) return;
       try {
         if (!turn.text) { this.store.set("native_relay_turns", id, { ...turn, status: "empty" }); continue; }
@@ -155,25 +155,38 @@ export class NativeRelay {
         this.store.set("native_relay_turns", id, { ...turn, status: "delivered" });
       } catch {
         const attempts = turn.attempts + 1;
-        this.store.set("native_relay_turns", id, { ...turn, attempts, status: attempts >= 20 ? "failed" : "queued" });
+        if (attempts >= 20) {
+          try {
+            const work = await this.port.sessions(turn.owner, turn.agentId);
+            work.deliver({ eventId: `wake-failed-${turn.turnId}`, targetSessionId: turn.sessionId, text: "原生会话的回复未能同步，请在原会话中查看。" });
+            this.store.set("native_relay_turns", id, { ...turn, attempts, status: "failed" });
+            continue;
+          } catch { /* Keep the original available for reconciliation. */ }
+        }
+        this.store.set("native_relay_turns", id, { ...turn, attempts });
       }
     }
   }
   /** Router already answers turns it started; those appear in its recent Host run events. */
   private async managed(partner: NativeRelayPartner, work: WorkSessions, turn: Turn) {
-    const runs = work.getSession(turn.sessionId).runs.filter(run => run.runId).slice(-5);
+    const identity = JSON.stringify([turn.agentId, partner.operationId, turn.threadId, turn.turnId]);
+    if (this.store.get("native_relay_managed", identity)) return true;
+    const runs = work.getSession(turn.sessionId).runs.filter(run => run.runId);
     for (const run of runs) {
       const cached = this.store.get<string[]>("native_relay_run_turns", run.runId!);
       const turns = cached ?? await this.runTurns(this.port.host(partner), run.runId!, turn.threadId);
       if (!cached && run.phase === "finished") this.store.set("native_relay_run_turns", run.runId!, turns);
-      if (turns.includes(turn.turnId)) return true;
+      if (turns.includes(turn.turnId)) {
+        this.store.set("native_relay_managed", identity, run.runId);
+        return true;
+      }
     }
     return false;
   }
   private async runTurns(host: NativeRelayHost, runId: string, threadId: string) {
     const turns = new Set<string>();
     let after = 0;
-    for (let pages = 0; pages < 20; pages++) {
+    for (;;) {
       const result = await host.events(runId, after, 500);
       for (const { event } of result.events) {
         if (event.type !== "native.notification") continue;
@@ -184,14 +197,13 @@ export class NativeRelay {
         if (params?.threadId === threadId && id.success) turns.add(id.data.id);
       }
       if (!result.hasMore) break;
+      if (result.cursor <= after) throw new Error("native_relay_cursor_stalled");
       after = result.cursor;
     }
     return [...turns];
   }
   private keepAlive(agentId: string) {
     const live = this.live.get(agentId);
-    if (!live?.active.size) { if (live) delete live.activeSince; return; }
-    live.activeSince ??= this.clock();
-    if (this.clock() - live.activeSince <= (this.options.keepAliveMs ?? 2 * 60 * 60_000)) this.port.touch(agentId);
+    if (live?.active.size) this.port.touch(agentId);
   }
 }

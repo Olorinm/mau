@@ -80,6 +80,16 @@ export function parseApprovalCard(t: Translate, card: Card): ParsedApproval {
   };
 }
 
+export function ApprovalParameters({ parsed, open = false }: { parsed: ParsedApproval; open?: boolean }) {
+  const { t } = useI18n();
+  return parsed.codeText ? (
+    <details className="room-chat-tools" open={open}>
+      <summary>{t(parsed.connection ? "approvals.dock.arguments" : "approvals.dock.command")}</summary>
+      <pre className="thread-activity-row-full-detail">{parsed.codeText}</pre>
+    </details>
+  ) : null;
+}
+
 const statusKeys = {
   approved: "card.approved",
   answered: "card.approved",
@@ -202,7 +212,7 @@ export function ApprovalDock({
 
         <div className="room-chat-tools mau-approval-dock-body">
           {parsed.reason ? <div className="thread-activity-row-title">{parsed.reason}</div> : null}
-          {parsed.codeText ? <pre className="thread-activity-row-full-detail">{parsed.codeText}</pre> : null}
+          <ApprovalParameters key={card.cardId} parsed={parsed} open />
         </div>
 
         {card.choices.length && answer?.state !== "stale" ? (
@@ -296,8 +306,8 @@ export function ApprovalProcessGroup({
                         <PartnerAvatar seed={parsed.partner.id} fallbackName={parsed.partner.name} size={16} animated={false} />
                       ) : undefined}
                       title={title}
-                      {...(parsed.codeText ? { fullDetail: parsed.codeText } : {})}
                     />
+                    <ApprovalParameters parsed={parsed} />
                   </div>
                 );
               })}

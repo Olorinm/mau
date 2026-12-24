@@ -22,7 +22,7 @@ interface ApprovalRecord {
   /** Connector tool name the model asked connected_apps to call (`<connection>__<tool>`). */
   name: string; connections: string[];
   operationId: string; digest: string; inputDigest: string;
-  summary: string; card: unknown; deadlineAt: string;
+  summary: string; card: unknown; deadlineAt: string | null;
   /** The card is at a desk under this id instead of being a card of the run. */
   desk?: string;
   outcome?: unknown;
@@ -31,12 +31,6 @@ const stable = (value: unknown): string => JSON.stringify(value, (_key, item: un
   item && typeof item === "object" && !Array.isArray(item)
     ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
 const inputDigest = (value: unknown) => createHash("sha256").update(stable(value)).digest("hex");
-/**
- * The most characters an approval card shows, summary and arguments together. One message on the channels the owner
- * approves from carries it (Feishu text and cards take 4000, Telegram sends it as at most two messages) with room for
- * the choices. An operation that needs more is refused: the owner never approves what the card could not show.
- */
-export const APPROVAL_DISPLAY_LIMIT = 3500;
 /** Text with invisible and formatting characters (bidi overrides, zero-width, unusual spaces, control codes JSON does not escape) made visible. */
 const visible = (text: string) => text.replace(/[\u007f-\u009f\p{Cf}\p{Co}\p{Cn}\p{Zl}\p{Zp}]|(?! )\p{Zs}/gu,
   ch => `⟨U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`);
@@ -56,16 +50,15 @@ const denied = (record: ApprovalRecord, reason?: string) => ({ status: "failed",
 const deskId = (key: string) => `partner-approval-${createHash("sha256").update(key).digest("hex").slice(0, 40)}`;
 
 /**
- * A run ended: the desk cards it left unanswered are withdrawn and their operations denied. A card of a run needs
+ * A run ended: the desk cards it left unanswered are withdrawn. A card of a run needs
  * no such step, because Router closes the cards of a run that ended.
  */
 export async function closeRunApprovals(store: DurableStore, port: ApprovalPort, agentId: string, runId: string, withdraw: (deskId: string) => Promise<void>, scope?: string) {
   for (const { id, value } of store.entriesByStatus<ApprovalRecord>(collection, ["pending"])) {
     if (value.agentId !== agentId || value.runId !== runId || (scope ? !id.startsWith(`${scope}:${runId}:`) : !value.desk)) continue;
-    const closed = transition<ApprovalRecord>(store, collection, id, "pending", "settled", { outcome: denied(value, "run_ended") });
+    const closed = transition<ApprovalRecord>(store, collection, id, "pending", "settled", { outcome: { status: "failed", error: "run_ended", operationId: value.operationId } });
     if (!closed) continue;
     if (value.desk) await withdraw(value.desk).catch(() => undefined);
-    await port.deny(value.operationId).catch(() => undefined);
   }
 }
 
@@ -78,27 +71,19 @@ export class ConnectorApprovals {
    * A write returned approval_required. Bind the card to the connector's own view of the operation
    * (owner, Agent, tool, digest) so a later approval signs exactly what the owner saw.
    */
-  async request(call: HostCall, name: string, principal: { owner: string; agentId: string; connections: string[] }, pending: { operationId: string; expiresAt?: string | undefined },
+  async request(call: HostCall, name: string, principal: { owner: string; agentId: string; connections: string[] }, pending: { operationId: string; expiresAt?: string | null | undefined },
     desk?: ApprovalDesk) {
     const key = this.key(call.runId, call.id), prior = this.store.get<ApprovalRecord>(collection, key);
     if (prior) return prior.status === "settled" ? { settled: true as const } : { pending: true as const };
     const view = await this.port.operation(pending.operationId);
     if (!view || view.id !== pending.operationId || view.owner !== principal.owner || view.agentId !== principal.agentId || view.status !== "pending" ||
       !principal.connections.includes(view.connectionId) || browserToolName(view.connectionId, view.tool) !== name) {
-      if (view?.status === "pending") await this.port.deny(pending.operationId).catch(() => undefined);
       return { result: { status: "failed", error: "operation_unverifiable", operationId: pending.operationId } };
     }
     // What Router's card shows: the summary, then tool, connection and arguments as JSON.
     const summary = visible(view.summary), input = { tool: name, connection: view.connectionId, arguments: shown(view.input) };
-    const length = summary.length + 1 + JSON.stringify(input).length;
-    if (length > APPROVAL_DISPLAY_LIMIT) {
-      await this.port.deny(pending.operationId).catch(() => undefined);
-      return { result: { status: "failed", error: "approval_too_long_to_display", operationId: pending.operationId, length, limit: APPROVAL_DISPLAY_LIMIT,
-        instruction: "The operation needs the owner's approval and is too long to show to them in full, so it was not requested and did not run. " +
-          "Split it into smaller operations or shorten its arguments; do not ask the owner to approve it in chat." } };
-    }
     const deadlines = [view.expiresAt, call.deadlineAt, pending.expiresAt].map(value => Date.parse(value ?? "")).filter(Number.isFinite);
-    const deadlineAt = new Date(Math.min(...deadlines)).toISOString();
+    const deadlineAt = deadlines.length ? new Date(Math.min(...deadlines)).toISOString() : null;
     const record: ApprovalRecord = { status: "pending", runId: call.runId, callId: call.id, owner: principal.owner, agentId: principal.agentId,
       name, connections: principal.connections, operationId: view.id, digest: view.digest, inputDigest: inputDigest(view.input),
       summary, deadlineAt,
@@ -111,7 +96,6 @@ export class ConnectorApprovals {
     try { await desk.open({ id: record.desk!, summary, connection: view.connectionId, arguments: input.arguments, deadlineAt }); }
     catch {
       this.store.delete(collection, key);
-      await this.port.deny(pending.operationId).catch(() => undefined);
       return { result: { status: "failed", error: "owner_approval_unavailable", operationId: pending.operationId,
         instruction: "The owner could not be asked in the conversation this work came from, so the operation was not run. Do not retry it; say so in your answer." } };
     }
@@ -154,11 +138,12 @@ export class ConnectorApprovals {
   /** The owner's choice from Router's card. Unknown, decided or expired cards are ignored. */
   async decide(runId: string, syntheticId: string, result: unknown) {
     const callId = syntheticId.slice(APPROVAL_PREFIX.length), id = this.key(runId, callId);
-    const choice = z.object({ choice: z.enum(["once", "deny"]) }).passthrough().safeParse(result).data?.choice ?? "deny";
+    const choice = z.object({ choice: z.enum(["once", "deny"]) }).passthrough().safeParse(result).data?.choice;
+    if (!choice) throw new Error("invalid_approval_choice");
     const record = this.store.get<ApprovalRecord>(collection, id);
     if (!record || record.desk) throw new Error("approval_not_found");
     if (record.status === "pending")
-      this.transition(id, "pending", Date.parse(record.deadlineAt) <= Date.now() ? "expired" : choice === "once" ? "approved" : "denied");
+      this.transition(id, "pending", record.deadlineAt !== null && Date.parse(record.deadlineAt) <= Date.now() ? "expired" : choice === "once" ? "approved" : "denied");
     // Settlement runs outside Router's input handling; calls() awaits it on the next poll.
     void this.settle(id).catch(() => undefined);
   }
@@ -183,13 +168,12 @@ export class ConnectorApprovals {
   private async outcome(record: ApprovalRecord): Promise<unknown> {
     const view = await this.port.operation(record.operationId);
     if (record.status !== "approved") {
-      if (view?.status === "pending") await this.port.deny(record.operationId);
-      return denied(record, record.status === "expired" ? "approval_expired" : undefined);
+      if (record.status === "denied" && view?.status === "pending") await this.port.deny(record.operationId);
+      return record.status === "expired" ? { status: "failed", error: "approval_expired", operationId: record.operationId } : denied(record);
     }
     if (!view) return { status: "failed", error: "operation_not_found", operationId: record.operationId };
     if (view.digest !== record.digest || inputDigest(view.input) !== record.inputDigest || view.owner !== record.owner ||
       view.agentId !== record.agentId || browserToolName(view.connectionId, view.tool) !== record.name) {
-      if (view.status === "pending") await this.port.deny(record.operationId).catch(() => undefined);
       return { status: "failed", error: "operation_changed", operationId: record.operationId };
     }
     const terminal = (current: OperationView) => current.status === "completed" || current.status === "failed" || current.status === "uncertain"
@@ -205,7 +189,7 @@ export class ConnectorApprovals {
   }
   private unknownAfterDeadline(record: ApprovalRecord) {
     // Executing or unreachable: keep polling while the tool call can still be answered.
-    return Date.parse(record.deadlineAt) + 300_000 <= Date.now()
+    return record.deadlineAt !== null && Date.parse(record.deadlineAt) + 300_000 <= Date.now()
       ? { status: "uncertain", error: "approval_outcome_unknown", operationId: record.operationId,
         instruction: "The approved operation may have run. Check it with operation_status before any retry." } : undefined;
   }

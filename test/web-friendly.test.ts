@@ -177,7 +177,7 @@ it.skipIf(!existsSync(webRoot + "index.html")).each(["light", "dark"] as const)(
   async (theme) => {
     const f = await partnersFixture(cleanup, {
       webRoot,
-      runtimes: { "personal--bypass": { available: true, permissionVariant: { mode: "bypass", baseId: "personal" } } },
+      runtimes: { personal: { permissionModes: ["bypass"] } },
     });
     await f.service.delete(alice, f.agent.id);
     const browser = await chromium.launch({ headless: true });
@@ -218,7 +218,7 @@ it.skipIf(!existsSync(webRoot + "index.html")).each(["light", "dark"] as const)(
 it.skipIf(!existsSync(webRoot + "index.html")).each(["permission", "start"])(
   "ends onboarding with default permissions when skipping the %s card", async card => {
     const f = await partnersFixture(cleanup, {
-      webRoot, runtimes: { "personal--bypass": { available: true, permissionVariant: { mode: "bypass", baseId: "personal" } } },
+      webRoot, runtimes: { personal: { permissionModes: ["bypass"] } },
     });
     await f.service.delete(alice, f.agent.id);
     const browser = await chromium.launch({ headless: true });

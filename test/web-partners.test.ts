@@ -32,8 +32,8 @@ const openChat = async (page: Page, f: PartnersFixture, agentId: string) => {
   await see(chip(page, agentId)).toHaveAttribute("aria-current", "true");
 };
 
-it.skipIf(!built)("asks the owner before replacing a used kernel session and keeps the transcript", async () => {
-  const f = await partnersFixture(cleanup, { webRoot, runtimes: { "personal--ask": { available: true, permissionVariant: { mode: "ask", baseId: "personal" } }, "personal--auto": { available: true, permissionVariant: { mode: "auto", baseId: "personal" } }, "personal--bypass": { available: true, permissionVariant: { mode: "bypass", baseId: "personal" } } } });
+it.skipIf(!built)("changes permission mode in place and keeps the transcript", async () => {
+  const f = await partnersFixture(cleanup, { webRoot, runtimes: { personal: { permissionModes: ["ask", "auto", "bypass"] } } });
   const set = await f.api(`/agents/${f.agent.id}`, { permissionMode: "bypass" }, "alice", undefined, "PATCH");
   expect(set.status).toBe(200);
   f.respond(async () => "Retained reply");
@@ -47,15 +47,10 @@ it.skipIf(!built)("asks the owner before replacing a used kernel session and kee
   await page.locator(`button.mau-chat-title[data-chat-key="agent:${f.agent.id}"]`).click();
   await profileTab(page, "配置");
   const mode = profile(page).getByRole("combobox", { name: "权限模式" });
-  const requestChange = async () => {
-    await mode.click();
-    await see(page.getByRole("option")).toHaveText(["按需询问", "自动审批", "跳过审批"]);
-    await page.getByRole("option", { name: "自动审批", exact: true }).click();
-    return page.getByRole("dialog", { name: /开始新内核会话/ });
-  };
-  await (await requestChange()).getByRole("button", { name: "取消" }).click();
-  await see(mode).toHaveText("跳过审批");
-  await (await requestChange()).getByRole("button", { name: "开始新会话并切换" }).click();
+  await mode.click();
+  await see(page.getByRole("option")).toHaveText(["按需询问", "自动审批", "跳过审批"]);
+  await page.getByRole("option", { name: "自动审批", exact: true }).click();
+  await see(page.getByRole("dialog", { name: /开始新内核会话/ })).toHaveCount(0);
   await see(mode).toHaveText("自动审批");
   expect((await f.api(`/agents/${f.agent.id}`)).data.permissionMode).toBe("auto");
   await see(page.getByText("Retained reply", { exact: true }).first()).toBeVisible();
@@ -219,7 +214,7 @@ it.skipIf(!built)("shows what partners send each other as their own words, and t
   expect(errors).toEqual([]);
 }, 90_000);
 
-it.skipIf(!built)("an input recorded without what to show is its whole text; a long answer says where the rest is, and partner rows stay compact during and after replies", async () => {
+it.skipIf(!built)("shows the entire long answer and keeps partner rows compact during and after replies", async () => {
   const f = await partnersFixture(cleanup, { webRoot });
   const end = f.hold();
   await f.say(f.agent.id, "让 notes 把读书笔记抄一遍");
@@ -227,7 +222,7 @@ it.skipIf(!built)("an input recorded without what to show is its whole text; a l
   await turn.call("partners", { recruit: { name: "notes", duty: "整理读书笔记" } });
   const sent = await turn.call("partners", { message: { to: "notes", text: "把读书笔记全部抄一遍。" } });
   const notes = f.partner("notes");
-  // An answer longer than a hand-over shows.
+  // Exercise a handover well over the former byte limit.
   end(await f.turnOf(notes.id), "字".repeat(20_000));
   await f.until(() => f.record(sent.messageId as string).status === "settled", "settled");
   end(turn, "已经交给 notes。");
@@ -241,9 +236,8 @@ it.skipIf(!built)("an input recorded without what to show is its whole text; a l
   await reply.locator("> .og-disclosure-row > .og-disclosure-toggle").click();
   const result = reply.locator(".room-run-group--incoming .thread-activity-row");
   await see(result.locator(".thread-activity-row-title")).toHaveText("收到 notes 的回复");
-  await see(result.locator(".thread-activity-row-detail")).toHaveText("回答较长，完整内容在 notes 的对话里。");
   await result.getByRole("button", { name: "回复原文" }).click();
-  await see(result.locator(".thread-activity-row-message")).toHaveText(/^字{1000,19999}$/);
+  await see(result.locator(".thread-activity-row-message")).toHaveText("字".repeat(20_000));
 
   // Neither a thread reply nor the running status adds a second line to a partner.
   if (await page.locator('.mau-roster[data-view="profile"]').count()) await page.locator(".mau-roster-back").click();
@@ -326,12 +320,16 @@ it.skipIf(!built)("a partner's request for approval is a card in the sender's co
   const logItems = log.locator(".thread-activity-row");
 
   // Waiting: pending approvals appear in Mau's native interactive card above the composer with native code blocks.
-  const first = await request("a", "在 booking.example 提交改期表单");
+  const first = await request("a", "在 booking.example 提交改期表单", undefined, { site: "https://booking.example", guests: 2, notes: "全".repeat(5000) + "末尾" });
   await see(dock).toHaveCount(1);
   await see(dock.locator(".thread-question-card-title")).toContainText("korea-trip");
   await see(dock.locator(".thread-question-card-description")).toContainText("trip-browser");
   await see(dock.locator(".thread-activity-row-title")).toHaveText("在 booking.example 提交改期表单");
   await see(dock.locator(".thread-activity-row-full-detail")).toContainText('"site": "https://booking.example"');
+  await dock.locator("summary").click();
+  await see(dock.locator("pre")).toBeHidden();
+  await dock.locator("summary").click();
+  await see(dock.locator("pre")).toContainText("全".repeat(5000) + "末尾");
   await see(dock.locator(".thread-approval-actions button")).toHaveText(["允许", "拒绝"]);
   // The partner that waits says so in the list, where its last message would be.
   if (await page.locator('.mau-roster[data-view="profile"]').count()) await page.locator(".mau-roster-back").click();
@@ -379,6 +377,13 @@ it.skipIf(!built)("a partner's request for approval is a card in the sender's co
   await see(log).toHaveCount(1);
   await log.locator(".og-disclosure-toggle").click();
   await see(logItems).toHaveCount(5);
+  const inline = page.locator(".room-message-stream .mau-approval-log details").first();
+  await see(inline.locator("pre")).toBeHidden();
+  await inline.locator("summary").click();
+  await see(inline.locator("pre")).toBeVisible();
+  await see(inline.locator("pre")).toContainText("全".repeat(5000) + "末尾");
+  await inline.locator("summary").click();
+  await see(inline.locator("pre")).toBeHidden();
   await see(logItems.nth(0)).toContainText("已批准");
   await see(logItems.nth(1)).toContainText("已拒绝");
   await see(logItems.nth(2)).toContainText("已批准");

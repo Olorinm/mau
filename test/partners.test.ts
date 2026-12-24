@@ -13,7 +13,7 @@ afterEach(async () => {
 });
 const duty = "Plans the Korea trip and tracks its bookings";
 
-it("rejects mixed operations and accepts flat calls only in a session with the prior catalog", async () => {
+it("rejects mixed and obsolete flat operations", async () => {
   const f = await partnersFixture(cleanup), end = f.hold();
   await f.say(f.agent.id, "Check the itinerary.");
   const turn = await f.turnOf(f.agent.id);
@@ -27,16 +27,8 @@ it("rejects mixed operations and accepts flat calls only in a session with the p
     { discuss: { discussionId: "old", materials: ["./guide.txt"] } },
   ]) expect(await call(invalid)).toMatchObject({ isError: true, error: "partners_invalid_input" });
   expect((await call({ roster: {} })).partners).toEqual([]);
-  // The intermediate version already had threads, but partners still took a flat action.
-  f.store(store => {
-    for (const { id, value } of store.entries<Array<{ name: string }>>("business_session_catalog"))
-      store.set("business_session_catalog", id, value.map(tool => tool.name !== "partners" ? tool :
-        { ...tool, inputSchema: { properties: { action: { enum: ["recruit", "message", "roster"] } } } }));
-  });
-  expect(await call({ action: "thread", title: "wrong tool" })).toMatchObject({ error: "partners_invalid_input" });
-  expect(await call(legacy)).toMatchObject({ status: "recruited" });
-  expect(await call({ action: "message", to: "trip" })).toMatchObject({ status: "sent" });
-  expect(f.messages().map(m => m.ownerAsked)).toEqual(["Check the itinerary."]);
+  expect(await call(legacy)).toMatchObject({ error: "partners_invalid_input" });
+  expect(f.messages()).toEqual([]);
   end(turn);
 }, 30_000);
 
@@ -77,8 +69,8 @@ it("recruits a partner for the owner's topic, hands it the request and brings it
   const trip = await f.until(() => f.partner("korea-trip"), "recruit");
   const work = await f.turnOf(trip.id);
   // The roster is who the partners are and what waits. Recruit/configure choices come when options=true.
-  expect(seen.plain).toEqual({ you: { name: "helper", duty: null }, partners: [], waitingForReplies: [], limits: { waitingMessages: 4 } });
-  expect(seen.roster).toMatchObject({ you: { name: "helper", duty: null }, partners: [], waitingForReplies: [], limits: { waitingMessages: 4 },
+  expect(seen.plain).toEqual({ you: { name: "helper", duty: null }, partners: [], waitingForReplies: [] });
+  expect(seen.roster).toMatchObject({ you: { name: "helper", duty: null }, partners: [], waitingForReplies: [],
     recruit: { kernels: ["codex"], efforts: ["low", "high"], yours: { kernel: "codex", model: "large", effort: "default" },
       models: [{ id: "large", label: "Large", efforts: ["low", "high"] }, { id: "small", label: "Small", efforts: ["low"] }] } });
   expect(seen.recruit).toEqual({ status: "recruited", partner: { name: "korea-trip", duty, kernel: "codex", permissionMode: "default", model: "default", effort: "default" } });
@@ -246,46 +238,36 @@ it.each(["partners", "threads", "proactive_work"])("continues idle conversations
   await f.say(f.agent.id, "Hello");
   const first = await f.turnOf(f.agent.id, 0);
   await f.until(async () => (await f.answers(f.agent.id)).length === 1, "first answer");
-  // The session as an earlier release left it: Mau's record of its tools has another description, and nothing has compared it yet.
-  f.store(store => {
-    for (const { id, value } of store.entries<Array<{ name: string }>>("business_session_catalog"))
-      store.set("business_session_catalog", id, value.map(tool => tool.name === changed ? { ...tool, description: "An earlier description." } : tool));
-    for (const { id } of store.entries("business_session_instructions"))
-      store.set("business_session_instructions", id, "Original session rules");
-    store.delete("partner_rotations", "partners");
-  });
+  const earlier = first.body.tools.find((tool: {name:string}) => tool.name === changed);
+  earlier.description = "An earlier description.";
   // A turn that runs is not cancelled for it: it keeps the session it has.
   await f.say(f.agent.id, "Take your time");
   const second = await f.turnOf(f.agent.id, 1);
   expect(second.body.sessionId).toBe(first.body.sessionId);
-  expect(second.body.instructions).toBe("Original session rules");
-  expect(f.store(store => store.get<{ agents: unknown[] }>("partner_rotations", "partners"))!.agents).toEqual([{ owner: "@alice:example.test", agentId: f.agent.id }]);
+  expect(second.body.tools.find((tool: {name:string}) => tool.name === changed).description).not.toBe(earlier.description);
   await f.until(() => release, "running turn"); release!();
-  await f.until(() => f.store(store => store.get<{ agents: unknown[] }>("partner_rotations", "partners"))!.agents.length === 0, "rotation");
-  // The next turn opens a session with the current tools; the conversation is one history with a divider.
+  await f.until(async () => (await f.answers(f.agent.id)).length === 2, "second answer");
   await f.say(f.agent.id, "And now?");
   const third = await f.turnOf(f.agent.id, 2);
-  expect(third.body.sessionId).not.toBe(first.body.sessionId);
-  expect(third.told.continues).toContain("what was said before is in session");
+  expect(third.body.sessionId).toBe(first.body.sessionId);
   expect(third.body.tools.find((tool: {name:string}) => tool.name === "threads").inputSchema.properties.show).toBeDefined();
   expect(third.body.instructions).toContain(DEFAULT_AGENTS_MD);
   expect(third.body.tools.find((tool: { name: string }) => tool.name === "partners").description).toBe(PARTNERS_DESCRIPTION);
-  expect((await f.events(f.agent.id)).filter(event => event.kind === "window")).toHaveLength(1);
-  // It is done once: the session that began with the current description stays.
+  expect((await f.events(f.agent.id)).filter(event => event.kind === "window")).toHaveLength(0);
   await f.until(async () => (await f.answers(f.agent.id)).length === 3, "third answer");
   await f.say(f.agent.id, "Once more");
   expect((await f.turnOf(f.agent.id, 3)).body.sessionId).toBe(third.body.sessionId);
 }, 60_000);
 
 it("binds the selected recruit mode at creation and preserves owner settings and session reset checks", async () => {
-  const f = await partnersFixture(cleanup, { runtimes: { "personal--bypass": { available: true, permissionVariant: { mode: "bypass", baseId: "personal" } } } });
+  const f = await partnersFixture(cleanup, { runtimes: { personal: { permissionModes: ["bypass"] } } });
   const end = f.hold();
   await f.say(f.agent.id, "Recruit an analyst");
   const first = await f.turnOf(f.agent.id);
   const recruit = { name: "analyst", duty: "Analyses reports" };
   expect(await first.call("partners", { recruit: { ...recruit, permissionMode: "bypass" } })).toMatchObject({ status: "recruited", partner: { permissionMode: "bypass" } });
   const analyst = f.partner("analyst");
-  expect(f.mau.router.connections.configuration(analyst)?.host?.runtimeId).toBe("personal--bypass");
+  expect(f.mau.router.connections.configuration(analyst)?.host?.runtimeId).toBe("personal");
   expect(await first.call("partners", { configure: { name: "analyst", permissionMode: "default" } })).toMatchObject({ status: "configured", partner: { permissionMode: "default" } });
   expect(f.mau.environments.permissionMode(analyst.id)).toBe("default");
   end(first);
@@ -296,26 +278,18 @@ it("binds the selected recruit mode at creation and preserves owner settings and
   f.respond(async () => "Completed");
   await f.say(analyst.id, "Hello");
   await f.until(async () => (await f.answers(analyst.id)).includes("Completed"), "reply");
-  const refused = await set("default");
-  expect(refused).toMatchObject({ status: 409, data: { error: "permission_session_restart_required", permissionSession: expect.any(String) } });
-  expect((await f.api(`/agents/${analyst.id}`)).data.permissionMode).toBe("bypass");
-  expect(f.mau.router.connections.configuration(analyst)?.host?.runtimeId).toBe("personal--bypass");
-  const restart = (key: string) => f.api(`/agents/${analyst.id}`, { permissionMode: "default", restartPermissionSession: key }, "alice", undefined, "PATCH");
-  expect((await restart("0".repeat(64))).status).toBe(409);
-  expect((await restart(refused.data.permissionSession)).status).toBe(200);
-  const host = f.mau.router.connections.configuration(analyst)?.host;
-  expect(host?.runtimeId).toBe("personal");
-  expect((await restart(refused.data.permissionSession)).status).toBe(200);
-  expect(f.mau.router.connections.configuration(analyst)?.host?.instanceName).toBe(host?.instanceName);
+  expect((await f.turnOf(analyst.id)).body.settings.permissionMode).toBe("bypass");
+  expect((await set("default")).status).toBe(200);
   expect(await f.answers(analyst.id)).toContain("Completed");
   await f.say(analyst.id, "Hello again");
   const next = await f.turnOf(analyst.id, 1);
   expect(next.body.runtimeId).toBe("personal");
-  expect(next.body.sessionId).not.toBe((await f.turnOf(analyst.id)).body.sessionId);
+  expect(next.body.sessionId).toBe((await f.turnOf(analyst.id)).body.sessionId);
+  expect(next.body.settings?.permissionMode).toBeUndefined();
 }, 60_000);
 
-it("resets a direct recruit's used sessions only on the owner's confirmation in its recruiter's chat", async () => {
-  const f = await partnersFixture(cleanup, { runtimes: { "personal--bypass": { available: true, permissionVariant: { mode: "bypass", baseId: "personal" } } } });
+it("updates permission on the next turn without resetting a used session", async () => {
+  const f = await partnersFixture(cleanup, { runtimes: { personal: { permissionModes: ["bypass"] } } });
   const end = f.hold();
   await f.say(f.agent.id, "Recruit an analyst");
   const lead = await f.turnOf(f.agent.id);
@@ -326,24 +300,8 @@ it("resets a direct recruit's used sessions only on the owner's confirmation in 
   await f.until(async () => (await f.answers(analyst.id)).includes("Report saved"), "report saved");
   const configure = () => lead.call("partners", { configure: { name: "analyst", permissionMode: "bypass" } });
   const cards = async () => (await f.events(f.agent.id)).filter(e => e.kind === "card").map(e => e.card).filter(c => c.status === "pending");
-  const answer = async (choiceId: string) => {
-    const pending = await cards();
-    expect(pending).toHaveLength(1);
-    return f.web().answerCard(f.chat(f.agent.id), pending[0]!.cardId, { idempotencyKey: newIdempotencyKey(), choiceId });
-  };
-  expect(await configure()).toMatchObject({ status: "awaiting_owner_confirmation" });
-  expect(await configure()).toMatchObject({ status: "awaiting_owner_confirmation" });
-  expect(f.mau.environments.permissionMode(analyst.id)).toBe("default");
-  expect(await answer("1")).toMatchObject({ status: "accepted" });
-  await f.mau.partners.tick();
-  expect(f.mau.environments.permissionMode(analyst.id)).toBe("default");
-  expect(await configure()).toMatchObject({ status: "awaiting_owner_confirmation" });
-  // Saving the active mode in the target's settings withdraws the outstanding request.
-  expect((await f.api(`/agents/${analyst.id}`, { permissionMode: "default" }, "alice", undefined, "PATCH")).status).toBe(200);
+  expect(await configure()).toMatchObject({ status: "configured" });
   expect(await cards()).toHaveLength(0);
-  expect(await configure()).toMatchObject({ status: "awaiting_owner_confirmation" });
-  expect(await answer("0")).toMatchObject({ status: "accepted" });
-  await f.until(() => f.mau.environments.permissionMode(analyst.id) === "bypass", "owner-confirmed mode");
   expect((await lead.call("partners", { roster: {} })).partners).toMatchObject([{ name: "analyst", permissionMode: "bypass" }]);
   expect(f.mau.environments.permissionMode(f.agent.id)).toBe("default");
   expect(await f.answers(analyst.id)).toContain("Report saved");

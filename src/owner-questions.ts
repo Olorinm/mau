@@ -10,7 +10,7 @@ export interface ApprovalDesk {
    * `connection` and `arguments` belong to a connector operation; a card that passes on what a partner's kernel asks
    * has only its text. `choices` are the answers offered when they are not the desk's own approve and deny.
    */
-  open(card: { id: string; summary: string; command?: string; deadlineAt: string; connection?: string; arguments?: unknown; choices?: Array<{ id: string; label: string; outcome?: "approved" | "rejected" | "answered" }> }): Promise<void>;
+  open(card: { id: string; summary: string; command?: string; deadlineAt: string | null; connection?: string; arguments?: unknown; choices?: Array<{ id: string; label: string; outcome?: "approved" | "rejected" | "answered" }> }): Promise<void>;
   choice?(id: string): Promise<string | undefined>;
   status(id: string): Promise<"pending" | "approved" | "denied" | "expired">;
   withdraw(id: string): Promise<void>;
@@ -37,21 +37,21 @@ export function ownerDesk(work: () => Promise<WorkSessions>, present: (card: Car
     request,
     choice: async (id: string) => {
       const result = await request(id);
-      return result?.status === "pending" ? undefined : result?.status === "answered" ? result.choice ?? "deny" : "deny";
+      return result?.status === "answered" ? result.choice : undefined;
     },
     status: async (id: string) => {
       const result = await request(id);
       if (!result || result.status === "expired") return "expired" as const;
       if (result.status === "pending") return "pending" as const;
-      return result.status === "answered" && result.choice === "allow" ? "approved" as const : "denied" as const;
+      return result.status !== "answered" ? "expired" : result.choice === "allow" ? "approved" : result.choice === "deny" ? "denied" : "pending";
     },
     withdraw: async (id: string) => { (await work()).withdrawRequest(id); },
   } satisfies ApprovalDesk & { request: typeof request };
 }
 
 // Only questions tied to a Host call die with it. Permission and rule proposals outlive their proposing run.
-export function callPending(record: { deadlineAt: string; callId: string }, calls: HostCall[]) {
-  return Date.parse(record.deadlineAt) > Date.now() && calls.some(call => call.id === record.callId && call.status === "pending");
+export function callPending(record: { deadlineAt: string | null; callId: string }, calls: HostCall[]) {
+  return (record.deadlineAt === null || Date.parse(record.deadlineAt) > Date.now()) && calls.some(call => call.id === record.callId && call.status === "pending");
 }
 
 /** Claim a transition before acting. Existing collections keep their own durable recovery phases. */

@@ -130,7 +130,7 @@ export class Client {
       return fail("service_unreachable", { method, path, ...(this.local ? { fix: this.local.mode === "native" ? "mau local --mode native" : "mau local" } : {}) });
     }
     if (response.status === 204) return { status: 204, data: null, headers: response.headers };
-    const data: unknown = await response.json().catch(() => fail("invalid_response", { httpStatus: response.status, method, path }));
+    const data: unknown = await response.json().catch(error => fail(error?.name === "TimeoutError" ? "request_timed_out" : "invalid_response", { httpStatus: response.status, method, path }));
     return { status: response.status, data, headers: response.headers };
   }
   /** The JSON answer, or the server's error as it gave it: its code, its other members, and the HTTP status. */

@@ -450,14 +450,13 @@ it("forwards only the user turn that opened a fork to a linked partner, then ask
   const job = await f.turnOf(id, 1);
   expect(job.text).toContain("Private checkpoint");
   const send = { message: { to: "reviewer", forwardOwner: true } };
-  // The note fits the text field, but escaping it would put the forwarded JSON over Router's limit.
-  expect(await job.call("partners", { message: { ...send.message, text: '"'.repeat(13_000) } })).toMatchObject({ error: "partner_message_too_large" });
-  expect(computer.turns).toHaveLength(0);
   expect(await job.call("partners", { message: { to: "reviewer" } })).toMatchObject({ error: "partner_message_empty" });
-  const sent = await job.call("partners", send);
+  const note = '"'.repeat(13_000);
+  const sent = await job.call("partners", { message: { ...send.message, text: note } });
   expect(sent).toMatchObject({ status: "sent" });
   const first = await f.until(() => computer.turns[0], "forwarded request");
-  expect(JSON.parse(first.body.input).message).toBe(original);
+  expect(JSON.parse(first.body.input).message).toContain(original);
+  expect(JSON.parse(first.body.input).message).toContain(note);
   expect(first.body.input).not.toContain("Private checkpoint");
   expect((await f.thread(id, session)).find(e => e.kind === "message")?.display?.threadOpening?.asked).toBe(original);
   end(job, "Waiting for review.");

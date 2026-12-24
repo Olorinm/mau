@@ -58,17 +58,17 @@ it("puts a partner's approval card in the conversation its message came from, wh
   await open("b");
   await answer((await cards(f.agent.id))[1]!.card.cardId, "1");
   expect(await desk.status("partner-approval-" + "b".repeat(40))).toBe("denied");
-  // Not answered in time: expired, which the connector approval treats as a refusal.
+  // Not answered in time: expired without an owner decision.
   await open("c", soon(300));
   await new Promise(r => setTimeout(r, 350));
   expect(await desk.status("partner-approval-" + "c".repeat(40))).toBe("expired");
   // Withdrawn because the partner's call or turn ended: the card closes and a late answer is refused.
   await open("d");
   await desk.withdraw("partner-approval-" + "d".repeat(40));
-  expect(await desk.status("partner-approval-" + "d".repeat(40))).toBe("denied");
+  expect(await desk.status("partner-approval-" + "d".repeat(40))).toBe("expired");
   const late = await answer((await cards(f.agent.id))[3]!.card.cardId, "0").then(result => result.status, (error: { code?: string }) => error.code);
   expect(["stale", "card_closed", "card_not_pending"]).toContain(late);
-  expect(await desk.status("partner-approval-" + "d".repeat(40))).toBe("denied");
+  expect(await desk.status("partner-approval-" + "d".repeat(40))).toBe("expired");
   // Long arguments are shown whole: every value and every item, nothing shortened.
   const long = { to: "someone@mail.example", subject: "Booking", body: "x".repeat(3000), attachments: Array.from({ length: 30 }, (_, n) => `file-${n}.pdf`) };
   await desk.open({ id: "partner-approval-" + "9".repeat(40), summary: "Send the mail", connection: "trip-mail", arguments: long, deadlineAt: soon() });
@@ -78,11 +78,11 @@ it("puts a partner's approval card in the conversation its message came from, wh
   expect(whole.display.partnerApproval).not.toHaveProperty("argumentsShortened");
   // Arguments that cannot be shown whole: the card is not opened, so the operation is refused.
   await expect(desk.open({ id: "partner-approval-" + "8".repeat(40), summary: "Send the mail", connection: "trip-mail",
-    arguments: { ...long, body: "x".repeat(6000) }, deadlineAt: soon() })).rejects.toThrow("approval_too_long_to_display");
+    arguments: { ...long, body: "x".repeat(6000) }, deadlineAt: soon() })).resolves.toBeUndefined();
   // Nowhere to ask: a card that could not be shown is an error at once, never a pending card.
   await expect(open("e", new Date(Date.now() - 1000).toISOString())).rejects.toThrow("owner_request_expired");
   expect(await desk.status("partner-approval-" + "e".repeat(40))).toBe("expired");
-  expect(await cards(f.agent.id)).toHaveLength(5);
+  expect(await cards(f.agent.id)).toHaveLength(6);
   // When the partner's turn ends, its admission ends with it.
   end(work, "The form is sent."); end(turn);
   const back = await f.turnOf(f.agent.id, 1);

@@ -60,10 +60,10 @@ const message = (event: any) => ({ eventId: event.eventId, seq: event.seq, at: e
 
 /**
  * Follow one turn of a partner from the events after `seq`: until it ends, or until it asks the owner something (a
- * pending card). `turnOf` finds the turn among the events when its id is not known yet. Waits at most 30 minutes.
+ * pending card). `turnOf` finds the turn among the events when its id is not known yet.
  */
 async function followTurn(client: Client, chatId: string, seq: number, turnOf: (events: any[]) => string | undefined) {
-  const deadline = Date.now() + 30 * 60_000, events: any[] = [];
+  const events: any[] = [];
   for (;;) {
     events.push(...await eventsAfter(client, chatId, events.at(-1)?.seq ?? seq));
     const turnId = turnOf(events);
@@ -83,7 +83,6 @@ async function followTurn(client: Client, chatId: string, seq: number, turnOf: (
       }
       if (cards.length) return { ...outcome, state: "waiting" };
     }
-    if (Date.now() > deadline) fail("turn_still_running", { chatId, ...(turnId ? { turnId } : {}) });
     await client.wait(1000);
   }
 }
@@ -101,14 +100,15 @@ export const chatCommands: Command[] = [
       const events = await eventsBack(client(), chat.chatId, found => messages(found).length >= limit);
       return { chatId: chat.chatId, activeTurns: chat.activeTurns, pendingCards: chat.pendingCards, messages: messages(events).slice(-limit).map(message) };
     } },
-  { path: ["chat", "send"], args: "NAME TEXT", options: waitOption,
+  { path: ["chat", "send"], args: "NAME TEXT", options: { ...waitOption, key: { type: "string", value: "KEY", help: "Reuse this key when retrying the same message." } },
     summary: "Send TEXT in your direct chat with the partner and wait for its turn: prints its replies, and the cards it asks you to answer.",
     run: async ({ args, options, client }) => {
       const partner = await client().partner(args[0]!), chat = await openDirect(client(), partner);
       // An agent on your computer answers only while that computer is paired and connected; until then the message waits.
       const { kind, connection } = partner.summary, waitingFor = kind === "external" && connection !== "online" ? connection as string : undefined;
-      const sent = await client().post(chatPath(chat.chatId) + "/messages", { idempotencyKey: randomUUID(), text: args[1] });
-      const result = { chatId: chat.chatId, eventId: sent.event.eventId as string, seq: sent.event.seq as number };
+      const idempotencyKey = text(options.key) ?? randomUUID();
+      const sent = await client().post(chatPath(chat.chatId) + "/messages", { idempotencyKey, text: args[1] });
+      const result = { idempotencyKey, chatId: chat.chatId, eventId: sent.event.eventId as string, seq: sent.event.seq as number };
       const queued = sent.addressed.some((item: { state: string }) => item.state === "queued");
       // A control message (such as `/new`) starts no turn; `--no-wait` does not wait for the one that was started.
       if (!queued || options["no-wait"] || waitingFor) return { ...result, state: queued ? "queued" : "not_queued", ...(queued && waitingFor ? { waitingFor } : {}), replies: [], pendingCards: [] };

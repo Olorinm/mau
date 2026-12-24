@@ -7,14 +7,12 @@ import type { PartnerMessage } from "./partners.js";
  * no kernel. `test/model-visible-text.test.ts` pins them.
  */
 
-/** Messages of one sender that may wait for replies at once. A further one is refused, not queued. */
-export const WAITING_LIMIT = 4;
+export const DISCUSSION_PARTICIPANTS = 4;
 export const DISCUSSION_LIMIT = 3;
 
 /** The fixed part of the partner's AGENTS.md. Keep the same text in the console and the Host request. */
 export const DEFAULT_AGENTS_MD = readFileSync(new URL("./default-agents.md", import.meta.url), "utf8").trim();
 
-// The catalog is frozen per session. Partners.rotate rolls an old description forward once idle.
 export const PARTNERS_DESCRIPTION = [
   "Choose one partner operation. Check roster for duties and recent sessions.",
   "For message, internal partners receive the owner's original request by default. For external partners write a self-contained text. Use forwardOwner only when the original words should be shared. Respect the partner's professional judgment. Reuse the recipient's session for related work.",
@@ -65,7 +63,7 @@ export const OWNER_APPROVAL = "A message that waits for the owner's approval has
  * How many earlier rounds a thread a partner opens may take along, how much of each text, and how large the thread's
  * first turn may be with them: Router admits 24,000 bytes for one input. The latest rounds are kept; session_search reads the rest.
  */
-export const QUOTED_ROUNDS = 10, QUOTED_TEXT_BYTES = 4_000, OPENING_BYTES = 22_000;
+export const QUOTED_ROUNDS = 10;
 /**
  * What the first turn of a thread reads when the thread was taken out of a conversation: where it came from, the
  * rounds it takes along as they were said, and what the owner asked. Mau writes it from the record; the partner that
@@ -73,12 +71,10 @@ export const QUOTED_ROUNDS = 10, QUOTED_TEXT_BYTES = 4_000, OPENING_BYTES = 22_0
  */
 export function threadOpening(input: { title: string; source: string; by: "owner" | "you"; quotes: Array<{ by: string; text: string }>; asked: string }): string {
   // Some kernels concatenate the roster JSON and the first text block.
-  const opening = ["", `This is the first turn of the thread ${JSON.stringify(input.title)}, which ${input.by === "owner" ? "the owner opened" : "you opened"} from session ${input.source}. Nothing else of that session is here; session_search reads it when you need more. The owner reads and answers in this thread, and your answers stay here.`,
+  return ["", `This is the first turn of the thread ${JSON.stringify(input.title)}, which ${input.by === "owner" ? "the owner opened" : "you opened"} from session ${input.source}. Nothing else of that session is here; session_search reads it when you need more. The owner reads and answers in this thread, and your answers stay here.`,
     ...(input.by === "owner" ? ["This title was auto-generated; rename it with threads(rename=...) once the topic is clear."] : []),
     ...(input.quotes.length ? ["", "Taken along from there, word for word:", ...input.quotes.map(quote => `${quote.by === "owner" ? "The owner" : quote.by === "you" ? "You" : quote.by}: ${JSON.stringify(quote.text)}`)] : []),
     "", "The owner asked:", input.asked].join("\n");
-  // A full-sized owner message already fills Router's input. Keep it verbatim.
-  return Buffer.byteLength(opening) <= 24_000 ? opening : input.asked;
 }
 /** What a thread opened by its partner answers the call with. */
 export const THREAD_OPENED = "The thread will take over when this turn ends. Tell the owner in one line and end now. Do not wait or do more work here.";
@@ -147,12 +143,7 @@ export function incoming(message: PartnerMessage) {
     ...(message.sourceSession ? { sourceSession: message.sourceSession } : {}),
   };
   if (message.text) result.message = message.text;
-  if (message.ownerAsked) {
-    const budget = Math.max(500, RETURN_BYTES - Buffer.byteLength(JSON.stringify(result)) - 200);
-    result.ownerAsked = clip(message.ownerAsked, budget, message.sourceSession
-      ? `read session ${message.sourceSession} with session_search once that turn ends`
-      : "ask the sending partner for the rest");
-  }
+  if (message.ownerAsked) result.ownerAsked = message.ownerAsked;
   return result;
 }
 
@@ -182,15 +173,13 @@ const outcome = (result: NonNullable<PartnerMessage["result"]>) => ({ status: re
   ...(result.error ? { error: /^[A-Za-z0-9_.:-]{1,120}$/.test(result.error) ? result.error : Array.from(result.error.replace(/\s+/g, " ")).slice(0, 160).join("") } : {}) });
 
 /** One message of the caller and what became of it: the same members whether a wait reads it or a turn brings it. */
-export function resultView(message: PartnerMessage, answerBytes = 16_000) {
+export function resultView(message: PartnerMessage) {
   const result = message.result;
   return { messageId: message.id, to: message.to.name, ...(message.sessionId ? { session: message.sessionId } : {}), sentAt: message.createdAt, yourMessage: clip(message.text || message.ownerAsked || "", 400, "you wrote the rest"),
     ...(result ? { ...outcome(result), took: seconds(result.durationMs),
-      answer: clip(result.answer.trim() || "(no answer)", answerBytes, "the full answer is in that partner's conversation") } : { status: "pending" }) };
+      answer: result.answer.trim() || "(no answer)" } : { status: "pending" }) };
 }
 
-/** Router admits this many bytes for one input; a little is left for what it adds. */
-const RETURN_BYTES = 23_000;
 /** Use a single self-contained message. Session-capable external partners read just this field. */
 export function discussionText(asked: string, background: string | undefined, previous: PartnerMessage[], recipient: string) {
   const others = previous.filter(m => m.to.agentId !== recipient);
@@ -204,7 +193,6 @@ export function discussionText(asked: string, background: string | undefined, pr
   ].join("\n\n");
 }
 
-export const DISCUSSION_REMINDER = "本轮讨论还没有收到你的回复。请把刚才的最终意见回传给发起人，不要重复执行任务。若无法回答，说明原因。";
 
 function discussionInstruction(round: number) {
   const summary = "When summarizing, give the owner your conclusion and reasons, noting changes of view, unresolved disagreements and missing replies.";
@@ -221,24 +209,12 @@ export function roundView(messages: PartnerMessage[]) {
 }
 /** What a sender reads when results come back, beside Router's `from`. The answers share what is left of the size Router admits for one input. */
 export function returned(messages: PartnerMessage[], context?: unknown) {
-  // Quote fallback is private to the leader. Reserve space for every answer.
-  const inherited: { inherited?: unknown } = {};
-  if (context) inherited.inherited = context;
   const round = roundView(messages);
-  const render = (bytes: number) => ({
-    ...inherited,
-    ...(round ? { ...round, ownerAsked: messages[0]!.ownerAsked,
-      instruction: discussionInstruction(round.round) } : {}),
-    results: messages.map(message => resultView(message, bytes)),
-  });
-  // Each answer may use an equal share of the room left. Escaping makes some answers longer, so the share shrinks until the whole fits.
-  if (context && Buffer.byteLength(JSON.stringify(render(0))) > RETURN_BYTES - messages.length * 800) {
-    inherited.inherited = clip(JSON.stringify(context), 1200, "see the source session for earlier context");
-    if (Buffer.byteLength(JSON.stringify(render(0))) > RETURN_BYTES - messages.length * 800) delete inherited.inherited;
-  }
-  let share = Math.max(200, Math.floor((RETURN_BYTES - Buffer.byteLength(JSON.stringify(render(0)))) / messages.length) - 120), result = render(share);
-  while (share > 200 && Buffer.byteLength(JSON.stringify(result)) > RETURN_BYTES) result = render(share = Math.max(200, Math.floor(share * 0.8)));
-  return result;
+  return {
+    ...(context ? { inherited: context } : {}),
+    ...(round ? { ...round, ownerAsked: messages[0]!.ownerAsked, instruction: discussionInstruction(round.round) } : {}),
+    results: messages.map(resultView),
+  };
 }
 
 /** The line the owner gets when a sender is no longer woken for failures. */

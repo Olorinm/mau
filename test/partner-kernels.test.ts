@@ -204,11 +204,10 @@ it("prepares native permission modes for recruiters while keeping the base bindi
   const instance = [...f.cloud.values()][0]!, directory = "/home/user/.agent-host-service";
   // An active recruiter can select either mode without restarting the shared Host. Its own binding stays on the base runtime.
   const source = JSON.parse(readFileSync(f.hostConfigFile, "utf8")), [base] = source.runtimes;
-  const config = Buffer.from(JSON.stringify({ ...source, runtimes: [{ ...base, allowedSettings: { serviceTier: { values: ["default", "priority", "fast", "ultrafast"] } }, permissionRuntimeIds: { ask: "personal--ask", auto: "personal--auto", bypass: "personal--bypass" } }], interactionTimeoutMs: 600000 }));
+  const config = Buffer.from(JSON.stringify({ ...source, runtimes: [{ ...base, allowedSettings: { serviceTier: { values: ["default", "priority", "fast", "ultrafast"] } }, permissionModes: ["ask", "auto", "bypass"] }] }));
   expect(Buffer.from(instance.files.get(`${directory}/host.json`) as string).equals(config)).toBe(true);
   const installed = hostConfig.parse(JSON.parse(config.toString())).runtimes;
-  expect(installed).toMatchObject([{ id: "personal" }, { id: "personal--ask" }, { id: "personal--auto", thread: { approvalsReviewer: "auto_review" } }, { id: "personal--bypass", permissionVariant: { mode: "bypass", baseId: "personal" },
-    thread: { approvalPolicy: "never", sandbox: "danger-full-access" } }]);
+  expect(installed).toMatchObject([{ id: "personal", permissionModes: ["ask", "auto", "bypass"] }]);
   const token = instance.files.get(`${directory}/token`) as string;
   expect(instance.files.get(`${directory}/ready.json`)).toBe(JSON.stringify({ version: 1, configSha256: sha256(config), tokenSha256: sha256(token) }));
   expect([...instance.files.keys()].sort()).toEqual([`${directory}/host.json`, `${directory}/ready.json`, `${directory}/token`]);
@@ -265,8 +264,7 @@ it("sets up an environment with one kernel with the shared model services and th
   const { operationId } = await f.settled();
   const hostConfig = JSON.parse(readFileSync(f.hostConfigFile, "utf8"));
   hostConfig.runtimes[0].allowedSettings = { serviceTier: { values: ["default", "priority", "fast", "ultrafast"] } };
-  hostConfig.runtimes[0].permissionRuntimeIds = { ask: "personal--ask", auto: "personal--auto", bypass: "personal--bypass" };
-  hostConfig.interactionTimeoutMs = 600000;
+  hostConfig.runtimes[0].permissionModes = ["ask", "auto", "bypass"];
   expect(log).toEqual([
     ["exec", "mkdir", "-p", "--", directory], ["exec", "chmod", "--", "700", directory],
     ["exec", "mkdir", "-p", "--", "/home/user/.codex"], ["exec", "chmod", "--", "700", "/home/user/.codex"],
@@ -277,8 +275,8 @@ it("sets up an environment with one kernel with the shared model services and th
     ["write", `${directory}/ready.json.upload`, ""], ["exec", "mv", "--", `${directory}/ready.json.upload`, `${directory}/ready.json`]]);
   expect((await f.api(f.path + "/pause", {})).status).toBe(202); expect((await f.settled()).state).toBe("paused");
   expect((await f.api(f.path + "/resume", {})).status).toBe(202); expect((await f.settled()).state).toBe("ready");
-  expect(requests).toStrictEqual([["create", { template: "tools", timeoutSeconds: 3600, onTimeout: "kill", metadata: { "mau-operation": operationId } }],
-    ["resume", [...f.cloud.keys()][0], 3600, {}]]);
+  expect(requests).toStrictEqual([["create", { template: "tools", timeoutSeconds: 86400, onTimeout: "pause", metadata: { "mau-operation": operationId } }],
+    ["resume", [...f.cloud.keys()][0], 86400, {}]]);
   const scout = (await f.api("/agents", { name: "scout", shareWith: f.agent.id, duty: "Watches the inbox" })).data.agent;
   const channels = (agentId: string) => readFileSync(join(f.mau.router.connections.agentDirectory(agentId), "channels.json"), "utf8");
   expect(channels(f.agent.id)).toBe(JSON.stringify({ agents: [{ agentId: f.agent.id, connections: [], host: { runtimeId: "personal", instanceName: "channel-host",

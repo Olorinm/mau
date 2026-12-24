@@ -331,8 +331,7 @@ it("verifies a new partner's automatic mode and wakes a sleeping Host only when 
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {
     const f = await mauFixture(cleanup, { runtimes: {
-      "personal--auto": { available: true, permissionVariant: { baseId: "personal", mode: "auto" } },
-      "personal--bypass": { available: true, permissionVariant: { baseId: "personal", mode: "bypass" } },
+      personal: { permissionModes: ["auto", "bypass"] },
     } });
     f.mau.environments.options.profiles[0]!.idlePauseSeconds = 600;
     await f.mau.environments.begin(f.agent.owner, f.agent.id, "cloud", undefined, "auto");
@@ -345,9 +344,9 @@ it("verifies a new partner's automatic mode and wakes a sleeping Host only when 
     expect((await f.api(agent + "/permission-modes")).data.codex).toContain("bypass");
     expect((await f.settled()).state).toBe("sleeping");
     expect((await f.api(agent, { permissionMode: "bypass" }, "alice", undefined, "PATCH")).status).toBe(200);
-    expect((await f.settled()).state).toBe("ready");
+    expect((await f.settled()).state).toBe("sleeping");
     expect((await f.api(agent)).data.permissionMode).toBe("bypass");
-    expect((await f.api(agent + "/permission-modes")).data.codex).toEqual(["auto", "bypass"]);
+    expect((await f.api(agent + "/permission-modes")).data.codex).toContain("bypass");
   } finally {
     for (const close of cleanup.splice(0).reverse()) await close();
     vi.useRealTimers();

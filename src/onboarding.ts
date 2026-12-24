@@ -19,7 +19,7 @@ export const guideAction = z.strictObject({
   action: z.enum(["delegate", "skip", "replay"]),
   version: z.number().int().nonnegative(),
   key: z.string().min(1).max(128),
-  text: z.string().trim().min(1).max(16000).optional(),
+  text: z.string().trim().min(1).max(1_000_000).optional(),
 });
 const digest = (text: string) => createHash("sha256").update(text.trim()).digest("hex");
 const read = (store: DurableStore, owner: string) => store.get<Guide>(collection, owner);

@@ -183,10 +183,16 @@ export function Conversation({
   // stream has scrolled since is the reader's doing, and whatever else moved the message is undone. The browser's own
   // scroll anchoring is off for the stream (`overflow-anchor`), so nothing else scrolls it.
   const first = messages[0]?.id, last = messages.at(-1);
-  const held = useRef<{ conversationId?: string | undefined; last?: string | undefined; atEnd: boolean; top: number; anchor?: { id: string; offset: number } }>({ atEnd: true, top: 0 });
-  const offsetOf = (element: HTMLElement, id: string) => {
-    const node = element.querySelector(`[data-room-message-id="${CSS.escape(id)}"]`);
-    return node ? node.getBoundingClientRect().top - element.getBoundingClientRect().top : undefined;
+  const held = useRef<{ conversationId?: string | undefined; last?: string | undefined; atEnd: boolean; top: number; anchor?: { id: string; node: HTMLElement; offset: number } | undefined }>({ atEnd: true, top: 0 });
+  const offsetOf = (element: HTMLElement, anchor: { id: string; node: HTMLElement }) => {
+    // Prefer the exact row the reader saw. After a remount only an unambiguous ID can restore it.
+    let node = anchor.node;
+    if (!element.contains(node) || node.dataset.roomMessageId !== anchor.id) {
+      const matches = element.querySelectorAll<HTMLElement>(`[data-room-message-id="${CSS.escape(anchor.id)}"]`);
+      if (matches.length !== 1) return undefined;
+      node = matches[0]!;
+    }
+    return node.getBoundingClientRect().top - element.getBoundingClientRect().top;
   };
   /**
    * Take where the reader is: whether at the end, and the first message that begins in view. One that only reaches
@@ -199,7 +205,7 @@ export function Conversation({
     const node = nodes.find(begins) ?? nodes.find((item) => item.getBoundingClientRect().bottom > top);
     const id = node?.getAttribute("data-room-message-id");
     held.current = { ...held.current, atEnd: element.scrollHeight - element.scrollTop - element.clientHeight < 48, top: element.scrollTop,
-      ...(node && id ? { anchor: { id, offset: node.getBoundingClientRect().top - top } } : {}) };
+      anchor: node && id ? { id, node, offset: node.getBoundingClientRect().top - top } : undefined };
   };
   /**
    * Put the reader back where they were: at the end, or at the message they were reading, moved by what they scrolled
@@ -212,10 +218,10 @@ export function Conversation({
     const { atEnd, anchor, top } = held.current, end = Math.max(0, element.scrollHeight - element.clientHeight), moved = element.scrollTop - Math.min(top, end);
     // A reader at the end who scrolled up has left it.
     if (atEnd && moved < 0) return look(element);
-    const at = !atEnd && anchor ? { id: anchor.id, offset: anchor.offset - moved } : undefined, now = at ? offsetOf(element, at.id) : undefined;
+    const at = !atEnd && anchor ? { ...anchor, offset: anchor.offset - moved } : undefined, now = at ? offsetOf(element, at) : undefined;
     const to = atEnd ? end : now !== undefined ? element.scrollTop + now - at!.offset : element.scrollTop;
     if (Math.abs(to - element.scrollTop) >= 1) element.scrollTop = to;
-    held.current = { ...held.current, top: element.scrollTop, ...(at ? { anchor: at } : {}) };
+    held.current = { ...held.current, top: element.scrollTop, anchor: at };
     if (Math.abs(moved) >= 1 || (!atEnd && now === undefined)) look(element);
   };
   const loading = useRef(false);

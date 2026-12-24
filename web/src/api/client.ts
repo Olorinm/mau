@@ -311,7 +311,7 @@ export function mauApi(token: string) {
     replyInSession: (id: string, sessionId: string, body: { text: string; key: string; attachments?: string[] }) =>
       request<{ eventId: string; turnId: string }>(mau + agent(id) + "/sessions/" + encodeURIComponent(sessionId) + "/messages", { token, body, replay: true }),
     /** Archive a partner (it keeps everything and leaves the roster), or bring it back. */
-    editAgent: (id: string, change: { name?: string; duty?: string | null; permissionMode?: PermissionMode; restartPermissionSession?: string; figure?: string | null }) =>
+    editAgent: (id: string, change: { name?: string; duty?: string | null; permissionMode?: PermissionMode; figure?: string | null }) =>
       request<AgentSummary>(mau + agent(id), { token, method: "PATCH", body: change }),
     dismissAgent: (id: string) => request<AgentSummary>(mau + agent(id) + "/dismiss", { token, body: {} }),
     restoreAgent: (id: string) => request<AgentSummary>(mau + agent(id) + "/restore", { token, body: {} }),

@@ -9,10 +9,10 @@ import type { DurableStore } from "./store.js";
 import { proactiveTool } from "./proactive.js";
 import { routerAdmission, scheduledTool, type RunAdmission } from "./run-admission.js";
 import type { ModelSettingsView } from "./model-settings.js";
-import { APPROVAL_DISPLAY_LIMIT, type ApprovalDesk } from "./connector-approvals.js";
+import { type ApprovalDesk } from "./connector-approvals.js";
 import type { MemorySource } from "./partner-context.js";
 import { dutySchema, permissionModeSchema, type PermissionMode } from "./environments.js";
-import { DISCUSS_COMMAND, DISCUSSION_LIMIT, DISCUSSION_REMINDER, EXTERNAL_PARTNERS, PARTNERS_DESCRIPTION, OWNER_APPROVAL, KERNEL_KEPT, NEXT, OTHER_KERNELS, OPENING_BYTES, QUOTED_ROUNDS, QUOTED_TEXT_BYTES, SESSION_REFUSED, SESSIONS_NOTE, THREAD_OPENED, THREAD_REFUSED, THREADS_DESCRIPTION, WAITING_LIMIT, discussionQuestion, discussionText, roundView, contextText, continuedText, externalIncoming, forwardedText, incoming, noticeText, returned, shortened, threadOpening } from "./partner-text.js";
+import { DISCUSS_COMMAND, DISCUSSION_LIMIT, EXTERNAL_PARTNERS, PARTNERS_DESCRIPTION, OWNER_APPROVAL, KERNEL_KEPT, NEXT, OTHER_KERNELS, QUOTED_ROUNDS, SESSION_REFUSED, SESSIONS_NOTE, THREAD_OPENED, THREAD_REFUSED, THREADS_DESCRIPTION, DISCUSSION_PARTICIPANTS, discussionQuestion, discussionText, roundView, contextText, continuedText, externalIncoming, forwardedText, incoming, noticeText, returned, shortened, threadOpening } from "./partner-text.js";
 import { guideTurn, guideResult } from "./onboarding.js";
 import { preferences, recruitmentMode } from "./preferences.js";
 import { visibleThread, OWNER_STARTED, PartnerSessions, earlierContext, sessionOf, titleOf, type PartnerSession, type SessionUse } from "./partner-sessions.js";
@@ -35,14 +35,10 @@ interface Transfer {
   quotes: Array<{ by: string; text: string }>; progress?: string;
 }
 
-const permissionLabel = { default: "环境默认", ask: "按需询问", auto: "自动审批", bypass: "跳过审批" } as const;
 const MESSAGES = "partner_messages", RETURNS = "partner_returns", CURSORS = "partner_cursors", RECRUITS = "partner_recruits",
-  PERMISSION_REQUESTS = "recruit_permission_requests",
   DISMISSALS = "partner_dismissals", ACTIVITY = "partner_activity", WAKES = "partner_failure_wakes", CARDS = "partner_cards",
   /** The roster text each session was last shown, so a turn repeats it only when it changed. */
-  SENT_ROSTER = "partner_sent_roster",
-  /** The partners whose conversation still runs in a session that began with another definition of the tool (`rotate`). */
-  ROTATIONS = "partner_rotations";
+  SENT_ROSTER = "partner_sent_roster";
 /** How often the contexts that have grown large and cold are looked for. */
 const RETIRE_MS = 5 * 60_000;
 /** The sessions one call of session_search lists by default, and how many recent sessions roster shows per partner. */
@@ -53,17 +49,14 @@ const THREAD_PAGE = 60, ACTIVE_THREADS = 60;
 const BATCH = 8;
 /** A turn started by a result may message again; this many generations may follow one owner message. */
 const CHAIN_LIMIT = 4;
+const SCHEDULE_DISCUSSION_LIMIT = 4;
 /** Hand-overs of a result to its sender's conversation before it is dropped; the delays between them, in seconds. */
-const DELIVERY_ATTEMPTS = 8, RETRY_SECONDS = [5, 15, 60, 300, 900, 3600, 10_800];
+const RETRY_SECONDS = [5, 15, 60, 300, 900, 3600, 10_800];
+const retryAt = (attempt: number) => Date.now() + RETRY_SECONDS[Math.min(attempt - 1, RETRY_SECONDS.length - 1)]! * 1000;
 /** A result that could not be handed over for this long is dropped. It stays readable. */
 const UNDELIVERED_MS = 48 * 3_600_000;
 /** Consecutive turns a sender is woken for failed results only. After that a failure leaves a notice. */
 const FAILURE_WAKES = 3;
-/** A message that could not be given to its recipient's work queue is retried for this long, then fails. */
-const SENDING_MS = 5 * 60_000;
-/** A message whose recipient has not ended its turn, or a hand-over whose turn has not ended, is given up after this long. */
-const UNANSWERED_MS = UNDELIVERED_MS;
-const DISCUSSION_TIMEOUT_MS = 5 * 60_000;
 /**
  * A turn's outcome is reported as unknown when it has been unknown for this long. Router finds a run again on its own
  * after an interrupted submission, which takes a moment.
@@ -81,9 +74,6 @@ export interface Presence { state: string; reachable: boolean; external: boolean
 /** The presence of a partner that runs in an environment of Mau's, from that environment's state. */
 export const environmentPresence = (state: string | undefined): Presence | undefined =>
   state === undefined ? undefined : { state, reachable: !UNREACHABLE.includes(state), external: false };
-const MESSAGE_BYTES = 16_000;
-/** The answers a hand-over shows the owner share this many bytes; Router admits 64,000 for what an input shows. */
-const SHOWN_ANSWER_BYTES = 48_000;
 /** A message or a hand-over that reached its end is kept this long, then removed. */
 const KEPT_MS = 30 * 24 * 3_600_000;
 /** How often the records past that age are removed. */
@@ -98,7 +88,7 @@ const missingPartner = "Call roster and check current names and duties. Ask the 
 const recruitIdKey = (owner: string, agentId: string) => JSON.stringify([owner, "id", agentId]);
 const setting = z.string().min(1).max(200);
 const name = z.string().trim().normalize();
-const permissionMode = permissionModeSchema.describe("Approval mode supported by the kernel. Changing a used session may require owner confirmation.");
+const permissionMode = permissionModeSchema.describe("Approval mode supported by the kernel.");
 const topicTitle = z.string().max(200).optional().describe("Short title for a new topic.");
 const recruitInput = z.strictObject({
   name: name.describe(nameRule),
@@ -115,14 +105,14 @@ const fileInput = z.union([
 const messageInput = z.strictObject({
   attachments: z.array(fileInput).min(1).max(16).optional().describe("Files to send. Use one path or attachmentId per entry. Text may be empty. Check roster files before external delivery."),
   to: name.min(1).describe("Current partner name from the roster."),
-  text: z.string().max(24_000).optional().describe("Self-contained body for external partners. Optional context when forwarding the owner's words."),
+  text: z.string().optional().describe("Self-contained body for external partners. Optional context when forwarding the owner's words."),
   forwardOwner: z.boolean().optional().describe("Include the owner's exact words. Defaults to true internally and false for external partners."),
   session: z.string().max(160).optional().describe("For related work, reuse the session you opened at the recipient. Omit for a new topic."),
   title: topicTitle,
 });
 const discussInput = z.union([
   z.strictObject({
-    participants: z.array(name.min(1)).min(2).max(WAITING_LIMIT).describe("Use the partners named by the owner, otherwise choose by duty. Supply 2-4 distinct names, excluding yourself."),
+    participants: z.array(name.min(1)).min(2).max(DISCUSSION_PARTICIPANTS).describe("Use the partners named by the owner, otherwise choose by duty. Supply 2-4 distinct names, excluding yourself."),
     title: topicTitle,
     materials: z.array(z.string().trim().max(2000)).max(12).optional().describe("File paths or HTTP(S) URLs only. No commentary or questions."),
   }),
@@ -165,7 +155,6 @@ export const collaborationTools = [
 ];
 
 interface RecruitRecord { owner: string; name: string; by: Party; at: string; agentId?: string; createdId?: string; permissionMode?: PermissionMode }
-interface PermissionRequest { owner: string; leaderId: string; targetId: string; mode: PermissionMode; revision: string; eventId: string; expiresAt: string }
 export type Intent = "relay" | "ask" | "inform";
 
 export interface Party { agentId: string; name: string; duty?: string }
@@ -196,9 +185,8 @@ export interface PartnerMessage {
   ownerAsked?: string;
   /** All members are durably reserved together. Only this set can be returned as this round. */
   discussion?: { id: string; round: number; members: string[]; reference: string; background?: string };
-  remindedAt?: string;
-  /** The terminal ended without returning its answer. A single new event requests only that answer. */
-  reminderEvent?: boolean;
+  retryAt?: number;
+  attempts?: number;
   /**
    * The recipient's session the message runs in (`PartnerSession`). Absent: the recipient's conversation with the
    * owner, where an agent on the owner's computer works and where every message ran before sessions were kept apart.
@@ -261,8 +249,6 @@ export interface PartnersPort {
   guards?: import("./outbound-guards.js").OutboundGuards;
   fileCapabilities?(agentId: string): Promise<ReturnType<typeof fileCapabilities>>;
   agents(owner: string): Array<{ id: string; name: string; status: string }>;
-  /** Every agent of every owner, for work that is not one owner's (`rotate`). */
-  everyone?(): Array<{ id: string; owner: string }>;
   create(owner: string, name: string): Promise<{ id: string; name: string }>;
   sessions(owner: string, agentId: string): Promise<WorkSessions>;
   steerThread?(owner: string, agentId: string, sessionId: string, turnId: string, text: string, key: string): Promise<"accepted" | "unsupported" | "busy" | "not-applied">;
@@ -289,7 +275,7 @@ export interface PartnersPort {
   /** Refuses when another partner cannot run in the holder's environment on that kernel. */
   assertShareable(owner: string, holder: string, kernel: string | undefined, mode?: PermissionMode): Promise<void>;
   share(owner: string, agentId: string, holder: string, duty: string, kernel: string | undefined, mode?: PermissionMode): Promise<unknown>;
-  setPermissionMode(owner: string, agentId: string, mode: PermissionMode, restartSession?: string): Promise<void>;
+  setPermissionMode(owner: string, agentId: string, mode: PermissionMode): Promise<void>;
   /** The partner's current permission mode (`default` or `bypass`). */
   permissionMode?(agentId: string): PermissionMode;
   permissionModes?(owner: string, agentId: string): Promise<Record<string, PermissionMode[]>>;
@@ -321,12 +307,10 @@ const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(va
  */
 function shownArguments(value: unknown): string {
   const json = JSON.stringify(value);
-  if (json.length > APPROVAL_DISPLAY_LIMIT) throw new Error("approval_too_long_to_display");
   return json;
 }
 const iso = (time = Date.now()) => new Date(time).toISOString();
 const expectsReply = (message: PartnerMessage) => message.intent !== "inform";
-const workId = (message: PartnerMessage) => message.reminderEvent ? message.id + "-remind" : message.id;
 const failed = (message: PartnerMessage) => message.result?.status !== "completed";
 const code = (error: unknown, fallback: string) => error instanceof Error && /^[a-z0-9_]{1,80}$/.test(error.message) ? error.message : fallback;
 /** One line for operators about a delivery step that failed: an error code, or the error's name and message. */
@@ -394,7 +378,7 @@ export class Partners {
     const rounds = Math.max(...messages.map(m => m.origin.chain + 1));
     const last = messages.filter(m => m.origin.chain === rounds - 1).at(-1)?.delivery?.batchId;
     return { waiting: messages.some(m => m.status !== "returned"), failed: messages.some(m => m.status === "dropped"),
-      ...(last && { eventId: last }), details: { rounds, replies, limited: rounds >= CHAIN_LIMIT } };
+      ...(last && { eventId: last }), details: { rounds, replies, limited: rounds >= SCHEDULE_DISCUSSION_LIMIT } };
   }
   private permitted(admission: RunAdmission, id: string, name: string) {
     if (admission.kind !== "schedule") return true;
@@ -429,7 +413,10 @@ export class Partners {
     if (admission.kind === "schedule") return;
     const turn = this.turn(admission);
     if (turn?.kind === "message") return { write: !turn.message.discussion && turn.message.grants.write, approvals: this.desk(turn.message), tool: "partners" };
-    if (turn?.kind === "return") return { write: turn.batch.authorization.write && !this.store.get<PartnerMessage>(MESSAGES, turn.batch.messageIds[0]!)?.discussion, tool: "partners" };
+    if (turn?.kind === "return") {
+      const discussion = this.store.get<PartnerMessage>(MESSAGES, turn.batch.messageIds[0]!)?.discussion;
+      return { write: turn.batch.authorization.write && !discussion, tool: "partners" };
+    }
     return undefined;
   }
   /**
@@ -482,7 +469,7 @@ export class Partners {
   private async task(admission: RunAdmission, turn: Turn): Promise<string | undefined> {
     const work = await this.port.sessions(admission.owner, admission.agentId);
     if (turn.kind === "owner" || turn.kind === "schedule") return work.lookup(admission.reference)?.taskId ?? admission.reference;
-    return work.lookup(turn.kind === "return" ? turn.batch.id : workId(turn.message))?.taskId;
+    return work.lookup(turn.kind === "return" ? turn.batch.id : turn.message.id)?.taskId;
   }
   private async origin(admission: RunAdmission, turn: Turn): Promise<Origin> {
     const conversation = await this.conversation(admission, turn, true), taskId = await this.task(admission, turn);
@@ -690,7 +677,6 @@ export class Partners {
           : asked.has(message.id) ? "waiting for the owner's approval" : "not answered yet" })),
       ...(asked.size ? { ownerApprovalNote: OWNER_APPROVAL } : {}),
       ...(partners.some(partner => partner.external) ? { externalNote: EXTERNAL_PARTNERS } : {}),
-      limits: { waitingMessages: WAITING_LIMIT },
       ...(options ? { recruit: await this.recruitChoices(owner, self.agentId) } : {}),
     };
   }
@@ -727,84 +713,11 @@ export class Partners {
 
   private async configure(admission: RunAdmission, target: Party, mode: PermissionMode) {
     const { owner, agentId: leaderId } = admission, targetId = target.agentId;
-    const work = await this.port.sessions(owner, leaderId);
     if (!this.isDirectRecruit(owner, leaderId, targetId) || this.dismissed(leaderId) || this.dismissed(targetId) || this.external(owner, targetId))
       throw new PartnerError("partner_direct_recruit_required", { instruction: "Choose a managed partner whose recruitedBy is you." });
-    try {
-      await this.port.setPermissionMode(owner, targetId, mode);
-      this.cancelPermissionRequest(targetId, work);
-      return { status: "configured", partner: { name: target.name, permissionMode: mode } };
-    } catch (error) {
-      const revision = error instanceof WorkError && error.message === "permission_session_restart_required" && error.fields?.permissionSession;
-      if (typeof revision !== "string") {
-        if (error instanceof WorkError) throw new PartnerError(error.message);
-        throw error;
-      }
-      const previous = this.store.get<PermissionRequest>(PERMISSION_REQUESTS, targetId);
-      const request = previous && confirmation(work, previous.eventId);
-      const awaiting = request === "pending" || request === "confirmed";
-      if (previous?.revision !== revision || previous.mode !== mode || previous.leaderId !== leaderId || !awaiting) {
-        this.cancelPermissionRequest(targetId, work);
-        const eventId = `recruit-permission-${randomUUID()}`, expiresAt = iso(Date.now() + 24 * 3_600_000);
-        work.request({ eventId, expiresAt, kind: "approval", title: `切换 ${target.name} 的审批模式`,
-          text: `切换到「${permissionLabel[mode]}」需要重置该伙伴的内核上下文和已完成任务的运行详情。聊天记录会保留。`,
-          choices: [{ id: "confirm", label: "确认切换并重置" }, { id: "cancel", label: "取消" }] });
-        this.store.set(PERMISSION_REQUESTS, targetId, { owner, leaderId, targetId, mode, revision, eventId, expiresAt } satisfies PermissionRequest);
-      }
-      return { status: "awaiting_owner_confirmation", name: target.name, requestedMode: mode,
-        instruction: "The owner has a confirmation card in this conversation. Check the roster after the owner answers." };
-    }
+    await this.port.setPermissionMode(owner, targetId, mode);
+    return { status: "configured", partner: { name: target.name, permissionMode: mode } };
   }
-
-  private cancelPermissionRequest(targetId: string, work: WorkSessions) {
-    const pending = this.store.get<PermissionRequest>(PERMISSION_REQUESTS, targetId);
-    if (pending) {
-      if (work.lookupRequest(pending.eventId)?.status === "pending") work.withdrawRequest(pending.eventId);
-      this.store.delete(PERMISSION_REQUESTS, targetId);
-    }
-  }
-
-  async clearPermissionRequest(owner: string, targetId: string) {
-    const p = this.store.get<PermissionRequest>(PERMISSION_REQUESTS, targetId);
-    if (p?.owner !== owner) return;
-    if (!this.partners(owner).some(agent => agent.id === p.leaderId)) { this.store.delete(PERMISSION_REQUESTS, targetId); return; }
-    const work = await this.port.sessions(owner, p.leaderId);
-    if (this.store.get<PermissionRequest>(PERMISSION_REQUESTS, targetId)?.eventId === p.eventId) this.cancelPermissionRequest(targetId, work);
-  }
-
-  private readonly settlements = new Settlements();
-  private async settlePermissionRequests() {
-    for (const { value } of this.store.entries<PermissionRequest>(PERMISSION_REQUESTS)) {
-      try { await this.settlements.run(value.eventId, () => this.settlePermissionRequest(value)); }
-      catch (error) { report("recruit_permission_settlement_failed", error); }
-    }
-  }
-
-  /** Apply only the owner's answer to the card issued for this target, mode and runtime revision. */
-  private async settlePermissionRequest(p: PermissionRequest) {
-    if (!this.partners(p.owner).some(agent => agent.id === p.leaderId)) { this.store.delete(PERMISSION_REQUESTS, p.targetId); return; }
-    const work = await this.port.sessions(p.owner, p.leaderId);
-    if (this.store.get<PermissionRequest>(PERMISSION_REQUESTS, p.targetId)?.eventId !== p.eventId) return;
-    const card = work.lookupRequest(p.eventId);
-    if (!card || card.status === "expired" || card.status === "withdrawn" || card.status === "answered" && card.choice !== "confirm"
-      || !this.isDirectRecruit(p.owner, p.leaderId, p.targetId) || this.dismissed(p.leaderId) || this.dismissed(p.targetId) || this.external(p.owner, p.targetId)) {
-      this.cancelPermissionRequest(p.targetId, work); return;
-    }
-    if (card.status === "pending") return;
-    const target = this.partners(p.owner).find(agent => agent.id === p.targetId);
-    if (!target) { this.cancelPermissionRequest(p.targetId, work); return; }
-    let text: string;
-    try {
-      await this.port.setPermissionMode(p.owner, p.targetId, p.mode, p.revision);
-      text = `${target.name} 的审批模式已切换为「${permissionLabel[p.mode]}」。`;
-    } catch (error) {
-      if (["permission_change_in_progress", "agent_has_active_or_unknown_run"].includes(code(error, "")) && Date.now() < Date.parse(p.expiresAt)) return;
-      text = `${target.name} 的审批模式未能切换（${code(error, "environment_unavailable")}）。请重新发起切换。`;
-    }
-    work.deliver({ eventId: `${p.eventId}-result`, targetSessionId: card.sessionId, text });
-    if (this.store.get<PermissionRequest>(PERMISSION_REQUESTS, p.targetId)?.eventId === p.eventId) this.store.delete(PERMISSION_REQUESTS, p.targetId);
-  }
-
   private async recruit(admission: RunAdmission, turn: Turn, input: z.infer<typeof recruitInput>) {
     await this.origin(admission, turn);
     const owner = admission.owner, self = this.self(admission);
@@ -951,19 +864,14 @@ export class Partners {
   async archive(owner: string, agentId: string, by: string) {
     if (!this.partners(owner).some(agent => agent.id === agentId)) throw new PartnerError("partner_not_found");
     if (!this.dismissed(agentId)) this.store.set(DISMISSALS, agentId, { owner, at: iso(), by });
-    for (const { value } of this.store.entries<PermissionRequest>(PERMISSION_REQUESTS))
-      if (value.owner === owner && (value.targetId === agentId || value.leaderId === agentId)) await this.clearPermissionRequest(owner, value.targetId);
     await this.port.dismissed(owner, agentId);
   }
   restore(owner: string, agentId: string) {
     if (!this.partners(owner).some(agent => agent.id === agentId)) throw new PartnerError("partner_not_found");
     this.store.delete(DISMISSALS, agentId);
   }
-  private checkText(text: string, external: () => boolean = () => false) {
+  private checkText(text: string) {
     if (!text.trim()) throw new PartnerError("partner_message_empty", { instruction: "Write text when no owner message started this turn." });
-    if (Buffer.byteLength(text) > MESSAGE_BYTES) throw new PartnerError("partner_message_too_large", { limitBytes: MESSAGE_BYTES,
-      instruction: external() ? "Shorten the message, or send it in parts: this partner is on the owner's own computer and cannot read files of your environment."
-        : "Shorten the message, or put long material in a file in the shared environment and name the file." });
   }
   /** The owner's verbatim words of the turn that started this call, when an owner turn started it. */
   private async ownerWords(admission: RunAdmission, turn: Turn, origin: Origin): Promise<string | undefined> {
@@ -988,13 +896,12 @@ export class Partners {
     const intent: Intent = ownerAsked ? "relay" : "ask";
     // Older sessions may still copy the request into text. Keep the owner's original formatting once.
     const text = input.text?.trim() && input.text.trim() !== ownerAsked?.trim() ? input.text : "";
-    if ((!ownerAsked && !input.attachments?.length) || text) this.checkText(text, () => this.external(admission.owner, to.agentId));
+    if ((!ownerAsked && !input.attachments?.length) || text) this.checkText(text);
     return this.send(admission, turn, origin, callId, to, intent, text, { session: input.session, title: input.title, ownerAsked, files: input.attachments, runId });
   }
   /** What a thread takes along from where it was opened, within the size a first turn may have: the latest rounds, each text cut where it is too long. */
   private quoted(rounds: Array<{ by: string; text: string }>, asked: string) {
-    const quotes = rounds.filter(round => round.text.trim()).map(round => { const cut = shortened(round.text.trim(), QUOTED_TEXT_BYTES); return { by: round.by, text: cut.cut ? `${cut.text}…` : cut.text }; });
-    while (quotes.length && Buffer.byteLength(JSON.stringify(quotes)) + Buffer.byteLength(asked) > OPENING_BYTES) quotes.shift();
+    const quotes = rounds.filter(round => round.text.trim()).map(round => ({ by: round.by, text: round.text.trim() }));
     return quotes;
   }
   private threadId({ owner, agentId, reference }: Pick<RunAdmission, "owner" | "agentId" | "reference">) {
@@ -1086,27 +993,13 @@ export class Partners {
         let input = plan.status === "forked"
           ? "You are now in the task thread " + JSON.stringify(title) + ". Continue the owner's task from the inherited conversation, including corrections and tool results. The handoff is complete. Do not reopen it or resubmit completed work. Report here." + note
           : threadOpening({ title, source, by: "you", quotes, asked: request }) + note;
-        // A single owner message can already fill Router's entire input. Preserve
-        // the checkpoint and corrections when a quoted opening overflows.
-        if (Buffer.byteLength(input) > 24_000) {
-          const read = "\n[Opening shortened. Read the full request with session_search in " + source + " before acting.]";
-          const rest = shortened(supplements.join("\n"), 10_000).text;
-          const tail = read + (rest ? "\n" + rest : "") + note;
-          input = shortened(asked, 24_000 - Buffer.byteLength(tail)).text + tail;
-        }
         const attachmentSource = sourceWithFiles(ledger, admission.reference);
         const opening = { by, source, quotes, asked: request, sourceEventId: ledger.turn(admission.reference)?.originEventId ?? null };
-        // Escaping and multiple in-turn additions can exceed the 64k display
-        // limit even though the native session contains the full turn.
-        if (Buffer.byteLength(JSON.stringify(opening)) > 63_900) {
-          opening.quotes = [];
-          opening.asked = shortened(request, 10_000).text + "…";
-        }
         if (round) {
           // The leader's first turn is the complete round. Never forward its
           // inherited context, opening quotes or in-flight updates to peers.
           // The ledger opening is written after the asynchronous guards, just before registration.
-          roundOpening = { sessionId: id, eventId, text: shortened(request, 24_000).text, display: { threadOpening: opening } };
+          roundOpening = { sessionId: id, eventId, text: request, display: { threadOpening: opening } };
         } else await work.submit({ eventId, sessionId: id, input, ...threadFiles(work, undefined, attachmentSource), display: { threadOpening: opening },
           admission: { ...admission, reference: eventId } });
       }
@@ -1233,7 +1126,7 @@ export class Partners {
     if (last?.origin.scheduleId !== origin.scheduleId && last) throw new PartnerError("discussion_not_found");
     if (prior?.reference === reference) return receipt(prior);
     if (discussionId && !prior) throw new PartnerError("discussion_not_found");
-    if (prior && prior.round >= (origin.scheduleId ? CHAIN_LIMIT : DISCUSSION_LIMIT)) throw new PartnerError("discussion_limit", { instruction: "Summarize the discussion now." });
+    if (prior && prior.round >= (origin.scheduleId ? SCHEDULE_DISCUSSION_LIMIT : DISCUSSION_LIMIT)) throw new PartnerError("discussion_limit", { instruction: "Summarize the discussion now." });
     if (prior && turn.kind === "return" && !prior.members.includes(turn.batch.messageIds[0]!))
       throw new PartnerError("discussion_wrong_round");
     const previous = (prior?.members ?? []).map(key => {
@@ -1254,14 +1147,9 @@ export class Partners {
     }) : start!.participants.map(name => this.recipient(admission, name));
     if (new Set(recipients.map(p => p.agentId)).size !== recipients.length)
       throw new PartnerError("partners_invalid_input", { instruction: "Choose distinct partners." });
-    const waiting = this.outstanding(owner, ["sending", "running"]).filter(m => m.from.agentId === agentId);
-    if (waiting.length + recipients.length > WAITING_LIMIT) throw new PartnerError("partner_message_limit_reached");
     const round = (prior?.round ?? 0) + 1;
     const prepared = recipients.map((to, i) => {
       const text = discussionText(asked, background, previous, to.agentId);
-      if (Buffer.byteLength(JSON.stringify({ message: text })) > OPENING_BYTES ||
-          Buffer.byteLength(JSON.stringify(asked)) > 12000)
-        throw new PartnerError("discussion_too_large", { instruction: "The originals exceed the input limit. Nothing was sent. Ask the owner to narrow the question or summarize the completed round." });
       return this.prepare(admission, turn, { ...origin, sessionId }, id + "/" + round + "/" + i, to, "relay", text,
         previous[i] ? { session: previous[i].sessionId } : { title }, asked);
     });
@@ -1295,8 +1183,6 @@ export class Partners {
     if (prior?.reference === reference) return undefined;
     if ((prior?.round ?? 0) + 1 !== round || digest(prior?.members ?? []) !== digest(previous))
       throw new PartnerError("discussion_wrong_round");
-    if (this.outstanding(owner, ["sending", "running"]).filter(m => m.from.agentId === agentId).length + messages.length > WAITING_LIMIT)
-      throw new PartnerError("partner_message_limit_reached");
     return messages.map((message, i) => {
       const to = this.recipient(admission, message.to.name.normalize());
       if (to.agentId !== message.to.agentId || this.external(owner, to.agentId) !== plan.external[i] || !this.port.presence(owner, to.agentId)?.reachable)
@@ -1324,12 +1210,12 @@ export class Partners {
     if (!won) return;
     await Promise.all(plan.messages.map(async message => {
       try { await this.submit(message); }
-      catch (error) { this.settle(message, { status: "rejected", answer: "", error: code(error, "partner_message_not_sent") }); }
+      catch (error) { this.retrySubmission(message, error); }
     }));
   }
   private readonly refusals = new Map<string, number>();
   private outboundBody(message: PartnerMessage) {
-    const text = message.reminderEvent ? DISCUSSION_REMINDER : forwardedText(message);
+    const text = forwardedText(message);
     const input = JSON.stringify(message.discussion ? { message: text } :
       this.external(message.owner, message.to.agentId) ? externalIncoming(message) : incoming(message));
     return { input, text };
@@ -1398,17 +1284,15 @@ export class Partners {
         throw new PartnerError(reason, { status: "blocked", code: reason });
       }
     }
-    // Linked runtimes cannot use session_search to recover a truncated request. Check Router's
-    // input limit on the complete JSON before reserving a message or creating a thread.
-    if (this.external(admission.owner, to.agentId) && Buffer.byteLength(JSON.stringify(externalIncoming(prepared.message))) > 24_000)
-      throw new PartnerError("partner_message_too_large", { limitBytes: 24_000,
-        instruction: "The complete forwarded message is too large. Nothing was sent. Shorten any added context or ask the owner to narrow the request." });
     if (this.port.guards && !this.store.get(MESSAGES, prepared.message.id)) await this.preflight(prepared.message, admission);
     const message = this.reserve(prepared);
     if (message !== prepared.message) return this.receipt(message);
     try { await this.submit(message); }
     catch (error) {
-      // The sender is told now, so nothing comes back later.
+      if (!(error instanceof WorkError) || error.status >= 500 || error.status === 429) {
+        this.retrySubmission(message, error);
+        return this.receipt(message);
+      }
       const reason = code(error, "partner_unavailable");
       this.transition(message.id, ["sending"], current => ({ ...current, status: "collected", delivery: { attempts: 0, nextAttemptAt: iso(), via: "call", reason },
         result: { status: "rejected", answer: "", error: reason, settledAt: iso(), durationMs: 0 } }));
@@ -1421,9 +1305,6 @@ export class Partners {
     const owner = admission.owner, from = this.self(admission);
     if (origin.chain >= CHAIN_LIMIT) throw new PartnerError("partner_chain_limit", { instruction:
       "Too many rounds of messages have followed one request of the owner. Tell the owner where things stand and wait for the owner's next message." });
-    const waiting = this.outstanding(owner, ["sending", "running"]).filter(message => message.from.agentId === from.agentId);
-    if (waiting.length >= WAITING_LIMIT) throw new PartnerError("partner_message_limit_reached", { waiting: waiting.map(message => ({ messageId: message.id, to: message.to.name })),
-      instruction: `${WAITING_LIMIT} of your messages are waiting for replies, which is the limit. Nothing was queued. End this turn; send this one after a reply has come back.` });
     const presence = this.port.presence(owner, to.agentId);
     if (presence?.external && !presence.reachable) throw new PartnerError("partner_unavailable", { device: presence.state,
       instruction: `"${to.name}" is an agent on the owner's own computer, and no computer is paired with it now. Nothing was sent. Tell the owner to pair it again.` });
@@ -1919,6 +1800,12 @@ export class Partners {
    */
   private async submit(message: PartnerMessage) {
     const work = await this.port.sessions(message.owner, message.to.agentId);
+    if (Date.now() - Date.parse(message.createdAt) > UNDELIVERED_MS) {
+      // An earlier submission can have committed despite the missing acknowledgement.
+      if (work.lookup(message.id)) this.transition(message.id, ["sending"], current => ({ ...current, status: "running" }));
+      else this.settle(message, { status: "rejected", answer: "", error: "undelivered_after_48_hours" });
+      return;
+    }
     // A message recorded with its session before the session was: the call that sent it was interrupted in between.
     const session = message.sessionId ? this.sessions.get(message.sessionId) ?? this.sessions.open({ id: message.sessionId, owner: message.owner, agentId: message.to.agentId,
       title: titleOf(message.text || message.ownerAsked || ""), startedBy: { agentId: message.from.agentId, name: message.from.name } }) : undefined;
@@ -1928,7 +1815,7 @@ export class Partners {
       model: typeof settings.model === "string" ? settings.model : this.port.defaultModel(message.to.agentId) ?? null,
       effort: this.level(message.to.agentId, settings) ?? null };
     const { input, text } = this.outboundBody(message);
-    await work.submit({ eventId: workId(message), sessionId, input, json: true,
+    await work.submit({ eventId: message.id, sessionId, input, json: true,
       ...(message.delegatedAttachments && { delegatedAttachments: message.delegatedAttachments }),
       sender: { kind: "agent", id: message.from.agentId, name: message.from.name },
       display: { partnerMessage: { id: message.id, intent: message.intent, from: { id: message.from.agentId, name: message.from.name }, text,
@@ -1944,55 +1831,10 @@ export class Partners {
       result: { ...result, settledAt: iso(at), durationMs: Math.max(0, at - Date.parse(current.createdAt)) } }));
   }
   private async cycle() {
-    for (const step of [() => this.rotate(), () => this.retireWhenDue(), () => this.resume(), () => this.expire(), () => this.readSettlements(), () => this.passCards(), () => this.settlePermissionRequests(), () => this.handOver(), () => this.cleanUp()]) {
+    for (const step of [() => this.retireWhenDue(), () => this.resume(), () => this.readSettlements(), () => this.passCards(), () => this.handOver(), () => this.cleanUp()]) {
       if (this.closed) return;
       try { await step(); } catch (error) { report("partner_delivery_failed", error); }
     }
-  }
-  /**
-   * A session keeps the tool definitions it began with, so a session that began before the `partners` tool's
-   * description or input changed would never read the current one, which says what a delivered turn is. Each partner
-   * with such a session has its conversation with the owner continued in a new window, once, when nothing runs in it:
-   * the next turn opens a session with the current tools. Nothing is cancelled; a busy conversation, and one that
-   * results are still on their way to, is tried again on the next cycle. The owner sees the divider of a new conversation, and the transcript, memory and files stay.
-   */
-  private async rotate() {
-    const tools = [...collaborationTools, proactiveTool];
-    const definition = digest(tools);
-    let plan = this.store.get<{ definition: string; agents: Array<{ owner: string; agentId: string }> }>(ROTATIONS, "partners");
-    if (plan?.definition !== definition) {
-      // What each session began with is Mau's record of its tools (`business_session_catalog`, keyed by agent first).
-      const stale = new Set<string>();
-      for (const { id, value } of this.store.entries<Array<{ name?: string; description?: string; inputSchema?: unknown }>>("business_session_catalog")) {
-        if (!Array.isArray(value) || !value.some(tool => tool.name === "partners")) continue;
-        if (tools.some(current => {
-          const saved = value.find(tool => tool.name === current.name);
-          return saved?.description !== current.description || JSON.stringify(saved.inputSchema) !== JSON.stringify(current.inputSchema);
-        })) stale.add(id.split(":")[0]!);
-      }
-      plan = { definition, agents: (this.port.everyone?.() ?? []).filter(agent => stale.has(agent.id)).map(agent => ({ owner: agent.owner, agentId: agent.id })) };
-      this.store.set(ROTATIONS, "partners", plan);
-    }
-    if (!plan.agents.length) return;
-    const waiting: typeof plan.agents = [];
-    for (const agent of plan.agents) {
-      // A result that arrived in the new session would be read by a model that never sent its message.
-      if (this.awaitsReplies(agent.owner, agent.agentId)) { waiting.push(agent); continue; }
-      try {
-        const ledger = this.port.threadLedger(agent.owner, agent.agentId);
-        const main = ledger?.sessions().find(session => session.kind === "owner_main")?.sessionKey;
-        const prior = main && ledger?.contextFor(main);
-        const moved = (await this.port.sessions(agent.owner, agent.agentId)).resetOwnerConversation();
-        if (moved && main && prior) this.sessions.continued(agent.agentId, main, prior);
-      }
-      catch (error) {
-        // A partner that was deleted since has nothing left to move.
-        if (!this.port.everyone?.().some(known => known.id === agent.agentId)) continue;
-        if (code(error, "") !== "session_busy") report("partner_session_not_rotated", error);
-        waiting.push(agent);
-      }
-    }
-    if (waiting.length !== plan.agents.length) this.store.set(ROTATIONS, "partners", { ...plan, agents: waiting });
   }
   /**
    * Records are not kept for ever either: a message that reached its end, and a hand-over that did, is removed 30
@@ -2020,14 +1862,14 @@ export class Partners {
     const pending = new Map<string, WorkPendingCard>(), key = (agentId: string, cardId: string) => `${agentId}:${cardId}`;
     for (const { value: message } of this.store.entriesByStatus<PartnerMessage>(MESSAGES, ["running"])) {
       let cards: WorkPendingCard[];
-      try { cards = (await this.port.sessions(message.owner, message.to.agentId)).lookup(workId(message))?.pendingCards ?? []; }
+      try { cards = (await this.port.sessions(message.owner, message.to.agentId)).lookup(message.id)?.pendingCards ?? []; }
       catch (error) { report("partner_cards_unread", error); continue; }
       for (const card of cards) {
         const id = key(message.to.agentId, card.cardId);
         pending.set(id, card);
         if (this.store.get<PartnerCard>(CARDS, id)) continue;
         // The owner approves what the card shows in full; a connector write that waits is already at the desk.
-        const shown = card.kind === "approval" && card.choices.length > 0 && card.text.length <= APPROVAL_DISPLAY_LIMIT;
+        const shown = card.kind === "approval" && card.choices.length > 0;
         const record: PartnerCard = { status: "open", owner: message.owner, agentId: message.to.agentId, messageId: message.id, cardId: card.cardId, createdAt: iso(),
           choices: card.choices.map(choice => choice.choiceId), ...(shown ? { desk: `partner-card-${digest(id).slice(0, 40)}` } : {}) };
         if (!this.store.insert(CARDS, id, record) || !record.desk) continue;
@@ -2035,7 +1877,7 @@ export class Partners {
           const parsed = splitApprovalSummary(withoutOriginLine(card));
           await this.desk(message).open({ id: record.desk, summary: parsed.summary, ...(parsed.command ? { command: parsed.command } : {}),
             choices: card.choices.map(choice => ({ id: choice.choiceId, label: choice.label, ...(choice.outcome ? { outcome: choice.outcome } : {}) })),
-            deadlineAt: card.deadlineAt ?? iso(Date.parse(message.createdAt) + UNANSWERED_MS) });
+            deadlineAt: card.deadlineAt ?? null });
         } catch (error) {
           // Nowhere to ask there: the card stays in the partner's own conversation.
           report("partner_card_not_shown", error);
@@ -2059,40 +1901,20 @@ export class Partners {
   /** Messages recorded but not yet in their recipient's work queue: the call that sent them was interrupted. */
   private async resume() {
     for (const { value: message } of this.store.entriesByStatus<PartnerMessage>(MESSAGES, ["sending"])) {
-      const age = Date.now() - Date.parse(message.createdAt);
-      if (age < 10_000) continue;
+      if (Date.now() < (message.retryAt ?? Date.parse(message.createdAt) + 10_000)) continue;
       try { await this.submit(message); }
-      catch (error) { if (age > SENDING_MS) this.settle(message, { status: "failed", answer: "", error: code(error, "partner_message_not_sent") }); }
+      catch (error) { this.retrySubmission(message, error); }
     }
   }
-  /**
-   * Nothing waits for ever. A message whose recipient has not ended its turn in 48 hours (its environment stays
-   * paused, its conversation stays busy) fails, and its turn is cancelled. A hand-over whose turn has not ended in
-   * 48 hours is given up, and its results are dropped.
-   */
-  private async expire() {
-    const now = Date.now(), cancel = (owner: string, agentId: string, eventId: string) =>
-      this.port.sessions(owner, agentId).then(work => work.cancel(eventId)).catch(() => undefined);
-    for (const { value: message } of this.store.entriesByStatus<PartnerMessage>(MESSAGES, ["sending", "running"])) {
-      const age = now - Date.parse(message.createdAt);
-      if (message.discussion && message.sessionId && message.status === "running" && !message.remindedAt && !this.external(message.owner, message.to.agentId) &&
-          age > DISCUSSION_TIMEOUT_MS / 2 && age < DISCUSSION_TIMEOUT_MS) {
-        this.transition(message.id, ["running"], current => ({ ...current, remindedAt: iso(now) }));
-        await this.port.sessions(message.owner, message.to.agentId).then(work =>
-          work.steer(message.sessionId!, DISCUSSION_REMINDER)).catch(() => undefined);
-      }
-      if (age <= (message.discussion ? DISCUSSION_TIMEOUT_MS : UNANSWERED_MS)) continue;
-      if (this.settle(message, { status: "failed", answer: "", error: message.discussion ? "discussion_timeout" : "no_answer_after_48_hours" }))
-        await cancel(message.owner, message.to.agentId, workId(message));
+  private retrySubmission(message: PartnerMessage, error: unknown) {
+    if (error instanceof WorkError && error.status < 500 && error.status !== 429 && !["host_offline", "runtime_busy", "environment_not_ready"].includes(error.message)) {
+      this.settle(message, { status: "rejected", answer: "", error: code(error, "partner_message_not_sent") });
+      return;
     }
-    for (const { value: batch } of this.store.entriesByStatus<ReturnBatch>(RETURNS, ["submitted"])) {
-      if (now - Date.parse(batch.createdAt) <= UNANSWERED_MS) continue;
-      this.store.transaction(() => {
-        this.store.set(RETURNS, batch.id, { ...batch, status: "failed" });
-        for (const id of batch.messageIds) this.transition(id, ["returning"], current => ({ ...current, status: "dropped", delivery: { ...current.delivery!, reason: "undelivered_after_48_hours" } }));
-      });
-      await cancel(batch.owner, batch.agentId, batch.id);
-    }
+    this.transition(message.id, ["sending"], current => {
+      const attempts = (current.attempts ?? 0) + 1;
+      return { ...current, attempts, retryAt: retryAt(attempts) };
+    });
   }
   /** Read what ended at every agent that has a partner turn open, from where the last reading stopped. */
   private async readSettlements() {
@@ -2122,13 +1944,13 @@ export class Partners {
     if (now - (this.checked.get(agentId) ?? 0) < DIRECT_CHECK_MS) return;
     this.checked.set(agentId, now);
     for (const { value } of this.store.entriesByStatus<PartnerMessage>(MESSAGES, ["running"])) if (value.to.agentId === agentId) {
-      const since = await this.direct(work, workId(value), value.unknownSince);
+      const since = await this.direct(work, value.id, value.unknownSince);
       if (since !== value.unknownSince) this.transition(value.id, ["running"], ({ unknownSince: _since, ...current }) => ({ ...current, ...(since ? { unknownSince: since } : {}) }));
     }
     for (const { value } of this.store.entriesByStatus<ReturnBatch>(RETURNS, ["submitted"])) if (value.agentId === agentId) {
       if (!work.lookup(value.id)) {
         // Recorded, but the process stopped before the turn was submitted.
-        try { await this.submitBatch(value); } catch (error) { this.retry(value, code(error, "turn_not_submitted")); }
+        try { await this.submitBatch(value); } catch (error) { await this.submissionFailed(value, error); }
         continue;
       }
       const since = await this.direct(work, value.id, value.unknownSince), current = this.store.get<ReturnBatch>(RETURNS, value.id);
@@ -2155,22 +1977,12 @@ export class Partners {
   }
   private async ended(event: WorkEventResult, at: number) {
     const status = (["completed", "failed", "canceled", "rejected", "unknown"] as const).find(value => value === turnStatus(event.status)) ?? "failed";
-    const message = event.eventId.startsWith("pm-") ? this.store.get<PartnerMessage>(MESSAGES, event.eventId.replace(/-remind$/, "")) : undefined;
+    const message = event.eventId.startsWith("pm-") ? this.store.get<PartnerMessage>(MESSAGES, event.eventId) : undefined;
     if (message) {
-      if (event.eventId !== workId(message)) return;
+      if (event.eventId !== message.id) return;
       const outputs = status === "completed" ? event.outputAttachments ?? [] : [];
       const answer = !event.answer.trim() && outputs.length ? "附件：" + outputs.map(f => f.name).join("、") : event.answer;
-      const missing = status === "failed" && event.error === "channel_no_reply" || status === "completed" && !answer.trim();
-      if (message.discussion && missing && !message.remindedAt && Date.now() - Date.parse(message.createdAt) < DISCUSSION_TIMEOUT_MS) {
-        const reminder = this.transition(message.id, ["running"], current => ({ ...current, status: "sending", remindedAt: iso(), reminderEvent: true }));
-        if (reminder) {
-          try { await this.submit(reminder); }
-          catch (error) { this.settle(reminder, { status: "failed", answer: "", error: code(error, "partner_message_not_sent") }); }
-          return;
-        }
-      }
-      // Capture the exact reply once. Retries must submit identical display metadata even
-      // after the thread has been resumed, archived or purged.
+      // The sender marks this exact reply as read when opening the result.
       const finalEventId = status === "completed" && message.sessionId && event.sessionId === message.sessionId
         ? this.port.threadLedger(message.owner, message.to.agentId)?.turn(event.taskId)?.finalEventId : undefined;
       this.settle(message, { status, answer, ...(finalEventId && { finalEventId }), ...(outputs.length && { outputIds: outputs.map(f => f.attachmentId) }), ...(event.error ? { error: event.error } : status === "unknown" ? { error: "outcome_unknown" } : {}) }, at);
@@ -2180,24 +1992,40 @@ export class Partners {
     }
     const batch = event.eventId.startsWith("pr-") ? this.store.get<ReturnBatch>(RETURNS, event.eventId) : undefined;
     if (!batch || batch.status !== "submitted") return;
-    // The turn ran, or the owner stopped it, or its outcome is unknown: none of these is handed over again.
-    if (status === "completed" || status === "canceled" || status === "unknown") {
+    // A Host run can already have changed files or launched tools even if its final answer
+    // failed. Acknowledge delivery separately from the outcome of that run.
+    if (event.runId || status === "completed" || status === "canceled" || status === "unknown") {
+      const reason = status === "canceled" ? "turn_cancelled" : status === "unknown" ? "turn_outcome_unknown"
+        : status === "completed" ? undefined : event.error ?? "turn_failed";
       this.store.transaction(() => {
         this.store.set(RETURNS, batch.id, { ...batch, status: "completed" });
-        for (const id of batch.messageIds) this.transition(id, ["returning"], current => ({ ...current, status: "returned",
-          delivery: { ...current.delivery!, via: "turn", ...(status === "completed" ? {} : { reason: status === "canceled" ? "turn_cancelled" : "turn_outcome_unknown" }) } }));
+        for (const id of batch.messageIds) this.transition(id, ["returning"], current => {
+          const { reason: _prior, ...delivery } = current.delivery!;
+          return { ...current, status: "returned", delivery: { ...delivery, via: "turn", ...(reason && { reason }) } };
+        });
       });
       return;
     }
     this.retry(batch, event.error ?? "turn_failed");
   }
-  /** A hand-over that did not happen: its results wait for the next attempt, or are dropped after the last one. */
+  /** A failed acknowledgement can follow a committed submission. If Router cannot confirm
+   * absence, keep the submitted batch for reconciliation under its original event ID. */
+  private async submissionFailed(batch: ReturnBatch, error: unknown) {
+    try {
+      const work = await this.port.sessions(batch.owner, batch.agentId);
+      if (work.lookup(batch.id)) return;
+    } catch (lookupError) {
+      report("partner_return_unconfirmed", lookupError);
+      return;
+    }
+    this.retry(batch, code(error, "turn_not_submitted"));
+  }
+  /** The original settlement time bounds retries even if the sender stays offline. */
   private retry(batch: ReturnBatch, reason: string) {
     this.store.transaction(() => {
       this.store.set(RETURNS, batch.id, { ...batch, status: "failed" });
-      for (const id of batch.messageIds) this.transition(id, ["returning"], current => batch.attempt >= DELIVERY_ATTEMPTS
-        ? { ...current, status: "dropped", delivery: { attempts: batch.attempt, nextAttemptAt: iso(), reason: "delivery_attempts_exhausted" } }
-        : { ...current, status: "settled", delivery: { attempts: batch.attempt, nextAttemptAt: iso(Date.now() + RETRY_SECONDS[batch.attempt - 1]! * 1000), reason } });
+      for (const id of batch.messageIds) this.transition(id, ["returning"], current =>
+        ({ ...current, status: "settled", delivery: { attempts: batch.attempt, nextAttemptAt: iso(retryAt(batch.attempt)), reason } }));
     });
   }
   /** Hand settled results to their senders: one turn per sender and route, after the turn that sent them has ended. */
@@ -2258,10 +2086,9 @@ export class Partners {
         this.store.set(WAKES, from.agentId, failures ? wakes + 1 : 0);
       } catch (error) {
         report("partner_return_not_submitted", error);
-        if (batch) this.retry(batch, code(error, "turn_not_submitted"));
-        else for (const message of ready) this.transition(message.id, ["settled"], current => attempt >= DELIVERY_ATTEMPTS
-          ? { ...current, status: "dropped", delivery: { attempts: attempt, nextAttemptAt: iso(), reason: "delivery_attempts_exhausted" } }
-          : { ...current, delivery: { attempts: attempt, nextAttemptAt: iso(Date.now() + RETRY_SECONDS[attempt - 1]! * 1000), reason: code(error, "turn_not_submitted") } });
+        if (batch) await this.submissionFailed(batch, error);
+        else for (const message of ready) this.transition(message.id, ["settled"], current =>
+          ({ ...current, delivery: { attempts: attempt, nextAttemptAt: iso(retryAt(attempt)), reason: code(error, "turn_not_submitted") } }));
       }
     }
   }
@@ -2270,7 +2097,6 @@ export class Partners {
     const work = await this.port.sessions(batch.owner, batch.agentId);
     const messages = batch.messageIds.map(id => this.store.get<PartnerMessage>(MESSAGES, id)).filter((message): message is PartnerMessage => !!message);
     const senders = new Map(messages.map(message => [message.to.agentId, message.to.name])), authorization = batch.authorization;
-    const share = Math.floor(SHOWN_ANSWER_BYTES / Math.max(1, messages.length));
     const first = messages[0]?.discussion;
     const context = first?.round === 1 ? this.store.get<{ hostContext: unknown }>("discussion_leader_context", first.id)?.hostContext : undefined;
     const scheduled = batch.origin.scheduleId && this.port.schedule?.(batch.origin.scheduleId);
@@ -2280,17 +2106,17 @@ export class Partners {
       const ids = message.result?.outputIds;
       if (!ids?.length) continue;
       const source = await this.port.sessions(batch.owner, message.to.agentId);
-      const files = source.shareResult(workId(message), work, batch.id, ids);
+      const files = source.shareResult(message.id, work, batch.id, ids);
       copies.set(message.id, files.map(f => f.attachmentId));
     }
     await work.submit({ eventId: batch.id, ...(copies.size && { delegatedAttachments: [...copies.values()].flat() }),
       sessionId: batch.origin.sessionId, input: JSON.stringify(returned(messages, context)), json: true,
       // What the owner is shown in the sender's conversation: each partner's result, apart from the lines written for the model.
       display: { ...(messages[0]?.discussion ? { discussion: roundView(messages)! } : {}), partnerResults: messages.map(message => {
-        const result = message.result!, answer = shortened(result.answer.trim(), share);
+        const result = message.result!;
         return { messageId: message.id, ...(copies.has(message.id) && { attachmentIds: copies.get(message.id)! }), partner: { id: message.to.agentId, name: message.to.name }, intent: message.intent, status: result.status,
           ...(message.sessionId && result.finalEventId && { cover: { sessionId: message.sessionId, finalEventId: result.finalEventId } }),
-          ...(result.error ? { error: result.error } : {}), answer: answer.text, ...(answer.cut ? { cut: answer.cut } : {}), durationMs: result.durationMs };
+          ...(result.error ? { error: result.error } : {}), answer: result.answer.trim(), durationMs: result.durationMs };
       }) },
       // One partner's results are that partner's; several partners' are the system's.
       ...(senders.size === 1 ? { sender: { kind: "agent" as const, id: [...senders.keys()][0]!, name: [...senders.values()][0]! } } : {}),

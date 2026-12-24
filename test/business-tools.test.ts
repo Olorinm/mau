@@ -189,7 +189,7 @@ it("inherits a forked native tool catalog without inheriting the parent's wider 
   const original = f.submitted().tools;
   await f.host.nativeSessions({ runtimeId: "personal", action: "fork", sessionId: "session", targetSessionId: "child" });
   await f.host.start({ ...input, sessionId: "child", tools, admission: { ...admission, kind: "delegation", reference: "delegation", toolGrants: {} } });
-  expect(f.submitted().tools).toEqual(original);
+  expect(f.submitted().tools).toEqual(tools);
   f.setCalls("feishu_bot_read", "--help", undefined, "child-call", "child-run"); await f.host.calls("child-run");
   expect(f.call).not.toHaveBeenCalled(); expect(JSON.stringify(f.resolved.at(-1))).toContain("business_tool_not_authorized");
 });
@@ -216,7 +216,7 @@ it("preserves foreign namespaces with the same tool name for their original call
   f.setCalls(); await f.host.calls("run"); expect(f.call).toHaveBeenCalledTimes(1);
 });
 
-it("keeps a session that began before this release on the tools and instructions it began with", async () => {
+it("ignores stale catalogs and applies current tools on an existing session", async () => {
   // What a session of the previous release stored: the catalog with the tools that were since removed or renamed,
   // and its instructions with the two-file memory snapshot.
   const f = fixture(), executed: unknown[] = [];
@@ -235,12 +235,9 @@ it("keeps a session that began before this release on the tools and instructions
     execute: async (name, body) => { executed.push([name, body]); return { data: [] }; } };
   const host = new BusinessHost(f.http, undefined, f.store, "agent:binding", undefined, principal, partner);
   await host.start({ ...input, instructions: "Stable role", admission, tools });
-  // Host compares a session with its definition: both parts are exactly what the session was created with.
-  expect(f.submitted().tools).toEqual([...tools, ...before]);
-  expect(f.submitted().instructions).toBe(instructions);
-  // What a turn is told beside its input is decided by the tools its session has, not by the current ones.
-  expect(f.submitted().context).toEqual({ sessionTools: ["work_sessions", "employee_memory", "session_search"] });
-  // A tool that kept its name still works there; the removed ones are answered at once; the new ones are not offered.
+  expect(f.submitted().tools).toEqual([...tools, ...current]);
+  expect(f.submitted().instructions).toBe("Stable role\n\nYour memory (frozen when this session began).");
+  expect(f.submitted().context).toEqual({ sessionTools: current.map(tool => tool.name) });
   f.setCalls("session_search", "", { query: "invoice" }, "search-call");
   await host.calls("run");
   expect(executed).toEqual([["session_search", { query: "invoice" }]]);
@@ -390,4 +387,26 @@ it("reading finished history filters private tools without executing or deliveri
   expect(f.call).not.toHaveBeenCalled();
   expect(f.resolved).toEqual([]);
   expect(f.store.entries("business_call_receipts")).toEqual([]);
+});
+
+it("stores an oversized tool result before delivery and reads it by reference only on the original run", async () => {
+  const f = fixture(), payload = { text: "长".repeat(400_000) };
+  const partner: PartnerTools = {
+    definitions: [{ name: "session_search", description: "Read", inputSchema: {type:"object"}, timeoutMs: 10000 }],
+    context: () => undefined, execute: async () => payload,
+  };
+  const host = new BusinessHost(f.http, undefined, f.store, "agent:binding", undefined, principal, partner);
+  await host.start({ ...input, admission });
+  f.setCalls("session_search", "", { action: "list" }, "big");
+  await host.calls("run");
+  const output = () => JSON.parse(f.resolved.at(-1).contentItems[0].text);
+  expect(output()).toMatchObject({ reference: "result:big", bytes: Buffer.byteLength(JSON.stringify(payload)) });
+  const read = { action: "read", sessionId: output().reference };
+  f.setCalls("session_search", "", read, "first");
+  await host.calls("run");
+  expect(output().text).toBe(JSON.stringify(payload).slice(0, output().nextOffset));
+  await host.start({ ...input, sessionId: "other", admission });
+  f.setCalls("session_search", "", read, "second", "child-run");
+  await host.calls("child-run");
+  expect(output()).toMatchObject({ isError: true, error: "result_not_found" });
 });

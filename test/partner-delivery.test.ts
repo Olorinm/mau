@@ -16,15 +16,23 @@ const rewrite = (f: PartnersFixture, id: string, change: (message: PartnerMessag
   f.store(store => store.set("partner_messages", id, change(store.get<PartnerMessage>("partner_messages", id)!)));
 const due = (f: PartnersFixture, id: string) => rewrite(f, id, message => ({ ...message, delivery: { ...message.delivery!, nextAttemptAt: new Date(0).toISOString() } }));
 
-it("tries eight times to hand a result over, waiting longer each time, then drops it and keeps it readable", async () => {
+it("retries offline delivery with bounded backoff until the settlement expires", async () => {
   const f = await partnersFixture(cleanup);
   vi.spyOn(console, "warn").mockImplementation(() => {});
   f.respond(async (turn: Turn) => {
     if (f.name(turn.agentId) === "trip") return "The answer is 42.";
-    if (turn.delivered?.results) throw new Error("model_unavailable");
+    if (turn.delivered?.results) throw new Error("unexpected_delivery");
     await turn.call("partners", { recruit: { name: "trip", duty } });
     await turn.call("partners", { message: { to: "trip", text: "What is the answer?" } });
     return "Asked.";
+  });
+  const work = (await f.service.runtime(f.agent.id)).extension!.sessions!;
+  const submit = work.submit.bind(work);
+  const refusals: string[] = [];
+  vi.spyOn(work, "submit").mockImplementation(async input => {
+    if (!input.eventId.startsWith("pr-")) return submit(input);
+    refusals.push(input.eventId);
+    throw new Error("host_offline");
   });
   await f.say(f.agent.id, "Ask trip");
   const id = (await f.until(() => f.messages()[0], "message")).id;
@@ -35,11 +43,11 @@ it("tries eight times to hand a result over, waiting longer each time, then drop
     return (Date.parse(record.delivery!.nextAttemptAt) - Date.parse(batch.createdAt)) / 1000;
   };
   const first = await attempt(1);
-  expect(first).toMatchObject({ status: "settled", delivery: { attempts: 1, reason: "model_unavailable" } });
+  expect(first).toMatchObject({ status: "settled", delivery: { attempts: 1, reason: "host_offline" } });
   const waits = [delay(1, first)];
   // Not before its time.
   await f.settle(1200);
-  expect(results(f)).toHaveLength(1);
+  expect(refusals).toHaveLength(1);
   for (let n = 2; n <= 7; n++) {
     due(f, id);
     const record = await attempt(n);
@@ -49,13 +57,66 @@ it("tries eight times to hand a result over, waiting longer each time, then drop
   // 5 s, 15 s, 1 min, 5 min, 15 min, 1 h, 3 h after the attempts 1 to 7.
   expect(waits.map((seconds, index) => { const expected = [5, 15, 60, 300, 900, 3600, 10_800][index]!; return seconds >= expected && seconds < expected + 30; })).toEqual(Array(7).fill(true));
   due(f, id);
-  expect(await attempt(8)).toMatchObject({ status: "dropped", delivery: { attempts: 8, reason: "delivery_attempts_exhausted" }, result: { status: "completed", answer: "The answer is 42." } });
-  expect(results(f)).toHaveLength(8);
+  expect(await attempt(8)).toMatchObject({ status: "settled", delivery: { attempts: 8, reason: "host_offline" }, result: { status: "completed", answer: "The answer is 42." } });
+  expect(new Set(refusals).size).toBe(8);
   await f.settle(1200);
-  expect(results(f)).toHaveLength(8);
-  // Dropped, not lost: the owner still sees what became of it in the message list.
-  expect((await f.api("/partners/messages")).data.data).toMatchObject([{ id, status: "dropped", reason: "delivery_attempts_exhausted", result: { answer: "The answer is 42." } }]);
+  expect(refusals).toHaveLength(8);
+  expect(results(f)).toHaveLength(0);
+  due(f, id);
+  expect(await attempt(9)).toMatchObject({ status: "settled", delivery: { attempts: 9, reason: "host_offline" } });
 }, 120_000);
+
+it("consumes a returned result once when Host cancels a long thread continuation at its deadline", async () => {
+  const f = await partnersFixture(cleanup);
+  f.respond(async turn => {
+    if (turn.agentId !== f.agent.id) return "The answer is 42.";
+    if (turn.delivered?.results) {
+      // A deadline ends the Host run without an owner cancel request. Router reports failed.
+      f.runs.get(turn.runId)!.record.status = "cancelled";
+      return "";
+    }
+    await turn.call("partners", { recruit: { name: "trip", duty } });
+    await turn.call("partners", { message: { to: "trip", text: "What is the answer?" } });
+    return "Asked.";
+  });
+  const thread = await f.mau.partners.open("@alice:example.test", f.agent.id, "Ask trip", "deadline");
+  const id = (await f.until(() => f.messages()[0], "message")).id;
+  await f.until(() => f.record(id).status === "returned", "acknowledged");
+  const record = f.record(id);
+  expect(record).toMatchObject({ delivery: { via: "turn", reason: "run_cancelled" }, result: { status: "completed", answer: "The answer is 42." } });
+  expect(results(f)[0]!.body.timeoutMs).toBeUndefined();
+  expect(f.turns.filter(turn => !turn.delivered?.results).every(turn => turn.body.timeoutMs === undefined)).toBe(true);
+  const work = (await f.service.runtime(f.agent.id)).extension!.sessions!;
+  expect(work.get(record.delivery!.batchId!)).toMatchObject({ status: "failed", runId: results(f)[0]!.runId });
+  due(f, id);
+  await f.settle(600);
+  expect(results(f)).toHaveLength(1);
+  expect((await f.thread(f.agent.id, thread.id)).filter(e => e.kind === "message" && e.display?.partnerResults)).toHaveLength(1);
+}, 45_000);
+
+it("reconciles an accepted return after a lost acknowledgement without submitting another batch", async () => {
+  const f = await partnersFixture(cleanup);
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const work = (await f.service.runtime(f.agent.id)).extension!.sessions!;
+  const submit = work.submit.bind(work);
+  vi.spyOn(work, "submit").mockImplementation(async input => {
+    const accepted = await submit(input);
+    if (input.eventId.startsWith("pr-")) throw new Error("lost_ack");
+    return accepted;
+  });
+  f.respond(async turn => {
+    if (turn.agentId !== f.agent.id) return "Done.";
+    if (turn.delivered?.results) return "Noted.";
+    await turn.call("partners", { recruit: { name: "trip", duty } });
+    await turn.call("partners", { message: { to: "trip", text: "Check." } });
+    return "Asked.";
+  });
+  await f.say(f.agent.id, "Check with trip");
+  await f.until(() => f.messages()[0]?.status === "returned", "acknowledged");
+  expect(results(f)).toHaveLength(1);
+  expect(results(f)[0]!.body.timeoutMs).toBeUndefined();
+  expect(f.record(f.messages()[0]!.id).delivery).toMatchObject({ attempts: 0, via: "turn" });
+}, 45_000);
 
 it("drops a result that could not be handed over for 48 hours and keeps it readable", async () => {
   const f = await partnersFixture(cleanup);
@@ -172,7 +233,7 @@ it("settles a message whose turn ended without an entry in the settlement feed",
   expect(f.record(id).result).toMatchObject({ status: "completed", answer: "Done meanwhile." });
 }, 60_000);
 
-it("gives up after 48 hours on a message nobody answered and on a hand-over that never ended", async () => {
+it("keeps active partner work and active returns after 48 hours", async () => {
   const f = await partnersFixture(cleanup);
   let holdReturn = false;
   f.respond(async (turn: Turn) => {
@@ -192,21 +253,18 @@ it("gives up after 48 hours on a message nobody answered and on a hand-over that
   await f.settle(500);
   expect(f.record(stuck).status).toBe("running");
   rewrite(f, stuck, message => ({ ...message, createdAt: new Date(Date.now() - 48 * 3_600_000 - 1000).toISOString() }));
-  const failure = await f.until(() => results(f)[0], "failure handed over");
-  expect(failure.text).toContain('"status":"failed","error":"no_answer_after_48_hours"');
-  // The partner's turn was cancelled, and its admission ended with the message.
-  await f.until(() => f.runs.get(work.runId)!.record.status === "cancelled", "partner turn cancelled");
-  expect(f.mau.partners.allows({ kind: "delegation", owner: "@alice:example.test", agentId: trip.id, reference: stuck, toolGrants: {} })).toBe(false);
-  await f.until(() => f.record(stuck).status === "returned", "returned");
-  // A hand-over whose turn does not end: after 48 hours it is cancelled and its result is dropped, still readable.
+  await f.settle(500);
+  expect(f.record(stuck).status).toBe("running");
+  expect(f.runs.get(work.runId)!.record.status).toBe("running");
+  expect(results(f)).toHaveLength(0);
   holdReturn = true;
   await f.say(f.agent.id, "Ask again");
   const second = await f.until(() => f.messages().find(message => message.text === "Answer this."), "second message");
-  const handing = await f.until(() => results(f)[1], "second hand-over");
+  const handing = await f.until(() => results(f)[0], "second hand-over");
   expect(f.record(second.id).status).toBe("returning");
   const batch = f.store(store => store.entries<{ id: string; createdAt: string; messageIds: string[] }>("partner_returns").find(entry => entry.value.messageIds.includes(second.id))!.value);
   f.store(store => store.set("partner_returns", batch.id, { ...batch, createdAt: new Date(Date.now() - 48 * 3_600_000 - 1000).toISOString() }));
-  await f.until(() => f.record(second.id).status === "dropped", "dropped");
-  expect(f.record(second.id)).toMatchObject({ delivery: { reason: "undelivered_after_48_hours" }, result: { status: "completed", answer: "Answered." } });
-  await f.until(() => f.runs.get(handing.runId)!.record.status === "cancelled", "hand-over cancelled");
+  await f.settle(500);
+  expect(f.record(second.id).status).toBe("returning");
+  expect(f.runs.get(handing.runId)!.record.status).toBe("running");
 }, 90_000);

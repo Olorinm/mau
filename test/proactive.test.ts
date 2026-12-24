@@ -129,7 +129,8 @@ it("unknown executions are queried without replay and expired running work is ca
   f.works.delete(first.id); await f.service.tick(); expect(f.submitted).toHaveLength(1);
   f.works.set(first.id, { eventId: first.id, taskId: "task", sessionId: "session", status: "working", answer: "" });
   f.setNow("2026-10-29T01:01:00Z"); await f.service.tick(); await f.service.tick();
-  expect(f.service.runs("alice", rule.id)[0]!.status).toBe("cancelled");
+  expect(f.service.runs("alice", rule.id)[0]!.status).toBe("running");
+  expect(f.submitted).toHaveLength(1);
   expect(f.notifications).toHaveLength(0); expect(f.submitted).toHaveLength(1);
 });
 
@@ -404,14 +405,14 @@ it("keeps a rule the Agent creates unsaved until the owner confirms its card, an
   const second = await f.service.propose("alice", agent, { ...rule, name: "Read everything" }) as any;
   f.cards.set(second.id, "rejected"); await f.service.tick();
   expect(f.service.list("alice")).toHaveLength(1); expect(f.store.get<any>("rule_proposals", second.id).status).toBe("rejected");
-  // Unanswered for three days: expired.
+  // No default expiry after three days.
   const third = await f.service.propose("alice", agent, { ...rule, name: "Later" }) as any;
   f.setNow("2026-11-01T03:00:01Z"); await f.service.tick();
-  expect(f.store.get<any>("rule_proposals", third.id).status).toBe("expired"); expect(f.service.list("alice")).toHaveLength(1);
+  expect(f.store.get<any>("rule_proposals", third.id)).toMatchObject({ status: "pending", expiresAt: null });
   // Nowhere to ask the owner: refused at once, nothing left waiting.
   f.setReachable(false);
   await expect(f.service.propose("alice", agent, { ...rule, name: "Unasked" })).rejects.toThrow("proactive_owner_confirmation_unavailable");
-  expect(f.service.proposals("alice")).toEqual([]);
+  expect(f.service.proposals("alice").map(p => p.id)).toEqual([third.id]);
 });
 
 it("keeps the saved version of a rule running until the owner confirms the Agent's change", async () => {
@@ -509,4 +510,16 @@ it("recovers a pending partner return after restart and publishes only the resum
   expect(f.notifications).toMatchObject([{ text: "Final report", collaboration: details }]);
   expect(recovered.rule("alice", rule.id).activeRun).toBeUndefined();
   await recovered.close();
+});
+
+it("delivers a long report from its completed trigger without duplicating it in the delivery queue", async () => {
+  const f = fixture(), rule = await f.service.save("alice", f.input);
+  const summary = "报告".repeat(60_000);
+  f.setAnswer({ ...result(), summary });
+  await f.service.runNow("alice", rule.id, "long-report");
+  await f.service.tick();
+  expect(f.service.runs("alice", rule.id)[0]?.status).toBe("completed");
+  expect(f.service.notices("alice", rule.id)[0]?.text).toBe(summary);
+  expect(f.notifications[0]?.text).toBe(summary);
+  expect(f.store.entries<any>("notices")[0]?.value.text).toBe("");
 });

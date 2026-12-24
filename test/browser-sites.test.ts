@@ -100,9 +100,9 @@ it("always allow records the site without a task; deny and a typed line leave it
   await f.host.resolve("run", (await f.cards())[0]!.id, f.answer("拒绝")); await f.host.settled("run");
   expect(f.text("call-2")).toMatchObject({ status: "failed", error: "browser_site_denied", site: "evil.example" });
   f.open("https://evil.example/again", "call-3");
-  await f.host.resolve("run", (await f.cards())[0]!.id, f.answer("先别打开这个")); await f.host.settled("run");
-  expect(f.text("call-3").error).toBe("browser_site_denied");
-  expect(f.steered).toEqual(["先别打开这个"]);
+  const id = (await f.cards())[0]!.id;
+  await expect(f.host.resolve("run", id, f.answer("先别打开这个"))).rejects.toThrow("invalid_site_choice");
+  expect((await f.cards())[0]!.id).toBe(id);
   expect(f.allowed.length).toBe(1);
   expect(f.opened.filter(input => (input as { args: string[] }).args[1]!.includes("evil.example")).length).toBe(2);
 });
@@ -129,7 +129,7 @@ it("a site card ends with its call: past the deadline the site stays closed, and
   await new Promise(resolve => setTimeout(resolve, 60));
   expect(await f.cards()).toEqual([]);
   await f.host.settled("run");
-  expect(f.text()).toMatchObject({ error: "browser_site_denied", reason: "expired" });
+  expect(f.allowed).toEqual([]);
   await f.host.resolve("run", card!.id, f.answer("始终允许")); await f.host.settled("run");
   expect(f.allowed).toEqual([]);
   f.inject({ id: "mau-site:forged", runId: "run", kind: "interaction", name: "item/tool/requestUserInput", status: "pending",

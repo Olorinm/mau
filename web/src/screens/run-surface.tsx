@@ -67,7 +67,7 @@ function Interaction({ call, request, claimId, api, onAnswered, controls }: {
 export interface TaskLike {
   /** Read-only view from the sending thread. Empty after the result has arrived. */
   delegatedAt?: string | undefined;
-  id: string; status: string; cancelRequested?: boolean;
+  id: string; status: string; cancelRequested?: boolean; error?: string | undefined;
   runs: ReadonlyArray<{ claimId: string; runId: string | null; phase: string; error?: string | null; toolCount?: number; summary?: {durationMs?:number;plan?:{done:number;total:number};rejected?:boolean;externalFailed?:boolean} }>;
 }
 
@@ -147,12 +147,17 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
   const manual = useElapsed(since, 30000);
   const active = !terminal && !blocked && data?.detail.run.status === "running";
   const calls = data?.detail.calls.filter((call) => call.kind === "interaction") ?? [];
-  const pending = active && calls.some((call) => call.status === "pending" && Date.parse(call.deadlineAt) > Date.now());
+  const pending = active && calls.some((call) => call.status === "pending" && (call.deadlineAt == null || Date.parse(call.deadlineAt) > Date.now()));
   useEffect(() => blockBuildReload(active), [active]);
   const terminalStatus = task.status === "canceled" ? "cancelled" : task.status;
   const status = terminal && (!data || staleRun) ? terminalStatus : data?.detail.run.status;
   // A finished task already has its delivered reply, so it never shows a loading state.
-  const errorCode = data?.detail.run.outcome?.error ?? run?.error;
+  const errorCode = data?.detail.run.outcome?.error ?? run?.error ?? task.error;
+  const reason = errorCode === "run_deadline_exceeded" || errorCode === "execution_deadline_exceeded"
+    ? zh ? "已到任务截止时间" : "Task deadline reached"
+    : errorCode === "host_shutdown" ? zh ? "执行服务已关闭" : "Execution host shut down"
+    : errorCode === "session_storage_changed" ? zh ? "会话存储位置已更改" : "Session storage changed"
+    : errorCode && /^[a-z][a-z0-9_]{1,79}$/.test(errorCode) && errorCode !== "cancelled" ? errorCode : undefined;
   const login = errorCode === "native_login_required:opencode"
     ? (zh ? "需要登录 OpenCode。在伙伴所在机器的终端运行 opencode auth login；云端由环境管理员操作。登录完成后重新发送。" : "In the partner’s runtime terminal, run opencode auth login, then resend.")
     : errorCode === "native_login_required:kimi" ? (zh ? "需要登录 Kimi。在伙伴所在机器的终端启动 kimi，输入 /login；云端由环境管理员操作。登录完成后重新发送。" : "In the partner’s runtime terminal, start kimi and enter /login, then resend.") : undefined;
@@ -163,6 +168,7 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
     : !data && !terminal ? zh ? "正在读取执行过程…" : "Loading execution…"
     : active ? pending ? zh ? "等待你的回应" : "Waiting for your response" : zh ? "正在执行" : "Running"
     : errorCode === "model_refusal" ? zh ? "模型拒绝了这次请求" : "Model refused the request"
+    : reason && (status === "failed" || status === "rejected") ? reason
     : status === "completed" ? zh ? "已完成" : "Completed" : status === "cancelled" ? zh ? task.cancelRequested ? "已由你停止" : "已停止" : "Stopped" : zh ? "执行未完成" : "Execution failed");
   // A sleeping partner is woken only by an explicit expansion.
   const sleeping = !delegated && !data && terminal && query.error instanceof ApiError && query.error.code === "environment_not_ready";
@@ -229,7 +235,7 @@ function RunSurface({ task, run, token, agentId, fallback, onInsertPrompt, contr
   const parts = staleRun && fallback ? projected.filter(part => part.type !== "text") : projected;
   const unprojected: typeof interactions = [];
   for (const {call, request} of delegated ? [] : interactions) {
-    const available = active && call.status === "pending" && Date.parse(call.deadlineAt) > Date.now();
+    const available = active && call.status === "pending" && (call.deadlineAt == null || Date.parse(call.deadlineAt) > Date.now());
     const chosen = request.choices?.find(choice => sameNativeAnswer(answerInteraction(request, {choice: choice.id}), call.result));
     const interactionStatus = call.status === "completed" ? request.kind === "approval" ? chosen ? chosen.allows ? "approved" : "rejected" : "completed" : "answered" : available ? "pending" : "canceled";
     const part = projectHostInteraction(call.id, request, {status: interactionStatus, result: call.result,

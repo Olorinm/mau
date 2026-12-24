@@ -29,7 +29,7 @@ export interface PartnerResult {
   attachmentIds?: string[];
   messageId: string; partner: PartnerRef; intent: PartnerIntent;
   status: "completed" | "failed" | "cancelled" | "canceled" | "rejected" | "unknown";
-  /** Why it is not completed: a code (`no_answer_after_48_hours`) or the partner runtime's own words. */
+  /** Why it is not completed: a code or the partner runtime's own words. */
   error?: string;
   /** The partner's answer; empty when it gave none. */
   answer: string;
@@ -581,6 +581,10 @@ export class LedgerClient {
   private reconnectTimer: unknown;
   private reauthorizedAt = -Infinity;
   private heartbeat: unknown;
+  private dialGeneration = 0;
+  private maxSubscriptions = 200;
+  private subscribed = new Set<string>();
+  private readonly confirmed = new Map<string, number>();
   private heartbeatMs = 30_000;
   private lastFrameAt = 0;
   private nextRequest = 1;
@@ -649,6 +653,7 @@ export class LedgerClient {
     this.notify();
   }
   private applySummary(summary: ChatSummary) {
+    this.confirmed.set(summary.chatId, Math.max(this.confirmed.get(summary.chatId) ?? 0, summary.readSeq));
     const state = this.states.get(summary.chatId);
     // A summary taken before a read this page has already sent still counts what was read since.
     const ahead = state && state.readSeq > summary.readSeq;
@@ -665,14 +670,15 @@ export class LedgerClient {
   // -- history --
   /** Load the latest page once and keep the chat subscribed while open. */
   async openChat(chatId: string) {
+    this.open.delete(chatId);
     this.open.add(chatId);
     const state = this.state(chatId);
     if (!state.loaded || state.error) await (state.repair ?? this.snapshot(chatId));
-    else if (this.connection.state === "open") this.request("subscribe", [chatId]);
+    else if (this.connection.state === "open") this.syncSubscriptions();
   }
   closeChat(chatId: string) {
     if (!this.open.delete(chatId)) return;
-    if (this.connection.state === "open") this.request("unsubscribe", [chatId]);
+    if (this.connection.state === "open") this.syncSubscriptions();
   }
   /**
    * Load the latest page of a chat once, without following it: what is read is not kept up to date, and takes none
@@ -752,7 +758,7 @@ export class LedgerClient {
     delete state.error;
     for (const event of page.events) this.settle(event);
     this.notify();
-    if (this.open.has(state.chatId) && this.connection.state === "open") this.request("subscribe", [state.chatId]);
+    if (this.open.has(state.chatId) && this.connection.state === "open") this.syncSubscriptions(state.chatId);
     if (page.newerCursor !== null || page.lastSeq > state.lastSeq) await this.catchUp(state);
   }
 
@@ -1015,6 +1021,7 @@ export class LedgerClient {
     const state = this.states.get(chatId), summary = this.chats.get(chatId);
     const generation = summary?.generation ?? state?.generation;
     if (generation && receipt?.generation !== undefined && receipt.generation !== generation) return;
+    this.confirmed.set(chatId, Math.max(this.confirmed.get(chatId) ?? 0, readSeq));
     if (state && readSeq > state.readSeq) state.readSeq = readSeq;
     // A trailing turn event has a seq but does not count as unread. Only trust the server's
     // count while its snapshot still covers our latest summary (HTTP and socket may race).
@@ -1028,10 +1035,10 @@ export class LedgerClient {
   /** Read markers are monotonic on the server; lower values are not sent. */
   async markRead(chatId: string, seq: number) {
     const state = this.state(chatId);
-    if (seq <= state.readSeq) return;
-    state.readSeq = seq;
+    if (seq <= (this.confirmed.get(chatId) ?? 0)) return;
+    state.readSeq = Math.max(seq, state.readSeq);
     const summary = this.chats.get(chatId);
-    if (summary) this.chats.set(chatId, { ...summary, readSeq: seq, unread: seq >= summary.lastSeq ? 0 : summary.unread });
+    if (summary && seq > summary.readSeq) this.chats.set(chatId, { ...summary, readSeq: seq, unread: seq >= summary.lastSeq ? 0 : summary.unread });
     this.notify();
     const result = await this.api.read(chatId, seq);
     for (const read of result.linked ?? []) this.acknowledgeRead(read.chatId, read.readSeq, read);
@@ -1046,6 +1053,9 @@ export class LedgerClient {
     void this.dial();
   }
   disconnect() {
+    this.dialGeneration++;
+    this.subscribed.clear();
+    this.requests.clear();
     this.stopped = true;
     for (const key of [...this.resend.keys()]) this.cancelResend(key);
     this.clock.clearTimeout(this.reconnectTimer);
@@ -1058,6 +1068,7 @@ export class LedgerClient {
     this.notify();
   }
   private async dial() {
+    const generation = ++this.dialGeneration;
     if (this.stopped) return;
     this.connection = { ...this.connection, state: this.connection.attempt || this.connection.state === "open" ? "reconnecting" : "connecting" };
     this.notify();
@@ -1066,12 +1077,18 @@ export class LedgerClient {
       // Tickets are single-use and short-lived, so every dial asks for a new one.
       ticket = (await this.api.socketTicket()).ticket;
     } catch (error) {
+      if (this.stopped || generation !== this.dialGeneration) return;
       if (error instanceof ApiError && (error.status === 401 || error.status === 403 || error.code === "access_session_expired")) return this.stop(error.code);
       return this.schedule();
     }
-    if (this.stopped) return;
+    if (this.stopped || generation !== this.dialGeneration) return;
     const socket = this.options.socket((this.options.socketUrl ?? browserSocketUrl)(ticket));
     this.socket = socket;
+    this.heartbeat = this.clock.setTimeout(() => {
+      if (this.socket !== socket || this.connection.state === "open") return;
+      this.closed(4000);
+      socket.close(4000, "hello_timeout");
+    }, 15_000);
     this.lastFrameAt = this.clock.now();
     socket.onmessage = (message) => { if (this.socket === socket) this.frame(message.data); };
     socket.onclose = (event) => { if (this.socket === socket) this.closed(event.code); };
@@ -1108,6 +1125,7 @@ export class LedgerClient {
     this.reconnectTimer = this.clock.setTimeout(() => { this.reconnectTimer = undefined; void this.dial(); }, delay);
   }
   private closed(code: number) {
+    this.subscribed.clear();
     this.socket = undefined;
     this.clock.clearTimeout(this.heartbeat);
     this.requests.clear();
@@ -1136,9 +1154,17 @@ export class LedgerClient {
         socket.close(4000, "heartbeat_timeout");
         return this.closed(4000);
       }
+      for (const id of this.open) if (!this.subscribed.has(id) && this.states.get(id)?.loaded) void this.repair(this.state(id));
       socket.send("ping");
       this.beat();
     }, this.heartbeatMs);
+  }
+  private syncSubscriptions(refresh?: string) {
+    const next = new Set([...this.open].reverse().filter(id => this.states.get(id)?.loaded).slice(0, this.maxSubscriptions));
+    this.request("unsubscribe", [...this.subscribed].filter(id => !next.has(id)));
+    const add = [...next].filter(id => !this.subscribed.has(id) || id === refresh);
+    if (add.length) this.request("subscribe", add);
+    this.subscribed = next;
   }
   private request(method: "subscribe" | "unsubscribe", chatIds: string[]) {
     const socket = this.socket;
@@ -1163,13 +1189,16 @@ export class LedgerClient {
     const data = message.data as Record<string, unknown> | undefined;
     switch (message.event) {
       case "hello": {
-        const hello = data as { epoch?: string; heartbeatMs?: number };
+        const hello = data as { epoch?: string; heartbeatMs?: number; limits?: { maxSubscriptions?: number } };
+        const limit = hello.limits?.maxSubscriptions;
+        this.maxSubscriptions = limit && Number.isSafeInteger(limit) && limit > 0 ? limit : 200;
         if (hello.epoch !== this.connection.epoch) for (const state of this.states.values()) state.inflight.clear();
         if (typeof hello.heartbeatMs === "number" && hello.heartbeatMs > 0) this.heartbeatMs = hello.heartbeatMs;
         this.connection = { state: "open", attempt: 0, ...(hello.epoch ? { epoch: hello.epoch } : {}) };
         this.options.onReconnectAttempt?.(0);
         this.beat();
-        this.request("subscribe", [...this.open]);
+        this.subscribed.clear();
+        this.syncSubscriptions();
         this.notify();
         return;
       }

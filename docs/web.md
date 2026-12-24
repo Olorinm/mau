@@ -227,6 +227,9 @@ console shows that work in the conversations it belongs to.
   message stands by itself under its partner's figure and name, as it was written. The console takes all of this
   from the `display` Mau records with the event, never from the text written for the model; an event recorded
   without `display` shows its whole text as it is.
+  Once Host starts a run for a returned result, Mau does not automatically deliver it again if the run fails.
+  Check the thread and any saved outputs before asking to resume. In a thread you opened, an ordinary partner
+  result can start a continuation of up to four hours, including time spent on commands. You can stop it earlier.
 - **The list of conversations** shows a plain-text preview of the last event only when a person or the conversation's own
   partner wrote it. What another partner sent into it, and a system line, is not a preview.
 - **The `partners` tool in a run's process.** Each call is one row (looked at the partners, recruited, passed on,

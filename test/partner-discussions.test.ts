@@ -142,15 +142,17 @@ it("reuses an owner thread, enforces scope and returns a timed-out member alongs
   const missing = f.messages().find(m => m.to.name === "Green")!;
   f.store(store => store.set("partner_messages", missing.id, { ...store.get<PartnerMessage>("partner_messages", missing.id)!,
     createdAt: new Date(Date.now() - 310000).toISOString() }));
-  await f.until(() => seen.result, "timeout result");
-  expect(seen.result.ownerAsked).toBe(question);
-  expect(seen.result.results).toMatchObject([{ answer: "ready" }, { status: "failed", error: "discussion_timeout" }]);
+  await f.settle(200);
+  expect(seen.result).toBeUndefined();
   slow.resolve("late");
+  await f.until(() => seen.result, "late answer");
+  expect(seen.result.ownerAsked).toBe(question);
+  expect(seen.result.results).toMatchObject([{ answer: "ready" }, { status: "completed", answer: "late" }]);
   await f.settle(100);
   expect(f.turns.filter(t => t.delivered?.results)).toHaveLength(1);
 }, 30000);
 
-it("requests an unreported answer once in the same session without repeating the task", async () => {
+it("reports an empty answer without steering the partner", async () => {
   const f = await partnersFixture(cleanup);
   const seen: Record<string, any> = {};
   f.respond(async turn => {
@@ -167,9 +169,8 @@ it("requests an unreported answer once in the same session without repeating the
   });
   await f.say(f.agent.id, question);
   await f.until(() => seen.result, "whole round");
-  expect(seen.result.results).toMatchObject([{ answer: "Ready" }, { answer: "Recovered" }]);
-  expect(seen.first.body.sessionId).toBe(seen.reminder.body.sessionId);
-  expect(seen.reminder.delivered.message).not.toContain(question);
+  expect(seen.result.results).toMatchObject([{ answer: "Ready" }, { status: "failed" }]);
+  expect(seen.reminder).toBeUndefined();
   expect(f.messages()).toHaveLength(2);
 }, 30000);
 
@@ -208,6 +209,10 @@ it.each(["dismissed", "quota"])("rechecks discussion eligibility before fork whe
     }
   }
   end(source);
+  if (change !== "dismissed") {
+    await f.until(() => f.messages().filter(m => participants.includes(m.to.name)).length === 2, "queued discussion");
+    return;
+  }
   await f.until(async () => (await f.events(f.agent.id)).some(e => e.kind === "notice" && e.text.includes("未能确认交接")), "failed transfer");
   expect(f.forks).toHaveLength(0);
   expect(f.messages().filter(m => participants.includes(m.to.name))).toHaveLength(0);

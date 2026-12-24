@@ -474,7 +474,7 @@ it("synchronizes existing native Hosts before provider access without replacing 
     writeFileSync(join(dir, "ready.json"), "{}");
     writeFileSync(join(dir, "host.json"), JSON.stringify({ stateDirectory: "host-state", workspaceFiles: true,
       runtimes: [{ id: runtime.id, kernel: "agy", cwd: dir, command: "old", env: { A:"old", B:"private" },
-        permissionRuntimeIds: { ask: "ask-local" }, allowedSettings: { effort: { values:["high"] } } },
+        permissionModes: ["ask"], allowedSettings: { effort: { values:["high"] } } },
         { id: "custom", kernel: "agy", cwd: dir, command: "custom" }] }));
   }
   symlinkSync(root, join(root, "native-environments", "link"));
@@ -482,8 +482,9 @@ it("synchronizes existing native Hosts before provider access without replacing 
   const read = (dir:string) => JSON.parse(readFileSync(join(dir,"host.json"),"utf8"));
   for (const dir of dirs) {
     const content = readFileSync(join(dir, "host.json"), "utf8");
-    expect(read(dir)).toMatchObject({ stateDirectory:"host-state", interactionTimeoutMs:600000, workspaceFiles:true,
-      runtimes: [{ ...runtime, cwd: dir, env:{ A:"new", B:"private" }, permissionRuntimeIds:{ ask:"ask-local" },
+    expect(read(dir)).not.toHaveProperty("interactionTimeoutMs");
+    expect(read(dir)).toMatchObject({ stateDirectory:"host-state", workspaceFiles:true,
+      runtimes: [{ ...runtime, cwd: dir, env:{ A:"new", B:"private" }, permissionModes:["ask"],
         allowedSettings:{ effort:{ values:["high"] } } }, {id:"custom", command:"custom"}, {id:"pi", cwd:dir}] });
     expect(read(dir).runtimes[1]).not.toHaveProperty("agyProcessMode");
     expect(JSON.parse(readFileSync(join(dir,"ready.json"),"utf8"))).toEqual({

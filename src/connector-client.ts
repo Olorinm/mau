@@ -10,7 +10,7 @@ import type { ReadPrincipal } from "@olorinm/agent-connectors/read-client";
 export class ConnectorCallerClient {
   private readonly url: URL;
   private readonly key: Parameters<typeof signCallerToken>[0]["key"];
-  constructor(private readonly config: { url: string; issuer: string; audience: string; callerKeyFile: string },
+  constructor(private readonly config: { url: string; issuer: string; audience: string; callerKeyFile: string; timeoutMs?: number | undefined },
     private readonly maxResponseBytes = 32_000_000) {
     this.url = new URL(config.url);
     if ((this.url.protocol !== "https:" && !(this.url.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(this.url.hostname))) ||
@@ -24,7 +24,7 @@ export class ConnectorCallerClient {
   private async session<T>(principal: ReadPrincipal, work: (client: Client, signal: AbortSignal) => Promise<T>, readOnly = false): Promise<T> {
     const token = await signCallerToken({ key: this.key, issuer: this.config.issuer, audience: this.config.audience,
       agentId: principal.agentId, owner: principal.owner, connections: principal.connections, readOnly, ttlSeconds: 120 });
-    const signal = AbortSignal.timeout(150_000), endpoint = new URL("/mcp", this.url), limit = this.maxResponseBytes;
+    const signal = AbortSignal.timeout((this.config.timeoutMs ?? 120_000) + 30_000), endpoint = new URL("/mcp", this.url), limit = this.maxResponseBytes;
     const transport = new StreamableHTTPClientTransport(endpoint, { requestInit: { headers: { Authorization: `Bearer ${token}` } },
       fetch: async (input, init) => {
         const target = new URL(input instanceof Request ? input.url : String(input));
@@ -71,7 +71,7 @@ export class ConnectorCallerClient {
   }
   async call(principal: ReadPrincipal, name: string, input: Record<string, unknown>): Promise<unknown> {
     return this.session(principal, async (client, signal) => {
-      const result = await client.callTool({ name, arguments: input }, undefined, { signal, timeout: 130_000 });
+      const result = await client.callTool({ name, arguments: input }, undefined, { signal, timeout: this.config.timeoutMs ?? 120_000 });
       if (!result.structuredContent) throw new Error("connector_result_invalid");
       return result.structuredContent;
     });

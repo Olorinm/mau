@@ -10,9 +10,7 @@ afterEach(async () => {
 });
 async function setup() {
   const f = await partnersFixture(cleanup, {
-    runtimes: { claude:{ kernel:"claude" }, agy:{kernel:"agy"},
-      "personal--bypass":{available:true,permissionVariant:{mode:"bypass",baseId:"personal"}},
-      "agy--bypass":{available:true,permissionVariant:{mode:"bypass",baseId:"agy"}} },
+    runtimes: { claude:{ kernel:"claude" }, agy:{kernel:"agy",permissionModes:["bypass"]}, personal:{permissionModes:["bypass"]} },
     profile:{otherKernels:[{kernel:"claude",runtimeId:"claude"},{kernel:"agy",runtimeId:"agy"}]},
   });
   const id = f.agent.id, change = (kernel:string, agent=id) => f.api("/agents/"+agent+"/kernel",{kernel});
