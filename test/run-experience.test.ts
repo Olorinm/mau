@@ -156,7 +156,14 @@ it.skipIf(!existsSync(webRoot + "index.html"))("shows tool events and streamed t
   await see(question.locator(".thread-question-option")).toHaveAttribute("aria-pressed", "true");
   expect(decisions).toHaveLength(2);
   await question.getByRole("button", { name: "提交", exact: true }).click();
-  await see(page.locator(".thread-question-summary")).toBeVisible(); expect(decisions[2]).toEqual({ answers: { destination: { answers: ["workspace"] } } });
+  const summary = page.locator(".thread-question-summary");
+  await see(summary.locator("summary")).toContainText("已回答 · ");
+  await see(summary.locator(".thread-question-summary-body")).toBeHidden();
+  await summary.locator("summary").click();
+  await see(summary.locator(".thread-question-summary-answer")).toHaveText("workspace");
+  await summary.locator("summary").press("Enter");
+  await see(summary.locator(".thread-question-summary-body")).toBeHidden();
+  expect(decisions[2]).toEqual({ answers: { destination: { answers: ["workspace"] } } });
   if (await processToggle.getAttribute("aria-expanded") === "false") await processToggle.click();
   // A step is a row of its own: nothing groups a single command, and what it printed opens from the row.
   await see(page.locator(".og-disclosure--exploration")).toHaveCount(0);
@@ -1127,6 +1134,15 @@ it.skipIf(!existsSync(webRoot + "index.html"))("docks AGY elicitation once, send
   await dock.getByRole("textbox").fill("摄影");
   await submit.click();
   const summaries = stream.locator(".thread-question-summary");
+  const openSummary = async (index: number, heading: string) => {
+    const card = summaries.nth(index);
+    await see(card.locator("summary")).toHaveText(heading);
+    await see(card.locator(".thread-question-summary-body")).toBeHidden();
+    await card.locator("summary").click();
+    await see(card.locator(".thread-question-summary-body")).toBeVisible();
+    return card;
+  };
+  await openSummary(0, "问了 2 个问题");
   await see(summaries.locator(".thread-question-summary-answer")).toHaveText(["清晨、六点", "徒步、观星、摄影"]);
   expect(first.result).toEqual({ action: "accept", content: { q1: "1", q1_other: "六点", q2: ["1", "2"], q2_other: "摄影" } });
   await see(dock).toHaveCount(0);
@@ -1155,13 +1171,17 @@ it.skipIf(!existsSync(webRoot + "index.html"))("docks AGY elicitation once, send
   await see(dock.locator(".thread-question-option.selected")).toContainText("A");
   await submit.click();
   await see(dock).toHaveCount(0);
-  await see(summaries.nth(3).locator(".thread-question-summary-answer")).toHaveText(["已跳过", "B", "A"]);
+  const answered = await openSummary(3, "问了 3 个问题");
+  await see(answered.locator(".thread-question-summary-prompt")).toHaveText(["one", "two", "three"]);
+  await see(answered.locator(".thread-question-summary-answer")).toHaveText(["已跳过", "B", "A"]);
   expect(partial.result).toEqual({ answers: { two: { answers: ["B"] }, three: { answers: ["A"] } } });
   for (const close of [false, true]) {
     const skipped = ask("codex-skip-" + close, { questions }, method);
     if (close) await dock.getByRole("button", { name: "全部跳过" }).click();
     else for (const _ of questions) await skip.click();
     await see(dock).toHaveCount(0);
+    const result = await openSummary(close ? 5 : 4, "已跳过 · 3 个问题");
+    await see(result.locator(".thread-question-summary-answer")).toHaveText(["已跳过", "已跳过", "已跳过"]);
     expect(skipped.result).toEqual({ answers: {} });
   }
   // Other interactions use the same slot without becoming questionnaire pages.

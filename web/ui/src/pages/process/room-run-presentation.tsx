@@ -305,6 +305,13 @@ function RoomAgentMessageBody(props: {
           live={props.status === "running"}
         />
       ) : null}
+      {props.answerGroups.map((group) => group.type === "question" && !pending(group) ? (
+        <QuestionInteractionCard
+          key={group.key}
+          part={group.part}
+          onResolveQuestion={props.onResolveQuestion}
+        />
+      ) : null)}
       {props.answerGroups.filter(group=>!pending(group)).map((group) =>
         group.type === "text" ? (
           <RoomTextBubble
@@ -325,13 +332,6 @@ function RoomAgentMessageBody(props: {
             onPreviewImage={props.onPreviewImage}
             onOpenResource={props.onOpenResource}
             resourceContext={props.resourceContext}
-          />
-        ) : group.type === "question" ? (
-          <QuestionInteractionCard
-            key={group.key}
-            part={group.part}
-            pendingQuestionIds={props.pendingQuestionIds}
-            onResolveQuestion={props.onResolveQuestion}
           />
         ) : group.type === "approval" ? (
           <ApprovalInteractionCard key={group.key} part={group.part} onResolveApproval={props.onResolveApproval} />

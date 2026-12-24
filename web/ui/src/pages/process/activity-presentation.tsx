@@ -728,26 +728,38 @@ function QuestionInteractionCard(props: {
     return dock ? dock(<div className="thread-question-docked" data-question-id={props.part.questionId}>{card}</div>) : card;
   }
 
-  const canceled = status === "canceled";
-  const declined = status === "declined";
-  const unresolved = declined || canceled;
-  const rows = unresolved
-    ? questionPages(props.part).map((page) => ({ id: page.id, prompt: page.title, answer: "" }))
-    : questionAnswerRows(props.part, t);
+  const pages = questionPages(props.part);
+  const rows = pages.map((page) => {
+    const answer = status === "declined" || status === "canceled"
+      ? undefined
+      : questionAnswerForPage(props.part.result, page, pages.length === 1, t);
+    return { id: page.id, prompt: page.title, answer: answer && page.secret ? "••••••••" : answer };
+  });
+  const skipped = rows.every((row) => row.answer === undefined);
+  const count = String(rows.length);
+  const title = rows.length === 1 ? rows[0]!.prompt : t("activity.questionCount", { count });
+  const heading = status === "canceled" ? t("activity.questionCanceled", { title })
+    : skipped ? t("activity.skippedTitle", { title })
+    : rows.length === 1 ? t("activity.answeredTitle", { title })
+    : t("activity.questionsAsked", { count });
   return (
-    <section
-      className={clsx("thread-question-summary", unresolved ? "is-declined" : "is-answered")}
-      aria-label={unresolved ? t("activity.skippedQuestionAria") : t("activity.answeredQuestionAria")}
-    >
-      {rows.map((row) => (
-        <div className="thread-question-summary-item" key={row.id}>
-          <div className="thread-question-summary-prompt">{row.prompt}</div>
-          <div className="thread-question-summary-answer">
-            {canceled ? t("activity.questionCanceled") : declined ? t("activity.skipped") : row.answer}
+    <details className="thread-question-summary">
+      <summary>
+        <span>{heading}</span>
+        <ChevronRight size={14} aria-hidden="true" />
+      </summary>
+      <section
+        className="thread-question-summary-body"
+        aria-label={skipped ? t("activity.skippedQuestionAria") : t("activity.answeredQuestionAria")}
+      >
+        {rows.map((row) => (
+          <div className="thread-question-summary-item" key={row.id}>
+            <strong className="thread-question-summary-prompt">{row.prompt}</strong>
+            <div className="thread-question-summary-answer">{row.answer ?? t("activity.skipped")}</div>
           </div>
-        </div>
-      ))}
-    </section>
+        ))}
+      </section>
+    </details>
   );
 }
 
@@ -883,26 +895,12 @@ function questionPages(part: ToolPart): QuestionPage[] {
 }
 
 
-function questionAnswerRows(
-  part: ToolPart,
-  t: TranslationFn = translate,
-): Array<{ id: string; prompt: string; answer: string }> {
-  const pages = questionPages(part);
-  return pages.map((page) => ({
-    id: page.id,
-    prompt: page.title,
-    answer: page.secret
-      ? "••••••••" : questionAnswerForPage(part.result, page, pages.length === 1, t),
-  }));
-}
-
-
 function questionAnswerForPage(
   response: unknown,
   page: QuestionPage,
   singleQuestion: boolean,
   t: TranslationFn = translate,
-): string {
+): string | undefined {
   if (response === undefined) return t("activity.answered");
   const root = recordValue(response);
   const rawAnswers = recordProperty(root, "answers") ?? recordProperty(recordValue(root.updatedInput), "answers");
@@ -917,7 +915,7 @@ function questionAnswerForPage(
       page.options.find(option => option.value === String(value))?.label ?? questionAnswerText(value));
     // A write-in is literal, even if it happens to match an option's wire value.
     if (page.customId) labels.push(questionAnswerText(recordProperty(content, page.customId)));
-    return labels.filter(Boolean).join("、") || t("activity.skipped");
+    return labels.filter(Boolean).join("、") || undefined;
   }
   const keyedCandidates = [
     recordProperty(answers, questionId),
@@ -943,7 +941,7 @@ function questionAnswerForPage(
     }
   }
   if (root.cancel === true || root.behavior === "deny" || (rawAnswers && typeof rawAnswers === "object" && !Array.isArray(rawAnswers)))
-    return t("activity.skipped");
+    return undefined;
   return t("activity.answeredNotDisplayable");
 }
 

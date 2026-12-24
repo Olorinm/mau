@@ -772,13 +772,6 @@ function activityItemDetailDisplay(
   if (item.type === "reasoning") return null;
   if (item.type === "approval") {
     const workflowSummary = workflowCreateApprovalSummary(item.part);
-    if (approvalTimedOut(item.part)) {
-      const suffix = workflowSummary?.label ? ` · ${workflowSummary.label}` : "";
-      return {
-        label: `${translate("activity.approvalTimeoutDetail")}${suffix}`,
-        title: workflowSummary?.title,
-      };
-    }
     if (workflowSummary) {
       return workflowSummary;
     }
