@@ -218,7 +218,8 @@ it.skipIf(!built)("opens a thread without a cached DM, reports failure, and igno
     json.data = json.data.filter((chat: { chatId: string }) => chat.chatId !== f.chat(scene.trip.id));
     return route.fulfill({ response, json });
   });
-  await openChat(page, f, scene.hub);
+  // Keep the booking unread. Opening the reporting hub would read it and hide its row.
+  await openChat(page, f, scene.visa.id);
   const id = f.record(scene.messageIds[0]!).sessionId!;
   const row = page.locator(`[data-thread-row="${id}"]`), panel = page.locator(`[data-thread-page="${id}"]`);
   await see(row.locator(".mau-thread-dot")).toBeVisible();
@@ -240,12 +241,12 @@ it.skipIf(!built)("opens a thread without a cached DM, reports failure, and igno
   await chip(page, scene.trip.id).click();
   await expect.poll(() => opens).toBe(2);
   await row.click();
-  await chip(page, scene.hub).click();
+  await chip(page, scene.visa.id).click();
   const late = page.waitForResponse("**/web/chats/dm");
   hold.resolve();
   await late;
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-  await see(chip(page, scene.hub)).toHaveAttribute("aria-current", "true");
+  await see(chip(page, scene.visa.id)).toHaveAttribute("aria-current", "true");
   await row.click();
   await see(panel).toBeVisible();
   // The transcript opens synchronously, before the parent DM request reaches Playwright.
@@ -456,9 +457,9 @@ it.skipIf(!built)("refreshes the roster once per restored socket and keeps the s
   expect(errors).toEqual([]);
 }, 30_000);
 
-it.skipIf(!built)("reading a report clears the partner dot in both tabs and another reply restores it", async () => {
+it.skipIf(!built).each(["immediate", "2h"] as const)("reading a report clears the partner dot in both tabs and another reply restores it (%s)", async retention => {
   const f = await partnersFixture(cleanup, { webRoot });
-  expect((await f.api("/preferences", { version: 0, changes: { "threads.autoHideDelegatedAfter": "2h" } }, "alice", undefined, "PATCH")).status).toBe(200);
+  if (retention !== "immediate") expect((await f.api("/preferences", { version: 0, changes: { "threads.autoHideDelegatedAfter": retention } }, "alice", undefined, "PATCH")).status).toBe(200);
   const scene = await partnerConversations(f);
   const id = f.record(scene.messageIds[0]!).sessionId!, failed = f.record(scene.messageIds[1]!).sessionId!;
   const { page, errors } = await browser(f), reader = await page.context().newPage();
@@ -478,7 +479,9 @@ it.skipIf(!built)("reading a report clears the partner dot in both tabs and anot
   await see(page.locator(".mau-thread-entry .mau-thread-dot")).toHaveCount(0);
   for (const tab of [page, reader]) {
     await see(dot(tab, failed)).toBeVisible();
-    await see(tab.locator(`.mau-roster [data-thread-row="${id}"]`)).toBeVisible();
+    const row = tab.locator(`.mau-roster [data-thread-row="${id}"]`);
+    if (retention === "immediate") await see(row).toHaveCount(0);
+    else await see(row).toBeVisible();
     await see(dot(tab)).toHaveCount(0);
   }
   if (process.env.MAU_SHOTS) await reader.screenshot({ path: process.env.MAU_SHOTS + "/report-read.png" });
@@ -1328,7 +1331,8 @@ it.skipIf(!built)("opens a cross-partner thread independently of the index, pres
     json.olderCursor = json.events[0].seq;
     await route.fulfill({ response, json });
   });
-  await openChat(page, f, scene.hub);
+  // Keep the booking unread. Opening the reporting hub would read it and hide its row.
+  await openChat(page, f, scene.visa.id);
   page.on("framenavigated", frame => { if (frame === page.mainFrame()) navigation++; });
   await row.click();
   try {
