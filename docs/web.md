@@ -180,7 +180,10 @@ console shows that work in the conversations it belongs to.
   that opening under the partner's figure. In the conversation a thread is one line, its title and its mark, under
   the message it grew from: the owner's own words for one the owner opened, the owner's message that asked for it
   for one the partner opened, and the figure of the partner that sent it for work another partner sent, whose
-  message and answer are read in the thread. A reply stays unread until the owner opens the thread. The list of conversations
+  message and answer are read in the thread. Seeing a thread link leaves its replies unread.
+  Reading a completed partner report in a DM or a parent thread also marks each linked thread read through
+  the successful reply it covers. Later replies stay unread. Threads with pending decisions, ongoing work or
+  outstanding partner requests keep their indicators. The list of conversations
   shows each visible thread as a single title and status mark under its partner. A thread appears while a partner's work runs there, a reply runs, a
   card waits, something is unread, or the owner wrote there within two hours. The partner includes unread replies from
   any threads without their own visible row, including when the list narrows to an avatar strip. Hover over a thread and select **Archive thread**

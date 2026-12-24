@@ -456,6 +456,42 @@ it.skipIf(!built)("refreshes the roster once per restored socket and keeps the s
   expect(errors).toEqual([]);
 }, 30_000);
 
+it.skipIf(!built)("reading a report clears the partner dot in both tabs and another reply restores it", async () => {
+  const f = await partnersFixture(cleanup, { webRoot });
+  expect((await f.api("/preferences", { version: 0, changes: { "threads.autoHideDelegatedAfter": "2h" } }, "alice", undefined, "PATCH")).status).toBe(200);
+  const scene = await partnerConversations(f);
+  const id = f.record(scene.messageIds[0]!).sessionId!, failed = f.record(scene.messageIds[1]!).sessionId!;
+  const { page, errors } = await browser(f), reader = await page.context().newPage();
+  reader.on("pageerror", e => errors.push(e.message));
+  await reader.emulateMedia({ colorScheme: "dark" });
+  const dot = (tab: Page, thread = id) => tab.locator(`.mau-roster [data-thread-row="${thread}"] .mau-thread-dot`);
+  const requests: string[] = [];
+  page.context().on("request", req => { if (req.url().endsWith("/read")) requests.push(decodeURIComponent(req.url())); });
+  await openChat(page, f, scene.trip.id);
+  await see(dot(page)).toBeVisible();
+  await see(page.locator(".mau-thread-entry .mau-thread-dot")).toBeVisible();
+  if (process.env.MAU_SHOTS) await page.screenshot({ path: process.env.MAU_SHOTS + "/report-before.png" });
+  const refreshes: string[] = [];
+  page.on("request", req => { if (req.url().includes(`/agents/${scene.trip.id}/sessions`)) refreshes.push(req.url()); });
+  await openChat(reader, f, scene.hub);
+  await see(reader.locator(".room-chat-workspace-shell .room-message-stream")).toContainText("酒店订好了");
+  await see(page.locator(".mau-thread-entry .mau-thread-dot")).toHaveCount(0);
+  for (const tab of [page, reader]) {
+    await see(dot(tab, failed)).toBeVisible();
+    await see(tab.locator(`.mau-roster [data-thread-row="${id}"]`)).toBeVisible();
+    await see(dot(tab)).toHaveCount(0);
+  }
+  if (process.env.MAU_SHOTS) await reader.screenshot({ path: process.env.MAU_SHOTS + "/report-read.png" });
+  expect(refreshes).toEqual([]);
+  expect((await f.reply(scene.trip.id, id, "再确认一次房价", "price")).status).toBe(200);
+  scene.end(await f.turnOf(scene.trip.id, 1), "房价有更新");
+  await f.until(async () => (await f.thread(scene.trip.id, id)).some(e => e.kind === "message" && e.text === "房价有更新"), "new reply");
+  for (const tab of [page, reader]) await see(dot(tab)).toBeVisible();
+  if (process.env.MAU_SHOTS) await reader.screenshot({ path: process.env.MAU_SHOTS + "/report-new.png" });
+  expect(requests.some(url => url.includes(id))).toBe(false);
+  expect(errors).toEqual([]);
+}, 45_000);
+
 it.skipIf(!built)("a piece of work a partner was sent is a thread of its page: its first round where it began with one line that opens it, the thread in the main area, and a box to write in it", async () => {
   const f = await partnersFixture(cleanup, { webRoot });
   const scene = await partnerConversations(f), title = tripMessage.split("\n")[0]!;

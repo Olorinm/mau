@@ -25,6 +25,7 @@ export type CardStatus = "pending" | "answered" | "approved" | "rejected" | "exp
 export type PartnerIntent = "relay" | "ask";
 /** One partner's result, handed back in the conversation its message was sent from. */
 export interface PartnerResult {
+  cover?: { sessionId: string; finalEventId: string };
   attachmentIds?: string[];
   messageId: string; partner: PartnerRef; intent: PartnerIntent;
   status: "completed" | "failed" | "cancelled" | "canceled" | "rejected" | "unknown";
@@ -105,6 +106,7 @@ export type ChatEvent = {
   chatId: string; seq: number; generation: number; eventId: string; at: string;
   sender: Actor; channel?: ChannelTag; turnId?: string; idempotencyKey?: string;
 } & ChatEventBody;
+type ReadReceipt = { chatId: string; readSeq: number; lastSeq: number; generation: number; unread: number };
 export interface ChatSummary {
   chatId: string; kind: "dm" | "group" | "observed"; title: string; agentIds: string[];
   readOnly: boolean; lastSeq: number; generation: number; readSeq: number; unread: number;
@@ -211,7 +213,7 @@ export function ledgerApi(token: string, base = ledgerBase) {
       request<PurgeResponse>(chat(chatId) + "/purge", { token, body: { idempotencyKey, confirm, ...(cancelActive ? { cancelActive: true } : {}) } }),
     /** The live card: while a handoff card is pending it carries the private link (`native.params.handoff`), which history never stores. */
     card: (chatId: string, cardId: string, signal?: AbortSignal) => request<Card>(chat(chatId) + "/cards/" + encodeURIComponent(cardId), { token, ...signalOf(signal) }),
-    read: (chatId: string, seq: number) => request<{ readSeq: number; unread: number }>(chat(chatId) + "/read", { token, body: { seq } }),
+    read: (chatId: string, seq: number) => request<{ readSeq: number; unread: number; linked?: ReadReceipt[] }>(chat(chatId) + "/read", { token, body: { seq } }),
     turn: (chatId: string, turnId: string, signal?: AbortSignal) => request<TurnDetail>(chat(chatId) + "/turns/" + encodeURIComponent(turnId), { token, ...signalOf(signal) }),
     cancelTurn: (chatId: string, turnId: string) => {
       const path = chat(chatId);
@@ -1009,12 +1011,16 @@ export class LedgerClient {
   }
 
   /** A read acknowledged by Router (including in another tab or by archiving). Never clear a newer reply. */
-  acknowledgeRead(chatId: string, readSeq: number) {
-    const state = this.states.get(chatId);
+  acknowledgeRead(chatId: string, readSeq: number, receipt?: Partial<ReadReceipt>) {
+    const state = this.states.get(chatId), summary = this.chats.get(chatId);
+    const generation = summary?.generation ?? state?.generation;
+    if (generation && receipt?.generation !== undefined && receipt.generation !== generation) return;
     if (state && readSeq > state.readSeq) state.readSeq = readSeq;
-    const summary = this.chats.get(chatId);
+    // A trailing turn event has a seq but does not count as unread. Only trust the server's
+    // count while its snapshot still covers our latest summary (HTTP and socket may race).
     if (summary && readSeq >= summary.readSeq) this.chats.set(chatId, {
-      ...summary, readSeq, unread: readSeq >= summary.lastSeq ? 0 : summary.unread,
+      ...summary, readSeq, unread: receipt?.lastSeq !== undefined && receipt.lastSeq >= summary.lastSeq && receipt.unread !== undefined
+        ? receipt.unread : readSeq >= summary.lastSeq ? 0 : summary.unread,
     });
     this.notify();
   }
@@ -1025,14 +1031,12 @@ export class LedgerClient {
     if (seq <= state.readSeq) return;
     state.readSeq = seq;
     const summary = this.chats.get(chatId);
-    if (summary) this.chats.set(chatId, { ...summary, readSeq: seq, unread: 0 });
+    if (summary) this.chats.set(chatId, { ...summary, readSeq: seq, unread: seq >= summary.lastSeq ? 0 : summary.unread });
     this.notify();
     const result = await this.api.read(chatId, seq);
-    if (result.readSeq > state.readSeq) state.readSeq = result.readSeq;
-    const latest = this.chats.get(chatId);
-    // The answer to an earlier read can arrive after a later one was sent: its count is of a moment that has passed.
-    if (latest) this.chats.set(chatId, { ...latest, readSeq: Math.max(latest.readSeq, result.readSeq), unread: result.readSeq >= latest.readSeq ? result.unread : latest.unread });
-    this.notify();
+    for (const read of result.linked ?? []) this.acknowledgeRead(read.chatId, read.readSeq, read);
+    this.acknowledgeRead(chatId, result.readSeq, { unread: result.unread, lastSeq: Math.max(seq, summary?.lastSeq ?? 0),
+      ...(summary && { generation: summary.generation }) });
   }
 
   // -- socket --
@@ -1185,8 +1189,8 @@ export class LedgerClient {
         this.updateSummary(data as unknown as ChatSummary);
         return;
       case "chat.read": {
-        const read = data as { chatId: string; readSeq: number };
-        this.acknowledgeRead(read.chatId, read.readSeq);
+        const read = data as ReadReceipt;
+        this.acknowledgeRead(read.chatId, read.readSeq, read);
         return;
       }
       case "snapshot_required": {

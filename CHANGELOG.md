@@ -6,6 +6,8 @@ copied from it.
 
 ## [Unreleased]
 
+- Reading a completed partner report in a conversation or parent thread marks the linked replies read across tabs. Later replies and requests awaiting a decision keep their indicators.
+
 ## [0.1.0-alpha.93] - 2026-12-17
 
 - Recheck Antigravity, Claude and Codex sign-in independently. Starter teams pick up new installations and tell you when a preferred kernel is ready.

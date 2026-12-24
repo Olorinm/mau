@@ -509,7 +509,10 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   }, [client, chatIdOnScreen]);
   // A turn that starts or ends, or a card that opens or closes, changes what waits at the partners.
   const previousThreads = useRef<Map<string, string>>(undefined);
-  const activityOf = (chat: ChatSummary) => `${chat.activeTurns}:${chat.pendingCards}:${chat.unread > 0}`;
+  // Reads already carry the updated count. Refresh thread metadata on a new message or card,
+  // so one report covering several threads never causes one refresh per partner.
+  const activityOf = (chat: ChatSummary) =>
+    `${chat.activeTurns}:${chat.pendingCards}:${threadChat(chat.chatId) ? chat.lastEvent?.eventId ?? "" : chat.unread > 0}`;
   const activity = list.map((chat) => `${chat.chatId}:${activityOf(chat)}`).join("\n");
   useEffect(() => {
     void queries.invalidateQueries({ queryKey: ["partners", session.owner] });

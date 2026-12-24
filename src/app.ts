@@ -419,7 +419,8 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     opening: (owner, agentId, contextId) => history.opening(owner, agentId, contextId),
     rounds: (owner, agentId, contextId, count) => history.last(owner, agentId, contextId, count),
   });
-  router.service.ownerWork = {
+  const ownerWork: NonNullable<typeof router.service.ownerWork> & { readTargets: Partners["reportTargets"] } = {
+    readTargets: partners.reportTargets.bind(partners),
     allows(owner, agentId, id) {
       const session = partners.sessions.get(id);
       return session?.owner === owner && session.agentId === agentId;
@@ -431,6 +432,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
       else partners.sessions.said(id, String(event.body.text ?? "").trim() || "附件", Date.now(), key);
     },
   };
+  router.service.ownerWork = ownerWork;
   business.setAdmissionValidator(admission => {
     const partner = partners.allows(admission);
     if (partner !== undefined) return partner;

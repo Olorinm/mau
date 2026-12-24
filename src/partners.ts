@@ -18,6 +18,10 @@ import { preferences, recruitmentMode } from "./preferences.js";
 import { visibleThread, OWNER_STARTED, PartnerSessions, earlierContext, sessionOf, titleOf, type PartnerSession, type SessionUse } from "./partner-sessions.js";
 
 const TRANSFERS = "partner_thread_transfers", FORWARDS = "partner_thread_forwards";
+const reportDisplay = z.object({ partnerResults: z.array(z.object({
+  status: z.string(), partner: z.object({ id: z.string() }),
+  cover: z.object({ sessionId: z.string(), finalEventId: z.string() }).optional(),
+})) });
 const NO_FORK = new Set(["native_sessions_unsupported", "host_native_sessions_unsupported", "native_session_fork_unsupported",
   "native_method_unsupported", "native_fork_entry_id_required", "native_session_entry_id_required"]);
 interface RoundPlan {
@@ -204,7 +208,7 @@ export interface PartnerMessage {
   sender: Authorization; grants: Authorization;
   /** The kernel, model and effort the recipient's turn was submitted with. What the kernel then used is not read back. */
   sentTo?: { kernel: string | null; model: string | null; effort: string | null };
-  result?: { status: "completed" | "failed" | "canceled" | "rejected" | "unknown"; answer: string; outputIds?: string[]; error?: string; settledAt: string; durationMs: number };
+  result?: { status: "completed" | "failed" | "canceled" | "rejected" | "unknown"; answer: string; outputIds?: string[]; finalEventId?: string; error?: string; settledAt: string; durationMs: number };
   delivery?: { attempts: number; nextAttemptAt: string; batchId?: string; via?: "turn" | "wait" | "notice" | "call"; reason?: string;
     /** The wait call that returned this result to the turn that sent the message. It counts once that call's answer has reached the Host. */
     readBy?: string };
@@ -1520,6 +1524,26 @@ export class Partners {
   private working(owner: string) {
     return new Set(this.outstanding(owner, ["sending", "running"]).flatMap(message => message.sessionId ? [message.sessionId] : []));
   }
+  /** Only explicit per-result links survive the outbox's 30-day retention. A thread opening,
+   * a quotation or a free-form summary never implies that any other transcript was read. */
+  reportTargets(owner: string, inputs: Array<{ body: Record<string, unknown> }>) {
+    const candidates = inputs.flatMap(({ body }) => {
+      if (typeof body.reference !== "string" || !body.reference.startsWith("pr-")) return [];
+      const display = reportDisplay.safeParse(body.display);
+      return display.success ? display.data.partnerResults.flatMap(result =>
+        result.status === "completed" && result.cover ? [{ agentId: result.partner.id, ...result.cover }] : []) : [];
+    });
+    if (!candidates.length) return [];
+    const busy = new Set<string>();
+    for (const m of this.outstanding(owner, ["queued", "sending", "running", "settled", "returning"])) {
+      if (m.sessionId && (m.status === "queued" || m.status === "sending" || m.status === "running")) busy.add(m.sessionId);
+      if (expectsReply(m)) busy.add(sessionOf(m.origin.sessionId));
+    }
+    return candidates.filter(({ agentId, sessionId }) => {
+      const session = this.sessions.get(sessionId);
+      return session?.owner === owner && session.agentId === agentId && session.roster?.state !== "archived" && !busy.has(sessionId);
+    });
+  }
   /** What Mau has seen of a session in every context it had: its turns, the size of the context used last, and when that was. */
   private visibility(owner: string) {
     const now = Date.now(), prefs = preferences(this.store, owner), working = this.working(owner);
@@ -1915,7 +1939,7 @@ export class Partners {
         ...(grants.expiresAt ? { expiresAt: grants.expiresAt } : {}), ...(grants.maxToolCalls ? { maxToolCalls: grants.maxToolCalls } : {}) } });
     this.transition(message.id, ["sending"], current => ({ ...current, status: "running", sentTo }));
   }
-  private settle(message: PartnerMessage, result: { status: NonNullable<PartnerMessage["result"]>["status"]; answer: string; outputIds?: string[]; error?: string }, at = Date.now()) {
+  private settle(message: PartnerMessage, result: Omit<NonNullable<PartnerMessage["result"]>, "settledAt" | "durationMs">, at = Date.now()) {
     return this.transition(message.id, ["sending", "running"], current => ({ ...current, status: "settled", delivery: { attempts: 0, nextAttemptAt: iso(at) },
       result: { ...result, settledAt: iso(at), durationMs: Math.max(0, at - Date.parse(current.createdAt)) } }));
   }
@@ -2145,7 +2169,11 @@ export class Partners {
           return;
         }
       }
-      this.settle(message, { status, answer, ...(outputs.length && { outputIds: outputs.map(f => f.attachmentId) }), ...(event.error ? { error: event.error } : status === "unknown" ? { error: "outcome_unknown" } : {}) }, at);
+      // Capture the exact reply once. Retries must submit identical display metadata even
+      // after the thread has been resumed, archived or purged.
+      const finalEventId = status === "completed" && message.sessionId && event.sessionId === message.sessionId
+        ? this.port.threadLedger(message.owner, message.to.agentId)?.turn(event.taskId)?.finalEventId : undefined;
+      this.settle(message, { status, answer, ...(finalEventId && { finalEventId }), ...(outputs.length && { outputIds: outputs.map(f => f.attachmentId) }), ...(event.error ? { error: event.error } : status === "unknown" ? { error: "outcome_unknown" } : {}) }, at);
       // Repeated after a crash: the cards the run left open are closed whichever reading settled the message.
       if (event.runId) await this.port.closeApprovals(message.to.agentId, event.runId, id => this.desk(message).withdraw(id)).catch(() => undefined);
       return;
@@ -2261,6 +2289,7 @@ export class Partners {
       display: { ...(messages[0]?.discussion ? { discussion: roundView(messages)! } : {}), partnerResults: messages.map(message => {
         const result = message.result!, answer = shortened(result.answer.trim(), share);
         return { messageId: message.id, ...(copies.has(message.id) && { attachmentIds: copies.get(message.id)! }), partner: { id: message.to.agentId, name: message.to.name }, intent: message.intent, status: result.status,
+          ...(message.sessionId && result.finalEventId && { cover: { sessionId: message.sessionId, finalEventId: result.finalEventId } }),
           ...(result.error ? { error: result.error } : {}), answer: answer.text, ...(answer.cut ? { cut: answer.cut } : {}), durationMs: result.durationMs };
       }) },
       // One partner's results are that partner's; several partners' are the system's.

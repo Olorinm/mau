@@ -425,6 +425,39 @@ it("notifies on openDm and preserves newer DMs and live updates across an older 
   expect(client.chats.has(chatId)).toBe(true);
 });
 
+it("uses the linked unread count past a non-message tail, ignoring stale receipts", async () => {
+  const { server, client } = setup();
+  const [source] = await client.loadChats();
+  const thread = { ...source!, chatId: "obs:other:thread", lastSeq: 6, unread: 2 };
+  client.updateSummary(thread);
+  client.connect();
+  await tick();
+  const receipt = { chatId: thread.chatId, readSeq: 5, lastSeq: 6, generation: thread.generation, unread: 0 };
+  const push = () => server.live.push({ type: "event", event: "chat.read", data: receipt });
+  push();
+  expect(client.chats.get(thread.chatId)).toMatchObject({ readSeq: 5, unread: 0 });
+  client.updateSummary({ ...thread, lastSeq: 7, readSeq: 5, unread: 1 });
+  push();
+  expect(client.chats.get(thread.chatId)?.unread).toBe(1);
+  client.updateSummary({ ...thread, generation: thread.generation + 1 });
+  push();
+  expect(client.chats.get(thread.chatId)?.readSeq).toBe(0);
+});
+
+it("applies linked receipts without a socket or another read request", async () => {
+  const { server, client } = setup();
+  server.append(say("report"), {}, false);
+  const [source] = await client.loadChats();
+  const thread = { ...source!, chatId: "obs:other:thread", lastSeq: 6, unread: 2 };
+  client.updateSummary(thread);
+  const read = vi.spyOn(server, "read").mockResolvedValue({ readSeq: 1, unread: 0, linked: [
+    { chatId: thread.chatId, readSeq: 5, lastSeq: 6, generation: thread.generation, unread: 0 },
+  ] });
+  await client.markRead(chatId, 1);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(client.chats.get(thread.chatId)).toMatchObject({ readSeq: 5, unread: 0 });
+});
+
 it("keeps read markers monotonic", async () => {
   const { server, client } = setup();
   for (const text of ["a", "b", "c"]) server.append(say(text), {}, false);
