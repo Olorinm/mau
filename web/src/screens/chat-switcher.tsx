@@ -15,12 +15,12 @@ export interface ChatEntry {
   /** Stable across the chat being opened: `agent:<id>` for a partner, `chat:<chatId>` otherwise. */
   key: string;
   title: string;
-  /** What the partner is doing, shown under the name in the header, and in its row while it has no message. */
+  /** Conversation status in the header. Groups and channels also use it as a fallback preview. */
   status?: string | undefined;
-  /** The last message, shown under the name in its row. */
+  /** The last message for a group or channel. */
   preview?: string | undefined;
   time?: string | undefined;
-  /** What the partner waits for from the owner, shown in the row in place of the last message. */
+  /** Only a request for attention gets a second line under a partner. */
   note?: string | undefined;
   unread: number;
   avatar(size: number): ReactNode;
@@ -192,16 +192,18 @@ export function ChatRoster({ session, onTopic, partnerName, compactChat, section
   const row = (entry: ChatEntry) => {
     // Only subtract marks on rows that this list actually shows. On the strip there are none.
     const visible = mode === "full" ? entry.threads?.reduce((sum, item) => sum + item.unread, 0) ?? 0 : 0;
+    const partner = entry.key.startsWith("agent:");
+    const subtitle = entry.note ? <span className="mau-roster-note">{entry.note}</span> : partner ? undefined : entry.preview ?? entry.status;
     const unread = entry.unread + Math.max(0, (entry.threadUnread ?? 0) - visible);
     return (
       <Fragment key={entry.key}>
         <div className="mau-roster-item">
-          <button type="button" className="mau-roster-row" data-chat-key={entry.key} aria-current={entry.key === current ? "true" : undefined}
+          <button type="button" className="mau-roster-row" data-chat-key={entry.key} data-partner={partner || undefined} aria-current={entry.key === current ? "true" : undefined}
             title={entry.title} onClick={() => choose(entry)}>
             {entry.avatar(40)}
             <span className="mau-roster-text">
               <span className="mau-roster-name">{entry.title}</span>
-              <span className="mau-roster-preview">{entry.note ? <span className="mau-roster-note">{entry.note}</span> : entry.preview ?? entry.status}</span>
+              {subtitle && <span className="mau-roster-preview">{subtitle}</span>}
             </span>
             <span className="mau-roster-meta">{entry.alarm && <AlarmClock className="mau-alarm" data-state={entry.alarm} size={14} />}{unread ? <i className="mau-thread-dot" role="img" aria-label={String(unread)} /> : null}</span>
           </button>

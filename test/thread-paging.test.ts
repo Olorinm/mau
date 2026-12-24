@@ -1,11 +1,21 @@
 import { expect, it } from "vitest";
-import { OPEN_THREADS, newestPages, openThreads, withPage, type ThreadBook } from "../web/src/screens/thread-paging";
+import { OPEN_THREADS, newestPages, openThreads, rosterActivity, rosterOrder, withPage, type ThreadBook } from "../web/src/screens/thread-paging";
 
 // What a partner's page does with its threads: the server pages them, and the console follows only some of them live,
 // because a connection is allowed 200 subscriptions.
 const at = (minute: number) => new Date(Date.UTC(2026, 10, 1, 0, minute)).toISOString();
 const threads = (count: number, from = 1) => Array.from({ length: count }, (_, index) => ({ id: `t${from + index}`, createdAt: at(from + index), lastAt: at(from + index) }));
 const ids = (list: Array<{ id: string }>) => list.map(item => item.id);
+
+it("ranks live replies and polled messages together, keeping only approvals ahead of newer activity", () => {
+  const row = (id: string, state: string, last: number, live?: number) => ({
+    id, state, activity: rosterActivity({ createdAt: at(1), lastAt: at(last) }, live === undefined ? undefined : at(live)),
+  });
+  const rows = [row("working", "running", 3), row("restored", "idle", 0), row("follow-up", "idle", 5, 2),
+    row("decision", "approval", 1), row("live", "unread", 2, 6), row("page-only", "idle", 4)];
+  expect(ids(rows.sort(rosterOrder))).toEqual(["decision", "live", "follow-up", "page-only", "working", "restored"]);
+  expect(rows.at(-1)?.activity).toBe(at(1));
+});
 
 it("follows every thread of a partner that has few, and shows the page from its beginning", () => {
   const all = threads(OPEN_THREADS), book = withPage(undefined, { data: all, earlier: null }, true);

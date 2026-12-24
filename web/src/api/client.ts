@@ -236,7 +236,7 @@ export function mauApi(token: string) {
     runRule: (id: string) => request(rulePath(id) + "/run", { token, body: { requestId: crypto.randomUUID() } }),
     cancelRule: (id: string) => request(rulePath(id) + "/cancel", { token, body: {} }),
     deleteRule: (id: string) => request(rulePath(id), { token, method: "DELETE" }),
-    ruleRuns: (id: string) => request<{ data: { id: string; status: string; collaboration?: Collaboration }[]; notifications: unknown[] }>(rulePath(id) + "/runs", { token }),
+    ruleRuns: (id: string) => request<{ data: { id: string; status: string; createdAt: string; completedAt?: string; result?: { summary: string }; collaboration?: Collaboration }[]; notifications: { runId: string; status: string; text: string }[] }>(rulePath(id) + "/runs", { token }),
     usage: (range: UsageRange, scope: "mau" | "all") => {
       const query = new URLSearchParams(typeof range === "string" ? {range, scope} : {range:"custom", scope, ...range});
       return request<UsageReport>(mau + "/usage?" + query, { token, timeoutMs: 120_000 });
@@ -300,7 +300,7 @@ export function mauApi(token: string) {
       request<{ data: ThreadHit[]; earlier: string | null }>(mau + "/threads?" +
         new URLSearchParams({ ...params, limit: "20", ...(before ? { before } : {}) }), { token }),
     sessions: (id: string, page: { before?: string; limit?: number } = {}) =>
-      request<{ mainSchedules?: ScheduleSummary[]; mainUsage?: SessionUsage; data: PartnerThread[]; earlier: string | null; activeLimitReached?: boolean; active?: PartnerThread[] }>(mau + agent(id) + "/sessions"
+      request<{ mainSessionId: string; mainSchedules?: ScheduleSummary[]; mainUsage?: SessionUsage; data: PartnerThread[]; earlier: string | null; activeLimitReached?: boolean; active?: PartnerThread[] }>(mau + agent(id) + "/sessions"
         + (page.before ? `?before=${encodeURIComponent(page.before)}${page.limit ? `&limit=${page.limit}` : ""}` : ""), { token }),
     /** Open a thread with a partner as the owner, on a message when `quote` carries one. The same key is the same thread. */
     openSession: (id: string, body: { text: string; key: string; attachments?: string[]; quote?: { by: string; text: string; eventId?: string } }) =>

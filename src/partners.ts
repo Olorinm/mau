@@ -1734,10 +1734,15 @@ export class Partners {
     catch (error) { report("partner_thread_watch_failed", error); }
     const working = this.working(owner), names = new Map(this.partners(owner).map(agent => [agent.id, agent.name])), limit = page.limit ?? THREAD_PAGE;
     // Live state is owner-only. The leader sees nothing until submitBatch records the complete round.
+    const incoming = new Map<string, string>();
     const waitingFor = new Set<string>();
     const pending = new Map<string, Map<string, PartnerMessage[]>>();
     const delegated = new Map<string, { messageId: string; createdAt: string }[]>();
     for (const m of this.outstanding(owner, ["sending", "running", "settled"])) {
+      // A partner can also continue an existing thread before a new turn is counted.
+      if (m.to.agentId === agentId && m.sessionId && m.status !== "settled" && m.createdAt > (incoming.get(m.sessionId) ?? "")) {
+        incoming.set(m.sessionId, m.createdAt);
+      }
       if(m.from.agentId===agentId && m.status!=="settled") waitingFor.add(sessionOf(m.origin.sessionId));
       if (!m.discussion && m.from.agentId === agentId && m.status !== "settled" && m.sessionId) {
         const key = sessionOf(m.origin.sessionId) + ":" + m.sessionId;
@@ -1782,9 +1787,12 @@ export class Partners {
     };
     const view = (session: PartnerSession) => {
       const usage = this.used(session), sourceEventId = sourceOf(session);
+      // A follow-up can precede the next completed turn. Restoring a row is not a message.
+      const lastAt = [usage.lastAt, session.ownerLast?.at, incoming.get(session.id)]
+        .reduce<string>((latest, at) => at && at > latest ? at : latest, session.createdAt);
       return { id: session.id, chatId: `obs:${agentId}:${session.id}`, title: session.title,
       startedBy: { id: session.startedBy.agentId, name: names.get(session.startedBy.agentId) ?? session.startedBy.name },
-      createdAt: session.createdAt, ...usage, working: working.has(session.id),
+      createdAt: session.createdAt, ...usage, lastAt, working: working.has(session.id),
       ...(session.autoTitle && {autoTitle:true}),
       ...(waitingFor.has(session.id) && { waitingForPartner: true }),
       ...(sourceEventId && { sourceEventId }),
@@ -1813,8 +1821,10 @@ export class Partners {
     for (const session of began) if (session.ownerLast && visibleThread(session, now, prefs) && active.size < ACTIVE_THREADS) active.set(session.id, session);
     for (let from = 0, chunk = this.sessions.uses(agentId, 200); active.size < ACTIVE_THREADS && chunk.length; chunk = chunk.length < 200 ? [] : this.sessions.uses(agentId, 200, from += 200))
       for (const use of chunk) { const session = mine(sessionOf(use.sessionId)); if (session && active.size < ACTIVE_THREADS) active.set(session.id, session); }
-    return { data: data.map(view), earlier: began.length > limit ? data[0]!.id : null, activeLimitReached: active.size >= ACTIVE_THREADS, active: [...active.values()].map(session =>
-      ({ ...view(session), ...(approvals.has(session.id) ? { pendingApproval: true } : {}) })) };
+    // Admission protects scarce slots. Only pending decisions take priority in the displayed order.
+    const listed = [...active.values()].map(session => ({ ...view(session), ...(approvals.has(session.id) ? { pendingApproval: true } : {}) }));
+    listed.sort((a, b) => Number(!!b.pendingApproval) - Number(!!a.pendingApproval) || b.lastAt.localeCompare(a.lastAt));
+    return { data: data.map(view), earlier: began.length > limit ? data[0]!.id : null, activeLimitReached: active.size >= ACTIVE_THREADS, active: listed };
   }
   /**
    * The owner opens a thread with a partner: with what the owner writes, and when it is opened on a message, with that

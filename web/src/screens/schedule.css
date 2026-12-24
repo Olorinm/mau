@@ -1,4 +1,16 @@
-.mau-roster-meta:has(.mau-alarm) { display: flex; align-items: center; width: auto; gap: 5px; }
+/* Loading or removing a schedule must not animate the marker slot from the previous margin. */
+.mau-roster[data-mode="full"] .mau-roster-meta { transition-property: none; }
+/* Ten pixels of row padding and half a marker put the final icon on the 18px axis. */
+.mau-roster[data-mode="full"] .mau-roster-meta:has(.mau-alarm) {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 16px;
+  place-items: center;
+  width: max-content;
+  margin-right: 0;
+  gap: 4px;
+}
+.mau-roster[data-mode="strip"] .mau-roster-meta:has(.mau-alarm) { display: flex; align-items: center; gap: 3px; width: auto; }
 .mau-alarm { flex: none; color: var(--c-muted); }
 .mau-alarm[data-state="paused"] { opacity: .4; }
 .mau-schedule-card {
@@ -25,3 +37,94 @@
 :is(.mau-schedule-editor, .mau-report) details[open] summary svg, .mau-report[open] summary svg { transform: rotate(90deg); }
 .mau-schedule-editor summary { padding-block: 4px; }
 .mau-schedule-editor [role=alert] { color: var(--c-error); }
+
+/* The account list shares the conversation rail's insets and row rhythm. */
+.mau-tasks {
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  gap: var(--app-page-inline-inset, 12px);
+  padding: var(--app-page-top-inset, 0px) var(--app-page-inline-inset, 0px) var(--app-page-bottom-inset, 0px);
+  color: var(--c-text);
+}
+.mau-task-list {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: 340px;
+  padding: 14px 8px;
+  min-height: 0;
+  gap: 14px;
+}
+.mau-task-list header, .mau-task-body header, .mau-task-actions, .mau-task-target {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mau-task-list header { justify-content: space-between; padding: 0 6px; }
+.mau-task-list h1 { margin: 0; font-size: 18px; font-weight: 600; }
+.mau-task-list .agent-segmented { display: flex; margin: 0 5px; }
+.mau-task-list .agent-segmented button { flex: 1; }
+.mau-task-rows { min-height: 0; overflow: auto; padding: 2px; }
+.mau-task-rows button, .mau-task-target {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.mau-task-rows button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 10px;
+  border-radius: var(--r-panel);
+  text-align: left;
+}
+.mau-task-rows button:hover { background: var(--c-fill); }
+.mau-task-rows button[aria-current] { background: var(--c-surface); box-shadow: var(--shadow-tile); }
+.mau-task-rows button > span:last-child { display: grid; min-width: 0; gap: 3px; }
+.mau-task-rows :is(strong,small), .mau-task-target span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mau-task-rows strong { font-size: var(--fs-body); font-weight: var(--fw-medium); }
+.mau-tasks small, .mau-task-body h3, .mau-task-body dt, .mau-task-result, .mau-task-target {
+  color: var(--c-text-secondary);
+  font-size: var(--fs-note);
+}
+.mau-task-detail, .mau-task-empty {
+  flex: 1;
+  min-width: 0;
+  background: var(--c-surface);
+  border-radius: var(--r-panel);
+  overflow: auto;
+}
+.mau-task-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; color: var(--c-text-secondary); }
+.mau-task-body {
+  max-width: 790px;
+  padding: clamp(24px, 4vw, 56px);
+  margin: 0 auto;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-body);
+}
+.mau-task-body header { flex-wrap: wrap; }
+.mau-task-actions { margin-left: auto; flex-wrap: wrap; gap: 6px; }
+.mau-task-body h2 { margin: 32px 0 12px; font-size: 24px; line-height: 1.35; font-weight: 600; }
+.mau-task-target { max-width: 100%; border-radius: var(--r-pill); }
+.mau-task-target:hover { color: var(--c-text); }
+.mau-task-target > svg { flex: none; }
+.mau-task-body dl { margin: 32px 0 0; display: grid; grid-template-columns: auto 1fr; gap: 14px 32px; align-items: baseline; }
+.mau-task-body dd { margin: 0; }
+.mau-task-body dd small { margin-left: 6px; }
+.mau-task-body h3 { font-weight: var(--fw-medium); margin: 32px 0 8px; }
+.mau-task-body p { margin: 6px 0 0; line-height: 1.7; white-space: pre-wrap; }
+.mau-task-body [role="alert"] { color: var(--c-error); }
+.mau-schedule-editor .agent-select-trigger { max-width: 65%; }
+.app-shell[data-compact="true"]:has(.mau-tasks:not([data-app-page])) .app-topbar { display: flex; }
+.app-shell[data-compact="true"] .mau-task-list { width: 100%; padding: 18px 12px calc(88px + env(safe-area-inset-bottom)); }
+.app-shell[data-compact="true"] .mau-task-detail { border-radius: 0; }
+.app-shell[data-compact="true"] .mau-task-body { padding: 16px 18px calc(24px + env(safe-area-inset-bottom)); }
+@media (max-width: 500px) {
+  .mau-task-actions { order: 1; width: 100%; margin-top: 10px; }
+  .mau-task-body h2 { margin-top: 22px; }
+}

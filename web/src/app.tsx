@@ -4,7 +4,9 @@ import { useThemePreference } from "./theme";
 import { MauMark } from "./mau-mark";
 import { UpdateAction } from "./settings/updates";
 import { connectPreferences } from "./settings/preferences";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { Activity, useEffect, useState, useSyncExternalStore } from "react";
+import { AlarmClock } from "lucide-react";
+import { ScheduledTasks } from "./screens/scheduled-tasks";
 import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, PartnerAvatar, PartnerAvatarAppearanceProvider, useCompactLayout, useToast } from "@olorinm/agent-ui/app";
 import { useAvatarAppearance } from "./avatar";
@@ -83,6 +85,13 @@ export function App() {
     queryFn: () => mauApi(session!.token).apps() });
   const appList = apps.data?.configured ? apps.data.data : [];
   const pins = usePinnedApps(appList);
+  const [schedules, setSchedules] = useState(false);
+  const [topic, setTopic] = useState<string>();
+  useEffect(() => {
+    if (!topic || schedules) return;
+    window.dispatchEvent(new CustomEvent("mau:show-topic", { detail: topic }));
+    setTopic(undefined);
+  }, [topic, schedules]);
   const [launcher, setLauncher] = useState(false);
   const [dropping, setDropping] = useState(false);
   // Whether the destinations are put away behind the left edge; remembered on this device.
@@ -139,6 +148,7 @@ export function App() {
   // Where the owner can go: the conversations, the apps they pinned, all of their apps, and their own settings.
   const destinations = [
     { id: "messages", label: zh ? "对话" : "Conversations", icon: <ProductIcon name="rooms" /> },
+    { id: "schedules", label: zh ? "定时任务" : "Scheduled tasks", icon: <AlarmClock size={22} strokeWidth={1.7} /> },
     ...pins.pinned.map((app) => ({ id: "app:" + app.id, label: app.name, icon: <AppMark app={app} size={22} /> })),
     ...(appList.length ? [{ id: "apps", label: zh ? "应用" : "Apps", icon: <ProductIcon name="store" /> }] : []),
     { id: "me", label: zh ? "我" : "Me", icon: <PartnerAvatar seed={session.owner} fallbackName={session.owner} size={24} appearance="illustrated" /> },
@@ -164,7 +174,7 @@ export function App() {
         label={zh ? "主导航" : "Navigation"}
         destinations={destinations}
         action={!session.edge && <UpdateAction session={session} />}
-        selectedId="messages"
+        selectedId={schedules ? "schedules" : "messages"}
         {...(launcher ? { expandedId: "apps" } : {})}
         dropTarget={dropping}
         collapsed={railAway}
@@ -176,16 +186,22 @@ export function App() {
         }}
         onSelect={(id) => {
           const app = id.startsWith("app:") ? appList.find((item) => item.id === id.slice(4)) : undefined;
-          if (app) openApp(app);
+          if (id === "messages" || id === "schedules") {
+            setLauncher(false);
+            setSchedules(id === "schedules");
+          } else if (app) openApp(app);
           else if (id === "apps") setLauncher((open) => !open);
           else if (id === "me") openSettings({ section: matchMedia("(max-width: 640px)").matches ? null : "general" });
         }}
       >
-        <MessagesScreen
-          session={session}
-          initialAgentId={conversationTarget}
-          onStartHandled={() => setConversationTarget(undefined)}
-        />
+        <Activity mode={schedules ? "hidden" : "visible"}>
+          <MessagesScreen session={session} initialAgentId={conversationTarget} onStartHandled={() => setConversationTarget(undefined)} />
+        </Activity>
+        {schedules && <ScheduledTasks session={session} onOpen={(agentId, threadId) => {
+          if (threadId) setTopic(threadId);
+          else setConversationTarget(agentId);
+          setSchedules(false);
+        }} />}
         {settingsRoute ? <SettingsModal session={session} route={settingsRoute} onSignOut={signOut} /> : null}
         {launcher && appList.length ? <AppLauncher apps={appList} pins={pins} compact={compact} onClose={() => setLauncher(false)}
           onDropping={setDropping}

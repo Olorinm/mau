@@ -219,7 +219,7 @@ it.skipIf(!built)("shows what partners send each other as their own words, and t
   expect(errors).toEqual([]);
 }, 90_000);
 
-it.skipIf(!built)("an input recorded without what to show is its whole text; a long answer says where the rest is, and the list previews only what somebody in the conversation wrote", async () => {
+it.skipIf(!built)("an input recorded without what to show is its whole text; a long answer says where the rest is, and partner rows stay compact during and after replies", async () => {
   const f = await partnersFixture(cleanup, { webRoot });
   const end = f.hold();
   await f.say(f.agent.id, "让 notes 把读书笔记抄一遍");
@@ -245,15 +245,16 @@ it.skipIf(!built)("an input recorded without what to show is its whole text; a l
   await result.getByRole("button", { name: "回复原文" }).click();
   await see(result.locator(".thread-activity-row-message")).toHaveText(/^字{1000,19999}$/);
 
-  // The results are the newest event of the conversation with helper, and another partner sent them: they are not
-  // its preview. The conversation with notes ends with what notes itself answered.
+  // Neither a thread reply nor the running status adds a second line to a partner.
   if (await page.locator('.mau-roster[data-view="profile"]').count()) await page.locator(".mau-roster-back").click();
   const row = (agentId: string) => roster(page).locator(`.mau-roster-row[data-chat-key="agent:${agentId}"]`);
-  await see(row(notes.id).locator(".mau-roster-preview")).toHaveText(/^字+$/);
-  // A row without a preview says what the partner is doing instead.
-  await see(row(f.agent.id).locator(".mau-roster-preview")).toHaveText("正在处理");
+  await see(row(notes.id)).toHaveText("notes");
+  await see(row(f.agent.id)).toHaveText("helper");
+  await see(row(f.agent.id).locator(".agent-pixel-avatar")).toHaveAttribute("data-state", "working");
   end(back, "## **笔记**`抄好了`。[查看](https://example.com) `file_name`");
-  await see(row(f.agent.id).locator(".mau-roster-preview")).toHaveText("笔记抄好了。查看 file_name");
+  await see(stream).toContainText("笔记抄好了");
+  await see(row(f.agent.id)).toHaveText("helper");
+  await see(row(f.agent.id).locator(".mau-roster-preview")).toHaveCount(0);
 
   // Inputs as an earlier release recorded them: only the text written for the model. All of it is shown, as it is,
   // under the partner that sent it; one that several partners' results came in has no partner to stand under.

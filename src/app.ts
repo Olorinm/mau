@@ -238,8 +238,13 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     validate: async rule => {
       if (externals.has(rule.agentId)) throw new RouterError("not_available_for_external_partner", 409);
       const work = await sessions(rule.owner, rule.agentId);
-      if (!ownerThread(rule.owner, rule.agentId, rule.targetSessionId)) work.validateTarget(rule.targetSessionId);
-      else if (rule.notify.channel !== "web") throw new RouterError("thread_requires_web", 400);
+      if (ownerThread(rule.owner, rule.agentId, rule.targetSessionId)) {
+        if (rule.notify.channel !== "web") throw new RouterError("thread_requires_web", 400);
+      } else if (rule.mode === "conversational" && rule.notify.channel === "web") {
+        // The owner's first action can be creating a schedule. Web delivery writes only to the
+        // owner's ledger, even before a first message exists to establish a channel reply route.
+        if (rule.targetSessionId !== work.openOwnerConversation().sessionId) throw new RouterError("invalid_schedule_target", 403);
+      } else work.validateTarget(rule.targetSessionId);
       if (rule.session.type === "conversation" && !ownerThread(rule.owner, rule.agentId, rule.session.sessionId)) work.validateTarget(rule.session.sessionId);
       if (!work.deliveryConnections().includes(rule.notify.channel)) throw new RouterError("proactive_notify_channel_not_found", 400);
       const assigned = connectedApps.connections(rule.agentId, rule.owner);
@@ -895,7 +900,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     const schedules = (session: string) => rules.filter(rule => rule.targetSessionId === session)
       .map(({ id: ruleId, status, schedule }) => ({ ruleId, status, schedule }));
     const withUsage = (thread: typeof threads.data[number]) => ({ ...thread, schedules: schedules(thread.id), usage: usage.session(owner,id,thread.id,resolved.ledger.contextFor(thread.id)) });
-    res.json({ ...threads, mainSchedules: schedules(resolved.sessionKey), data: threads.data.map(withUsage), active: threads.active?.map(withUsage),
+    res.json({ ...threads, mainSessionId: resolved.sessionKey, mainSchedules: schedules(resolved.sessionKey), data: threads.data.map(withUsage), active: threads.active?.map(withUsage),
       mainUsage: usage.session(owner,id,undefined,resolved.ledger.contextFor(resolved.sessionKey)) });
   });
   product.post("/agents/:id/sessions", async (req, res) => {

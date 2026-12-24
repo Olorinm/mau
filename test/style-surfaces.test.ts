@@ -180,7 +180,7 @@ for (const mode of ["light", "dark", "system"] as const) for (const width of [39
       await profile.getByRole("button", { name: "全部对话" }).click(); await see(composer).toBeVisible();
       await page.getByRole("button", { name: "返回", exact: true }).click();
       await see(roster).toBeVisible(); await see(dock).toBeVisible(); await capture(page, `${prefix}-roster`);
-      await see(dock.getByRole("button")).toHaveText(["对话"]);
+      await see(dock.getByRole("button")).toHaveText(["对话", "定时任务"]);
       await roster.locator(`.mau-roster-row[data-chat-key="agent:${f.agent.id}"]`).click();
       await see(roster).toBeHidden(); await see(composer).toBeVisible();
     }

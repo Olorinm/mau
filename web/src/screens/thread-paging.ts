@@ -5,6 +5,16 @@
  */
 export const OPEN_THREADS = 60;
 
+/** Live events can arrive before the next sessions poll, including for a row only in the creation page. */
+export function rosterActivity(thread: { createdAt: string; lastAt: string }, eventAt?: string) {
+  const last = thread.lastAt > thread.createdAt ? thread.lastAt : thread.createdAt;
+  return eventAt && eventAt > last ? eventAt : last;
+}
+
+export function rosterOrder(a: { state: string; activity: string }, b: { state: string; activity: string }) {
+  return Number(b.state === "approval") - Number(a.state === "approval") || b.activity.localeCompare(a.activity);
+}
+
 /** The threads of one partner the page has been given so far, in the order they began, and the thread to ask before for the ones that began earlier. */
 export interface ThreadBook<T> { paged: T[]; earlier: string | null }
 

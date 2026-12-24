@@ -632,7 +632,6 @@ button.mau-chat-title:enabled:hover {
 @container mau-roster (max-width: 300px) {
   .mau-roster[data-view="list"] .mau-roster-time { display: none; }
   .mau-roster[data-view="list"] .mau-roster-row { gap: 10px; }
-  .mau-roster[data-view="list"][data-mode="full"] .mau-roster-row > .mau-roster-meta { position: absolute; top: 3px; left: 36px; visibility: visible !important; }
 }
 /* Giving way under a drag: the words fade as the list is pressed below what they can be read at. */
 .mau-stage[data-roster-mode="full"] .mau-roster[data-view="list"] :is(.mau-roster-text, .mau-roster-top, h3) {
@@ -863,6 +862,9 @@ button.mau-chat-title:enabled:hover {
   font: inherit;
   padding: 9px 10px;
   text-align: left;
+}
+.mau-roster[data-mode="full"] .mau-roster-row[data-partner] {
+  padding-block: 4px;
 }
 .mau-roster-row:hover {
   background: var(--c-fill);
@@ -1597,12 +1599,12 @@ button.mau-chat-title:enabled:hover {
   place-items: center;
 }
 /* Move only the unread dot, and only while the archive control occupies its slot. */
-.mau-roster-item:has(> .mau-thread-archive:focus-visible) > .mau-roster-thread[data-unread] .mau-roster-meta {
+.mau-roster-item:has(> .mau-thread-archive:focus-visible) > .mau-roster-thread[data-unread] .mau-roster-meta:not(:has(.mau-alarm)) {
   visibility: visible;
   margin-right: 24px;
 }
 @media (any-hover: hover) {
-  .mau-roster-item:hover:has(> .mau-thread-archive) > .mau-roster-thread[data-unread] .mau-roster-meta {
+  .mau-roster-item:hover:has(> .mau-thread-archive) > .mau-roster-thread[data-unread] .mau-roster-meta:not(:has(.mau-alarm)) {
     visibility: visible;
     margin-right: 24px;
   }

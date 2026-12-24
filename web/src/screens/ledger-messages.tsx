@@ -45,7 +45,7 @@ import { LedgerCreateGroupDialog, LedgerGroupMembersDialog, useLedgerGroup } fro
 import { AgentDetail } from "./agent-detail";
 import { CreateAgentDialog } from "./create-agent";
 import { PurgeChatDialog } from "./purge-chat-dialog";
-import { OPEN_THREADS, newestPages, openThreads, withPage, type ThreadBook } from "./thread-paging";
+import { OPEN_THREADS, newestPages, openThreads, rosterActivity, rosterOrder, withPage, type ThreadBook } from "./thread-paging";
 import { nativeBridge } from "./resource-open";
 import { AttachmentImage } from "./attachment-image";
 import { liveViewUrl } from "../api/live-view";
@@ -656,17 +656,14 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     // Its sessions are threads of its page, not conversations of their own: what is new or running in one shows here.
     const sessions = list.filter((item) => threadChat(item.chatId) && item.agentIds[0] === agent.id);
     const working = !away && (!!chat?.activeTurns || !!waiting?.messages || sessions.some((item) => item.activeTurns) || threadRows.get(agent.id)?.some(row => row.state === "running"));
-    // The row shows the newest thing on the partner's page, in its conversation or in one of its threads.
-    const latest = [chat, ...sessions].reduce<ChatSummary | undefined>((newest, item) =>
-      item?.lastEvent && (!newest?.lastEvent || item.lastEvent.at > newest.lastEvent.at) ? item : newest, undefined) ?? chat;
     // The figure's eyes carry the state: aside while a reply runs (the owner's or another partner's message), closed
     // when the environment cannot take messages or the partner is dismissed.
     const figure = dismissed || away ? "offline" : working ? "working" : !device && unavailable.includes(state) ? "offline" : "idle";
     return { key: "agent:" + agent.id, title: agent.name,
       status: dismissed ? t("partners.dismissedState") : waiting?.approvals ? t("partners.waitingApproval") : working ? (zh ? "正在处理" : "Working") : t(device ? `device.${device}` : `state.${state}`),
-      preview: preview(latest), time: clock(latest?.lastEvent?.at), unread: chat?.unread ?? 0, chat, agentId: agent.id,
+      unread: chat?.unread ?? 0, chat, agentId: agent.id,
       threadUnread: sessions.reduce((sum, item) => sum + item.unread, 0),
-      ...(waiting?.approvals ? { note: t("partners.waitingApproval") } : {}),
+      note: waiting?.approvals ? t("partners.waitingApproval") : !dismissed && !device && state === "needs_action" ? t("state.needs_action") : undefined,
       alarm: alarm(hotLists[withThreads.findIndex(row => row.agent.id === agent.id)]?.data?.mainSchedules),
       threads: dismissed ? undefined : threadRows.get(agent.id),
       avatar: (size) => <PartnerAvatar seed={agent.id} fallbackName={agent.name} size={size} state={figure} /> };
@@ -763,7 +760,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   let rowCount = 0;
   const threadRows = new Map(withThreads.map(({ agent }, index) => {
     const page = hotLists[index]?.data, seen = new Set<string>();
-    const rows = [...page?.active ?? [], ...page?.data ?? []].flatMap((thread): ThreadRow[] => {
+    const rows = [...page?.active ?? [], ...page?.data ?? []].flatMap((thread): (ThreadRow & { activity: string })[] => {
       if (seen.has(thread.id)) return [];
       seen.add(thread.id);
       const chat = summaries.get(thread.chatId), state = threadState(thread, chat);
@@ -772,11 +769,11 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       if (thread.archived && !busy) return [];
       // Preserve a clicked row after marking it read. Opening a cold search hit does not insert a row.
       const shown = thread.schedules?.length || thread.hot || (open && target?.keepRow) || busy || !!chat?.unread;
-      return shown ? [{ id: thread.id, alarm: alarm(thread.schedules), title: threadTitle(thread, state), state, unread: chat?.unread ?? 0, stateLabel: state === "unread" ? t("threads.unread") : stateLabel(state),
+      return shown ? [{ id: thread.id, activity: rosterActivity(thread, chat?.lastEvent?.at), alarm: alarm(thread.schedules), title: threadTitle(thread, state), state, unread: chat?.unread ?? 0, stateLabel: state === "unread" ? t("threads.unread") : stateLabel(state),
         current: open, open: () => { rosterOpen(client.eventCount(thread.chatId)); openRosterThread(agent.id, thread, undefined, true); },
         ...(!busy && !thread.archived ? { archive: { label: t("threads.archive"), pending: archiving.has(thread.id),
           run: () => archive.mutate({ agentId: agent.id, id: thread.id, archived: true }) } } : {}) }] : [];
-    });
+    }).sort(rosterOrder);
     rowCount += rows.length;
     return [agent.id, rows] as const;
   }));

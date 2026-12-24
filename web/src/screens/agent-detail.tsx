@@ -1,3 +1,4 @@
+import { PartnerSchedules } from "./scheduled-tasks";
 import { KernelLoginDialog } from "../onboarding/kernel-login-dialog";
 import { starterKernels, type KernelInfo, type KernelId } from "../onboarding/starter-team";
 import { backgroundRead } from "../api/read-retry";
@@ -506,6 +507,7 @@ export function AgentDetail(props: {
                 ))}
               </SettingsSection>
             ) : null}
+            {!external && <PartnerSchedules session={props.session} agentId={agent.id} />}
             <SettingsSection title={t("check.title")}
               action={<TextButton disabled={checks.isPending} onClick={() => checks.mutate()}>{t("check.run")}</TextButton>}>
               {checks.data ? checks.data.map((check, index) => (

@@ -131,7 +131,7 @@ export interface WorkSnapshot {
   runId?: string; outcomeUnknown?: boolean; error?: string;
 }
 export interface ProactivePort {
-  validate(rule: Pick<ProactiveRule, "owner" | "agentId" | "targetSessionId" | "connections" | "skills" | "execution" | "session" | "precheck" | "notify">): Promise<void>;
+  validate(rule: Pick<ProactiveRule, "owner" | "agentId" | "targetSessionId" | "connections" | "skills" | "execution" | "session" | "precheck" | "notify" | "mode">): Promise<void>;
   authorized(rule: ProactiveRule): Promise<boolean>;
   /** Trusted, read-only connector execution; only its successfully returned data may produce a checkpoint. */
   check?(rule: ProactiveRule, input: { eventId: string; previous?: string }): Promise<{ changed: boolean; checkpoint: string }>;

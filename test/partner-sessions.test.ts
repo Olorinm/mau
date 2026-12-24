@@ -165,8 +165,8 @@ it("a message opens a session of its own at the partner, and one that names a se
   await use(f, trip.id, first.session, 2);
   const listed = (await f.api(`/agents/${trip.id}/sessions`)).data;
   expect(listed.earlier).toBeNull();
-  // The one a turn runs in, then the one something happened in last.
-  expect(listed.active.map((thread: { id: string }) => thread.id)).toEqual([second.session, first.session]);
+  // A fresh reply comes before an older turn that is still running.
+  expect(listed.active.map((thread: { id: string }) => thread.id)).toEqual([first.session, second.session]);
   expect(listed.data).toMatchObject([
     { id: first.session, chatId: `obs:${trip.id}:${first.session}`, title: "Seoul hotels", startedBy: { id: f.agent.id, name: "helper" }, turns: 2, tokens: 23_000, working: false },
     { id: second.session, title: "Find restaurants near Myeongdong.", turns: 0, working: true }]);
@@ -419,6 +419,15 @@ it("finds a session something just happened in among hundreds, and pages back to
   expect(head.data.map(thread => thread.id)).toEqual(ids.slice(-60)); expect(head.earlier).toBe(ids[540]);
   expect(head.active).toHaveLength(60);
   expect(head.active![0]).toMatchObject({ id: oldest, title: "The first one", turns: 1 }); expect(head.active![1]!.id).toBe(ids[599]);
+  // A restored thread still gets a slot even outside both pages, without jumping over new messages.
+  const sessions = f.mau.partners.sessions;
+  sessions.setArchived(ids[0]!, false, undefined, Date.now(), true);
+  const followUp = Date.now() + 1000;
+  sessions.said(ids[593]!, "More details?", followUp);
+  const updated = await page();
+  expect(updated.active).toHaveLength(60);
+  expect(updated.active![0]).toMatchObject({ id: ids[593], lastAt: new Date(followUp).toISOString() });
+  expect(updated.active!.at(-1)).toMatchObject({ id: ids[0], lastAt: at(0), hot: true });
   // Page after page reaches the first one, each session once.
   const seen = [...head.data.map(thread => thread.id)];
   for (let cursor = head.earlier, pages = 0; cursor; pages++) {
@@ -474,6 +483,8 @@ it("archives only idle threads of this partner, preserves history across a resta
   const ledger = (await f.service.runtime(id)).extension!.communication!.ledger;
   ledger.addCard({ cardId: "approval", kind: "approval", callId: "call", runId: next.runId, claimId: "claim",
     turnId: opened.data.turnId, sessionKey: thread, eventId: opened.data.eventId });
+  const newer = await f.api(path, { text: "Another trip", key: "new-trip" });
+  expect((await f.api(path)).data.active).toMatchObject([{ id: thread, pendingApproval: true }, { id: newer.data.id }]);
   expect(await f.api(archive, { archived: true })).toMatchObject({ status: 409, data: { error: "partner_session_busy" } });
 }, 30_000);
 

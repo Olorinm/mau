@@ -900,8 +900,8 @@ it.skipIf(!built)(
           path.includes("/auth/session"),
       ),
     ).toBe(false);
-    // The destinations are the conversations and the account, and nothing else.
-    await see(page.getByRole("navigation", { name: "主导航" }).getByRole("button")).toHaveText(["对话", "我"]);
+    // Scheduling is available even when the app service is absent.
+    await see(page.getByRole("navigation", { name: "主导航" }).getByRole("button")).toHaveText(["对话", "定时任务", "我"]);
     for (const name of ["App 商店", "设置", "钱包", "提现", "直接内核聊天"])
       await see(page.getByRole("button", { name, exact: true })).toHaveCount(0);
     expect(errors).toEqual([]);
@@ -920,7 +920,7 @@ it.skipIf(!built)("apps open from the apps destination: a grid with pins in a wi
   const dock = page.getByRole("navigation", { name: "主导航" }), apps = dock.getByRole("button", { name: "应用", exact: true });
   // A pinned app's place shows its mark; the destinations are told apart by their names.
   const places = () => dock.getByRole("button").evaluateAll((items) => items.map((item) => item.getAttribute("title")));
-  await see.poll(places).toEqual(["对话", "应用", "我"]);
+  await see.poll(places).toEqual(["对话", "定时任务", "应用", "我"]);
   // A wide window: the grid under the destinations lists every app by name.
   await apps.click();
   const grid = page.getByRole("dialog", { name: "应用" });
@@ -928,10 +928,10 @@ it.skipIf(!built)("apps open from the apps destination: a grid with pins in a wi
   await see(apps).toHaveAttribute("aria-expanded", "true");
   // Pinned apps stand among the destinations, in the order they were pinned, three at most.
   for (const name of ["记账", "行程", "周报"]) await grid.getByRole("button", { name: "固定 · " + name, exact: true }).click();
-  await see.poll(places).toEqual(["对话", "记账", "行程", "周报", "应用", "我"]);
+  await see.poll(places).toEqual(["对话", "定时任务", "记账", "行程", "周报", "应用", "我"]);
   await see(grid.getByRole("button", { name: "固定 · 素材库", exact: true })).toBeDisabled();
   await grid.getByRole("button", { name: "取消固定 · 行程", exact: true }).click();
-  await see.poll(places).toEqual(["对话", "记账", "周报", "应用", "我"]);
+  await see.poll(places).toEqual(["对话", "定时任务", "记账", "周报", "应用", "我"]);
   await see(grid.getByRole("button", { name: "固定 · 素材库", exact: true })).toBeEnabled();
   // An app opens in a tab of its own, from the grid and from its place among the destinations.
   const [opened] = await Promise.all([context.waitForEvent("page"), grid.getByRole("button", { name: "读书笔记", exact: true }).click()]);
@@ -942,11 +942,11 @@ it.skipIf(!built)("apps open from the apps destination: a grid with pins in a wi
   // Escape puts the grid away. The pins belong to this browser and are there after a reload.
   await apps.click(); await see(grid).toBeVisible(); await page.keyboard.press("Escape"); await see(grid).toBeHidden();
   await page.reload();
-  await see.poll(places).toEqual(["对话", "记账", "周报", "应用", "我"]);
+  await see.poll(places).toEqual(["对话", "定时任务", "记账", "周报", "应用", "我"]);
 
   // A phone: a dial above the destinations, the app in its middle named.
   await page.setViewportSize({ width: 390, height: 844 });
-  await see.poll(places).toEqual(["对话", "记账", "周报", "应用"]);
+  await see.poll(places).toEqual(["对话", "定时任务", "记账", "周报", "应用"]);
   await apps.click();
   const dial = page.getByRole("dialog", { name: "应用" }), middle = dial.locator(".mau-dial-middle strong"), track = dial.locator(".mau-dial-track");
   await see(middle).toHaveText("读书笔记");
@@ -965,7 +965,7 @@ it.skipIf(!built)("apps open from the apps destination: a grid with pins in a wi
   await see(dock).toHaveAttribute("data-drop", "true");
   await page.mouse.up();
   await see(dock).not.toHaveAttribute("data-drop", "true");
-  await see.poll(places).toEqual(["对话", "记账", "周报", "行程", "应用"]);
+  await see.poll(places).toEqual(["对话", "定时任务", "记账", "周报", "行程", "应用"]);
   // The app in the middle has its pin under its name; three are the most.
   await see(dial.getByRole("button", { name: "取消固定 · 行程", exact: true })).toBeVisible();
   await page.mouse.move(box.x + 100, y); await page.mouse.down(); await page.mouse.move(box.x + 164, y, { steps: 4 }); await page.mouse.up();
