@@ -44,7 +44,8 @@ it("says a shared-environment refusal in words in both languages, naming the par
   }
   // A code without a sentence still shows as the generic failure, and a failure that is not the server's as a failed request.
   expect(failureMessage(zh, new ApiError("some_new_code", 409, { partner: helper }))).toBe("操作失败（some_new_code）");
-  expect(failureMessage(en, new Error("offline"))).toBe("Operation failed (request_failed)");
+  expect(failureMessage(zh, new Error("offline"))).toBe("提交失败，请重试");
+  expect(failureMessage(en, new Error("offline"))).toBe("Request failed. Try again.");
   expect(Object.keys(dictionaries.en).sort()).toEqual(Object.keys(dictionaries["zh-CN"]).sort());
 });
 
