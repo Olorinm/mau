@@ -347,7 +347,7 @@ function QuestionCard(props: QuestionProps) {
     </Button> : null}
   </> : null;
   const nav = hasMultipleQuestions ? (
-    <span aria-label={t("activity.questionPaginationAria")}>
+    <span className="pending-card-queue" aria-label={t("activity.questionPaginationAria")}>
       <button type="button" disabled={!canGoBack || disabled}
         onClick={() => setPageIndex((current) => Math.max(0, current - 1))} aria-label={t("activity.prevQuestion")}>
         <ChevronLeft size={16} strokeWidth={2.1} />
@@ -359,11 +359,13 @@ function QuestionCard(props: QuestionProps) {
       </button>
     </span>
   ) : null;
+  const showWrite = !(direct?.immediate && page?.allowCustom === false || options.length && page?.allowCustom === false);
+  const inlineFooter = Boolean(footer && !props.disabledReason && showWrite && (options.length || page?.secret));
   return (
     <PendingShell kind="questions" title={page?.title || props.title} description={page?.description} nav={nav}
       busy={pending} disabled={disabled} disabledReason={props.disabledReason} onEscape={resolveDismiss}
       {...(resolveDismiss && !direct?.immediate ? { onDismiss: resolveDismiss, dismissLabel: t("activity.skipAll") } : {})}
-      footer={footer}
+      footer={inlineFooter ? undefined : footer}
       error={<>{direct?.error}<ResolutionError message={resolution.error} /></>}>
       <div className="thread-question-options">
         {options.map((option, index) => {
@@ -386,7 +388,7 @@ function QuestionCard(props: QuestionProps) {
           );
         })}
       </div>
-      {direct?.immediate && page?.allowCustom === false || options.length && page?.allowCustom === false ? null : <div className="thread-question-write">
+      {!showWrite ? null : <div className="thread-question-write">
         {options.length && !(page?.customId && page.requireSelection) ? (
           <span className="thread-question-option-index">{options.length + 1}</span>
         ) : null}
@@ -422,6 +424,7 @@ function QuestionCard(props: QuestionProps) {
             placeholder={options.length ? page?.customPlaceholder || t("activity.customAnswerPlaceholder") : t("activity.answerPlaceholder")}
           />
         )}
+        {inlineFooter ? <span className="pending-card-footer">{footer}</span> : null}
       </div>}
     </PendingShell>
   );

@@ -1492,10 +1492,11 @@ button.mau-chat-title:enabled:hover {
 
 /* The title of a partner's approval: what it does, then the partner who asks. */
 .mau-approval-title {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 7px;
   min-width: 0;
+  width: 100%;
 }
 .mau-approval-partner-link {
   border: 0;
@@ -1516,7 +1517,7 @@ button.mau-chat-title:enabled:hover {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.mau-approval-partner-link { flex: 0 0 auto; max-width: 35%; }
+.mau-approval-partner-link { flex: 0 1 auto; max-width: 45%; }
 
 /* What waits for the owner is asked above the composer, in one form: a question of a run, a question of Router.
    The messages keep one line that says the partner is waiting. */
