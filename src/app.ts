@@ -4,7 +4,7 @@ import { kernelProfile } from "./host-permission-profiles.js";
 import { rateLimit } from "express-rate-limit";
 import { readFileSync } from "node:fs";
 import { dirname, resolve, join } from "node:path";
-import { workspaceFile } from "./workspace-files.js";
+import { workspaceFile, workspaceRuntime } from "./workspace-files.js";
 import { z } from "zod";
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
@@ -856,7 +856,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   });
   // The sessions a partner works in beside its conversation with the owner: one for each piece of work a partner sent it.
   // Resolve the workspace from the owned environment and a run on that Host. In a cloud sandbox the run must be on the
-  // Agent's current runtime; on the owner's computer any run on one of its environment's runtimes names a workspace.
+  // Agent's current runtime. Local history can name a runtime retired during an upgrade.
   // File traversal, symlinks and stale writes are checked again by Host.
   product.post("/agents/:id/workspace", async (req,res)=>{
     const agentId=router.service.owned(String(req.params.id),res.locals.owner).id;
@@ -867,9 +867,9 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     const http=environments.http(agentId,binding.operationId,false,{activity:false});
     const host=new HttpAgentHost(http);
     const run=await host.get(runId);
-    if(run.id!==runId || (native ? !environments.runtimeIds(agentId).includes(run.runtimeId) : run.runtimeId!==binding.runtimeId))
-      throw new RouterError("workspace_unavailable",403);
-    const {cwd}=z.object({cwd:z.string().min(1)}).parse(await host.inspectRuntime(run.runtimeId));
+    if (run.id !== runId) throw new RouterError("workspace_unavailable", 403);
+    const runtimeId = workspaceRuntime(run.runtimeId, binding.runtimeId, native ? environments.runtimeIds(agentId) : undefined);
+    const {cwd}=z.object({cwd:z.string().min(1)}).parse(await host.inspectRuntime(runtimeId));
     res.json(await workspaceFile({ native, cwd, path, save, endpoint: "/v1/sessions/"+encodeURIComponent(run.sessionId)+"/files",
       request: (endpoint, body) => http.request(endpoint, body === undefined ? undefined : { body }) }));
   });

@@ -30,6 +30,7 @@ function sameNativeAnswer(left: unknown, right: unknown): boolean {
  * cancels and steers through the turn endpoints; without them the run API is used.
  */
 export interface RunControls {
+  canAnswer?(callId: string): boolean;
   answer?(callId: string, request: HostRequest, answer: InteractionAnswer): Promise<unknown>;
   cancel?(): Promise<unknown>;
   cancelRequestedAt?: number;
@@ -242,6 +243,8 @@ function RunSurface({ task, run, token, agentId, fallback, controls, partnerLink
   const unprojected: typeof interactions = [];
   for (const {call, request} of delegated ? [] : interactions) {
     const available = active && call.status === "pending" && (call.deadlineAt == null || Date.parse(call.deadlineAt) > Date.now());
+    // Host polling may precede the ledger event. Only the matching pending card can receive an answer.
+    if (available && controls?.canAnswer && !controls.canAnswer(call.id)) continue;
     const chosen = request.choices?.find(choice => sameNativeAnswer(answerInteraction(request, {choice: choice.id}), call.result));
     const interactionStatus = call.status === "completed" ? request.kind === "approval" ? chosen ? chosen.allows ? "approved" : "rejected" : "completed" : "answered" : available ? "pending" : "canceled";
     const part = projectHostInteraction(call.id, request, {status: interactionStatus, result: call.result,

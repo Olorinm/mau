@@ -60,6 +60,20 @@ it("on the owner's computer gives every file its path, and says why a file has n
     save: { content: "x", revision } })).rejects.toMatchObject({ status: 403 });
 });
 
+it("resolves a retired native runtime against the bound workspace without redirecting the original session", async () => {
+  const { workspaceRuntime, workspaceFile } = await import("../src/workspace-files.js");
+  const roots: Record<string, string> = { personal: "/workspace", other: "/other" };
+  const local = (run: string) => workspaceRuntime(run, "personal", Object.keys(roots));
+  expect(local("other")).toBe("other");
+  expect(() => workspaceRuntime("personal--bypass", "personal")).toThrow("workspace_unavailable");
+  const request = vi.fn(async () => { throw Object.assign(new Error("runtime_not_found"), { status: 404, code: "runtime_not_found" }); });
+  const options = { native: true, cwd: roots[local("personal--bypass")]!, path: "history.md", endpoint: "/sessions/old/files", request };
+  expect(await workspaceFile(options)).toEqual({ localPath: "/workspace/history.md", preview: null, reason: "outside" });
+  expect(request).toHaveBeenCalledWith("/sessions/old/files?encoding=utf8&path=history.md");
+  await expect(workspaceFile({ ...options, native: false })).rejects.toMatchObject({ status: 404 });
+  await expect(workspaceFile({ ...options, save: { content: "new", revision: null } })).rejects.toMatchObject({ status: 404 });
+});
+
 it("in a cloud sandbox refuses what Host may not show and gives no local path", async () => {
   const { workspaceFile } = await import("../src/workspace-files.js");
   const request = async () => ({ content: "�", revision: "c" });

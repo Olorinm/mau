@@ -9,6 +9,13 @@ export type WorkspaceFile =
   | { content: string; revision: string; localPath?: string }
   | { localPath: string; preview: null; reason: PreviewReason };
 
+/** Only a local run may use another current root or fall back from a retired runtime. */
+export function workspaceRuntime(run: string, bound: string, localRuntimes?: readonly string[]): string {
+  if (localRuntimes) return localRuntimes.includes(run) ? run : bound;
+  if (run !== bound) throw new RouterError("workspace_unavailable", 403);
+  return bound;
+}
+
 const read = z.object({ content: z.string(), revision: z.string() });
 
 /**
@@ -52,6 +59,7 @@ export async function workspaceFile(options: {
   const data = await request(endpoint + "?encoding=utf8&path=" + encodeURIComponent(file))
     .then(value => read.parse(value), (error: { status?: number; code?: string }) => {
       if (error?.code === "workspace_file_too_large") return "too_large" as const;
+      if (error?.code === "runtime_not_found") return "outside" as const;
       if (error?.status === 404 || error?.code === "workspace_not_a_file") return "missing" as const;
       if (error?.code === "workspace_path_outside_root" || error?.code === "workspace_symlink_not_allowed") return "outside" as const;
       throw error;

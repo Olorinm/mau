@@ -1035,9 +1035,12 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     // Text Router already streamed for a turn stays on screen while its run loads (no blank between the two).
     for (const item of view.inflight) if (!finals.has(item.turnId) && item.text) finals.set(item.turnId, item.text);
     // The run surface answers through the card (one record for every surface); cancel and steer use the turn routes.
+    const pendingCard = (turn: LedgerTurn, callId: string) =>
+      [...fold.cards.values()].find(item => item.turnId === turn.turnId && item.callId === callId && item.status === "pending");
     const controlsFor = (turn: LedgerTurn): RunControls => ({
+      canAnswer: callId => !!pendingCard(turn, callId),
       answer: async (callId: string, request: Parameters<NonNullable<RunControls["answer"]>>[1], answer: Parameters<NonNullable<RunControls["answer"]>>[2]) => {
-        const card = [...fold.cards.values()].find((item) => item.callId === callId && item.turnId === turn.turnId);
+        const card = pendingCard(turn, callId);
         if (!card) throw new ApiError("card_not_found", 404);
         const allows = "choice" in answer ? request.choices?.find((choice) => choice.id === answer.choice)?.allows
           : "action" in answer ? answer.action === "accept" : undefined;

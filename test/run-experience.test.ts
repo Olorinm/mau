@@ -152,7 +152,10 @@ it.skipIf(!existsSync(webRoot + "index.html"))("shows tool events and streamed t
   await see(approve).toHaveCount(0); expect(decisions).toEqual([{ decision: "accept" }]); expect(starts).toBe(1);
   calls.push({ id: "deny", runId: run!.id, kind: "interaction", name: "item/commandExecution/requestApproval", input: { command: "denied-command" }, status: "pending", deadlineAt: new Date(Date.now() + 60000).toISOString() });
   const deny = approval.filter({hasText: "denied-command"}).getByRole("button", { name: "拒绝", exact: true }); await see(deny).toBeEnabled(); await deny.click();
-  await see(deny).toHaveCount(0); expect(decisions[1]).toEqual({ decision: "decline" });
+  await see(deny).toHaveCount(0);
+  expect(decisions).toEqual([{ decision: "accept" }, { decision: "decline" }]);
+  await see(page.locator(".mau-run .thread-question-card")).toHaveCount(0);
+  await see(page.getByText("card_not_found", { exact: true })).toHaveCount(0);
   calls.push({ id: "question", runId: run!.id, kind: "interaction", name: "item/tool/requestUserInput", input: { questions: [{ id: "destination", question: "选择目录", options: [{ label: "workspace", description: "工作目录" }] }] }, status: "pending", deadlineAt: new Date(Date.now() + 60000).toISOString() });
   const question = page.locator(".thread-question-card"); await see(question).toContainText("选择目录");
   await question.getByText("workspace", { exact: true }).click();
