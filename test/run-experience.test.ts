@@ -1185,6 +1185,13 @@ it.skipIf(!existsSync(webRoot + "index.html"))("docks AGY elicitation once, send
   await see(dock.locator(".thread-question-option.selected")).toContainText("B");
   await dock.getByRole("button", { name: "下一题" }).click();
   await see(dock.locator(".thread-question-option.selected")).toContainText("A");
+  const heightBeforeFailure = await dock.evaluate(card => card.getBoundingClientRect().height);
+  await page.route("**/cards/*/answer", route => route.fulfill({ status: 503, json: { error: "request_failed" } }), { times: 1 });
+  await submit.click();
+  const footer = dock.locator(".thread-question-write .pending-card-footer");
+  await see(footer.getByRole("alert")).toHaveText("提交失败，请重试");
+  await see(footer.getByRole("button")).toHaveText(["跳过", "提交"]);
+  expect(await dock.evaluate(card => card.getBoundingClientRect().height)).toBe(heightBeforeFailure);
   await submit.click();
   await see(dock).toHaveCount(0);
   const answered = await openSummary(3, "问了 3 个问题 · 跳过 1 个");

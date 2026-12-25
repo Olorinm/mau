@@ -107,6 +107,13 @@ function useResolution(disabled: boolean) {
   return { pending, error, run };
 }
 
+function PendingFooter({ error, children }: { error?: ReactNode; children: ReactNode }) {
+  return <div className="pending-card-footer">
+    {error ? <div className="pending-card-error">{error}</div> : null}
+    {children}
+  </div>;
+}
+
 function PendingShell(props: {
   kind: string;
   title: ReactNode;
@@ -162,10 +169,7 @@ function PendingShell(props: {
       </div>
       {props.children}
       {props.footer && !props.disabledReason ? (
-        <div className="pending-card-footer">
-          {props.error ? <span className="pending-card-error">{props.error}</span> : null}
-          {props.footer}
-        </div>
+        <PendingFooter error={props.error}>{props.footer}</PendingFooter>
       ) : props.error}
       {props.disabledReason ? <div className="thread-question-card-expired">{props.disabledReason}</div> : null}
     </section>
@@ -372,7 +376,7 @@ function QuestionCard(props: QuestionProps) {
       busy={pending} disabled={disabled} disabledReason={props.disabledReason} onEscape={resolveDismiss}
       {...(resolveDismiss && !direct?.immediate ? { onDismiss: resolveDismiss, dismissLabel: t("activity.skipAll") } : {})}
       footer={inlineFooter ? undefined : footer}
-      error={error}>
+      error={inlineFooter ? undefined : error}>
       <div className="thread-question-options">
         {options.map((option, index) => {
           const value = option.value || option.label;
@@ -430,7 +434,7 @@ function QuestionCard(props: QuestionProps) {
             placeholder={options.length ? page?.customPlaceholder || t("activity.customAnswerPlaceholder") : t("activity.answerPlaceholder")}
           />
         )}
-        {inlineFooter ? <span className="pending-card-footer">{footer}</span> : null}
+        {inlineFooter ? <PendingFooter error={error}>{footer}</PendingFooter> : null}
       </div>}
     </PendingShell>
   );
