@@ -11,7 +11,7 @@ import { blockBuildReload } from "../build-version";
 import { ApiError } from "../api/http";
 import { RunPoll } from "../api/run-poll";
 import { runApi, type RunSnapshot, type RunDetail } from "../api/runs";
-import { errorMessage, errorSentence, localizeApprovalChoices, useI18n } from "../i18n";
+import { cardErrorMessage, errorMessage, errorSentence, localizeApprovalChoices, useI18n } from "../i18n";
 import {OpenWorkspace} from "./workspace";
 import { InlineError } from "./inline-error";
 import { formatRunDuration } from "./run-duration";
@@ -269,7 +269,7 @@ function RunSurface({ task, run, token, agentId, fallback, controls, partnerLink
       answer = answerForm(entry.request, answer.answers, t("run.checkAnswer"));
     }
     try { await sendAnswer(api, controls, claimId, id, entry.request, answer); }
-    catch (error) { throw new Error(error instanceof ApiError ? errorMessage(t, error.code) : errorMessage(t, "request_failed")); }
+    catch (error) { throw new Error(cardErrorMessage(t, error instanceof ApiError ? error.code : undefined)); }
     finally { await query.refetch(); }
   };
   return <section className="mau-run" data-density="compact" data-run-id={run?.claimId} aria-label={notice ?? label}>

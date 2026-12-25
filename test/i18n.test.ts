@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
-import { dictionaries, errorMessage, errorSentence, failureMessage, translator, type MessageKey } from "../web/src/i18n";
+import { cardErrorMessage, dictionaries, errorMessage, errorSentence, failureMessage, translator, type MessageKey } from "../web/src/i18n";
 import { ApiError } from "../web/src/api/http";
 
 it("never throws for a label the server introduced later, such as a new channel kind", () => {
@@ -44,8 +44,11 @@ it("says a shared-environment refusal in words in both languages, naming the par
   }
   // A code without a sentence still shows as the generic failure, and a failure that is not the server's as a failed request.
   expect(failureMessage(zh, new ApiError("some_new_code", 409, { partner: helper }))).toBe("操作失败（some_new_code）");
-  expect(failureMessage(zh, new Error("offline"))).toBe("提交失败，请重试");
-  expect(failureMessage(en, new Error("offline"))).toBe("Request failed. Try again.");
+  expect(failureMessage(en, new Error("offline"))).toBe("Operation failed (request_failed)");
+  expect(errorSentence(zh, "request_failed")).toBeUndefined();
+  expect(cardErrorMessage(zh, "request_failed")).toBe("提交失败，请重试");
+  expect(cardErrorMessage(en)).toBe("Request failed. Try again.");
+  expect(cardErrorMessage(zh, "network_error")).toBe(errorMessage(zh, "network_error"));
   expect(Object.keys(dictionaries.en).sort()).toEqual(Object.keys(dictionaries["zh-CN"]).sort());
 });
 

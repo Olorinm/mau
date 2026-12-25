@@ -206,7 +206,6 @@ const zh = {
   "check.needs_action": "需要处理",
   "check.not_verified": "未验证",
   "error.generic": "操作失败（{code}）",
-  "error.request_failed": "提交失败，请重试",
   "error.network_error": "无法连接服务器，请检查网络。",
   "error.idempotency_key_reused": "这条消息与之前的一次发送冲突，未能发送。请重新输入后发送。",
   "error.message_too_large": "消息太长，无法发送。",
@@ -386,6 +385,7 @@ const zh = {
   "card.rejected": "已拒绝",
   "card.expired": "已过期",
   "card.withdrawn": "已撤回",
+  "card.submitFailed": "提交失败，请重试",
   "card.answeredElsewhere": "已在其他地方回答。",
   "card.partnerApproval.approve": "允许",
   "card.partnerApproval.reject": "拒绝",
@@ -698,7 +698,6 @@ const en: Record<MessageKey, string> = {
   "check.needs_action": "Needs action",
   "check.not_verified": "Not verified",
   "error.generic": "Operation failed ({code})",
-  "error.request_failed": "Request failed. Try again.",
   "error.network_error": "Cannot reach the server. Check your network.",
   "error.idempotency_key_reused": "This message conflicts with an earlier send and was not sent. Type it again to send.",
   "error.attachment_too_large": "The file is larger than 256 MiB and cannot be uploaded.",
@@ -878,6 +877,7 @@ const en: Record<MessageKey, string> = {
   "card.rejected": "Declined",
   "card.expired": "Expired",
   "card.withdrawn": "Withdrawn",
+  "card.submitFailed": "Request failed. Try again.",
   "card.answeredElsewhere": "Already answered elsewhere.",
   "card.partnerApproval.approve": "Approve this operation",
   "card.partnerApproval.reject": "Decline this operation",
@@ -1013,6 +1013,10 @@ export function errorSentence(t: Translate, code: string): string | undefined {
 }
 export function errorMessage(t: Translate, code: string): string {
   return errorSentence(t, code) ?? t("error.generic", { code });
+}
+
+export function cardErrorMessage(t: Translate, code?: string): string {
+  return !code || code === "request_failed" ? t("card.submitFailed") : errorMessage(t, code);
 }
 
 /**
