@@ -49,7 +49,7 @@ export const proactiveInput = z.object({ action: z.enum(["list", "create", "upda
   expectedVersion: z.number().int().positive().optional(), rule: proactiveRuleInput.omit({ agentId: true }).extend({
     targetSessionId: proactiveRuleInput.shape.targetSessionId.default("here"),
   }).optional() }).strict();
-export const proactiveTool = { name: "proactive_work", description: "Manage your scheduled tasks. Show the goal, schedule, time zone, sources and destination. notify.channel defaults to web or takes a connection id. When the owner explicitly requests creation, set status=active to create and enable immediately. If time is missing, use the native question card once. Reports default to conversational. For monitoring with JSON use structured. Access is limited to assigned connections.", inputSchema: z.toJSONSchema(proactiveInput), timeoutMs: 60_000 };
+export const proactiveTool = { name: "proactive_work", description: "Manage your scheduled tasks. Show the goal, schedule, time zone, sources and destination. notify.channel defaults to web or takes a connection id. When the owner explicitly requests creation, set status=active to create and enable immediately. Reports default to conversational. For monitoring with JSON use structured. Access is limited to assigned connections.", inputSchema: z.toJSONSchema(proactiveInput), timeoutMs: 60_000 };
 type ProactiveRuleInput = z.input<typeof proactiveRuleInput>;
 /** An explicit creation preset, not a separate timer or execution engine. */
 export function heartbeatPreset(input: ProactiveRuleInput): ProactiveRuleInput {

@@ -99,6 +99,7 @@ it("tracks the model-visible tool definitions and memory wording independently o
   expect(threads.properties.open.properties.context.enum).toEqual(["fresh", "quote", "fork"]);
   expect(threads.properties.open).toMatchObject({ required: ["title"], additionalProperties: false });
   expect(fields.message.properties.text.description).toContain("Self-contained body for external partners");
+  expect(fields.message.properties.text.description).toContain("fill only when needed");
   expect(fields.message.properties.forwardOwner.description).toContain("true internally and false for external partners");
   expect(fields.message.properties.text.description).not.toMatch(/partnerSessions|Without a current owner message/);
   expect(fields.message.properties.session.description).toContain("reuse the session");
@@ -116,7 +117,7 @@ it("tracks the model-visible tool definitions and memory wording independently o
   expect(JSON.stringify(degraded.tools)).toBe(JSON.stringify(empty.tools));
   // Partner names travel with the turn, outside the stable tool descriptions.
   expect(JSON.stringify(seen)).not.toContain("korea-trip");
-  expect(sha256(JSON.stringify(seen))).toBe("fff1194389d933d17c63cf400a0c3b9238f2bf90ef419913967cb3cdc831113e");
+  expect(sha256(JSON.stringify(seen))).toBe("00b2069349fc606b5e706bdcb309d983c5b0dc587514ebd0e6c9b77eb9416eaf");
 });
 
 it("keeps what a model is told about partners unchanged: the guide, what follows a call, and what is delivered", () => {

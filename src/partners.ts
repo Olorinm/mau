@@ -106,7 +106,7 @@ const fileInput = z.union([
 const messageInput = z.strictObject({
   attachments: z.array(fileInput).min(1).max(16).optional().describe("Files to send. Use one path or attachmentId per entry. Text may be empty. Check roster files before external delivery."),
   to: name.min(1).describe("Current partner name from the roster."),
-  text: z.string().optional().describe("Self-contained body for external partners. Optional context when forwarding the owner's words."),
+  text: z.string().optional().describe("Self-contained body for external partners. For internal partners, fill only when needed (e.g., key context missing from the owner's words, details the owner asked to convey, or verified paths/facts)."),
   forwardOwner: z.boolean().optional().describe("Include the owner's exact words. Defaults to true internally and false for external partners."),
   session: z.string().max(160).optional().describe("For related work, reuse the session you opened at the recipient. Omit for a new topic."),
   title: topicTitle,
