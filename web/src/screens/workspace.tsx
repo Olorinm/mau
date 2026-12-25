@@ -59,7 +59,7 @@ export function WorkspaceSideView({ target, token, close }: { target: WorkspaceT
         pending: save.isPending,
         submit: () => { if (draft !== undefined) save.mutate({content: draft}); },
       }}
-      actions={openButtons}>
+      actions={text ? openButtons : null}>
       {file.isPending ? (
         <p className="mau-muted" role="status">{t("workspace.loading")}</p>
       ) : file.isError ? (

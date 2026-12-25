@@ -269,6 +269,7 @@ function RunSurface({ task, run, token, agentId, fallback, controls, partnerLink
       answer = answerForm(entry.request, answer.answers, t("run.checkAnswer"));
     }
     try { await sendAnswer(api, controls, claimId, id, entry.request, answer); }
+    catch (error) { throw new Error(error instanceof ApiError ? errorMessage(t, error.code) : errorMessage(t, "request_failed")); }
     finally { await query.refetch(); }
   };
   return <section className="mau-run" data-density="compact" data-run-id={run?.claimId} aria-label={notice ?? label}>
