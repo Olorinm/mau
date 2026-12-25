@@ -1765,13 +1765,11 @@
 .thread-question-option:is(:hover, .selected) .thread-question-option-index { background: var(--c-surface-active); color: var(--c-text); }
 .thread-question-option-check { flex: none; margin-inline-start: auto; color: var(--c-accent); }
 .thread-question-option-label { font-size: 15px; font-weight: 400; white-space: normal; }
-.thread-question-write { padding-right: 0; flex-wrap: wrap; }
+.thread-question-write { padding-right: 0; flex-wrap: wrap; font-size: 15px; }
 .thread-question-write:has(:is(input, textarea):focus) { background: var(--c-surface-hover); }
-.thread-question-write :is(input, textarea) {
+.thread-question-card .thread-question-write :is(input, textarea) {
   flex: 1;
   min-width: 0;
-}
-.thread-question-write :is(input, textarea) {
   border: 0;
   background: none;
   box-shadow: none;
