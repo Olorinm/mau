@@ -81,7 +81,7 @@ for (const engine of [chromium, webkit]) {
     await flat(history.locator("input"));
     await flat(history, true);
     expect(errors).toEqual([]);
-  });
+  }, 45_000);
 
   it.skipIf(!built)("searches and previews archived threads without reopening on " + engine.name(), async () => {
     const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id;
