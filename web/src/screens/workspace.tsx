@@ -2,7 +2,7 @@ import { createContext, useState } from "react";
 import { ApiError } from "../api/http";
 import { useQueryClient, useQuery, useMutation } from "@tanstack/react-query";
 import { FileEditor } from "@olorinm/agent-ui/pages";
-import { TextButton, ProductIcon } from "@olorinm/agent-ui/app";
+import { Button, TextButton, ProductIcon } from "@olorinm/agent-ui/app";
 import { mauApi, type WorkspaceFile } from "../api/client";
 import { useI18n } from "../i18n";
 import { nativeBridge } from "./resource-open";
@@ -72,8 +72,8 @@ export function WorkspaceSideView({ target, token, close }: { target: WorkspaceT
           <p>{t(`workspace.noPreview.${"reason" in file.data ? file.data.reason : "missing"}`)}</p>
           <code>{file.data.localPath}</code>
           {bridge ? <div className="mau-workspace-open">
-            <TextButton onClick={() => bridge.postMessage({ action: "openPath", path: file.data.localPath! })}>{openLabel}</TextButton>
-            <TextButton onClick={() => bridge.postMessage({ action: "revealPath", path: file.data.localPath! })}>{revealLabel}</TextButton>
+            <Button onClick={() => bridge.postMessage({ action: "openPath", path: file.data.localPath! })}>{openLabel}</Button>
+            <Button onClick={() => bridge.postMessage({ action: "revealPath", path: file.data.localPath! })}>{revealLabel}</Button>
           </div> : null}
         </div>
       )}

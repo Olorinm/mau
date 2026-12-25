@@ -32,6 +32,7 @@
 .mau-schedule-editor textarea { height: 88px; padding-block: 8px; resize: vertical; }
 .mau-schedule-editor .mau-rule-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 36px; }
 .mau-rule-line input { max-width: 120px; }
+.mau-rule-line input[type="time"] { width: auto; max-width: 170px; }
 .mau-rule-line small { margin-left: auto; }
 .mau-schedule-advanced .og-disclosure-toggle { padding-block: 4px; }
 .mau-schedule-editor [role=alert] { color: var(--c-error); }
