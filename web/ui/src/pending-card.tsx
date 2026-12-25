@@ -161,8 +161,12 @@ function PendingShell(props: {
         </div>
       </div>
       {props.children}
-      {props.footer && !props.disabledReason ? <div className="pending-card-footer">{props.footer}</div> : null}
-      {props.error}
+      {props.footer && !props.disabledReason ? (
+        <div className="pending-card-footer">
+          {props.error ? <span className="pending-card-error">{props.error}</span> : null}
+          {props.footer}
+        </div>
+      ) : props.error}
       {props.disabledReason ? <div className="thread-question-card-expired">{props.disabledReason}</div> : null}
     </section>
   );
@@ -207,10 +211,11 @@ function DecisionCard(props: DecisionProps) {
       </Button>
     ) : null}
   </> : null;
+  const error = props.error || resolution.error ? <>{props.error}<ResolutionError message={resolution.error} /></> : undefined;
   return (
     <PendingShell kind={props.kind} title={props.title} busy={busy} disabled={disabled} footer={footer}
       disabledReason={props.disabledReason}
-      error={<>{props.error}<ResolutionError message={resolution.error} /></>}>
+      error={error}>
       {props.children ? <div className="pending-card-body">{props.children}</div> : null}
     </PendingShell>
   );
@@ -361,12 +366,13 @@ function QuestionCard(props: QuestionProps) {
   ) : null;
   const showWrite = !(direct?.immediate && page?.allowCustom === false || options.length && page?.allowCustom === false);
   const inlineFooter = Boolean(footer && !props.disabledReason && showWrite && (options.length || page?.secret));
+  const error = direct?.error || resolution.error ? <>{direct?.error}<ResolutionError message={resolution.error} /></> : undefined;
   return (
     <PendingShell kind="questions" title={page?.title || props.title} description={page?.description} nav={nav}
       busy={pending} disabled={disabled} disabledReason={props.disabledReason} onEscape={resolveDismiss}
       {...(resolveDismiss && !direct?.immediate ? { onDismiss: resolveDismiss, dismissLabel: t("activity.skipAll") } : {})}
       footer={inlineFooter ? undefined : footer}
-      error={<>{direct?.error}<ResolutionError message={resolution.error} /></>}>
+      error={error}>
       <div className="thread-question-options">
         {options.map((option, index) => {
           const value = option.value || option.label;

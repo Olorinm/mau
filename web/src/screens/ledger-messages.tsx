@@ -52,7 +52,6 @@ import { liveViewUrl } from "../api/live-view";
 import {OpenWorkspace,WorkspaceSideView,type WorkspaceTarget} from "./workspace";
 import { BrowserSideView, Clamped, DocumentSideView, type PartnerDocument, FileSideView } from "./side-views";
 import { ApprovalTitle, LedgerApproval, approvalStep, isDockedApprovalCard, parseApprovalCard } from "./approval-card";
-import { InlineError } from "./inline-error";
 import { rosterPreview } from "./roster-preview";
 import { ChatRoster, type ChatEntry, type ChatSection, type ThreadRow, ThreadButton, ThreadMark } from "./chat-switcher";
 import { ROSTER_DEFAULT, ROSTER_MAX, ROSTER_MIN, useRosterSeam } from "./roster-seam";
@@ -229,8 +228,7 @@ function LedgerCardView({ client, api, chatId, card, answer }: {
   const dock = useInteractionDock(queueKey);
   const activate = usePendingQueue();
   const failed = answer && (answer.state === "failed" || answer.state === "rejected") ? answer : undefined;
-  const error = failed ? <InlineError message={errorMessage(t, failed.error ?? "request_failed")}
-    onRetry={failed.state === "failed" ? () => send(failed.body) : undefined} onDismiss={() => client.dismissAnswer(chatId, card.cardId)} /> : undefined;
+  const error = failed ? <span role="alert" className="thread-approval-error">{errorMessage(t, failed.error ?? "request_failed")}</span> : undefined;
   const attributes = { className: "mau-ledger-card", "data-density": "compact", "data-card-id": card.cardId, "data-card-status": card.status, "data-card-source": card.source };
   if (queueKey) {
     // A partner's request is answered by approving or rejecting, in that order.

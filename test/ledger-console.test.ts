@@ -106,7 +106,7 @@ it.skipIf(!built)("starts a new chat, answers a card and purges the history from
   await see(draft).toHaveValue("0");
   expect(attempts[0]).toMatchObject({ text: "0" });
   expect(attempts[0]).not.toHaveProperty("choiceId");
-  await docked.getByRole("button", { name: "重试" }).click();
+  await submit.click();
   await see.poll(() => attempts.length).toBe(2);
   expect(attempts[1]).toEqual(attempts[0]);
   await page.unroute(answerRoute);

@@ -4,7 +4,6 @@ import { PartnerAvatar } from "@olorinm/agent-ui/app";
 import type { Card, LedgerClient, PendingAnswer } from "../api/ledger";
 import type { PartnerRef } from "../api/http";
 import { deniesApproval, errorMessage, localizeApprovalChoices, useI18n, type Translate } from "../i18n";
-import { InlineError } from "./inline-error";
 
 const SHELL_LINE = /^(?:\/(?:usr\/|opt\/|bin\/|sbin\/)|\$\s|(?:bash|zsh|sh|env|sudo|git|gh|npm|npx|pnpm|yarn|node|python3?|pip3?|curl|wget|docker|kubectl|[a-z][a-z0-9_-]*cli|agent-browser|sqlite3|rg|grep|awk|sed|cat|ls|find|rm|cp|mv|mkdir|chmod|chown|tar|ssh|scp)\b)/;
 
@@ -113,9 +112,7 @@ export function LedgerApproval({ client, chatId, card, answer, onOpenPartner }: 
       <PendingCard kind="approval" key={card.cardId} title={<ApprovalTitle parsed={parsed} onOpen={onOpenPartner(parsed.partner?.id)} />}
         choices={choices} pending={answer?.state === "sending"}
         {...(answer?.state === "stale" ? { disabledReason: t("card.answeredElsewhere") } : {})}
-        error={failed ? <InlineError message={errorMessage(t, failed.error ?? "request_failed")}
-          onRetry={failed.state === "failed" ? () => void client.answerCard(chatId, card.cardId, failed.body).catch(() => undefined) : undefined}
-          onDismiss={() => client.dismissAnswer(chatId, card.cardId)} /> : undefined}
+        error={failed ? <span role="alert" className="thread-approval-error">{errorMessage(t, failed.error ?? "request_failed")}</span> : undefined}
         onChoose={(choiceId) => void client.answerCard(chatId, card.cardId, { choiceId }).catch(() => undefined)}>
         {parsed.codeText ? <PendingDetail label={t(parsed.connection ? "approvals.dock.arguments" : "approvals.dock.command")} text={parsed.codeText} /> : null}
       </PendingCard>

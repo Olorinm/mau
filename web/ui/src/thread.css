@@ -1826,6 +1826,12 @@
   gap: 6px;
   padding-top: 4px;
 }
+.pending-card-error {
+  margin-inline-end: auto;
+  min-width: 0;
+  padding-inline-start: 4px;
+}
+.pending-card-error .thread-approval-error { margin-top: 0; }
 .thread-question-write .pending-card-footer {
   margin-inline-start: auto;
   padding-top: 0;
