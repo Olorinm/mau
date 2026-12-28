@@ -36,6 +36,11 @@ wait, and a Host whose process ended fails the operation at once with `native_ho
 has the cause. Deleting a partner removes Mau's own records for the environment; the project directory and its files
 stay where they are.
 
+In native mode, click a text file link in a reply to open it in the sidebar. Files outside the workspace, including
+targets of symbolic links, open read-only. Mau previews regular UTF-8 files up to 1,000,000 bytes and excludes common
+credential paths such as `~/.ssh/`, `.env*`, and `*.key` from local previews. Only files that Host opens with a
+workspace revision can be edited and saved.
+
 Native environments stay running when idle by default. To pause one manually, run `mau env pause NAME`.
 Use `mau env resume NAME` to start it again. Mau preserves any `idlePauseSeconds` saved in a profile,
 including the former ten-minute default. To keep an existing environment running when idle, remove that

@@ -347,7 +347,8 @@ export function routerApi(token: string) {
 export const isJob = (value: unknown): value is ConnectionJob =>
   typeof value === "object" && value !== null && "state" in value && "expiresAt" in value;
 
-/** A workspace file with its text, or, on the owner's computer, a file that can only be opened with the system. */
+/** Only Host-backed text has a revision and can be saved. */
 export type WorkspaceFile =
   | { content: string; revision: string; localPath?: string }
-  | { localPath: string; preview: null; reason: "too_large" | "not_text" | "missing" | "outside" };
+  | { content: string; readOnly: true; localPath: string }
+  | { localPath: string; preview: null; reason: "too_large" | "not_text" | "missing" | "sensitive" | "outside" };

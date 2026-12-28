@@ -6,6 +6,7 @@ export {
   type ChatButtonProps,
 } from "./provider.js";
 export { defaultLabels, type ChatLabelKey } from "./labels.js";
+export { CodeBlock } from "./code-block.js";
 export { Disclosure, useDisclosure } from "./disclosure.js";
 export {
   MotionDisclosure,

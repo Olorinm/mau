@@ -293,7 +293,8 @@ function WithdrawIcon() {
 }
 
 /** One ledger turn rendered with the existing run surface, keyed by turnId. */
-function LedgerTurnSurface({ api, chatId, turn, token, fallback, controls, partnerLink, waiting, incoming, delegatedAt, steps }: {
+function LedgerTurnSurface({ api, chatId, turn, token, fallback, controls, partnerLink, waiting, incoming, delegatedAt, steps, native }: {
+  native: boolean;
   delegatedAt?: string | undefined;
   api: LedgerApi; chatId: string; turn: LedgerTurn; token: string; fallback: string;
   /** Approvals the owner decided in the conversation about this turn. */
@@ -323,7 +324,7 @@ function LedgerTurnSurface({ api, chatId, turn, token, fallback, controls, partn
   }
   // keepPreviousData can still describe a running turn after its terminal event arrived.
   const status = terminal ? turn.state : detail.data?.state ?? turn.state;
-  const task: TaskLike = { id: turn.turnId, status, error: turn.error, delegatedAt, runs: detail.data?.runs ?? [], cancelRequested: !!(turn.cancelRequested || turn.stoppedByOwner) };
+  const task: TaskLike = { id: turn.turnId, native, status, error: turn.error, delegatedAt, runs: detail.data?.runs ?? [], cancelRequested: !!(turn.cancelRequested || turn.stoppedByOwner) };
   return <TaskSurface key={turn.turnId} task={task} token={token} agentId={turn.agentId} fallback={fallback} controls={controls} partnerLink={partnerLink} waiting={waiting} incoming={incoming} steps={steps} />;
 }
 
@@ -1064,7 +1065,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         avatar: <PartnerAvatar seed={turn.agentId} fallbackName={name} size={28} animated={false} />,
         attachments: attachmentsOf(answersByTurn.get(turn.turnId)?.attachments ?? []),
         copyText: finals.get(turn.turnId) ?? "",
-        body: <LedgerTurnSurface api={api} chatId={chatId} turn={turn} token={session.token}
+        body: <LedgerTurnSurface api={api} chatId={chatId} turn={turn} token={session.token} native={partner?.environment?.execution === "native"}
           delegatedAt={delegatedAt} fallback={finals.get(turn.turnId) ?? ""} steps={steps.get(turn.turnId)} controls={controlsFor(turn)} partnerLink={partnerLink} waiting={waiting} incoming={incoming} />,
       };
     };

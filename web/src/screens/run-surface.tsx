@@ -71,6 +71,7 @@ function Interaction({ call, request, claimId, api, onAnswered, controls }: {
 
 /** The fields a run surface reads; a Router task or a ledger turn (TurnDetail) both provide them. */
 export interface TaskLike {
+  native?: boolean;
   /** Read-only view from the sending thread. Empty after the result has arrived. */
   delegatedAt?: string | undefined;
   id: string; status: string; cancelRequested?: boolean; error?: string | undefined;
@@ -291,6 +292,7 @@ function RunSurface({ task, run, token, agentId, fallback, controls, partnerLink
       {...(!delegated && running && (controls ? !!controls.cancel : data?.detail.run.status === "running") ? {cancel: {pending: cancel.isPending || (controls ? stopping : !!task.cancelRequested), onCancel: () => cancel.mutate()}} : {})}
       {...(partnerLink ? {partnerLink} : {})} {...(incoming ? {incoming} : {})}
       onOpenResource={handleOpenResource}
+      {...(task.native && run?.runId && openWorkspace ? { resourceContext: { allowParentTextLinks: true } } : {})}
       onResolveApproval={reply} onResolveQuestion={reply} />
     {diagnostics.startupFailures.map(server => <p key={"startup:" + server} role="alert">
       {[zh ? "MCP 服务启动失败" : "MCP server failed to start", server].filter(Boolean).join(" · ")}

@@ -37,9 +37,10 @@ export function DocumentPanel({ workspace, over, save, actions, children, ...hea
 }) {
   const zh = useI18n().language === "zh-CN";
   const canSave = save?.dirty && !save.pending && !over;
+  const fileLabel = save ? (zh ? "文件编辑器" : "File editor") : (zh ? "文件预览" : "File preview");
   return (
     <aside className={`mau-side-card mau-side-view mau-side-document${workspace ? " mau-workspace" : ""}`}
-      aria-label={workspace ? (zh ? "文件编辑器" : "File editor") : (zh ? "文档" : "Document")}
+      aria-label={workspace ? fileLabel : (zh ? "文档" : "Document")}
       data-over={over || undefined}
       onKeyDownCapture={event => {
         if (!save || event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.shiftKey ||

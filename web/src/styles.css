@@ -959,7 +959,6 @@ button.mau-chat-title:enabled:hover {
 .mau-workspace-unpreviewable { display: grid; gap: var(--sp-2); align-content: start; padding: var(--sp-4); color: var(--c-text-2); }
 .mau-workspace-unpreviewable p { margin: 0; color: var(--c-text); }
 .mau-workspace-unpreviewable code { overflow-wrap: anywhere; color: var(--c-muted); font-size: var(--fs-sm); }
-.mau-workspace-open { display: flex; flex-wrap: wrap; gap: var(--sp-4); }
 .mau-side-view {
   display: flex;
   flex-direction: column;

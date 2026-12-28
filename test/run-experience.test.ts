@@ -847,7 +847,7 @@ for (const theme of ["light", "dark"] as const) it.skipIf(!existsSync(webRoot + 
   const saved = new Map<string, string>();
   const firstWrite = Promise.withResolvers<void>();
   ledger.ask("files", "请整理项目文件。", "completed");
-  ledger.reply("files", paths.map(name => `[${name}](file:///demo/${name})`).join(" · ") + " · [普通网页](https://example.test/report)");
+  ledger.reply("files", paths.map(name => `[${name}](file:///demo/${name})`).join(" · ") + " · [普通网页](https://example.test/report) · [上级](../notes.md)");
   await page.route("**/_mau/v1/agents/*/workspace", async route => {
     const { path, save } = route.request().postDataJSON();
     if (save) {
@@ -869,6 +869,7 @@ for (const theme of ["light", "dark"] as const) it.skipIf(!existsSync(webRoot + 
     return [s.color, s.backgroundColor, s.padding, s.borderRadius, s.textDecorationLine, s.textDecorationColor];
   };
   await see(ordinary).toBeVisible();
+  await see(page.locator('[data-resource-path="../notes.md"]')).toHaveCount(0);
   const plain = await ordinary.evaluate(styleOf);
   expect(plain[4]).toBe("none");
   await ordinary.hover();
@@ -948,6 +949,78 @@ for (const theme of ["light", "dark"] as const) it.skipIf(!existsSync(webRoot + 
   await see(panel.getByRole("button", { name: "保存" })).toHaveCount(0);
   expect(writes).toHaveLength(3);
   expect(reads).toEqual(["/demo/report.HTML", "/demo/main.ts", "/demo/settings.json", "/demo/guide.md"]);
+  expect(errors).toEqual([]);
+}, 40000);
+
+it.skipIf(!existsSync(webRoot + "index.html"))("previews native text without an editor, draft or save shortcut", async () => {
+  const f = await mauFixture(cleanup, { webRoot });
+  await f.api(f.path, { profileId: "cloud" });
+  await f.settled();
+  const browser = await chromium.launch();
+  cleanup.push(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "zh-CN", extraHTTPHeaders: f.edgeHeaders() });
+  page.setDefaultTimeout(5000);
+  const messages: unknown[] = [], writes: unknown[] = [], errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  await page.exposeFunction("recordNative", (message: unknown) => { messages.push(message); });
+  await page.addInitScript(() => {
+    Object.assign(window, { webkit: { messageHandlers: { mauNative: { postMessage: (window as any).recordNative } } } });
+  });
+  const agents = (await f.api("/agents")).data;
+  agents.data[0].environment.execution = "native";
+  await page.route("**/_mau/v1/agents", route => route.fulfill({ json: agents }));
+  const ledger = await fakeLedger(page, f.agent.id, () => ({
+    state: "completed", runs: [{ claimId: "preview", runId: "preview", phase: "finished" }],
+  }));
+  ledger.ask("preview", "打开导出文件", "completed");
+  const files = [
+    ["~/Downloads/guide.md", "/demo/Downloads/guide.md", "# 指南\n\n第一段。", "h1", "指南"],
+    ["../settings.json", "/demo/settings.json", '{"enabled":true}', "pre", '{"enabled":true}'],
+    ["/demo/main.ts", "/demo/main.ts", "const count = 12;", "pre", "const count = 12;"],
+  ] as const;
+  const sensitive = "/demo/.ssh/config.json";
+  ledger.reply("preview", [...files.map(([path]) => path), sensitive].map(path => `[${path}](${path})`).join(" · "));
+  await page.route("**/_mau/v1/agents/*/workspace", route => {
+    const { path, save } = route.request().postDataJSON();
+    if (save) writes.push(save);
+    if (path === sensitive) return route.fulfill({ json: { localPath: path, preview: null, reason: "sensitive" } });
+    const [, localPath, content] = files.find(([name]) => name === path)!;
+    return route.fulfill({ json: { localPath, content, readOnly: true } });
+  });
+  await signIn(page, f.base);
+  const panel = page.locator(".mau-workspace");
+  const link = (path: string) => page.locator(`.room-message-stream [data-resource-path="${path}"]`);
+  const checkOpenActions = async (localPath: string) => {
+    const header = panel.locator("header");
+    await see(header.locator("button.mau-side-action svg")).toHaveCount(2);
+    for (const name of ["用系统默认程序打开", "在 Finder 中显示"])
+      await header.getByRole("button", { name }).click();
+    await see.poll(() => messages.slice(-2)).toEqual(["openPath", "revealPath"].map(action => ({ action, path: localPath })));
+  };
+  for (const theme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    await see(page.locator("html")).toHaveAttribute("data-theme", theme);
+    for (const [path, localPath, , selector, expected] of files) {
+      await link(path).click();
+      await see(panel.getByText("只读", { exact: true })).toBeVisible();
+      await see(panel.locator("header strong")).toHaveAttribute("title", localPath);
+      await see(panel.locator(selector)).toHaveText(expected);
+      await see(panel.locator('.af-file-editor, [contenteditable="true"], textarea')).toHaveCount(0);
+      await panel.locator(selector).click();
+      await page.keyboard.type("x");
+      await page.keyboard.press(theme === "light" ? "Control+s" : "Meta+s");
+      await see(panel.locator(selector)).toHaveText(expected);
+      await see(panel.getByRole("button", { name: "保存" })).toHaveCount(0);
+      await checkOpenActions(localPath);
+    }
+    await link(sensitive).click();
+    await see(panel.getByRole("status")).toContainText("可能包含密钥");
+    await see(panel.locator("code")).toHaveText(sensitive);
+    await see(panel.locator(".mau-side-body button")).toHaveCount(0);
+    await checkOpenActions(sensitive);
+  }
+  expect(writes).toEqual([]);
   expect(errors).toEqual([]);
 }, 40000);
 

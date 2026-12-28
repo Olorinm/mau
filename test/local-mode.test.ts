@@ -270,7 +270,7 @@ it("runs regular native partners without Docker, preserves their workspace, and 
   c.docker(`echo called > "${dockerCall}"; exit 1`);
   rmSync(join(c.home, ".codex", "auth.json"));
   mkdirSync(workspace); writeFileSync(marker, "keep");
-  writeFileSync(cfg, JSON.stringify({ runtimes: [
+  writeFileSync(cfg, JSON.stringify({ workspaceFiles: true, runtimes: [
     { id: "test-codex", kernel: "codex", cwd: workspace, command: process.execPath, args: [join(repository, ".packages/host-codex-server.mjs")] },
     { id: "writer", kernel: "pi", cwd: workspace },
   ] }));
@@ -282,6 +282,27 @@ it("runs regular native partners without Docker, preserves their workspace, and 
     expect(created.json).toMatchObject({ kind: "managed", kernel: "codex", environment: { state: "ready" } });
     const reply = await c.run(["chat", "send", "desk", "hello"]);
     expect(reply.json).toMatchObject({ state: "completed", replies: [expect.objectContaining({ text: expect.stringContaining("hello") })] });
+    // Exercise the actual native Host, including its refusal to follow links on reads and writes.
+    const headers = { authorization: "Bearer " + readFileSync(join(service.ready.dir, "token"), "utf8").trim(), "content-type": "application/json" };
+    const { chatId, turnId } = reply.json;
+    const turn = await fetch(service.ready.url + "/_agent-router/v1/web/chats/" + encodeURIComponent(chatId) + "/turns/" + turnId, { headers });
+    const { runs } = await turn.json();
+    const file = async (path: string, save?: { content: string; revision: string }) => {
+      const response = await fetch(service.ready.url + "/_mau/v1/agents/" + created.json.agent.id + "/workspace", {
+        method: "POST", headers, body: JSON.stringify({ runId: runs[0].runId, path, save }),
+      });
+      return { status: response.status, data: await response.json() };
+    };
+    const notes = join(c.home, "notes.md"), link = join(realpathSync(workspace), "notes.md");
+    writeFileSync(notes, "# Notes");
+    symlinkSync(notes, link);
+    expect(await file("user-file")).toMatchObject({ status: 200, data: { content: "keep", revision: expect.any(String) } });
+    for (const [path, localPath] of [["~/notes.md", notes], ["notes.md", link]] as const) {
+      expect(await file(path)).toEqual({ status: 200, data: { localPath, content: "# Notes", readOnly: true } });
+      expect(await file(path, { content: "change", revision: "a".repeat(64) }))
+        .toMatchObject({ status: 403, data: { error: "workspace_unavailable" } });
+    }
+    expect(readFileSync(notes, "utf8")).toBe("# Notes");
     const approval = await c.run(["chat", "send", "desk", "approval"]);
     const card = approval.json.pendingCards[0];
     expect(card).toBeDefined();

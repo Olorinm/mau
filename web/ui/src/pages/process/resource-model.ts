@@ -21,6 +21,8 @@ export interface ChatResourceContext {
   origin?: Extract<ChatResourceOrigin, "workspace" | "mounted-app">;
   appId?: string;
   workspaceRoot?: string;
+  /** The caller can preview text above the workspace and checks the path when opening it. */
+  allowParentTextLinks?: boolean;
   /** Caller-owned product routes. No application routes are assumed by this package. */
   resolveOrigin?(path: string): ChatResourceOrigin | undefined;
   isApplicationRoute?(path: string): boolean;
@@ -97,8 +99,8 @@ export function resolveMarkdownFileResource(input: {
       source: "markdown",
     });
   }
-  // workspace 路径:校验合法且不越界。不合法 → 降级为普通文本。
-  if (!looksLikeMarkdownFilePath(resourcePath) || !isSafeWorkspacePath(resourcePath)) {
+  // Only local text previews can opt into parent paths.
+  if (!looksLikeMarkdownFilePath(resourcePath) || !isSafeWorkspacePath(resourcePath, input.context?.allowParentTextLinks)) {
     return null;
   }
   return resourceFromMarkdownFile({
@@ -127,15 +129,14 @@ function looksLikeMarkdownFilePath(path: string): boolean {
 }
 
 /**
- * workspace 路径静态合法性:禁止绝对/父级穿越/协议 URI。
- * 允许相对路径(含 ./(同目录)但不允许 ../ 跨界)。
+ * workspace 路径静态合法性:禁止绝对路径、协议 URI，默认禁止父级路径。
  */
-function isSafeWorkspacePath(path: string): boolean {
+function isSafeWorkspacePath(path: string, allowParentTextLinks = false): boolean {
   const normalized = path.trim().replace(/\\/g, "/");
   if (!normalized || normalized.includes("\0")) return false;
   if (/^[a-z][a-z0-9+.-]*:/i.test(normalized)) return false;
   if (/^([a-zA-Z]:)?[\\/]/.test(normalized)) return false;
-  if (/(^|\/)\.\.(\/|$)/.test(normalized)) return false;
+  if (/(^|\/)\.\.(\/|$)/.test(normalized)) return allowParentTextLinks && isEditorPath(normalized);
   return true;
 }
 
