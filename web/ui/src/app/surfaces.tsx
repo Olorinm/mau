@@ -17,7 +17,7 @@ import {
 import { ProductIcon } from "./product-icon.js";
 import { useInsideDialogContent } from "./dialog.js";
 import { Tooltip } from "./tooltip.js";
-import { PortalProvider, usePortalContainer } from "./portal.js";
+import { keepOpenForMenu, PortalProvider, usePortalContainer } from "./portal.js";
 
 /** Standard: settings, connectors and channels. Compact: run details, events, approvals and logs. */
 export type Density = "standard" | "compact";
@@ -35,13 +35,6 @@ function useMediaQuery(query: string): boolean {
     () => window.matchMedia(query).matches,
     () => false,
   );
-}
-
-/** Escape closes an open menu first, not the modal around it. */
-function keepOpenForMenu(content: HTMLElement | null) {
-  return (event: KeyboardEvent) => {
-    if (content?.querySelector(".agent-select-popup[data-open]")) event.preventDefault();
-  };
 }
 
 /** True where settings and modals use their full-screen mobile presentation. */
@@ -198,12 +191,16 @@ export function SelectMenu<T extends string>({
   options,
   onChange,
   label,
+  align = "end",
+  side = "bottom",
   placeholder,
   disabled,
   readOnly,
   singleLine,
   className,
 }: {
+  align?: "start" | "center" | "end";
+  side?: "top" | "bottom";
   singleLine?: boolean;
   /** `null` while nothing is chosen yet: the trigger shows `placeholder`. */
   value: T | null;
@@ -249,7 +246,7 @@ export function SelectMenu<T extends string>({
       <Select.Portal container={container}>
         {/* Keep the same coordinate system while focusing the selected item. Switching from
             fixed to absolute during placement can scroll the entire dialog in WebKit. */}
-        <Select.Positioner className="agent-select-positioner" sideOffset={6} align="end" alignItemWithTrigger={false}
+        <Select.Positioner className="agent-select-positioner" side={side} sideOffset={6} align={align} alignItemWithTrigger={false}
           positionMethod={inDialog ? "fixed" : "absolute"}>
           <Select.Popup className="agent-select-popup" data-single-line={singleLine || undefined}>
             {options.map((option) => (
@@ -533,7 +530,7 @@ export function SettingsDialog({
   const page = useSettingsPageLayout();
   const main = useRef<HTMLDivElement>(null);
   // Menus opened inside the modal render inside it, so the modal's focus trap and pointer lock include them.
-  const [content, setContent] = useState<HTMLDivElement | null>(null);
+  const [portals, setPortals] = useState<HTMLDivElement | null>(null);
   useEffect(() => {
     main.current?.scrollTo?.(0, 0);
   }, [selectedId]);
@@ -556,12 +553,11 @@ export function SettingsDialog({
       <DialogPrimitive.Portal container={container}>
         <DialogPrimitive.Overlay className="agent-modal-overlay" />
         <DialogPrimitive.Content
-          ref={setContent}
           className="agent-settings-dialog"
           data-page={page ? "" : undefined}
           data-nav-only={navOnly ? "" : undefined}
           aria-describedby={undefined}
-          onEscapeKeyDown={keepOpenForMenu(content)}
+          onEscapeKeyDown={keepOpenForMenu(portals)}
           onOpenAutoFocus={(event) => {
             // Keep focus on the dialog itself, not on the first navigation item.
             event.preventDefault();
@@ -583,7 +579,7 @@ export function SettingsDialog({
           {!navOnly ? (
             <div className="agent-settings-main" ref={main}>
               <SettingsContext.Provider value={{ page, backToNavigation: () => onSelect(null), backLabel }}>
-                <PortalProvider container={content}>{children}</PortalProvider>
+                <PortalProvider container={portals}>{children}</PortalProvider>
               </SettingsContext.Provider>
             </div>
           ) : null}
@@ -592,6 +588,7 @@ export function SettingsDialog({
               <ProductIcon name="close" size={16} />
             </button>
           </DialogPrimitive.Close>
+          <div className="agent-dialog-portals" ref={setPortals} />
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
@@ -658,17 +655,16 @@ export function Modal({
   titleAlign?: "center" | "start" | undefined;
 }) {
   const container = usePortalContainer();
-  const [content, setContent] = useState<HTMLDivElement | null>(null);
+  const [portals, setPortals] = useState<HTMLDivElement | null>(null);
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal container={container}>
         <DialogPrimitive.Overlay className="agent-modal-overlay" />
         <DialogPrimitive.Content
-          ref={setContent}
           className={clsx("agent-modal", className)}
           data-title-align={titleAlign}
           aria-describedby={undefined}
-          onEscapeKeyDown={keepOpenForMenu(content)}
+          onEscapeKeyDown={keepOpenForMenu(portals)}
           onOpenAutoFocus={(event) => {
             // Focus the dialog itself: a ring on the close button right after opening reads as a selection.
             event.preventDefault();
@@ -685,10 +681,11 @@ export function Modal({
             <DialogPrimitive.Title>{title}</DialogPrimitive.Title>
             {description ? <p>{description}</p> : null}
           </header>
-          <PortalProvider container={content}>
+          <PortalProvider container={portals}>
             {children ? <div className="agent-modal-body">{children}</div> : null}
             {actions ? <div className="agent-modal-actions">{actions}</div> : null}
           </PortalProvider>
+          <div className="agent-dialog-portals" ref={setPortals} />
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>

@@ -208,15 +208,25 @@ for (const mode of ["light", "dark", "system"] as const) for (const width of [39
       expect(close.y + close.height / 2).toBeCloseTo(back.y + back.height / 2, 1);
     }
     await capture(page, `${prefix}-settings`); await pageSurface(settings, mode !== "light");
+    await see(settings.getByRole("combobox", { name: "消息宽度" })).toBeVisible();
+    // An extra grid row can shrink both panes while the outer dialog stays the same size.
+    const panes = () => settings.locator(".agent-settings-nav, .agent-settings-main").evaluateAll(els =>
+      els.map(el => ({ box: el.getBoundingClientRect().toJSON(), scrollHeight: el.scrollHeight, scrollTop: el.scrollTop })));
+    const beforeMenu = await panes();
+    expect(beforeMenu).toHaveLength(width === 390 ? 1 : 2);
     const language = settings.getByRole("combobox", { name: "语言" }); await language.click();
-    const popup = page.getByRole("listbox");
+    const popup = settings.getByRole("listbox");
     await see(popup).toBeVisible();
     await page.keyboard.press("ArrowDown");
+    expect(await panes()).toEqual(beforeMenu);
     for (const target of [settings, popup, popup.locator("[data-highlighted]").first()]) {
       await see(target).toHaveCSS("outline-style", "none");
     }
     await capture(page, `${prefix}-language-menu`);
-    await page.keyboard.press("Escape"); await language.focus();
+    await page.keyboard.press("Escape");
+    await see(popup).toBeHidden();
+    await see(language).toBeFocused();
+    expect(await panes()).toEqual(beforeMenu);
     await capture(page, `${prefix}-keyboard-focus`);
     await page.evaluate(() => { location.hash = "#/settings/connectors"; });
     await see(settings.getByRole("button", { name: "连接", exact: true })).toBeVisible();

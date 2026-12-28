@@ -202,9 +202,9 @@ export function Editor({ rule, session, close, initialAgent, onOpen }: {
         }} />
     </div>
     <div className="mau-rule-line">
-      {s.type === "weekly" && <SelectMenu label={repeat} value={String(s.weekday)} options={weekdays(zh).map((label,i) => ({ label, value: String(i+1) }))}
+      {s.type === "weekly" && <SelectMenu label={repeat} align="start" side="top" value={String(s.weekday)} options={weekdays(zh).map((label,i) => ({ label, value: String(i+1) }))}
         onChange={v => change({ ...s, weekday: Number(v) })} />}
-      {s.type === "monthly" && <SelectMenu label={repeat} value={String(s.day)} options={Array.from({ length: 31 }, (_,i) => ({ label: String(i+1) + (zh ? " 日" : ""), value: String(i+1) }))}
+      {s.type === "monthly" && <SelectMenu label={repeat} align="start" side="top" value={String(s.day)} options={Array.from({ length: 31 }, (_,i) => ({ label: String(i+1) + (zh ? " 日" : ""), value: String(i+1) }))}
         onChange={v => change({ ...s, day: Number(v) })} />}
       {s.type === "interval" ? <input className="agent-field" type="number" aria-label={zh ? "分钟" : "Minutes"} min={5} max={10080} value={s.minutes}
         onChange={e => change({ ...s, minutes: Number(e.target.value) })} /> :

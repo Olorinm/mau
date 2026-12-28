@@ -13,3 +13,10 @@ export function PortalProvider({ container, children }: {
 export function usePortalContainer() {
   return useContext(PortalContainer);
 }
+
+/** Radix handles Escape in capture, before a Base UI menu gets to dismiss itself. */
+export function keepOpenForMenu(container: HTMLElement | null) {
+  return (event: KeyboardEvent) => {
+    if (container?.querySelector('[role="listbox"][data-open], [role="menu"][data-open]')) event.preventDefault();
+  };
+}

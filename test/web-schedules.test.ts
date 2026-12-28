@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { chromium, expect as see, type Locator } from "@playwright/test";
+import { chromium, webkit, expect as see, type Locator } from "@playwright/test";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { alice } from "./fixtures/mau.js";
@@ -10,9 +10,9 @@ const built = existsSync(webRoot + "index.html");
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
 
-async function setup() {
+async function setup(engine = chromium) {
   const f = await partnersFixture(cleanup, { webRoot });
-  const browser = await chromium.launch({ headless: true });
+  const browser = await engine.launch({ headless: true });
   cleanup.push(() => browser.close());
   const page = await browser.newPage({ locale: "zh-CN", reducedMotion: "reduce", viewport: { width: 1280, height: 860 }, extraHTTPHeaders: f.edgeHeaders() });
   const errors: string[] = [];
@@ -20,6 +20,74 @@ async function setup() {
   page.setDefaultTimeout(8000);
   const agentId = f.agent.id;
   return { f, agentId, page, errors, partner: page.locator('.mau-roster-row[data-chat-key="agent:' + agentId + '"]') };
+}
+
+for (const engine of [chromium, webkit]) {
+  it.skipIf(!built || (engine === webkit && !process.env.CI && !existsSync(webkit.executablePath())))(
+    `keeps the schedule draft and editor in place when opening menus in ${engine.name()}`, async () => {
+      const { f, agentId, page, errors } = await setup(engine);
+      const targetSessionId = (await f.service.runtime(agentId)).extension!.sessions!.openOwnerConversation().sessionId;
+      expect((await f.api("/proactive", { agentId, targetSessionId, name: "月报", goal: "汇总本月进展",
+        mode: "conversational", timeZone: "Asia/Shanghai", schedule: { type: "monthly", day: 1, at: "09:00" } })).status).toBe(201);
+      await page.goto(f.base);
+      await page.locator('.app-switch-item[data-id="schedules"]').click();
+      const editor = page.locator(".mau-schedule-editor");
+      const name = editor.getByLabel("名称");
+      const day = editor.getByRole("combobox", { name: "重复" });
+      const layout = () => editor.evaluate(el => ({
+        box: el.getBoundingClientRect().toJSON(), actions: el.querySelector(".agent-modal-actions")!.getBoundingClientRect().toJSON(),
+        scrollHeight: el.scrollHeight, scrollTop: el.scrollTop,
+      }));
+      const checkMenu = async (trigger: Locator, role: "menu" | "listbox", align?: "start" | "end") => {
+        await trigger.scrollIntoViewIfNeeded();
+        const before = await layout();
+        await trigger.click();
+        const popup = editor.getByRole(role);
+        await see(popup).toBeVisible();
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        expect(await layout()).toEqual(before);
+        if (align) {
+          const anchor = (await trigger.boundingBox())!, menu = (await popup.boundingBox())!;
+          expect(menu.x).toBeGreaterThanOrEqual(before.box.left);
+          expect(menu.x + menu.width).toBeLessThanOrEqual(before.box.right);
+          // Floating UI rounds placement to a device pixel, including in odd-width windows.
+          const edge = (box: typeof menu) => align === "start" ? box.x : box.x + box.width;
+          expect(Math.abs(edge(menu) - edge(anchor))).toBeLessThanOrEqual(0.5);
+        }
+        await page.keyboard.press("Escape");
+        await see(popup).toBeHidden();
+        await see(trigger).toBeFocused();
+        await see(name).toHaveValue("未保存的月报");
+        expect(await layout()).toEqual(before);
+      };
+      for (const viewport of [{ width: 1280, height: 860 }, { width: 693, height: 733 }, { width: 390, height: 844 }, { width: 375, height: 510 }]) {
+        await page.setViewportSize(viewport);
+        await page.locator(".mau-task-card-trigger").click();
+        await see(editor).toContainText("尚未运行");
+        await name.fill("未保存的月报");
+        await checkMenu(editor.getByRole("button", { name: "更多", exact: true }), "menu");
+        await editor.getByRole("button", { name: "每周", exact: true }).click();
+        await see(day).toHaveText("周一");
+        await checkMenu(day, "listbox", "start");
+        await editor.getByRole("button", { name: "每月", exact: true }).click();
+        await see(day).toHaveText("1 日");
+        await checkMenu(day, "listbox", "start");
+        await day.click();
+        await editor.getByRole("option", { name: "31 日", exact: true }).click();
+        await see(day).toHaveText("31 日");
+        // Focusing the last option should scroll the list alone.
+        await checkMenu(day, "listbox", "start");
+        await editor.locator(".mau-schedule-advanced .og-disclosure-toggle").click();
+        const notify = editor.getByRole("combobox", { name: "通知" });
+        await see(notify).toBeVisible();
+        await editor.evaluate(el => { el.scrollTop = el.scrollHeight; });
+        await checkMenu(notify, "listbox", "end");
+        await page.keyboard.press("Escape");
+        await see(editor).toBeHidden();
+      }
+      expect(errors).toEqual([]);
+    }, 45_000,
+  );
 }
 
 it.skipIf(!built)("manages schedules across the task page, partner profile, conversation and thread", async () => {

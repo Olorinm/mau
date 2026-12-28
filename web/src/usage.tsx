@@ -34,6 +34,7 @@ export function Usage({ session, zh }: { session: Session; zh: boolean }) {
       {report.data?.local && (
         <SelectMenu<Scope>
           label={zh ? "用量来源" : "Usage source"}
+          align="start"
           value={scope}
           options={[
             { value: "mau", label: zh ? "仅 Mau 团队" : "Mau team only" },

@@ -1,6 +1,7 @@
 // Extracted from web/src/components/rooms/employee-dialog.tsx at 8b365ed. See source-manifest.json for boundary changes.
 import { useState, type FormEventHandler, type ReactNode } from "react";
 import { Dialog, DialogContent, DialogTitle, PortalProvider } from "../app/index";
+import { keepOpenForMenu } from "../app/portal";
 
 /**
  * A form in a dialog: the title, the caller's fields on one page, feedback and actions. Menus opened in the form
@@ -30,9 +31,7 @@ export function ProfileDialog({
         className="partner-dialog"
         aria-label={title}
         aria-describedby={undefined}
-        onEscapeKeyDown={(event) => {
-          if (form?.querySelector(".agent-select-popup[data-open]")) event.preventDefault();
-        }}
+        onEscapeKeyDown={keepOpenForMenu(form)}
       >
         <form ref={setForm} onSubmit={onSubmit}>
           <PortalProvider container={form}>
