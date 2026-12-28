@@ -32,28 +32,53 @@ it.skipIf(!built)("manages schedules across the task page, partner profile, conv
   const thread = await f.mau.partners.open(alice, agentId, "排查订单", "orders");
   await page.goto(f.base + "?agent=" + agentId);
   await see(partner).toHaveAttribute("aria-current", "true");
-  const nav = page.locator('.app-switch-item[data-id="schedules"]'), detail = page.locator(".mau-task-detail");
+  const nav = page.locator('.app-switch-item[data-id="schedules"]');
+  const tasks = page.locator(".mau-tasks-surface"), card = tasks.locator(".mau-task-card-trigger");
+  const more = tasks.getByRole("button", { name: "更多操作" });
+  const menuItem = (name: string) => page.getByRole("menuitem", { name, exact: true });
   const editor = page.locator(".mau-schedule-editor");
   const button = (box: Locator, name: string) => box.getByRole("button", { name, exact: true });
   const composer = page.getByPlaceholder("发送消息…");
   await composer.fill("尚未发送");
   await nav.click();
-  await see(page.locator(".mau-task-empty")).toContainText("暂无定时任务");
-  await button(page.locator(".mau-task-empty"), "新建").click();
+  await see(tasks).toContainText("暂无定时任务");
+  await see(tasks.getByRole("searchbox")).toHaveCount(0);
+  await see(tasks.getByRole("navigation")).toHaveCount(0);
+  await button(tasks, "新建").click();
   await see(editor.locator(".mau-schedule-advanced .og-disclosure-toggle")).toHaveAttribute("aria-expanded", "false");
   await editor.locator('input[maxlength="100"]').fill("晨报");
   await editor.locator("textarea").fill("汇总今日异常");
   await button(editor, "创建并启用").click();
-  await see(detail.locator("h2")).toHaveText("晨报");
+  await see(card).toContainText("晨报");
+  await card.click();
+  await see(editor.getByLabel("名称")).toHaveValue("晨报");
+  await see(editor.getByLabel("要做什么")).toHaveValue("汇总今日异常");
+  await see(editor).toContainText("尚未运行");
+  await editor.getByLabel("名称").fill("今日晨报");
+  await button(editor, "保存").click();
+  await see(card).toContainText("今日晨报");
   const target = (await f.service.runtime(agentId)).extension!.sessions!.openOwnerConversation().sessionId;
   expect(f.mau.proactive.list(alice)).toMatchObject([{ agentId, targetSessionId: target, status: "active", mode: "conversational" }]);
-  await button(detail, "暂停").click();
-  await see(button(detail, "恢复")).toBeEnabled();
-  await detail.locator(".mau-task-target").click();
+  await more.click();
+  await see(page.getByRole("menuitem")).toHaveText(["暂停", "立即运行", "删除"]);
+  await menuItem("暂停").click();
+  await see(tasks).toContainText("暂无已开启的任务");
+  await see(card).toContainText("已暂停");
+  await more.click();
+  await see(menuItem("立即运行")).toHaveAttribute("aria-disabled", "true");
+  await menuItem("恢复").click();
+  await see(card).toContainText("已开启");
+  await more.click();
+  await menuItem("暂停").click();
+  await see(card).toContainText("已暂停");
+  await card.click();
+  await see(button(editor, "恢复")).toBeEnabled();
+  await see(editor.locator(".mau-task-target")).toContainText("主对话");
+  await editor.locator(".mau-task-target").click();
   await see(partner.locator(".mau-alarm")).toHaveAttribute("data-state", "paused");
   await see(composer).toHaveValue("尚未发送");
   await page.locator("button.mau-chat-title").click();
-  await page.locator(".mau-profile-tasks").getByText("晨报", { exact: true }).click();
+  await page.locator(".mau-profile-tasks").getByText("今日晨报", { exact: true }).click();
   await editor.locator('input[maxlength="100"]').fill("每日简报");
   await button(editor, "保存").click();
   await see(page.locator(".mau-profile-tasks")).toContainText("每日简报");
@@ -62,18 +87,25 @@ it.skipIf(!built)("manages schedules across the task page, partner profile, conv
   await button(editor, "恢复").click();
   await see(partner.locator(".mau-alarm")).toHaveAttribute("data-state", "active");
   await nav.click();
-  await button(detail, "立即运行").click();
+  await more.click();
+  await menuItem("立即运行").click();
+  await see(card).toContainText("运行中");
+  await card.click();
+  await see(button(editor, "保存")).toBeDisabled();
   // The fixture exposes the scheduler without starting its background timer.
-  await see(detail.locator(".mau-task-result")).toContainText("排队中");
+  await see(editor.locator(".mau-editor-runs")).toContainText("排队中");
   await f.until(async () => {
     await f.mau.proactive.tick();
     return !f.mau.proactive.list(alice)[0]?.activeRun;
   }, "schedule finished");
-  await see(detail.locator(".mau-task-result")).toContainText("已完成", { timeout: 12000 });
-  await button(detail, "删除").click();
+  await see(editor.locator(".mau-editor-runs")).toContainText("已完成", { timeout: 12000 });
+  await see(editor.locator(".mau-editor-run-summary")).toContainText("今天没有异常");
+  await button(editor, "关闭").click();
+  await more.click();
+  await menuItem("删除").click();
   await page.locator(".confirm-dialog .danger-button").click();
-  await see(page.locator(".mau-task-empty")).toContainText("暂无定时任务");
-  await button(page.locator(".mau-task-empty"), "新建").click();
+  await see(tasks).toContainText("暂无定时任务");
+  await button(tasks, "新建").click();
   await editor.locator('input[maxlength="100"]').fill("每周检查");
   await editor.locator("textarea").fill("检查订单");
   await button(editor, "每周").click();
@@ -81,20 +113,67 @@ it.skipIf(!built)("manages schedules across the task page, partner profile, conv
   await editor.getByRole("combobox", { name: "归属对话" }).click();
   await page.getByRole("option", { name: "排查订单" }).click();
   await button(editor, "创建并启用").click();
-  await see(detail.locator(".mau-task-target")).toContainText("排查订单");
+  await see(card).toContainText("每周检查");
   await page.setViewportSize({ width: 390, height: 844 });
-  await button(detail, "返回").click();
   await see(nav).toBeVisible();
-  await page.locator(".mau-task-rows button").first().click();
-  await see(nav).toBeHidden();
-  expect(await detail.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-  await detail.locator(".mau-task-target").click();
+  await card.click();
+  await see(editor.locator(".mau-task-target")).toContainText("排查订单");
+  await editor.locator(".mau-schedule-advanced .og-disclosure-toggle").click();
+  await see(editor.getByRole("combobox", { name: "通知" })).toBeVisible();
+  expect(await editor.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await editor.locator(".mau-task-target").click();
   await see(page.locator("[data-thread-page]")).toHaveAttribute("data-thread-page", thread.id);
   await page.setViewportSize({ width: 1280, height: 860 });
   await see(partner.locator(".mau-alarm")).toHaveCount(0);
   await see(page.locator('[data-thread-row="' + thread.id + '"] .mau-alarm')).toBeVisible();
   expect(errors).toEqual([]);
 }, 90000);
+
+it.skipIf(!built)("filters and searches task groups across themes and screen sizes", async () => {
+  const { f, page, agentId, errors } = await setup();
+  const targetSessionId = (await f.service.runtime(agentId)).extension!.sessions!.openOwnerConversation().sessionId;
+  for (const input of [
+    { name: "早间简报", goal: "整理项目动态", status: "active" },
+    { name: "检查订单", execution: { type: "direct", message: "核对未发货清单" }, status: "active" },
+    { name: "每周总结", goal: "总结本周工作", status: "paused", schedule: { type: "weekly", weekday: 5, at: "17:00" } },
+  ]) {
+    expect((await f.api("/proactive", { agentId, targetSessionId, mode: "conversational", timeZone: "Asia/Shanghai",
+      schedule: { type: "daily", at: "09:00" }, ...input })).status).toBe(201);
+  }
+  await page.goto(f.base);
+  await page.locator('.app-switch-item[data-id="schedules"]').click();
+  const tasks = page.locator(".mau-tasks-surface"), tabs = tasks.getByRole("navigation");
+  const search = tasks.getByRole("searchbox"), cards = tasks.locator(".mau-task-card-trigger");
+  await see(cards).toHaveCount(3);
+  await see(tabs.getByRole("button")).toHaveText(["全部", "已开启", "已暂停"]);
+  await see(tasks.locator(".mau-task-dot")).toHaveCount(2);
+  for (const theme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    await see(page.locator("html")).toHaveAttribute("data-theme", theme);
+    for (const width of [1280, 741, 740, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      const boxes = await cards.evaluateAll(els => els.map(el => el.getBoundingClientRect()));
+      expect(boxes[0]!.top === boxes[1]!.top).toBe(width > 740);
+      expect(await tasks.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    }
+  }
+  await tasks.getByRole("heading", { name: "已暂停" }).getByRole("button").click();
+  await see(tabs.getByRole("button", { name: "已暂停" })).toHaveAttribute("aria-pressed", "true");
+  await see(cards).toHaveCount(1);
+  await see(cards).toContainText("每周总结");
+  await search.fill("订单");
+  await see(cards).toHaveCount(0);
+  await tabs.getByRole("button", { name: "全部" }).click();
+  await see(cards).toContainText("检查订单");
+  for (const [term, count] of [["项目动态", 1], ["未发货", 1], ["每周五", 1], ["已暂停", 1], ["每天", 2], [" HELPER ", 3], ["无结果", 0]] as const) {
+    await search.fill(term);
+    await see(cards).toHaveCount(count);
+  }
+  await see(tasks).toContainText("没有找到");
+  await tasks.getByRole("button", { name: "清空搜索" }).click();
+  await see(cards).toHaveCount(3);
+  expect(errors).toEqual([]);
+}, 35000);
 
 it.skipIf(!built)("aligns roster alarms, dots, running marks and hover controls on one axis", async () => {
   const { f, agentId, page, errors, partner } = await setup();

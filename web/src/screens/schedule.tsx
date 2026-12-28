@@ -1,8 +1,8 @@
-import { AlarmClock } from "lucide-react";
+import { AlarmClock, ChevronRight } from "lucide-react";
 import { Disclosure } from "@olorinm/agent-ui";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Modal, ProductIcon, SegmentedControl, SelectMenu, Switch, useConfirm } from "@olorinm/agent-ui/app";
+import { Button, Modal, PartnerAvatar, ProductIcon, SegmentedControl, SelectMenu, StatusLine, Switch, useConfirm } from "@olorinm/agent-ui/app";
 import { MotionMenu, MotionMenuItem } from "@olorinm/agent-ui/pages";
 import { mauApi, type Collaboration, type Rule, type RuleInput, type Schedule, type ScheduleSummary } from "../api/client";
 import type { Session } from "../api/session";
@@ -18,6 +18,10 @@ export function scheduleLabel(s: Schedule, zh: boolean) {
   if (s.type === "weekly") return (zh ? "每" : "Every ") + weekdays(zh)[s.weekday - 1] + " " + at;
   return (zh ? "每天 " : "Daily ") + at;
 }
+export const statusLabel = (rule: Rule, zh: boolean) => rule.status === "paused" ? zh ? "已暂停" : "Paused"
+  : rule.status === "authorization_required" ? zh ? "需要重新授权" : "Reconnect"
+  : rule.activeRun ? zh ? "运行中" : "Running" : zh ? "已开启" : "Active";
+
 export function alarm(rules?: ScheduleSummary[]) {
   return !rules?.length ? undefined : rules.some(r => r.status === "active") ? "active" : "paused";
 }
@@ -87,14 +91,46 @@ export function ScheduleCard({ id, session }: { id: string; session: Session }) 
   </div>;
 }
 
+const runLabels: Record<string, [string, string]> = {
+  queued: ["排队中", "Queued"], checking: ["检查中", "Checking"], submitting: ["提交中", "Submitting"],
+  running: ["运行中", "Running"], completed: ["已完成", "Completed"], failed: ["运行失败", "Failed"],
+  uncertain: ["结果待确认", "Outcome unknown"], cancelled: ["已取消", "Cancelled"],
+};
+
+function RunSummary({ rule, session }: { rule: Rule; session: Session }) {
+  const { language } = useI18n(), zh = language === "zh-CN", api = mauApi(session.token);
+  const runs = useQuery({ queryKey: ["rule-runs", session.owner, rule.id, rule.activeRun],
+    queryFn: () => api.ruleRuns(rule.id), refetchInterval: rule.activeRun ? 3000 : 30_000 });
+  const last = runs.data?.data[0];
+  const notice = last && runs.data?.notifications.find(n => n.runId === last.id);
+  const summary = last?.result?.summary || notice?.text;
+  const format = (iso: string) => new Date(iso).toLocaleString(language, {
+    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", timeZone: rule.timeZone,
+  });
+  return <div className="mau-editor-runs">
+    <div className="mau-editor-run-meta">
+      <span>{zh ? "下次运行：" : "Next run: "}{rule.status === "active" ? format(rule.nextAt) : "—"}</span>
+      <span>{zh ? "最近运行：" : "Last run: "}
+        {last ? <>{runLabels[last.status]?.[zh ? 0 : 1] ?? last.status} · {format(last.completedAt ?? last.createdAt)}
+          {notice?.status === "failed" && (zh ? " · 通知失败" : " · Delivery failed")}</>
+          : runs.isPending ? "…" : runs.isError ? zh ? "加载失败" : "Unavailable" : zh ? "尚未运行" : "None"}
+      </span>
+    </div>
+    {summary && <p className="mau-editor-run-summary">{summary}</p>}
+  </div>;
+}
+
 function editable({ id, version, owner, createdAt, updatedAt, nextAt, activeRun, ...input }: Rule): RuleInput {
   return input;
 }
 
-export function Editor({ rule, session, close, initialAgent }: {
+export function Editor({ rule, session, close, initialAgent, onOpen }: {
+  onOpen?(agentId: string, threadId?: string): void;
   rule?: Rule; session: Session; close(saved?: Rule): void; initialAgent?: string;
 }) {
   const { t, language } = useI18n(), zh = language === "zh-CN", api = mauApi(session.token);
+  // Polling can update the run status while the draft still belongs to the original version.
+  const [original] = useState(rule);
   const [draft, set] = useState<RuleInput>(() => rule ? editable(rule) : {
     name: "", goal: "", agentId: initialAgent ?? "", targetSessionId: "",
     schedule: { type: "daily", at: "09:00" }, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -109,7 +145,15 @@ export function Editor({ rule, session, close, initialAgent }: {
     queryFn: () => api.sessions(draft.agentId), enabled: !rule && !!draft.agentId });
   const targetSessionId = draft.targetSessionId || targets.data?.mainSessionId;
   const goal = execution.type === "direct" ? execution.message : draft.goal;
-  const active = draft.status === "active";
+  const active = rule?.status === "active";
+  const partner = peers.data?.find(p => p.id === rule?.agentId)?.name ?? (zh ? "未知伙伴" : "Unknown partner");
+  const thread = rule?.targetSessionId.startsWith("ps-") ? rule.targetSessionId : undefined;
+  const target = useQuery({ queryKey: ["thread-search", session.owner, "id", thread], enabled: !!thread,
+    queryFn: () => api.findThreads({ id: thread! }) });
+  const chip = rule && <>
+    <PartnerAvatar seed={rule.agentId} fallbackName={partner} size={20} />
+    <span>{partner} · {thread ? target.data?.data[0]?.title ?? (zh ? "话题" : "Thread") : zh ? "主对话" : "Main conversation"}</span>
+  </>;
   const change = (schedule: Schedule) => set({ ...draft, schedule });
   const action = useRuleAction(session, close);
   const repeat = zh ? "重复" : "Repeat", time = zh ? "时间" : "Time";
@@ -122,16 +166,23 @@ export function Editor({ rule, session, close, initialAgent }: {
       {rule && <MotionMenu open={more} onOpenChange={menu} side="top" align="start" size="compact" ariaLabel={zh ? "更多" : "More"}
         trigger={<Button variant="icon" disabled={locked} aria-label={zh ? "更多" : "More"}><ProductIcon name="more" size={18} /></Button>}>
         <MotionMenuItem disabled={!active || !!rule.activeRun} onClick={() => action.mutate({ kind: "run", rule })}>{zh ? "立即运行" : "Run now"}</MotionMenuItem>
-        <MotionMenuItem onClick={() => void action.remove(rule)}>{zh ? "删除" : "Delete"}</MotionMenuItem>
+        <MotionMenuItem danger disabled={!!rule.activeRun} onClick={() => void action.remove(rule)}>{zh ? "删除" : "Delete"}</MotionMenuItem>
       </MotionMenu>}
       <span style={{ flex: 1 }} />
       {rule ? <Button disabled={locked} onClick={() => action.mutate({ kind: "state", rule })}>{active ? zh ? "暂停" : "Pause" : zh ? "恢复" : "Resume"}</Button>
         : <Button variant="ghost" disabled={locked} onClick={() => close()}>{zh ? "取消" : "Cancel"}</Button>}
-      <Button variant="primary" disabled={locked || !targetSessionId || !!rule?.activeRun || !draft.name.trim() || !goal.trim() || draft.status === "authorization_required" ||
+      <Button variant="primary" disabled={locked || !targetSessionId || !!rule?.activeRun || !draft.name.trim() || !goal.trim() || rule?.status === "authorization_required" ||
         (s.type === "interval" ? !Number.isInteger(s.minutes) || s.minutes < 5 || s.minutes > 10080 : !s.at)}
-        onClick={() => targetSessionId && action.mutate({ kind: "save", rule, input: { ...draft, targetSessionId } })}>
+        onClick={() => targetSessionId && action.mutate({ kind: "save", rule: original,
+          input: { ...draft, targetSessionId, status: rule?.status ?? draft.status } })}>
         {rule ? zh ? "保存" : "Save" : zh ? "创建并启用" : "Create and enable"}</Button>
     </>}>
+    {rule && <div className="mau-editor-meta-bar">
+      <StatusLine tone={active ? "success" : "neutral"}>{statusLabel(rule, zh)}</StatusLine>
+      {onOpen ? <button type="button" className="mau-task-target" onClick={() => { close(); onOpen(rule.agentId, thread); }}>
+        {chip}<ChevronRight size={14} />
+      </button> : <span className="mau-task-target">{chip}</span>}
+    </div>}
     {!rule && <>
       <div className="mau-rule-line">{zh ? "伙伴" : "Partner"}
         <SelectMenu label={zh ? "伙伴" : "Partner"} value={draft.agentId} options={choices.map(p => ({ value: p.id, label: p.name }))}
@@ -185,6 +236,7 @@ export function Editor({ rule, session, close, initialAgent }: {
         <Switch checked={draft.session.type === "fresh"} onCheckedChange={on => set({ ...draft,
           session: on ? { type: "fresh" } : rule?.session.type === "conversation" ? rule.session : { type: "rule" } })} /></label>
     </Disclosure>
+    {rule && <RunSummary session={session} rule={rule} />}
     {action.failure}
   </Modal>;
 }

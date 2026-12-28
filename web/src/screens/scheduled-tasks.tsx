@@ -1,34 +1,35 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AlarmClock, ChevronRight, Trash2 } from "lucide-react";
-import { Button, ListRow, PartnerAvatar, ProductIcon, SegmentedControl, SettingsSection, StatusLine, useCompactLayout } from "@olorinm/agent-ui/app";
+import { AlarmClock, ChevronRight, Ellipsis, Plus } from "lucide-react";
+import { Button, ListRow, PartnerAvatar, SearchField, SettingsSection } from "@olorinm/agent-ui/app";
+import { MotionMenu, MotionMenuItem } from "@olorinm/agent-ui/pages";
 import { mauApi, type Rule } from "../api/client";
 import type { Session } from "../api/session";
 import { useI18n } from "../i18n";
-import { Editor, scheduleLabel, useRuleAction, useRules } from "./schedule";
-
-const statusLabel = (rule: Rule, zh: boolean) => rule.status === "paused" ? zh ? "已暂停" : "Paused"
-  : rule.status === "authorization_required" ? zh ? "需要重新授权" : "Reconnect"
-  : rule.activeRun ? zh ? "运行中" : "Running" : zh ? "启用中" : "Active";
+import { Editor, scheduleLabel, statusLabel, useRuleAction, useRules } from "./schedule";
 
 export function PartnerSchedules({ session, agentId }: { session: Session; agentId: string }) {
   const zh = useI18n().language === "zh-CN";
-  const [editing, setEditing] = useState<Rule>();
+  const [editing, setEditing] = useState<string>();
   const rules = useRules(session).data?.data.filter(rule => rule.agentId === agentId);
+  const current = rules?.find(r => r.id === editing);
   if (!rules?.length) return null;
   return <SettingsSection title={zh ? "定时任务" : "Scheduled tasks"} className="mau-profile-tasks">
     {rules.map(rule => <ListRow key={rule.id} title={rule.name} icon={<AlarmClock size={17} />}
-      subtitle={scheduleLabel(rule.schedule, zh) + " · " + statusLabel(rule, zh)} onClick={() => setEditing(rule)} />)}
-    {editing && <Editor session={session} rule={editing} close={() => setEditing(undefined)} />}
+      subtitle={scheduleLabel(rule.schedule, zh) + " · " + statusLabel(rule, zh)} onClick={() => setEditing(rule.id)} />)}
+    {current && <Editor session={session} rule={current} close={() => setEditing(undefined)} />}
   </SettingsSection>;
 }
 
-type OpenTarget = (agentId: string, threadId?: string) => void;
+type Filter = "all" | "active" | "paused";
 
-export function ScheduledTasks({ session, onOpen }: { session: Session; onOpen: OpenTarget }) {
-  const zh = useI18n().language === "zh-CN", compact = useCompactLayout();
-  const [filter, setFilter] = useState("all");
-  const [selected, select] = useState<string>();
+export function ScheduledTasks({ session, onOpen }: {
+  session: Session; onOpen(agentId: string, threadId?: string): void;
+}) {
+  const zh = useI18n().language === "zh-CN";
+  const [filter, setFilter] = useState<Filter>("all");
+  const [search, setSearch] = useState("");
+  const [editing, setEditing] = useState<string>();
   const [creating, create] = useState(false);
   const rules = useRules(session);
   const peers = useQuery({ queryKey: ["partners", session.owner], queryFn: mauApi(session.token).partners });
@@ -36,110 +37,104 @@ export function ScheduledTasks({ session, onOpen }: { session: Session; onOpen: 
   const names = new Map(peers.data?.map(p => [p.id, p.name]));
   const nameOf = (rule: Rule) => names.get(rule.agentId) ?? (zh ? "未知伙伴" : "Unknown partner");
   const all = rules.data?.data ?? [];
-  const shown = all.filter(r => filter === "all" || r.status === filter);
-  const current = shown.find(r => r.id === selected) ?? (compact ? undefined : shown[0]);
-  const title = zh ? "定时任务" : "Scheduled tasks";
-  const add = <Button size="sm" variant="primary" disabled={!initial} onClick={() => create(true)}>
-    <ProductIcon name="add" size={15} />{zh ? "新建" : "New"}</Button>;
-  const empty = <div className="mau-task-empty">
-    <AlarmClock size={32} strokeWidth={1.5} />
-    {rules.isPending ? "…" : rules.isError ? <>
-      {zh ? "无法加载任务" : "Could not load tasks"}
+  const current = all.find(r => r.id === editing);
+  const keyword = search.trim().toLowerCase();
+  const matches = all.filter(r => !keyword || [r.name, nameOf(r), scheduleLabel(r.schedule, zh), statusLabel(r, zh),
+    r.execution.type === "direct" ? r.execution.message : r.goal].some(value => value.toLowerCase().includes(keyword)));
+  const labels = { all: zh ? "全部" : "All", active: zh ? "已开启" : "Active", paused: zh ? "已暂停" : "Paused" };
+  const groups = [
+    { key: "active", rows: matches.filter(r => r.status !== "paused"), empty: zh ? "暂无已开启的任务" : "No active tasks" },
+    { key: "paused", rows: matches.filter(r => r.status === "paused"), empty: zh ? "暂无已暂停的任务" : "No paused tasks" },
+  ] as const;
+  const add = <Button variant="primary" className="mau-tasks-create" disabled={!initial} onClick={() => create(true)}>
+    <Plus size={16} />{zh ? "新建" : "New"}</Button>;
+
+  function renderTasks() {
+    if (rules.isPending) return <div className="mau-tasks-group-empty">…</div>;
+    if (rules.isError) return <div className="mau-tasks-empty-zero" role="alert">
+      <strong>{zh ? "无法加载定时任务" : "Could not load scheduled tasks"}</strong>
       <Button onClick={() => void rules.refetch()}>{zh ? "重试" : "Retry"}</Button>
-    </> : all.length ? zh ? "没有符合条件的任务" : "No matching tasks" : <>
-      {zh ? "暂无定时任务" : "No scheduled tasks"}
-      {initial ? add : peers.isPending ? null : <small>{zh ? "请先添加可用的伙伴" : "Add a partner first"}</small>}
-    </>}
-  </div>;
-  return <div className="mau-tasks" data-app-page={compact && current ? "" : undefined}>
-    {(!compact || !current) && <aside className="mau-task-list" aria-label={title}>
-      <header><h1>{title}</h1>{all.length > 0 && add}</header>
-      {all.length > 0 && <>
-        <SegmentedControl label={zh ? "任务状态" : "Task status"} value={filter}
-          options={[{ value: "all", label: zh ? "全部" : "All" }, { value: "active", label: zh ? "启用中" : "Active" },
-            { value: "paused", label: zh ? "已暂停" : "Paused" }]} onChange={value => { setFilter(value); select(undefined); }} />
-        <div className="mau-task-rows">
-          {shown.map(rule => <button type="button" key={rule.id} data-task-id={rule.id}
-            aria-current={rule.id === current?.id ? "true" : undefined} onClick={() => select(rule.id)}>
-            <PartnerAvatar size={36} seed={rule.agentId} fallbackName={nameOf(rule)} />
-            <span><strong>{rule.name}</strong>
-              <small>{[nameOf(rule), scheduleLabel(rule.schedule, zh), statusLabel(rule, zh)].join(" · ")}</small>
-            </span>
-          </button>)}
-        </div>
-      </>}
-      {compact && !current && !shown.length ? empty : null}
-    </aside>}
-    {current ? <TaskDetail key={current.id} session={session} rule={current} partner={nameOf(current)}
-      onOpen={onOpen} back={compact ? () => select(undefined) : undefined} /> : !compact && empty}
+    </div>;
+    if (!all.length) return <div className="mau-tasks-empty-zero">
+      <span className="mau-tasks-empty-icon"><AlarmClock size={26} strokeWidth={1.6} /></span>
+      <strong>{zh ? "暂无定时任务" : "No scheduled tasks"}</strong>
+      <p>{zh ? "设定周期后，伙伴会按计划自动执行并同步结果" : "Set a schedule and your partners will run tasks automatically."}</p>
+      {initial ? add : !peers.isPending && <small>{zh ? "请先添加可用的伙伴" : "Add a partner first"}</small>}
+    </div>;
+    if (!matches.length) return <div className="mau-tasks-group-empty" role="status">
+      {zh ? `没有找到包含「${search.trim()}」的任务` : `No tasks matching “${search.trim()}”`}
+    </div>;
+    return groups.map(({ key, rows, empty }) => {
+      if (filter !== "all" && filter !== key) return null;
+      if (filter === "all" && key === "paused" && !rows.length) return null;
+      return <section key={key} className="mau-tasks-section" aria-label={labels[key]}>
+        <h2>{filter === "all" ? <button type="button" onClick={() => setFilter(key)}>
+          {labels[key]}<ChevronRight size={15} /></button> : labels[key]}</h2>
+        {rows.length ? <div className="mau-tasks-grid">
+          {rows.map(rule => <TaskItem key={rule.id} session={session} rule={rule} partner={nameOf(rule)}
+            onEdit={() => setEditing(rule.id)} />)}
+        </div> : <div className="mau-tasks-group-empty">
+          {keyword ? zh ? "没有符合条件的任务" : "No matching tasks" : empty}
+        </div>}
+      </section>;
+    });
+  }
+
+  return <div className="mau-tasks">
+    <div className="mau-tasks-surface">
+      <div className="mau-tasks-page" data-empty={!all.length}>
+        <header className="mau-tasks-head">
+          <div>
+            <h1>{zh ? "定时任务" : "Scheduled tasks"}</h1>
+            <p>{zh ? "管理伙伴的定时任务" : "Manage scheduled tasks for your partners"}</p>
+          </div>
+          {all.length > 0 && <div className="mau-tasks-toolbar">
+            <SearchField className="mau-tasks-search" value={search} onChange={setSearch} placeholder={zh ? "搜索" : "Search"}
+              label={zh ? "搜索定时任务" : "Search scheduled tasks"} clearLabel={zh ? "清空搜索" : "Clear search"} />
+            {add}
+          </div>}
+        </header>
+        {all.length > 0 && <nav className="mau-tasks-tabs" aria-label={zh ? "任务筛选" : "Task filter"}>
+          {(["all", "active", "paused"] as const).map(key => <button type="button" key={key}
+            aria-pressed={filter === key} onClick={() => setFilter(key)}>{labels[key]}</button>)}
+        </nav>}
+        {renderTasks()}
+      </div>
+    </div>
+    {current && <Editor key={current.id} session={session} rule={current} onOpen={onOpen} close={() => setEditing(undefined)} />}
     {creating && initial && <Editor session={session} initialAgent={initial.id} close={saved => {
       create(false);
-      if (saved) { setFilter("all"); select(saved.id); }
+      if (saved) { setFilter("all"); setSearch(""); }
     }} />}
   </div>;
 }
 
-const runLabels: Record<string, [string, string]> = {
-  queued: ["排队中", "Queued"], checking: ["检查中", "Checking"], submitting: ["提交中", "Submitting"],
-  running: ["运行中", "Running"], completed: ["已完成", "Completed"], failed: ["运行失败", "Failed"],
-  uncertain: ["结果待确认", "Outcome unknown"], cancelled: ["已取消", "Cancelled"],
-};
-
-function TaskDetail({ session, rule, partner, onOpen, back }: {
-  session: Session; rule: Rule; partner: string; onOpen: OpenTarget; back: (() => void) | undefined;
+function TaskItem({ session, rule, partner, onEdit }: {
+  session: Session; rule: Rule; partner: string; onEdit(): void;
 }) {
-  const { language } = useI18n(), zh = language === "zh-CN", api = mauApi(session.token);
-  const [editing, edit] = useState(false);
+  const zh = useI18n().language === "zh-CN";
+  const [open, setOpen] = useState(false);
   const action = useRuleAction(session);
-  const active = rule.status === "active", locked = action.isPending;
-  const thread = rule.targetSessionId.startsWith("ps-") ? rule.targetSessionId : undefined;
-  const target = useQuery({ queryKey: ["thread-search", session.owner, "id", thread], enabled: !!thread,
-    queryFn: () => api.findThreads({ id: thread! }) });
-  const runs = useQuery({ queryKey: ["rule-runs", session.owner, rule.id, rule.activeRun],
-    queryFn: () => api.ruleRuns(rule.id), refetchInterval: rule.activeRun ? 3000 : 30_000 });
-  const last = runs.data?.data[0];
-  const notice = last && runs.data?.notifications.find(n => n.runId === last.id);
-  const summary = last?.result?.summary || notice?.text;
-  const format = (iso: string) => new Date(iso).toLocaleString(language, {
-    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", timeZone: rule.timeZone,
-  });
-  const removeLabel = zh ? "删除" : "Delete";
-  return <section className="mau-task-detail" aria-label={rule.name}>
-    <div className="mau-task-body">
-      <header>
-        {back && <Button variant="icon" aria-label={zh ? "返回" : "Back"} onClick={back}><ProductIcon name="back" /></Button>}
-        <StatusLine tone={active ? "success" : "neutral"}>{statusLabel(rule, zh)}</StatusLine>
-        <div className="mau-task-actions">
-          <Button size="sm" variant="primary" disabled={locked} onClick={() => edit(true)}>{zh ? "编辑" : "Edit"}</Button>
-          <Button size="sm" disabled={locked} onClick={() => action.mutate({ kind: "state", rule })}>
-            {active ? zh ? "暂停" : "Pause" : zh ? "恢复" : "Resume"}</Button>
-          <Button size="sm" variant="ghost" disabled={locked || !active || !!rule.activeRun}
-            onClick={() => action.mutate({ kind: "run", rule })}>{zh ? "立即运行" : "Run now"}</Button>
-          <Button variant="icon" size="sm" aria-label={removeLabel} title={removeLabel} disabled={locked || !!rule.activeRun}
-            onClick={() => void action.remove(rule)}><Trash2 size={16} /></Button>
-        </div>
-      </header>
-      {action.failure}
-      <h2>{rule.name}</h2>
-      <button type="button" className="mau-task-target" onClick={() => onOpen(rule.agentId, thread)}>
-        <PartnerAvatar seed={rule.agentId} fallbackName={partner} size={26} />
-        <span>{partner} · {thread ? target.data?.data[0]?.title ?? (zh ? "话题" : "Thread") : zh ? "主对话" : "Main conversation"}</span>
-        <ChevronRight size={15} />
-      </button>
-      <dl>
-        <dt>{zh ? "执行周期" : "Schedule"}</dt><dd>{scheduleLabel(rule.schedule, zh)} <small>{rule.timeZone}</small></dd>
-        <dt>{zh ? "下次运行" : "Next run"}</dt><dd>{active ? format(rule.nextAt) : "—"}</dd>
-      </dl>
-      <h3>{zh ? "执行指令" : "Instructions"}</h3>
-      <p>{rule.execution.type === "direct" ? rule.execution.message : rule.goal}</p>
-      <h3>{zh ? "最近运行" : "Last run"}</h3>
-      <div className="mau-task-result">
-        {last ? <>{runLabels[last.status]?.[zh ? 0 : 1] ?? last.status} · {format(last.completedAt ?? last.createdAt)}
-          {notice?.status === "failed" && (zh ? " · 通知发送失败" : " · Delivery failed")}</>
-          : runs.isPending ? "…" : runs.isError ? zh ? "无法加载记录" : "Could not load runs" : zh ? "尚未运行" : "No runs yet"}
-      </div>
-      {summary && <p>{summary}</p>}
-    </div>
-    {editing && <Editor session={session} rule={rule} close={() => edit(false)} />}
-  </section>;
+  const active = rule.status === "active";
+  return <div className="mau-task-item" data-task-id={rule.id} data-state={rule.status}>
+    <button type="button" className="mau-task-card-trigger" onClick={onEdit}>
+      <span className="mau-task-tile">
+        <PartnerAvatar size={30} seed={rule.agentId} fallbackName={partner} />
+        {active && <span className="mau-task-dot" aria-hidden="true" />}
+      </span>
+      <span className="mau-task-meta"><strong>{rule.name}</strong>
+        <small>{[partner, scheduleLabel(rule.schedule, zh), statusLabel(rule, zh)].join(" · ")}</small>
+      </span>
+    </button>
+    <MotionMenu open={open} onOpenChange={setOpen} side="bottom" align="end" size="compact" ariaLabel={zh ? "任务操作" : "Task actions"}
+      trigger={<button type="button" className="mau-task-more-btn" disabled={action.isPending}
+        aria-label={zh ? "更多操作" : "More actions"}><Ellipsis size={17} /></button>}>
+      <MotionMenuItem onClick={() => action.mutate({ kind: "state", rule })}>
+        {active ? zh ? "暂停" : "Pause" : zh ? "恢复" : "Resume"}</MotionMenuItem>
+      <MotionMenuItem disabled={!active || !!rule.activeRun} onClick={() => action.mutate({ kind: "run", rule })}>
+        {zh ? "立即运行" : "Run now"}</MotionMenuItem>
+      <MotionMenuItem danger disabled={!!rule.activeRun} onClick={() => void action.remove(rule)}>{zh ? "删除" : "Delete"}</MotionMenuItem>
+    </MotionMenu>
+    {action.failure}
+  </div>;
 }
