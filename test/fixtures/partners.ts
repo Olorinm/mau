@@ -33,7 +33,7 @@ export function scriptedHost() {
   let identify: (body: { runtimeId: string; requestKey?: string }) => string | undefined = () => undefined;
   const json = (value: unknown, status = 200) => Response.json(value, { status });
   const forks: Array<{ sessionId: string; targetSessionId: string }> = [], steers: Array<{ runId: string; input: string }> = [];
-  const native: { forkError?: string; steerError?: string; onFork?: (request: any) => Promise<Response> } = {};
+  const native: { forkError?: string; steerError?: string; rejectSession?: string; onFork?: (request: any) => Promise<Response> } = {};
   const host = (url: URL, init?: RequestInit): Response | Promise<Response> => {
     const method = init?.method ?? "GET", path = url.pathname.replace(/^\/[^/]+/, "");
     if (path === "/v1/native-sessions" && method === "POST") {
@@ -51,6 +51,7 @@ export function scriptedHost() {
       const body = JSON.parse(String(init?.body));
       const prior = [...runs.values()].find(run => body.requestKey && run.requestKey === body.requestKey);
       if (prior) return json(prior.record);
+      if (native.rejectSession && native.rejectSession === body.sessionId) return json({ error: "session_storage_changed" }, 409);
       const id = `run-${runs.size + 1}`, run: Run = { record: { id, sessionId: body.sessionId, runtimeId: body.runtimeId, status: "running", answer: "" },
         calls: [], answers: new Map(), events: [], ...(body.requestKey ? { requestKey: body.requestKey } : {}) };
       runs.set(id, run);

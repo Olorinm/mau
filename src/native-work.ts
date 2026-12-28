@@ -46,7 +46,7 @@ export class NativePartnerTools implements PartnerTools {
   }
   async turnContext(admission: RunAdmission, sessionId: string, tools: string[]) {
     if (!this.mine(admission) || !scheduledTool(admission, "partners")) return {};
-    return this.partners.turnContext(admission, tools.includes("partners"), sessionId);
+    return this.partners.turnContext(admission, tools.includes("partners"), sessionId, tools.includes("session_search"));
   }
   authority(admission: RunAdmission) { return this.mine(admission) ? this.partners.authority(admission) : undefined; }
   async finish(admission: RunAdmission, completed: boolean) {

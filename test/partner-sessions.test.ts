@@ -51,6 +51,62 @@ const window = async (f: PartnersFixture, agentId: string) => (await f.events(ag
 /** How often a session of a partner went on in a new context. */
 const windows = async (f: PartnersFixture, agentId: string, sessionId: string) => (await f.thread(agentId, sessionId)).filter(event => event.kind === "window").length;
 
+it("recovers the active history window after a native renewal, once per successful handoff", async () => {
+  const f = await partnersFixture(cleanup), end = f.hold(), agent = f.agent.id;
+  const { id, title } = (await f.api(`/agents/${agent}/sessions`, { text: "Trip budget", key: "budget" })).data;
+  const first = await f.turnOf(agent);
+  reports(f, first, SPENT_TOKENS + 1);
+  end(first, "Initial estimate");
+  await use(f, agent, id, 1);
+  cold(f, agent, id);
+  await f.until(async () => { await f.mau.partners.retire(); return await windows(f, agent, id) === 1; }, "idle rotation");
+  await f.reply(agent, id, "New budget", "budget2");
+  const second = await f.turnOf(agent, 1);
+  expect(second.told.continues).toBe(continuedText(id, title));
+  end(second, "Updated estimate");
+  const active = id + ".w2";
+  await use(f, agent, active, 1);
+  f.native.rejectSession = second.body.sessionId;
+  await f.reply(agent, id, "Continue", "budget3");
+  const recovered = await f.turnOf(agent, 2);
+  expect(recovered.body.sessionId).not.toBe(second.body.sessionId);
+  expect(recovered.told.continues).toContain(continuedText(active, title));
+  expect(recovered.told.continues).toContain("session_search with action=read and sessionId=" + active);
+  expect(recovered.text).toBe("Continue");
+  expect((await recovered.call("session_search", { action: "read", sessionId: active })).turns)
+    .toMatchObject([{ asked: "New budget", answered: "Updated estimate" }]);
+  end(recovered, "Continued");
+  await use(f, agent, active, 2);
+  await f.reply(agent, id, "One more", "budget4");
+  const next = await f.turnOf(agent, 3);
+  expect(next.body.sessionId).toBe(recovered.body.sessionId);
+  expect(next.told.continues).toBeUndefined();
+  end(next);
+}, 35_000);
+
+it("retries a failed main chat handoff and leaves a manual new chat independent", async () => {
+  const f = await partnersFixture(cleanup), agent = f.agent.id;
+  await f.say(agent, "Plan a trip");
+  const initial = await f.turnOf(agent);
+  const main = (await f.service.runtime(agent)).extension!.sessions!.openOwnerConversation().sessionId;
+  await use(f, agent, main, 1);
+  f.native.rejectSession = initial.body.sessionId;
+  f.respond(() => { throw new Error("unavailable"); });
+  await f.say(agent, "Continue");
+  const failed = await f.turnOf(agent, 1);
+  expect(failed.told.continues).toContain(continuedText(main));
+  await f.until(async () => (await f.events(agent)).some(e => e.kind === "turn" && e.state === "failed"), "failed turn");
+  f.respond(() => "Done");
+  await f.say(agent, "Try again");
+  const retry = await f.turnOf(agent, 2);
+  expect(retry.told.continues).toBe(failed.told.continues);
+  await use(f, agent, main, 2);
+  await f.until(async () => (await f.answers(agent)).includes("Done"), "published retry");
+  await f.web().reset(f.chat(agent), "explicit-new-chat");
+  await f.say(agent, "Start over");
+  expect((await f.turnOf(agent, 3)).told.continues).toBeUndefined();
+}, 35_000);
+
 it("reads the size of a session's context from what each kernel reports", async () => {
   const event = (method: string, params: unknown) => ({ type: "native.notification", runId: "run", notification: { method, params } });
   const bound = { type: "session.bound", runId: "run", threadId: "main" };

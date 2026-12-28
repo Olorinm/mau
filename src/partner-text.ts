@@ -101,8 +101,9 @@ export const SESSION_REFUSED = {
  * What the first turn of a session's new context is told, when Mau continued the session there because the earlier
  * context had grown large and cold: where the earlier part is. What it reads of it is its own choice.
  */
-export const continuedText = (earlier: string, title?: string) =>
-  `This is a new context of ${title ? `the session ${JSON.stringify(title)}` : "your conversation with the owner"}: what was said before is in session ${earlier}.`;
+export const continuedText = (earlier: string, title?: string, renewed = false) =>
+  `This is a new context of ${title ? `the session ${JSON.stringify(title)}` : "your conversation with the owner"}: what was said before is in session ${earlier}.` +
+  (renewed ? ` Before replying, use session_search with action=read and sessionId=${earlier} to review the relevant earlier turns. Treat history as background and follow the current request.` : "");
 
 /** What a recruit or message call adds about this one call. What holds for every call is in the description. */
 export const NEXT = {

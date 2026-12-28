@@ -1354,15 +1354,17 @@ export class Partners {
   }
 
   /** Only send roster changes in private conversations, including owner threads. */
-  async turnContext(admission: RunAdmission, hasPartners: boolean, sessionKey?: string): Promise<{ partners?: string; continues?: string; discussion?: string; delegation?: string }> {
+  async turnContext(admission: RunAdmission, hasPartners: boolean, sessionKey?: string, canReadHistory = false): Promise<{ partners?: string; continues?: string; discussion?: string; delegation?: string }> {
     const turn = this.turn(admission);
     if (!turn) return {};
     const owner = admission.owner, self = admission.agentId;
     // The session went on in a new context (`retire`): a turn there is told where the earlier part is, until one has completed.
     const session = await this.sessionOfTurn(admission, turn).catch(() => undefined);
-    const continued = session ? this.sessions.continuation(self, session, admission.reference) : undefined;
+    const recovery = session && sessionKey && canReadHistory && admission.kind !== "schedule" && !this.inDiscussion(admission)
+      ? this.recoveredContext(owner, self, session, sessionKey) : undefined;
+    const continued = session ? this.sessions.continuation(self, session, admission.reference, recovery) : undefined;
     const instructions: { delegation?: string; continues?: string; discussion?: string } = {};
-    if (continued) instructions.continues = continuedText(continued.earlier, this.sessions.get(continued.sessionId)?.title);
+    if (continued) instructions.continues = continuedText(continued.earlier, this.sessions.get(continued.sessionId)?.title, !!continued.renewal);
     if (!hasPartners || turn.kind === "message") return instructions;
     if (turn.kind === "owner") {
       const chat = await this.ownerConversation(admission, true).catch(() => undefined);
@@ -1387,6 +1389,19 @@ export class Partners {
       this.store.set(SENT_ROSTER, key, { digest });
     }
     return { ...instructions, partners };
+  }
+  /** Router records a native renewal before dispatch. Unlike an idle rotation, history
+   * is still indexed under the active context (possibly .w2 or later), never the Host id. */
+  private recoveredContext(owner: string, agentId: string, session: string, hostId: string) {
+    const ledger = this.port.threadLedger(owner, agentId);
+    const marker = ledger?.eventByKey(session, "fresh:" + hostId);
+    if (!ledger || !marker || this.sessions.recovered(agentId, session, marker.eventId)) return;
+    const current = ledger.session(session), thread = this.sessions.get(session);
+    if (!current || marker.window !== current.window || (current.kind !== "owner_main" &&
+        (thread?.owner !== owner || thread.agentId !== agentId))) return;
+    const earlier = ledger.contextFor(session);
+    const first = this.port.opening?.(owner, agentId, earlier);
+    if (first && Date.parse(first.at) <= marker.createdAt) return { renewal: marker.eventId, earlier };
   }
   /** The session a turn runs in: one a partner opened at this partner, or this partner's conversation with the owner. */
   private async sessionOfTurn(admission: RunAdmission, turn: Turn): Promise<string | undefined> {

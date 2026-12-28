@@ -1289,12 +1289,30 @@ export function foldEvents(events: readonly ChatEvent[]): LedgerFold {
     && (event.code === "cancel_requested" || (event.code === undefined && event.level === "info" && event.text === "正在停止当前任务。"));
   const stops = new Set<string>();
   for (const event of events) if (event.turnId && stopRequest(event)) stops.add(event.turnId);
-  for (const event of events) {
+  for (const [index, event] of events.entries()) {
     const base = { eventId: event.eventId, seq: event.seq, at: event.at, sender: event.sender,
       ...(event.channel ? { channel: event.channel } : {}), ...(event.turnId ? { turnId: event.turnId } : {}),
       ...(event.idempotencyKey ? { idempotencyKey: event.idempotencyKey } : {}),
       attachments: [] as AttachmentRef[], reactions: [] as LedgerBubble["reactions"], deliveries: [] as DeliveryState[] };
     let bubble: LedgerBubble | undefined;
+    // A Host replacement is discovered at dispatch, after the user's message. Place
+    // its divider before the input that started this turn, even while the reply streams.
+    // Older Routers wrote a bare, unbound assistant line directly after "starting".
+    const previous = events[index - 1];
+    const legacyRenewal = event.kind === "message" && event.sender.type === "agent" && event.role === "assistant" &&
+      !event.turnId && !event.final && !event.redacted && !event.attachments?.length && !event.display &&
+      event.text === "已开启新的内核会话，聊天记录已保留。" &&
+      (!previous || (previous.kind === "turn" && previous.phase === "starting" && previous.agentId === event.sender.id));
+    if (legacyRenewal || (event.kind === "window" && event.reason === "migration")) {
+      const turnId = event.turnId ?? previous?.turnId;
+      const input = turnId && turns.get(turnId)?.inputEventIds.find(id => byId.has(id));
+      const before = input ? items.indexOf(byId.get(input)!) : -1;
+      const divider: LedgerBubble = { ...base, kind: "window", role: "system", text: "",
+        sender: { type: "system", id: "router", name: "Router" } };
+      items.splice(before < 0 ? items.length : before, 0, divider);
+      byId.set(event.eventId, divider);
+      continue;
+    }
     switch (event.kind) {
       case "message":
         bubble = { ...base, kind: "message", role: event.role, text: event.text, attachments: event.attachments ?? [], deliveries: [...(event.deliveries ?? [])],

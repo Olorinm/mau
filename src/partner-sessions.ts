@@ -2,6 +2,7 @@ import { preferences, threadRetention, type Preferences } from "./preferences.js
 import type { DurableStore } from "./store.js";
 
 const SESSIONS = "partner_sessions", USE = "partner_session_use", CONTINUED = "partner_session_continued";
+const RECOVERED = "partner_session_recovered";
 /**
  * A context is not continued once it is both large and cold: it holds more than this many tokens, and nobody has used
  * it for this long. Continuing a large context whose cache has gone means reading all of it again at full price; one
@@ -58,7 +59,7 @@ export function earlierContext(contextId: string): string | undefined {
  * A session that went on in a new context, until a turn there has been told where the earlier part is. `offeredTo`:
  * the turn that was told; it counts once that turn has completed.
  */
-export interface Continuation { agentId: string; sessionId: string; earlier: string; offeredTo?: string }
+export interface Continuation { agentId: string; sessionId: string; earlier: string; offeredTo?: string; renewal?: string }
 
 const iso = (time: number) => new Date(time).toISOString();
 /** The first line of a text as a title: at most 60 characters. */
@@ -181,20 +182,31 @@ export class PartnerSessions {
   continued(agentId: string, sessionId: string, earlier: string) {
     this.store.set(CONTINUED, `${agentId}:${sessionId}`, { agentId, sessionId, earlier } satisfies Continuation);
   }
+  recovered(agentId: string, sessionId: string, renewal: string) {
+    return this.store.get<string>(RECOVERED, `${agentId}:${sessionId}`) === renewal;
+  }
   /** What a turn of the session is to be told about its earlier part, and that this turn is told it. */
-  continuation(agentId: string, sessionId: string, turn: string): Continuation | undefined {
-    const key = `${agentId}:${sessionId}`, record = this.store.get<Continuation>(CONTINUED, key);
-    if (record && record.offeredTo !== turn) this.store.set(CONTINUED, key, { ...record, offeredTo: turn } satisfies Continuation);
+  continuation(agentId: string, sessionId: string, turn: string, recovery?: { renewal: string; earlier: string }): Continuation | undefined {
+    const key = `${agentId}:${sessionId}`, pending = this.store.get<Continuation>(CONTINUED, key);
+    // A replacement stays in the same public window. Its marker survives completion, so
+    // acknowledge it once and never carry a failed attempt across an explicit reset.
+    const record = pending && !pending.renewal ? pending : recovery && { agentId, sessionId, ...recovery };
+    if (record && (pending?.offeredTo !== turn || pending?.renewal !== record.renewal))
+      this.store.set(CONTINUED, key, { ...record, offeredTo: turn } satisfies Continuation);
     return record;
   }
   /** A turn completed: what it was told about an earlier part is not told again. */
   told(agentId: string, turn: string) {
-    for (const { id, value } of this.store.entries<Continuation>(CONTINUED)) if (value.agentId === agentId && value.offeredTo === turn) this.store.delete(CONTINUED, id);
+    for (const { id, value } of this.store.entries<Continuation>(CONTINUED)) if (value.agentId === agentId && value.offeredTo === turn) {
+      if (value.renewal) this.store.set(RECOVERED, id, value.renewal);
+      this.store.delete(CONTINUED, id);
+    }
   }
   /** A deleted partner's own sessions go. The sessions it opened at others stay: they are those partners' work, and keep its name. */
   forget(agentId: string) {
     for (const { id, value } of this.store.entries<PartnerSession>(SESSIONS)) if (value.agentId === agentId) this.store.delete(SESSIONS, id);
     for (const { id, value } of this.store.entries<SessionUse>(USE)) if (value.agentId === agentId) this.store.delete(USE, id);
     for (const { id, value } of this.store.entries<Continuation>(CONTINUED)) if (value.agentId === agentId) this.store.delete(CONTINUED, id);
+    for (const { id } of this.store.entries<string>(RECOVERED)) if (id.startsWith(agentId + ":")) this.store.delete(RECOVERED, id);
   }
 }

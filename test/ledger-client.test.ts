@@ -509,6 +509,20 @@ it("treats a stop request as progress on its turn, preserving unrelated notices 
   expect(foldEvents([stop, event(4, "first", turn("canceled"))]).items).toEqual([]);
 });
 
+it("positions a native renewal before its input without reclassifying a real answer or a quote", () => {
+  const event = (seq: number, body: ChatEventBody, extra: Partial<ChatEvent> = {}) =>
+    ({ chatId, seq, generation: 1, eventId: "ev_" + seq, at: "", sender: agent, ...extra, ...body }) as ChatEvent;
+  const text = "已开启新的内核会话，聊天记录已保留。";
+  const input = event(1, say(text, "user"), { sender: owner });
+  const starting = event(2, { kind: "turn", agentId: agent.id, phase: "starting", state: "queued", inputEventIds: ["ev_1"] }, { turnId: "t1" });
+  const answer = event(4, { ...say(text), final: true }, { turnId: "t1" });
+  for (const marker of [event(3, say(text)), event(3, { kind: "window", window: 2, reason: "migration" }, { turnId: "t1" })]) {
+    const { items } = foldEvents([input, starting, marker, answer]);
+    expect(items).toMatchObject([{ kind: "window", role: "system", eventId: "ev_3" },
+      { kind: "message", role: "user", text }, { kind: "message", role: "assistant", text }]);
+  }
+});
+
 it("folds edits, redactions, reactions, card updates, deliveries and turns into bubbles", () => {
   const event = (seq: number, body: ChatEventBody, extra: Partial<ChatEvent> = {}) =>
     ({ chatId, seq, generation: 1, eventId: "ev_" + seq, at: "", sender: agent, ...extra, ...body }) as ChatEvent;

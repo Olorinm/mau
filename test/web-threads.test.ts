@@ -172,6 +172,48 @@ it.skipIf(!built)("keeps cancellation on the stopped turn while the next thread 
   expect(errors).toEqual([]);
 }, 45_000);
 
+it.skipIf(!built)("shows one centered native renewal before the triggering message, live and on reload", async () => {
+  const f = await partnersFixture(cleanup, { webRoot }), agent = f.agent.id;
+  f.respond(() => "已记下预算");
+  const { id } = (await f.api(`/agents/${agent}/sessions`, { text: "讨论旅行预算", key: "trip" })).data;
+  const first = await f.turnOf(agent);
+  await f.until(async () => {
+    await f.mau.completedTurns.tick();
+    return f.mau.partners.sessions.use(agent, id);
+  }, "indexed first answer");
+  const end = f.hold(), { page, errors } = await browser(f);
+  await openChat(page, f, agent);
+  const row = page.locator(`[data-thread-row="${id}"]`);
+  await row.click();
+  const panel = page.locator(`[data-thread-page="${id}"]`);
+  const stream = panel.locator(".room-message-stream");
+  await see(stream).toContainText("已记下预算");
+  f.native.rejectSession = first.body.sessionId;
+  await f.reply(agent, id, "沿用刚才的预算", "continue");
+  const next = await f.turnOf(agent, 1);
+  const check = async () => {
+    const line = stream.locator('.room-chat-system > .mau-chat-divider[data-kind="window"]');
+    await see(line).toHaveText("新对话");
+    await see(line).toBeVisible();
+    await see(line.locator("..")).toHaveCSS("text-align", "center");
+    await see(stream).not.toContainText("已开启新的内核会话");
+    await see(stream).toContainText(/已记下预算.*新对话.*沿用刚才的预算/s);
+  };
+  for (const theme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    await see(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await check();
+    if (process.env.MAU_SHOTS) await page.screenshot({ path: process.env.MAU_SHOTS + "/renewal-" + theme + ".png", animations: "disabled" });
+  }
+  end(next, "预算已沿用");
+  await see(stream).toContainText("预算已沿用");
+  await page.reload();
+  await row.click();
+  await check();
+  await see(stream).toContainText("预算已沿用");
+  expect(errors).toEqual([]);
+}, 45_000);
+
 it.skipIf(!built)("docks an interrupted thread above its composer and releases the next message without replay", async () => {
   const f = await partnersFixture(cleanup, { webRoot }), path = `/agents/${f.agent.id}/sessions`;
   f.respond(async () => { throw Object.assign(new Error("disconnected"), { outcomeUnknown: true }); });
