@@ -1,0 +1,1454 @@
+{
+  "meta": {
+    "description": "Mau UI Preview 内置全场景假数据：长 Markdown、多人群聊、伙伴委派、多轮话题线程、新对话分隔、失败重试卡片、只读外部频道。",
+    "generatedAt": "2026-12-07T08:00:00.000Z"
+  },
+  "account": {
+    "owner": "owner",
+    "email": "preview@local"
+  },
+  "me": {
+    "person": {
+      "id": "prs_owner",
+      "name": "你"
+    },
+    "ownerId": "owner",
+    "identities": [],
+    "limits": {
+      "features": {
+        "history": true,
+        "send": true,
+        "groups": true,
+        "redaction": true
+      }
+    }
+  },
+  "environmentProfiles": [
+    {
+      "id": "local",
+      "label": "本机原生环境",
+      "kernel": "claude",
+      "kernels": [
+        "claude",
+        "codex"
+      ]
+    }
+  ],
+  "agents": [
+    {
+      "agent": {
+        "id": "ag_agy",
+        "owner": "owner",
+        "name": "agy",
+        "address": "agy@local",
+        "createdAt": "2026-11-20T08:00:00.000Z",
+        "status": "active"
+      },
+      "host": {
+        "runtimeId": "rt_agy"
+      },
+      "connections": [
+        {
+          "id": "conn_web_1",
+          "kind": "web"
+        },
+        {
+          "id": "conn_room_1",
+          "kind": "room"
+        }
+      ],
+      "duty": "负责前端可读性、架构设计与代码评审",
+      "kernel": "claude",
+      "environment": {
+        "execution": "native",
+        "state": "ready",
+        "busy": false,
+        "profileId": "local",
+        "updatedAt": "2026-12-07T07:50:00.000Z"
+      },
+      "kind": "managed",
+      "dismissed": null
+    },
+    {
+      "agent": {
+        "id": "ag_chief",
+        "owner": "owner",
+        "name": "chief",
+        "address": "chief@local",
+        "createdAt": "2026-11-18T08:00:00.000Z",
+        "status": "active"
+      },
+      "host": {
+        "runtimeId": "rt_chief"
+      },
+      "connections": [
+        {
+          "id": "conn_web_2",
+          "kind": "web"
+        },
+        {
+          "id": "conn_room_2",
+          "kind": "room"
+        },
+        {
+          "id": "conn_fs_1",
+          "kind": "feishu"
+        }
+      ],
+      "duty": "统筹多伙伴分工、汇总方案并推进交付",
+      "kernel": "claude",
+      "environment": {
+        "execution": "native",
+        "state": "ready",
+        "busy": false,
+        "profileId": "local",
+        "updatedAt": "2026-12-07T07:52:00.000Z",
+        "sharedBy": [
+          "ag_inspector",
+          "ag_data"
+        ]
+      },
+      "kind": "managed",
+      "dismissed": null
+    },
+    {
+      "agent": {
+        "id": "ag_inspector",
+        "owner": "owner",
+        "name": "生产巡检",
+        "address": "inspector@local",
+        "createdAt": "2026-11-22T08:00:00.000Z",
+        "status": "active"
+      },
+      "host": {
+        "runtimeId": "rt_inspector"
+      },
+      "connections": [
+        {
+          "id": "conn_web_3",
+          "kind": "web"
+        },
+        {
+          "id": "conn_room_3",
+          "kind": "room"
+        }
+      ],
+      "duty": "监控线上放量、告警排查与发布验收",
+      "kernel": "codex",
+      "environment": {
+        "execution": "native",
+        "state": "ready",
+        "busy": false,
+        "profileId": "local",
+        "sharedFrom": "ag_chief",
+        "updatedAt": "2026-12-07T07:53:00.000Z"
+      },
+      "kind": "managed",
+      "dismissed": null
+    },
+    {
+      "agent": {
+        "id": "ag_data",
+        "owner": "owner",
+        "name": "数据小助手",
+        "address": "data@local",
+        "createdAt": "2026-11-24T08:00:00.000Z",
+        "status": "active"
+      },
+      "host": {
+        "runtimeId": "rt_data"
+      },
+      "connections": [
+        {
+          "id": "conn_web_4",
+          "kind": "web"
+        },
+        {
+          "id": "conn_room_4",
+          "kind": "room"
+        }
+      ],
+      "duty": "指标查询、样本抽检与数据对账",
+      "kernel": "claude",
+      "environment": {
+        "execution": "native",
+        "state": "ready",
+        "busy": false,
+        "profileId": "local",
+        "sharedFrom": "ag_chief",
+        "updatedAt": "2026-12-07T07:54:00.000Z"
+      },
+      "kind": "managed",
+      "dismissed": null
+    }
+  ],
+  "partners": [
+    {
+      "id": "ag_agy",
+      "name": "agy",
+      "duty": "负责前端可读性、架构设计与代码评审",
+      "status": "active",
+      "kernel": "claude",
+      "model": "claude-sonnet-4",
+      "effort": "high",
+      "lastActivityAt": "2026-12-07T07:58:00.000Z",
+      "waiting": {
+        "messages": 0,
+        "approvals": 0
+      }
+    },
+    {
+      "id": "ag_chief",
+      "name": "chief",
+      "duty": "统筹多伙伴分工、汇总方案并推进交付",
+      "status": "active",
+      "kernel": "claude",
+      "model": "claude-sonnet-4",
+      "effort": "high",
+      "lastActivityAt": "2026-12-07T07:45:00.000Z",
+      "waiting": {
+        "messages": 0,
+        "approvals": 0
+      }
+    },
+    {
+      "id": "ag_inspector",
+      "name": "生产巡检",
+      "duty": "监控线上放量、告警排查与发布验收",
+      "status": "active",
+      "kernel": "codex",
+      "model": "gpt-5",
+      "effort": "medium",
+      "lastActivityAt": "2026-12-07T07:40:00.000Z",
+      "waiting": {
+        "messages": 0,
+        "approvals": 0
+      },
+      "sharesEnvironmentOf": "ag_chief",
+      "recruitedBy": {
+        "id": "ag_chief",
+        "name": "chief"
+      }
+    },
+    {
+      "id": "ag_data",
+      "name": "数据小助手",
+      "duty": "指标查询、样本抽检与数据对账",
+      "status": "active",
+      "kernel": "claude",
+      "model": "claude-sonnet-4",
+      "effort": "medium",
+      "lastActivityAt": "2026-12-07T07:38:00.000Z",
+      "waiting": {
+        "messages": 0,
+        "approvals": 0
+      },
+      "sharesEnvironmentOf": "ag_chief",
+      "recruitedBy": {
+        "id": "ag_chief",
+        "name": "chief"
+      }
+    }
+  ],
+  "apps": [],
+  "connectorAccounts": [
+    {
+      "id": "ca_feishu",
+      "kind": "feishu",
+      "label": "飞书（模拟）",
+      "state": "connected",
+      "verification": "oauth",
+      "scopes": [
+        "im:message"
+      ],
+      "assignedAgents": [
+        "ag_chief"
+      ]
+    }
+  ],
+  "chats": [
+    {
+      "chatId": "dm:ag_agy",
+      "kind": "dm",
+      "title": "agy",
+      "agentIds": [
+        "ag_agy"
+      ],
+      "readOnly": false,
+      "unread": 0,
+      "updatedAt": "2026-12-07T07:58:00.000Z"
+    },
+    {
+      "chatId": "room:rm_batch",
+      "kind": "group",
+      "title": "批量测试平台",
+      "agentIds": [
+        "ag_agy",
+        "ag_inspector",
+        "ag_data"
+      ],
+      "readOnly": false,
+      "unread": 2,
+      "updatedAt": "2026-12-07T07:55:00.000Z"
+    },
+    {
+      "chatId": "dm:ag_chief",
+      "kind": "dm",
+      "title": "chief",
+      "agentIds": [
+        "ag_chief"
+      ],
+      "readOnly": false,
+      "unread": 0,
+      "updatedAt": "2026-12-07T07:45:00.000Z"
+    },
+    {
+      "chatId": "dm:ag_inspector",
+      "kind": "dm",
+      "title": "生产巡检",
+      "agentIds": [
+        "ag_inspector"
+      ],
+      "readOnly": false,
+      "unread": 1,
+      "updatedAt": "2026-12-07T07:40:00.000Z"
+    },
+    {
+      "chatId": "dm:ag_data",
+      "kind": "dm",
+      "title": "数据小助手",
+      "agentIds": [
+        "ag_data"
+      ],
+      "readOnly": false,
+      "unread": 0,
+      "updatedAt": "2026-12-07T07:20:00.000Z"
+    },
+    {
+      "chatId": "obs:ag_inspector:ps-0123456789abcdef0123456789abcdef",
+      "kind": "observed",
+      "title": "订单计价方案评审",
+      "agentIds": [
+        "ag_inspector"
+      ],
+      "readOnly": true,
+      "unread": 0,
+      "updatedAt": "2026-12-07T07:36:00.000Z"
+    },
+    {
+      "chatId": "obs:ag_inspector:ps-fedcba9876543210fedcba9876543210",
+      "kind": "observed",
+      "title": "灰度放量指标核查",
+      "agentIds": [
+        "ag_inspector"
+      ],
+      "readOnly": true,
+      "unread": 0,
+      "updatedAt": "2026-12-07T07:39:00.000Z"
+    },
+    {
+      "chatId": "obs:ag_chief:feishu:group:oc_preview_demo",
+      "kind": "observed",
+      "title": "feishu:group:oc_preview_demo",
+      "agentIds": [
+        "ag_chief"
+      ],
+      "readOnly": true,
+      "unread": 0,
+      "updatedAt": "2026-12-07T07:10:00.000Z"
+    }
+  ],
+  "sessions": {
+    "ag_inspector": {
+      "data": [
+        {
+          "id": "ps-0123456789abcdef0123456789abcdef",
+          "chatId": "obs:ag_inspector:ps-0123456789abcdef0123456789abcdef",
+          "title": "订单计价方案评审",
+          "startedBy": {
+            "id": "ag_chief",
+            "name": "chief"
+          },
+          "createdAt": "2026-12-07T07:30:00.000Z",
+          "lastAt": "2026-12-07T07:36:00.000Z",
+          "turns": 2,
+          "tokens": 18400,
+          "working": false
+        },
+        {
+          "id": "ps-fedcba9876543210fedcba9876543210",
+          "chatId": "obs:ag_inspector:ps-fedcba9876543210fedcba9876543210",
+          "title": "灰度放量指标核查",
+          "startedBy": {
+            "id": "ag_chief",
+            "name": "chief"
+          },
+          "createdAt": "2026-12-07T07:37:00.000Z",
+          "lastAt": "2026-12-07T07:39:00.000Z",
+          "turns": 1,
+          "tokens": 6200,
+          "working": false
+        }
+      ],
+      "earlier": null,
+      "active": []
+    }
+  },
+  "events": {
+    "dm:ag_agy": [
+      {
+        "chatId": "dm:ag_agy",
+        "seq": 1,
+        "generation": 1,
+        "eventId": "ev_agy_1",
+        "at": "2026-12-07T07:50:00.000Z",
+        "sender": {
+          "type": "person",
+          "id": "prs_owner",
+          "name": "你"
+        },
+        "channel": {
+          "kind": "web"
+        },
+        "kind": "message",
+        "role": "user",
+        "text": "帮我排查一下批量回放任务里 `artifact_bundle_uri` 为什么偶尔为空，然后给一份可读性清晰的结论。"
+      },
+      {
+        "chatId": "dm:ag_agy",
+        "seq": 2,
+        "generation": 1,
+        "eventId": "turn_ag_agy_1_start",
+        "at": "2026-12-07T07:52:10.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_agy",
+          "name": "agy"
+        },
+        "kind": "turn",
+        "turnId": "turn_ag_agy_1",
+        "agentId": "ag_agy",
+        "state": "completed",
+        "inputEventIds": [
+          "ev_agy_1"
+        ]
+      },
+      {
+        "chatId": "dm:ag_agy",
+        "seq": 3,
+        "generation": 1,
+        "eventId": "ev_agy_2",
+        "at": "2026-12-07T07:52:10.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_agy",
+          "name": "agy"
+        },
+        "channel": {
+          "kind": "web"
+        },
+        "kind": "message",
+        "role": "assistant",
+        "final": true,
+        "text": "# 排查结论\n\n我已经核对完最近 24 小时的样本日志，**`artifact_bundle_uri` 为空不是上传失败，而是旁路归档在超时分支被跳过了**。下面按影响面和修复顺序整理。\n\n## 一、最关键的三处发现\n\n1. **行内字段与状态不一致**：当 `content_type` 为 `video/mp4` 且触发降级重试时，主记录写入了 `status: completed`，但没有回填 `主任务 ID + 子资源 ID` 对应的归档路径。\n2. **嵌套条件漏了兜底分支**：\n   - 同步上传路径会强制校验 `sha256` 和 `bundle_size`\n   - 异步补偿队列在 `retry_count >= 2` 时直接 ACK\n     - 这一步没有打 `warn` 日志，导致告警静默\n     - 下游查看器因此拿不到 `artifact_bundle_uri`\n3. **长行正文对照测试**：这是一段刻意拉长的中文连续正文，用来观察单行字数控制在 38 字左右还是铺满 940px 时，眼睛从行尾扫回下一行行首的疲劳感差异，以及加粗文字 **重点标记** 和普通文字之间的重量级对比。\n\n### 相关指标汇总\n\n| 环节 | 样本量 | 缺失数 | 占比 |\n| --- | ---: | ---: | ---: |\n| 同步归档 | 1,240 | 0 | 0.0% |\n| 异步首次重试 | 318 | 4 | 1.3% |\n| 二次降级补偿 | 42 | 19 | 45.2% |\n\n> **建议**：先把二次降级路径的 ACK 改成先落盘 `artifact_bundle_uri` 再确认，避免继续产生无证据样本。\n\n---\n\n```ts\nif (job.retryCount >= 2 && !job.artifactBundleUri) {\n  job.artifactBundleUri = await archiveFallback(job.traceId);\n}\n```\n\n## 二、下一步确认\n\n- 是否要对昨天缺失的 **23 条历史样本** 做离线补录？\n- 补偿超时阈值保持 `15s`，还是放宽到 `30s`？",
+        "turnId": "turn_ag_agy_1"
+      },
+      {
+        "chatId": "dm:ag_agy",
+        "seq": 4,
+        "generation": 1,
+        "eventId": "ev_agy_3",
+        "at": "2026-12-07T07:53:00.000Z",
+        "sender": {
+          "type": "person",
+          "id": "prs_owner",
+          "name": "你"
+        },
+        "channel": {
+          "kind": "web"
+        },
+        "kind": "message",
+        "role": "user",
+        "text": "先修代码，历史样本不用补。短回复也给我看一条。"
+      },
+      {
+        "chatId": "dm:ag_agy",
+        "seq": 5,
+        "generation": 1,
+        "eventId": "turn_ag_agy_2_start",
+        "at": "2026-12-07T07:53:12.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_agy",
+          "name": "agy"
+        },
+        "kind": "turn",
+        "turnId": "turn_ag_agy_2",
+        "agentId": "ag_agy",
+        "state": "completed",
+        "inputEventIds": [
+          "ev_agy_3"
+        ]
+      },
+      {
+        "chatId": "dm:ag_agy",
+        "seq": 6,
+        "generation": 1,
+        "eventId": "ev_agy_4",
+        "at": "2026-12-07T07:53:12.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_agy",
+          "name": "agy"
+        },
+        "channel": {
+          "kind": "web"
+        },
+        "kind": "message",
+        "role": "assistant",
+        "final": true,
+        "text": "收到，阈值先保持 `15s`，我只改补偿落盘逻辑。",
+        "turnId": "turn_ag_agy_2"
+      },
+      {
+        "chatId": "dm:ag_agy",
+        "seq": 7,
+        "generation": 1,
+        "eventId": "ev_agy_5",
+        "at": "2026-12-07T07:56:00.000Z",
+        "sender": {
+          "type": "system",
+          "id": "router",
+          "name": "Router"
+        },
+        "kind": "window",
+        "window": 2,
+        "reason": "reset"
+      },
+      {
+        "chatId": "dm:ag_agy",
+        "seq": 8,
+        "generation": 1,
+        "eventId": "ev_agy_6",
+        "at": "2026-12-07T07:57:10.000Z",
+        "sender": {
+          "type": "person",
+          "id": "prs_owner",
+          "name": "你"
+        },
+        "channel": {
+          "kind": "web"
+        },
+        "kind": "message",
+        "role": "user",
+        "text": "顺便跑一下回归测试。"
+      },
+      {
+        "chatId": "dm:ag_agy",
+        "seq": 9,
+        "generation": 1,
+        "eventId": "ev_agy_7",
+        "at": "2026-12-07T07:58:00.000Z",
+        "sender": {
+          "type": "system",
+          "id": "router",
+          "name": "Router"
+        },
+        "turnId": "turn_retry_demo",
+        "kind": "card",
+        "card": {
+          "cardId": "cd_demo_retry",
+          "agentId": "ag_agy",
+          "turnId": "turn_retry_demo",
+          "claimId": "cl_demo_retry",
+          "callId": "router-retry:turn_retry_demo",
+          "kind": "question",
+          "source": "router",
+          "text": "这一轮执行中断，结果无法确认。要重新执行吗？",
+          "choices": [
+            {
+              "choiceId": "0",
+              "label": "重新执行",
+              "style": "primary"
+            },
+            {
+              "choiceId": "1",
+              "label": "不用了"
+            }
+          ],
+          "freeText": false,
+          "deadlineAt": null,
+          "status": "pending"
+        }
+      }
+    ],
+    "room:rm_batch": [
+      {
+        "chatId": "room:rm_batch",
+        "seq": 1,
+        "generation": 1,
+        "eventId": "ev_grp_1",
+        "at": "2026-12-07T07:48:00.000Z",
+        "sender": {
+          "type": "system",
+          "id": "router",
+          "name": "Router"
+        },
+        "kind": "member",
+        "action": "add",
+        "member": {
+          "type": "agent",
+          "id": "ag_data",
+          "name": "数据小助手"
+        }
+      },
+      {
+        "chatId": "room:rm_batch",
+        "seq": 2,
+        "generation": 1,
+        "eventId": "ev_grp_2",
+        "at": "2026-12-07T07:50:00.000Z",
+        "sender": {
+          "type": "person",
+          "id": "prs_owner",
+          "name": "你"
+        },
+        "channel": {
+          "kind": "web"
+        },
+        "kind": "message",
+        "role": "user",
+        "mentions": {
+          "agentIds": [
+            "ag_agy",
+            "ag_inspector",
+            "ag_data"
+          ],
+          "all": true
+        },
+        "text": "@所有人 准备切 20% 灰度，各自同步一下当前状态。"
+      },
+      {
+        "chatId": "room:rm_batch",
+        "seq": 3,
+        "generation": 1,
+        "eventId": "turn_rm_batch_1_start",
+        "at": "2026-12-07T07:51:05.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_agy",
+          "name": "agy"
+        },
+        "kind": "turn",
+        "turnId": "turn_rm_batch_1",
+        "agentId": "ag_agy",
+        "state": "completed",
+        "inputEventIds": [
+          "ev_grp_2"
+        ]
+      },
+      {
+        "chatId": "room:rm_batch",
+        "seq": 4,
+        "generation": 1,
+        "eventId": "ev_grp_3",
+        "at": "2026-12-07T07:51:05.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_agy",
+          "name": "agy"
+        },
+        "channel": {
+          "kind": "room"
+        },
+        "kind": "message",
+        "role": "assistant",
+        "final": true,
+        "text": "## 前端构建状态\n\n- `@olorinm/agent-ui` 40/40 单测通过\n- **改动范围**：`markdown.tsx` 标题/列表映射、`thread.css` 字重与行内代码底色\n- `web/dist` 待放量前统一打一次 release 包",
+        "turnId": "turn_rm_batch_1"
+      },
+      {
+        "chatId": "room:rm_batch",
+        "seq": 5,
+        "generation": 1,
+        "eventId": "turn_rm_batch_2_start",
+        "at": "2026-12-07T07:51:42.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_inspector",
+          "name": "生产巡检"
+        },
+        "kind": "turn",
+        "turnId": "turn_rm_batch_2",
+        "agentId": "ag_inspector",
+        "state": "completed",
+        "inputEventIds": [
+          "ev_grp_2"
+        ]
+      },
+      {
+        "chatId": "room:rm_batch",
+        "seq": 6,
+        "generation": 1,
+        "eventId": "ev_grp_4",
+        "at": "2026-12-07T07:51:42.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_inspector",
+          "name": "生产巡检"
+        },
+        "channel": {
+          "kind": "room"
+        },
+        "kind": "message",
+        "role": "assistant",
+        "final": true,
+        "text": "过去 2 小时无 P0/P1 告警，`P95` 延迟稳定在 **412ms**，可以切 20%。",
+        "turnId": "turn_rm_batch_2"
+      },
+      {
+        "chatId": "room:rm_batch",
+        "seq": 7,
+        "generation": 1,
+        "eventId": "turn_rm_batch_3_start",
+        "at": "2026-12-07T07:52:18.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_data",
+          "name": "数据小助手"
+        },
+        "kind": "turn",
+        "turnId": "turn_rm_batch_3",
+        "agentId": "ag_data",
+        "state": "completed",
+        "inputEventIds": [
+          "ev_grp_2"
+        ]
+      },
+      {
+        "chatId": "room:rm_batch",
+        "seq": 8,
+        "generation": 1,
+        "eventId": "ev_grp_5",
+        "at": "2026-12-07T07:52:18.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_data",
+          "name": "数据小助手"
+        },
+        "channel": {
+          "kind": "room"
+        },
+        "kind": "message",
+        "role": "assistant",
+        "final": true,
+        "text": "抽检 500 条样本：有效归档率 **99.4%**，仅 3 条缺少 `caption_lang` 字段（与本次改动无关）。",
+        "turnId": "turn_rm_batch_3"
+      },
+      {
+        "chatId": "room:rm_batch",
+        "seq": 9,
+        "generation": 1,
+        "eventId": "turn_rm_batch_4_start",
+        "at": "2026-12-07T07:53:10.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_agy",
+          "name": "agy"
+        },
+        "kind": "turn",
+        "turnId": "turn_rm_batch_4",
+        "agentId": "ag_agy",
+        "state": "completed",
+        "inputEventIds": [
+          "ev_grp_2"
+        ]
+      },
+      {
+        "chatId": "room:rm_batch",
+        "seq": 10,
+        "generation": 1,
+        "eventId": "ev_grp_6",
+        "at": "2026-12-07T07:53:10.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_agy",
+          "name": "agy"
+        },
+        "channel": {
+          "kind": "room"
+        },
+        "kind": "message",
+        "role": "assistant",
+        "final": true,
+        "text": "补充一条：无气泡或弱底色方案下，上面这**三条连续的不同 agent 回复**最能检验“能不能一眼分辨是谁在说话”。",
+        "turnId": "turn_rm_batch_4"
+      },
+      {
+        "chatId": "room:rm_batch",
+        "seq": 11,
+        "generation": 1,
+        "eventId": "ev_grp_7",
+        "at": "2026-12-07T07:54:02.000Z",
+        "sender": {
+          "type": "person",
+          "id": "prs_owner",
+          "name": "你"
+        },
+        "channel": {
+          "kind": "web"
+        },
+        "kind": "message",
+        "role": "user",
+        "mentions": {
+          "agentIds": [
+            "ag_inspector"
+          ],
+          "all": false
+        },
+        "text": "@生产巡检 切完观察 15 分钟发我结果。"
+      },
+      {
+        "chatId": "room:rm_batch",
+        "seq": 12,
+        "generation": 1,
+        "eventId": "turn_rm_batch_5_start",
+        "at": "2026-12-07T07:55:00.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_inspector",
+          "name": "生产巡检"
+        },
+        "kind": "turn",
+        "turnId": "turn_rm_batch_5",
+        "agentId": "ag_inspector",
+        "state": "completed",
+        "inputEventIds": [
+          "ev_grp_7"
+        ]
+      },
+      {
+        "chatId": "room:rm_batch",
+        "seq": 13,
+        "generation": 1,
+        "eventId": "ev_grp_8",
+        "at": "2026-12-07T07:55:00.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_inspector",
+          "name": "生产巡检"
+        },
+        "channel": {
+          "kind": "room"
+        },
+        "kind": "message",
+        "role": "assistant",
+        "final": true,
+        "text": "好的，已开启 15 分钟观察窗口，异常第一时间 @你。",
+        "turnId": "turn_rm_batch_5"
+      },
+      {
+        "chatId": "room:rm_batch",
+        "seq": 14,
+        "generation": 1,
+        "eventId": "ev_grp_ask_block",
+        "at": "2026-12-07T07:55:00.000Z",
+        "sender": {
+          "type": "person",
+          "id": "prs_owner",
+          "name": "你"
+        },
+        "channel": {
+          "kind": "room"
+        },
+        "kind": "message",
+        "role": "user",
+        "text": "把这批的落地步骤和跑批结果贴一下，我要贴进周报。"
+      },
+      {
+        "chatId": "room:rm_batch",
+        "seq": 15,
+        "generation": 1,
+        "eventId": "turn_rm_batch_steps_start",
+        "at": "2026-12-07T07:55:00.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_agy",
+          "name": "agy"
+        },
+        "kind": "turn",
+        "turnId": "turn_rm_batch_steps",
+        "agentId": "ag_agy",
+        "state": "completed",
+        "inputEventIds": [
+          "ev_grp_ask_block"
+        ]
+      },
+      {
+        "chatId": "room:rm_batch",
+        "seq": 16,
+        "generation": 1,
+        "eventId": "turn_rm_batch_steps_msg",
+        "at": "2026-12-07T07:55:00.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_agy",
+          "name": "agy"
+        },
+        "channel": {
+          "kind": "room"
+        },
+        "kind": "message",
+        "role": "assistant",
+        "final": true,
+        "turnId": "turn_rm_batch_steps",
+        "text": "## 落地步骤\n\n1. 先合并样式改动，跑一遍 `npm test` 确认 40/40\n2. 用新构建重启本机 mau，肉眼核对气泡宽度\n3. 再把中性配色单独发一版，不动品牌色\n\n```bash\ncd web/ui && npm test\nnode dist/cli.js local --mode native --port 8790\n```\n\n> 注意：第二步之前不要动 `web/dist`，否则预览里的改前栏会跟着变。"
+      },
+      {
+        "chatId": "room:rm_batch",
+        "seq": 17,
+        "generation": 1,
+        "eventId": "turn_rm_batch_table_start",
+        "at": "2026-12-07T07:55:00.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_inspector",
+          "name": "生产巡检"
+        },
+        "kind": "turn",
+        "turnId": "turn_rm_batch_table",
+        "agentId": "ag_inspector",
+        "state": "completed",
+        "inputEventIds": [
+          "ev_grp_ask_block"
+        ]
+      },
+      {
+        "chatId": "room:rm_batch",
+        "seq": 18,
+        "generation": 1,
+        "eventId": "turn_rm_batch_table_msg",
+        "at": "2026-12-07T07:55:00.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_inspector",
+          "name": "生产巡检"
+        },
+        "channel": {
+          "kind": "room"
+        },
+        "kind": "message",
+        "role": "assistant",
+        "final": true,
+        "turnId": "turn_rm_batch_table",
+        "text": "昨批跑批结果：\n\n| 批次 | 状态 | 成功/总数 | 耗时 |\n| --- | --- | --- | --- |\n| b-1218 | 已完成 | 12/12 | 18m |\n| b-1219 | 已完成 | 11/12 | 21m |\n| b-1220 | 运行中 | 3/12 | 6m |\n\n- 唯一失败是 `staging_batch_job_02` 超时，已自动重跑\n- p95 延迟 412ms，没触发告警"
+      }
+    ],
+    "dm:ag_chief": [
+      {
+        "chatId": "dm:ag_chief",
+        "seq": 1,
+        "generation": 1,
+        "eventId": "ev_ch_1",
+        "at": "2026-12-07T07:40:00.000Z",
+        "sender": {
+          "type": "person",
+          "id": "prs_owner",
+          "name": "你"
+        },
+        "channel": {
+          "kind": "web"
+        },
+        "kind": "message",
+        "role": "user",
+        "text": "让生产巡检和数据小助手分别核一下昨天晚上的放量情况，汇总给我。"
+      },
+      {
+        "chatId": "dm:ag_chief",
+        "seq": 2,
+        "generation": 1,
+        "eventId": "turn_ag_chief_1_start",
+        "at": "2026-12-07T07:41:00.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_chief",
+          "name": "chief"
+        },
+        "kind": "turn",
+        "turnId": "turn_ag_chief_1",
+        "agentId": "ag_chief",
+        "state": "completed",
+        "inputEventIds": [
+          "ev_ch_1"
+        ]
+      },
+      {
+        "chatId": "dm:ag_chief",
+        "seq": 3,
+        "generation": 1,
+        "eventId": "ev_ch_2",
+        "at": "2026-12-07T07:41:00.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_chief",
+          "name": "chief"
+        },
+        "channel": {
+          "kind": "web"
+        },
+        "kind": "message",
+        "role": "assistant",
+        "final": true,
+        "text": "已经同时派给 `生产巡检` 和 `数据小助手`，等两边回报后我合并发你。",
+        "turnId": "turn_ag_chief_1"
+      },
+      {
+        "chatId": "dm:ag_chief",
+        "seq": 4,
+        "generation": 1,
+        "eventId": "ev_ch_3",
+        "at": "2026-12-07T07:44:20.000Z",
+        "sender": {
+          "type": "system",
+          "id": "router",
+          "name": "Router"
+        },
+        "kind": "message",
+        "role": "user",
+        "text": "[partner results]",
+        "display": {
+          "partnerResults": [
+            {
+              "messageId": "pm_1",
+              "partner": {
+                "id": "ag_inspector",
+                "name": "生产巡检"
+              },
+              "intent": "ask",
+              "status": "completed",
+              "answer": "错误率 0.08%（低于基线 0.15%），P95 延迟 412ms，无重启记录。",
+              "durationMs": 23400
+            },
+            {
+              "messageId": "pm_2",
+              "partner": {
+                "id": "ag_data",
+                "name": "数据小助手"
+              },
+              "intent": "ask",
+              "status": "failed",
+              "error": "kernel_stopped",
+              "answer": "",
+              "durationMs": 8100
+            }
+          ]
+        }
+      },
+      {
+        "chatId": "dm:ag_chief",
+        "seq": 5,
+        "generation": 1,
+        "eventId": "turn_ag_chief_2_start",
+        "at": "2026-12-07T07:45:00.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_chief",
+          "name": "chief"
+        },
+        "kind": "turn",
+        "turnId": "turn_ag_chief_2",
+        "agentId": "ag_chief",
+        "state": "completed",
+        "inputEventIds": [
+          "ev_ch_3"
+        ]
+      },
+      {
+        "chatId": "dm:ag_chief",
+        "seq": 6,
+        "generation": 1,
+        "eventId": "ev_ch_4",
+        "at": "2026-12-07T07:45:00.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_chief",
+          "name": "chief"
+        },
+        "channel": {
+          "kind": "web"
+        },
+        "kind": "message",
+        "role": "assistant",
+        "final": true,
+        "text": "### 汇总结果\n\n- **生产巡检（已完成）**：错误率 `0.08%`，低于基线 `0.15%`；`P95` 稳定在 `412ms`，无异常重启。\n- **数据小助手（中断）**：运行进程意外停止（`kernel_stopped`），还没拉完对账表。要不要我重新派一次？",
+        "turnId": "turn_ag_chief_2"
+      }
+    ],
+    "dm:ag_inspector": [
+      {
+        "chatId": "dm:ag_inspector",
+        "seq": 1,
+        "generation": 1,
+        "eventId": "ev_ins_1",
+        "at": "2026-12-07T07:25:00.000Z",
+        "sender": {
+          "type": "person",
+          "id": "prs_owner",
+          "name": "你"
+        },
+        "channel": {
+          "kind": "web"
+        },
+        "kind": "message",
+        "role": "user",
+        "text": "你平时巡检的默认时间窗口是多长？"
+      },
+      {
+        "chatId": "dm:ag_inspector",
+        "seq": 2,
+        "generation": 1,
+        "eventId": "turn_ag_inspector_1_start",
+        "at": "2026-12-07T07:25:15.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_inspector",
+          "name": "生产巡检"
+        },
+        "kind": "turn",
+        "turnId": "turn_ag_inspector_1",
+        "agentId": "ag_inspector",
+        "state": "completed",
+        "inputEventIds": [
+          "ev_ins_1"
+        ]
+      },
+      {
+        "chatId": "dm:ag_inspector",
+        "seq": 3,
+        "generation": 1,
+        "eventId": "ev_ins_2",
+        "at": "2026-12-07T07:25:15.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_inspector",
+          "name": "生产巡检"
+        },
+        "channel": {
+          "kind": "web"
+        },
+        "kind": "message",
+        "role": "assistant",
+        "final": true,
+        "text": "默认看最近 **2 小时**，放量对比时会拉前一天同时段基线。",
+        "turnId": "turn_ag_inspector_1"
+      }
+    ],
+    "obs:ag_inspector:ps-0123456789abcdef0123456789abcdef": [
+      {
+        "chatId": "obs:ag_inspector:ps-0123456789abcdef0123456789abcdef",
+        "seq": 1,
+        "generation": 1,
+        "eventId": "ev_th1_1",
+        "at": "2026-12-07T07:30:00.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_chief",
+          "name": "chief"
+        },
+        "kind": "message",
+        "role": "user",
+        "text": "帮我检查订单计价模块的并发锁设计有没有死锁风险。",
+        "display": {
+          "partnerMessage": {
+            "id": "pm_th_1",
+            "intent": "ask",
+            "from": {
+              "id": "ag_chief",
+              "name": "chief"
+            },
+            "text": "帮我检查订单计价模块的并发锁设计有没有死锁风险。"
+          }
+        }
+      },
+      {
+        "chatId": "obs:ag_inspector:ps-0123456789abcdef0123456789abcdef",
+        "seq": 2,
+        "generation": 1,
+        "eventId": "turn_ps-0123456789abcdef0123456789abcdef_1_start",
+        "at": "2026-12-07T07:32:00.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_inspector",
+          "name": "生产巡检"
+        },
+        "kind": "turn",
+        "turnId": "turn_ps-0123456789abcdef0123456789abcdef_1",
+        "agentId": "ag_inspector",
+        "state": "completed",
+        "inputEventIds": [
+          "ev_th1_1"
+        ]
+      },
+      {
+        "chatId": "obs:ag_inspector:ps-0123456789abcdef0123456789abcdef",
+        "seq": 3,
+        "generation": 1,
+        "eventId": "ev_th1_2",
+        "at": "2026-12-07T07:32:00.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_inspector",
+          "name": "生产巡检"
+        },
+        "kind": "message",
+        "role": "assistant",
+        "final": true,
+        "text": "有 1 处潜在风险：优惠券扣减与库存预占在重试路径上的加锁顺序相反，建议统一按 `sku_id` 升序加锁。",
+        "turnId": "turn_ps-0123456789abcdef0123456789abcdef_1"
+      },
+      {
+        "chatId": "obs:ag_inspector:ps-0123456789abcdef0123456789abcdef",
+        "seq": 4,
+        "generation": 1,
+        "eventId": "ev_th1_3",
+        "at": "2026-12-07T07:34:00.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_chief",
+          "name": "chief"
+        },
+        "kind": "message",
+        "role": "user",
+        "text": "改成乐观锁版本号会不会更轻？",
+        "display": {
+          "partnerMessage": {
+            "id": "pm_th_2",
+            "intent": "ask",
+            "from": {
+              "id": "ag_chief",
+              "name": "chief"
+            },
+            "text": "改成乐观锁版本号会不会更轻？"
+          }
+        }
+      },
+      {
+        "chatId": "obs:ag_inspector:ps-0123456789abcdef0123456789abcdef",
+        "seq": 5,
+        "generation": 1,
+        "eventId": "turn_ps-0123456789abcdef0123456789abcdef_2_start",
+        "at": "2026-12-07T07:36:00.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_inspector",
+          "name": "生产巡检"
+        },
+        "kind": "turn",
+        "turnId": "turn_ps-0123456789abcdef0123456789abcdef_2",
+        "agentId": "ag_inspector",
+        "state": "completed",
+        "inputEventIds": [
+          "ev_th1_3"
+        ]
+      },
+      {
+        "chatId": "obs:ag_inspector:ps-0123456789abcdef0123456789abcdef",
+        "seq": 6,
+        "generation": 1,
+        "eventId": "ev_th1_4",
+        "at": "2026-12-07T07:36:00.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_inspector",
+          "name": "生产巡检"
+        },
+        "kind": "message",
+        "role": "assistant",
+        "final": true,
+        "text": "日常流量可以，大促热点 SKU 冲突率高，建议**券用乐观锁、库存保留有序行锁**。",
+        "turnId": "turn_ps-0123456789abcdef0123456789abcdef_2"
+      }
+    ],
+    "obs:ag_inspector:ps-fedcba9876543210fedcba9876543210": [
+      {
+        "chatId": "obs:ag_inspector:ps-fedcba9876543210fedcba9876543210",
+        "seq": 1,
+        "generation": 1,
+        "eventId": "ev_th2_1",
+        "at": "2026-12-07T07:37:00.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_chief",
+          "name": "chief"
+        },
+        "kind": "message",
+        "role": "user",
+        "text": "核查 10% 灰度放量后的 P95 和错误率。",
+        "display": {
+          "partnerMessage": {
+            "id": "pm_th_3",
+            "intent": "ask",
+            "from": {
+              "id": "ag_chief",
+              "name": "chief"
+            },
+            "text": "核查 10% 灰度放量后的 P95 和错误率。"
+          }
+        }
+      },
+      {
+        "chatId": "obs:ag_inspector:ps-fedcba9876543210fedcba9876543210",
+        "seq": 2,
+        "generation": 1,
+        "eventId": "turn_ps-fedcba9876543210fedcba9876543210_1_start",
+        "at": "2026-12-07T07:39:00.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_inspector",
+          "name": "生产巡检"
+        },
+        "kind": "turn",
+        "turnId": "turn_ps-fedcba9876543210fedcba9876543210_1",
+        "agentId": "ag_inspector",
+        "state": "completed",
+        "inputEventIds": [
+          "ev_th2_1"
+        ]
+      },
+      {
+        "chatId": "obs:ag_inspector:ps-fedcba9876543210fedcba9876543210",
+        "seq": 3,
+        "generation": 1,
+        "eventId": "ev_th2_2",
+        "at": "2026-12-07T07:39:00.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_inspector",
+          "name": "生产巡检"
+        },
+        "kind": "message",
+        "role": "assistant",
+        "final": true,
+        "text": "错误率 `0.08%`，`P95` 为 `412ms`，未发现异常抖动。",
+        "turnId": "turn_ps-fedcba9876543210fedcba9876543210_1"
+      }
+    ],
+    "dm:ag_data": [
+      {
+        "chatId": "dm:ag_data",
+        "seq": 1,
+        "generation": 1,
+        "eventId": "turn_ag_data_1_start",
+        "at": "2026-12-07T07:20:00.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_data",
+          "name": "数据小助手"
+        },
+        "kind": "turn",
+        "turnId": "turn_ag_data_1",
+        "agentId": "ag_data",
+        "state": "completed",
+        "inputEventIds": []
+      },
+      {
+        "chatId": "dm:ag_data",
+        "seq": 2,
+        "generation": 1,
+        "eventId": "ev_data_1",
+        "at": "2026-12-07T07:20:00.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_data",
+          "name": "数据小助手"
+        },
+        "channel": {
+          "kind": "web"
+        },
+        "kind": "message",
+        "role": "assistant",
+        "final": true,
+        "text": "本周样本对账脚本已就绪，随时可以抽检。",
+        "turnId": "turn_ag_data_1"
+      }
+    ],
+    "obs:ag_chief:feishu:group:oc_preview_demo": [
+      {
+        "chatId": "obs:ag_chief:feishu:group:oc_preview_demo",
+        "seq": 1,
+        "generation": 1,
+        "eventId": "ev_fs_1",
+        "at": "2026-12-07T07:09:00.000Z",
+        "sender": {
+          "type": "external",
+          "id": "ext_1",
+          "name": "产品同学"
+        },
+        "channel": {
+          "kind": "feishu",
+          "label": "发布同步群"
+        },
+        "kind": "message",
+        "role": "user",
+        "text": "@chief 今天灰度什么时候切 20%？"
+      },
+      {
+        "chatId": "obs:ag_chief:feishu:group:oc_preview_demo",
+        "seq": 2,
+        "generation": 1,
+        "eventId": "turn_oc_preview_demo_1_start",
+        "at": "2026-12-07T07:10:00.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_chief",
+          "name": "chief"
+        },
+        "kind": "turn",
+        "turnId": "turn_oc_preview_demo_1",
+        "agentId": "ag_chief",
+        "state": "completed",
+        "inputEventIds": [
+          "ev_fs_1"
+        ]
+      },
+      {
+        "chatId": "obs:ag_chief:feishu:group:oc_preview_demo",
+        "seq": 3,
+        "generation": 1,
+        "eventId": "ev_fs_2",
+        "at": "2026-12-07T07:10:00.000Z",
+        "sender": {
+          "type": "agent",
+          "id": "ag_chief",
+          "name": "chief"
+        },
+        "channel": {
+          "kind": "feishu",
+          "label": "发布同步群"
+        },
+        "kind": "message",
+        "role": "assistant",
+        "final": true,
+        "text": "巡检指标正常，等老板确认前端样式后切 20%。",
+        "turnId": "turn_oc_preview_demo_1"
+      }
+    ]
+  },
+  "instructions": {
+    "ag_agy": "# agy\n\n专注界面可读性、组件复用与前端代码评审。",
+    "ag_chief": "# chief\n\n先拆解任务再分派伙伴，汇总时先给结论。"
+  },
+  "memories": {
+    "ag_agy": {
+      "file": "MEMORY.md",
+      "entries": [
+        "中文长文正文舒适行宽约 36–40 字/行。",
+        "UI 改动对比必须基于真实前端与假数据，不手画仿制品。"
+      ],
+      "usage": {
+        "used": 58,
+        "limit": 2000
+      }
+    }
+  }
+}
