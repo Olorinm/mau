@@ -1,6 +1,6 @@
 import { ScheduleCard, ReportDetails, scheduleLabel, alarm } from "./schedule";
 import { recording, ms, record, screen, navigating, feature, message as sent, partner, sideView as trackSide } from "../telemetry";
-import { rosterLoad, rosterOpen } from "../interaction-diagnostics";
+import { rosterLoad, rosterOpen, streamScroll } from "../interaction-diagnostics";
 import { backgroundRead } from "../api/read-retry";
 import { composeTimeline, liveDiscussions } from "./ledger-timeline";
 import { recovery, sendingBlocked, unconfirmedSteer } from "../api/recovery";
@@ -108,7 +108,7 @@ function ChatWithQuestions({ dock, rows, panel, guide, loadedId, locating, timin
       message_count: messages.length });
   }, [loadedId, preview]);
   return <InteractionDockProvider slot={slot}>
-    <Conversation {...props} messages={messages} {...(!preview && onReachStart ? { onReachStart } : {})}
+    <Conversation {...props} onScrollSample={streamScroll} messages={messages} {...(!preview && onReachStart ? { onReachStart } : {})}
       dock={props.replacement ? null : <div className="mau-input-dock"><div className="mau-question-dock" ref={setSlot} />{dock}</div>} />
   </InteractionDockProvider>;
 }
@@ -1734,7 +1734,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const draftKey = current ? "draft:" + current.chatId : "";
   const draftPage = !isThread && draftThread && threadAgent && current ? (
     <div className="mau-dropzone" data-thread-page="draft" {...dropFiles(draftKey)}>
-      <OpenWorkspace.Provider value={entry=>{setProfile(undefined);setSideView(entry)}}><PartnerFigureProvider value={partnerFigure}><Conversation conversationId={draftKey}
+      <OpenWorkspace.Provider value={entry=>{setProfile(undefined);setSideView(entry)}}><PartnerFigureProvider value={partnerFigure}><Conversation onScrollSample={streamScroll} conversationId={draftKey}
         header={<>
           <header className="room-header mau-chat-header">
             <button type="button" className="mau-header-button" aria-label={t("threads.back")} title={t("threads.back")} onClick={leaveThread}><ProductIcon name="back" /></button>

@@ -150,3 +150,46 @@ it.skipIf(!existsSync(webRoot + "index.html") || !existsSync(webkit.executablePa
     await page.locator(".room-message-search-results button").first().click();
     await see(page.getByText("check message 2", { exact: true })).toBeInViewport();
   }, 45_000);
+
+it.skipIf(!existsSync(webRoot+"index.html") || !existsSync(webkit.executablePath()))(
+  "records scroll corrections outside click history only while local diagnostics are enabled", async () => {
+    const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id;
+    f.respond(() => "private-reply");
+    await f.say(id, "private-line\n".repeat(70));
+    await f.turnOf(id);
+    const browser = await webkit.launch();
+    cleanup.push(() => browser.close());
+    const p = await browser.newPage({ extraHTTPHeaders:f.edgeHeaders(), viewport:{width:1280,height:840} });
+    await p.addInitScript(() => {
+      const w = window as any;
+      w.__mauRecording = {boot:crypto.randomUUID(), enabled:true};
+      w.samples = [];
+      w.webkit = {messageHandlers:{mauNative:{postMessage:(v:any) => {
+        if (v.lines) w.samples.push(...v.lines.split("\n").map((s:string) => JSON.parse(s)));
+      }}}};
+    });
+    await p.goto(f.base+"?agent="+id);
+    const stream = p.locator(".room-message-stream");
+    await expect.poll(() => stream.evaluate(s => s.scrollTop)).toBeGreaterThan(100);
+    const samples = await stream.evaluate(async s => {
+      const w = window as any;
+      const grow = async (height:number) => {
+        s.dispatchEvent(new WheelEvent("wheel", {deltaY:1, bubbles:true}));
+        s.querySelector<HTMLElement>(".from-user")!.style.paddingBottom = height + "px";
+        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        dispatchEvent(new Event("pagehide"));
+      };
+      await grow(80);
+      const history = w.__mauTelemetry.snapshot();
+      const count = w.samples.length;
+      dispatchEvent(new CustomEvent("mau:recording", {detail:{boot:w.__mauRecording.boot, enabled:false}}));
+      await grow(160);
+      return { history, count, rows:w.samples };
+    });
+    expect(samples.rows.length).toBe(samples.count);
+    expect(samples.history.some((r:any) => r.ev.startsWith("scroll_"))).toBe(false);
+    const writes = samples.rows.filter((r:any) => r.ev === "scroll_write");
+    expect(writes.some((r:any) => r.source === "resize" && r.to === r.end && r.client_height > 0 && r.at_end && r.to > r.from)).toBe(true);
+    expect(samples.rows.some((r:any) => r.ev === "scroll_anomaly" && r.kind === "wheel_write")).toBe(true);
+    expect(JSON.stringify(samples.rows)).not.toContain("private-");
+  }, 30_000);

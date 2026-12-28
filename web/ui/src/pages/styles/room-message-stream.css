@@ -191,17 +191,16 @@
   pointer-events: none;
   visibility: hidden;
   opacity: 0;
-  transform-origin: center;
+  /* The inline position resets on leave. Hide immediately and never animate between anchors. */
+  scale: 0.96;
   transition:
     opacity var(--motion-instant) var(--motion-ease),
-    transform var(--motion-instant) var(--motion-ease),
-    visibility 0s linear var(--motion-instant);
+    scale var(--motion-instant) var(--motion-ease);
 }
 
 .room-message-toolbar[data-placement="right"] {
   top: 50%;
   left: calc(100% + var(--sp-2));
-  transform: translateY(var(--sp-0-5)) scale(0.96);
 }
 
 .room-message-toolbar::before {
@@ -220,7 +219,7 @@
 .room-message-toolbar[data-placement="top"] {
   right: 0;
   bottom: auto;
-  transform: translateY(calc(-100% + 3px)) scale(0.96);
+  transform: translateY(-100%);
 }
 
 .room-message-toolbar[data-placement="top"]::before {
@@ -238,23 +237,7 @@
   pointer-events: auto;
   visibility: visible;
   opacity: 1;
-  transition-delay: 0s;
-}
-
-.room-chat-message:hover .room-message-toolbar[data-placement="right"],
-.room-chat-message[data-action-surface-active="true"] .room-message-toolbar[data-placement="right"],
-.room-chat-message[data-overflow-menu-open="true"] .room-message-toolbar[data-placement="right"],
-.room-chat-message:has(:focus-visible) .room-message-toolbar[data-placement="right"],
-.room-chat-message[data-context-menu-open="true"] .room-message-toolbar[data-placement="right"] {
-  transform: translateY(0) scale(1);
-}
-
-.room-chat-message:hover .room-message-toolbar[data-placement="top"],
-.room-chat-message[data-action-surface-active="true"] .room-message-toolbar[data-placement="top"],
-.room-chat-message[data-overflow-menu-open="true"] .room-message-toolbar[data-placement="top"],
-.room-chat-message:has(:focus-visible) .room-message-toolbar[data-placement="top"],
-.room-chat-message[data-context-menu-open="true"] .room-message-toolbar[data-placement="top"] {
-  transform: translateY(-100%) scale(1);
+  scale: 1;
 }
 
 .room-message-toolbar-button {

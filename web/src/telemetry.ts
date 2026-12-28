@@ -19,6 +19,8 @@ export function ring<T>(size = 50) {
   };
 }
 const history = ring<Entry>(), latest = ring<Entry>(51);
+// Scrolling must not displace click context. Keep at most one small batch per flush.
+const scrolls = ring<Entry>(32);
 const buffer: Entry[] = [];
 let seq = 0, boot = "", page = "", build = "", timer = 0;
 let bridge: { postMessage(payload: object): void } | undefined;
@@ -43,7 +45,15 @@ export function post(action: "telemetryAck" | "telemetryBatch", data: Fields) {
 export function flush() {
   clearTimeout(timer);
   timer = 0;
-  if (buffer.length) post("telemetryBatch", { lines: buffer.splice(0).map(row => JSON.stringify(row)).join("\n") });
+  const batch = buffer.splice(0).concat(scrolls.values()).sort((a, b) => a.seq - b.seq);
+  scrolls.clear();
+  while (batch.length) post("telemetryBatch", { lines: batch.splice(0, 128).map(row => JSON.stringify(row)).join("\n") });
+}
+export function scrollRecord(event: "scroll_write" | "scroll_anomaly", fields: Fields) {
+  if (!recording || !bridge) return;
+  if (event === "scroll_anomaly") return enqueue(entry(event, fields));
+  scrolls.push(entry(event, fields));
+  if (!timer) timer = window.setTimeout(flush, 5000);
 }
 function enqueue(row: Entry) {
   if (!bridge) return;
@@ -153,6 +163,7 @@ export function startRecorder(buildId: string, install: (signal: AbortSignal) =>
       buffer.length = 0;
       latest.clear();
       history.clear();
+      scrolls.clear();
       if (enabled) {
         active = new AbortController();
         install(active.signal);

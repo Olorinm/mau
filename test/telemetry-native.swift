@@ -38,6 +38,18 @@ import Foundation
             precondition(cleaned["input_source"] == nil && cleaned["editable_focus"] as? Bool == true)
             precondition(cleaned["step"] as? String == (event == "recovery_open" ? "fallback" : nil))
         }
+        for source in ["resize", "commit", "scroll"] {
+            var sample = row
+            sample.merge(["ev":"scroll_anomaly", "source":source, "kind":"overscroll", "from":42.5, "to":56,
+                          "end":54, "client_height":820, "at_end":true, "moved":13.5]) { _,v in v }
+            let text = String(decoding:try JSONSerialization.data(withJSONObject:sample),as:UTF8.self)
+            let cleaned = WebRecord.clean(Substring(text),boot:app.boot,page:page)!
+            for key in ["source","kind","from","to","end","client_height","at_end","moved"] { precondition(cleaned[key] != nil) }
+            precondition(cleaned["title"] == nil && cleaned["token"] == nil)
+        }
+        for i in 0..<40 { app.scrollWheel(ts:ts+Double(i),phase:4,momentumPhase:0,x:0.5,y:-1) }
+        app.scrollWheel(ts:ts+50,phase:4,momentumPhase:0,x:0,y:1)
+        app.scrollWheel(ts:ts+55,phase:0,momentumPhase:4,x:0,y:2)
         app.mouseDown(ts:ts,x:10)
         app.mouseDown(ts:ts+30,x:80)
         app.receive(base.merging(["action":"telemetryAck","ts":ts+30,"ix":2,"x":80.0]) { a,_ in a })
@@ -49,6 +61,10 @@ import Foundation
         let contents = try String(contentsOf:file,encoding:.utf8)
         precondition(!contents.contains("secret"))
         let rows = try contents.split(separator:"\n").map { try JSONSerialization.jsonObject(with:Data($0.utf8)) as! [String:Any] }
+        let wheels = rows.filter { $0["ev"] as? String == "native_wheel" }
+        precondition(wheels.count == 3 && wheels[0]["count"] as? Int == 40 && wheels[0]["ts"] as? Double == ts)
+        precondition(wheels[0]["scrollingDeltaX"] as? Double == 20 && wheels[0]["scrollingDeltaY"] as? Double == -40)
+        precondition(wheels[1]["phase"] as? Int == 4 && wheels[2]["momentumPhase"] as? Int == 4)
         let lost = rows.filter { $0["ev"] as? String == "native_down_no_web" }
         precondition(lost.count == 1 && lost[0]["x"] as? Double == 10)
         precondition(rows.contains { $0["ev"] as? String == "manual_mark" })

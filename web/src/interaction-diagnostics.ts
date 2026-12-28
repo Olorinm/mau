@@ -1,5 +1,5 @@
 import { acknowledged, editable, interactionId, releaseOpened } from "./roster-release";
-import { feature, flush, incident, ms, navigating, post, record, revision, navigationVersion, type Fields } from "./telemetry";
+import { feature, flush, incident, ms, navigating, post, record, scrollRecord, revision, navigationVersion, type Fields } from "./telemetry";
 
 const rosterButton = ".mau-roster-thread,.mau-roster-row:not(.mau-roster-seat .mau-roster-row)";
 const selector = ".mau-roster button,.app-topbar button,.room-header button,.room-composer button,[role=menuitem],[role=option]";
@@ -102,8 +102,52 @@ function monitorFrames(signal: AbortSignal) {
   };
 }
 
+type ScrollState = { wheel: number; direction: number; changed: number; reported: number; outside: boolean };
+let scrolling: WeakMap<HTMLElement, ScrollState> | undefined;
+function scrollState(stream: HTMLElement) {
+  let state = scrolling?.get(stream);
+  if (!state && scrolling) {
+    state = { wheel: -Infinity, direction: 0, changed: -Infinity, reported: -Infinity, outside: false };
+    scrolling.set(stream, state);
+  }
+  return state;
+}
+
+// Called at the actual correction or scroll event. No frame sampling or extra measurements of message rows.
+export function streamScroll(stream: HTMLElement, source: "commit" | "resize" | "scroll", from: number, to: number,
+  end: number, atEnd: boolean, moved: number) {
+  const state = scrollState(stream);
+  if (!state) return;
+  const time = performance.now(), delta = to - from, outside = to < 0 || to > end;
+  const write = source !== "scroll" && delta !== 0;
+  const reversal = Math.abs(delta) >= 1 && state.direction * delta < 0 && time - state.changed <= 500;
+  const kind = outside && !state.outside ? "overscroll" :
+    write && Math.abs(delta) >= 8 && time - state.wheel <= 150 ? "wheel_write" : reversal ? "reversal" : undefined;
+  state.outside = outside;
+  if (Math.abs(delta) >= 1) {
+    state.direction = Math.sign(delta);
+    state.changed = time;
+  }
+  if (!write && !kind) return;
+  const fields = { source, from, to, end, client_height: stream.clientHeight, at_end: atEnd, moved };
+  if (write) scrollRecord("scroll_write", fields);
+  if (kind && time - state.reported >= 500) {
+    state.reported = time;
+    scrollRecord("scroll_anomaly", { ...fields, kind });
+  }
+}
+
 export function install(signal: AbortSignal) {
   const opts = { passive: true, capture: true, signal };
+  if (window.__mauRecording) {
+    scrolling = new WeakMap();
+    window.addEventListener("wheel", event => {
+      const stream = event.target instanceof Element && event.target.closest<HTMLElement>(".room-message-stream");
+      const state = stream && scrollState(stream);
+      if (state) state.wheel = performance.now();
+    }, opts);
+    signal.addEventListener("abort", () => { scrolling = undefined; }, { once: true });
+  }
   const frames = monitorFrames(signal);
   let composing = false, last: Press | undefined;
   const clicks: { x: number; y: number; t: number }[] = [];

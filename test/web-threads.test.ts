@@ -83,6 +83,175 @@ for (const engine of [chromium, webkit]) {
     expect(errors).toEqual([]);
   }, 45_000);
 
+  for (const text of ["开始核对。", "多行正文，核对字幕和画面中的品名与价格。".repeat(10)]) {
+    it.skipIf(!built)("keeps streamed text visible through a tool step (" + text.length + ") on " + engine.name(), async () => {
+      const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id, end = f.hold();
+      await f.say(id, "核对字幕和画面。\n".repeat(40));
+      const turn = await f.turnOf(id), runId = turn.runId, { events } = f.runs.get(runId)!;
+      const tool = (callId: string) => ({ runId, type: "tool.started", callId, tool: "search", input: {} });
+      events.push(tool("first"), { runId, type: "assistant.delta", text });
+      const { page, errors } = await browser(f, engine);
+      await openChat(page, f, id);
+      const stream = page.locator(".room-message-stream");
+      const reply = stream.locator(".from-agent .room-chat-bubble");
+      const toggle = stream.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle");
+      await see(reply).toHaveText(text);
+      const previous = stream.locator(".from-user .room-chat-bubble");
+      const top = () => previous.evaluate(el => el.getBoundingClientRect().top);
+      await expect.poll(() => stream.evaluate(el => el.scrollTop)).toBeGreaterThan(100);
+      await stream.evaluate(() => document.fonts.ready.then(() => undefined));
+      await expect.poll(() => stream.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBe(0);
+      const before = await top();
+      events.push(tool("second"));
+      await see(toggle).toContainText("+1");
+      await see(reply).toHaveText(text);
+      expect(await top()).toBeCloseTo(before, 0);
+      await toggle.evaluate(el => (el as HTMLElement).click());
+      await see(stream.getByText(text, { exact: true })).toHaveCount(1);
+      await toggle.evaluate(el => (el as HTMLElement).click());
+      const next = text.replace("核对", "确认");
+      events.push({ runId, type: "assistant.delta", text: next });
+      await see(reply).toHaveText(next);
+      await expect.poll(top).toBeCloseTo(before, 0);
+      await toggle.evaluate(el => (el as HTMLElement).click());
+      await see(stream.getByText(text, { exact: true })).toHaveCount(1);
+      end(turn, next);
+      expect(errors).toEqual([]);
+    }, 30_000);
+  }
+
+  it.skipIf(!built)("respects small scrolls and follows composer and dock resizes at the end on " + engine.name(), async () => {
+    const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id, end = f.hold();
+    await f.say(id, "核对字幕和画面。\n".repeat(40));
+    const turn = await f.turnOf(id);
+    f.runs.get(turn.runId)!.events.push({ runId: turn.runId, type: "assistant.delta", text: "开始核对。" });
+    const { page, errors } = await browser(f, engine);
+    await openChat(page, f, id);
+    const stream = page.locator(".room-message-stream");
+    await see(stream.locator(".from-agent .room-chat-bubble")).toHaveText("开始核对。");
+    await stream.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const gap = () => stream.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+    const top = () => stream.evaluate(el => el.scrollTop);
+    const dock = page.locator(".mau-question-dock");
+    const grow = (size: number) => dock.evaluate((el, n) => {
+      el.style.cssText = n ? "display: block; height: " + n + "px; margin-block: 0" : "";
+    }, size);
+    await expect.poll(top).toBeGreaterThan(100);
+    await stream.hover();
+    await page.mouse.wheel(0, -30);
+    await expect.poll(gap).toBe(30);
+    await page.mouse.wheel(0, 1);
+    await expect.poll(gap).toBe(29);
+    const reading = await top();
+    await grow(60);
+    await expect.poll(gap).toBe(89);
+    expect(await top()).toBe(reading);
+    await grow(0);
+    await stream.evaluate(el => new Promise<void>(resolve => {
+      el.addEventListener("scroll", () => resolve(), { once: true });
+      el.scrollTop = el.scrollHeight;
+    }));
+    await expect.poll(gap).toBe(0);
+    await grow(60);
+    await expect.poll(top).toBe(reading + 89);
+    await grow(0);
+    const editor = page.locator(".opengrove-question");
+    await editor.fill("一\n二\n三\n四");
+    await expect.poll(gap).toBe(0);
+    const bottom = await top();
+    await editor.press("End");
+    await editor.press("a");
+    await editor.press("b");
+    expect(await top()).toBe(bottom);
+    expect(await gap()).toBe(0);
+    end(turn, "已完成。");
+    expect(errors).toEqual([]);
+  }, 30_000);
+
+  it.skipIf(!built)("leaves rubber banding alone and resumes following after growth on " + engine.name(), async () => {
+    const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id, end = f.hold();
+    await f.say(id, "查看画面。\n".repeat(40));
+    const turn = await f.turnOf(id);
+    f.runs.get(turn.runId)!.events.push({ runId: turn.runId, type: "assistant.delta", text: "开始核对。" });
+    const { page, errors } = await browser(f, engine);
+    await openChat(page, f, id);
+    const stream = page.locator(".room-message-stream");
+    await see(stream.locator(".from-agent .room-chat-bubble")).toHaveText("开始核对。");
+    await stream.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect.poll(() => stream.evaluate(el => el.scrollTop)).toBeGreaterThan(100);
+    const result = await stream.evaluate(async el => {
+      const settle = () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      const start = el.scrollHeight - el.clientHeight, writes: number[] = [];
+      let top = start;
+      const scroll = (value: number) => { top = value; el.dispatchEvent(new Event("scroll")); };
+      Object.defineProperty(el, "scrollTop", { configurable: true, get: () => top, set(v: number) { writes.push(v); top = v; } });
+      try {
+        const child = el.querySelector<HTMLElement>(".from-user")!;
+        for (const offset of [2, 5, 12]) scroll(start + offset);
+        child.style.paddingBottom = "80px";
+        await settle();
+        const end = el.scrollHeight - el.clientHeight;
+        // A stalled gesture can outlast the timer used on engines without scrollend.
+        await new Promise(resolve => setTimeout(resolve, 200));
+        scroll(start);
+        const during = writes.slice();
+        el.dispatchEvent(new Event("scrollend"));
+        await settle();
+        const after = top;
+        scroll(-6);
+        child.style.paddingBottom = "100px";
+        await settle();
+        return { start, end, during, after, writes };
+      } finally { Reflect.deleteProperty(el, "scrollTop"); }
+    });
+    expect(result.end).toBeGreaterThan(result.start);
+    expect(result.during).toEqual([]);
+    expect(result.after).toBe(result.end);
+    expect(result.writes).toEqual([result.end]);
+    end(turn, "已完成。");
+    expect(errors).toEqual([]);
+  }, 30_000);
+
+  it.skipIf(!built)("keeps message actions anchored while visible on " + engine.name(), async () => {
+    const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id;
+    for (const reply of ["已核对。", "请核对清单中的字幕、封面和画幅。".repeat(8)]) {
+      f.respond(() => reply);
+      await f.say(id, "确认结果");
+      await f.until(async () => (await f.answers(id)).includes(reply), "completed reply");
+    }
+    const { page, errors } = await browser(f, engine);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await openChat(page, f, id);
+    const replies = page.locator(".room-message-stream article.from-agent");
+    for (const [index, placement] of ["right", "top"].entries()) {
+      const row = replies.nth(index), bubble = row.locator(".room-chat-bubble"), toolbar = row.locator(".room-message-toolbar");
+      await bubble.hover();
+      await see(toolbar).toHaveAttribute("data-placement", placement);
+      await see(toolbar).toHaveCSS("opacity", "1");
+      const box = await bubble.boundingBox();
+      // The placement can reset one frame after pointerleave, before the fade has finished.
+      const leave = await toolbar.evaluateHandle(bar => {
+        const start = bar.getBoundingClientRect();
+        const drift = new Promise<number>(resolve => {
+          let max = 0;
+          const sample = () => {
+            if (getComputedStyle(bar).visibility === "hidden") return resolve(max);
+            const rect = bar.getBoundingClientRect();
+            max = Math.max(max, Math.hypot(rect.x - start.x, rect.y - start.y));
+            requestAnimationFrame(sample);
+          };
+          sample();
+        });
+        return { drift };
+      });
+      await page.mouse.move(0, 0);
+      await see(toolbar).toBeHidden();
+      expect(await leave.evaluate(result => result.drift)).toBeLessThan(1);
+      expect(await bubble.boundingBox()).toEqual(box);
+    }
+    expect(errors).toEqual([]);
+  }, 30_000);
+
   it.skipIf(!built)("searches and previews archived threads without reopening on " + engine.name(), async () => {
     const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id;
     f.respond(() => "已登记到档案");

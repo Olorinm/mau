@@ -94,6 +94,7 @@ export function Conversation({
   trailing,
   conversationId,
   onReachStart,
+  onScrollSample,
 }: {
   conversationId?: string;
   header?: ReactNode;
@@ -109,6 +110,8 @@ export function Conversation({
    * loaded is shown. Left out when the conversation begins with its first message.
    */
   onReachStart?(): unknown;
+  onScrollSample?(stream: HTMLElement, source: "commit" | "resize" | "scroll", from: number, to: number,
+    end: number, atEnd: boolean, moved: number): void;
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -173,8 +176,14 @@ export function Conversation({
   useLayoutEffect(() => {
     const element = input.current;
     if (!element) return;
+    // Measuring at "auto" makes the stream taller for a moment, and the browser scrolls it back to fit.
+    const scroller = stream.current, top = scroller?.scrollTop;
+    const end = scroller ? scroller.scrollHeight - scroller.clientHeight : 0;
+    // A dock may have closed in this commit, clamping the old bottom before ResizeObserver runs.
+    if (top === end && held.current.atEnd) held.current.top = top;
     element.style.height = "auto";
     element.style.height = `${Math.min(element.scrollHeight, 130)}px`;
+    if (scroller && top !== undefined && top >= 0 && top <= end && scroller.scrollTop !== top) scroller.scrollTop = top;
   }, [composer.value]);
   // Where the reader is in the stream: at its end, or at a message that stood at a known place. Another conversation
   // shows its end, and so does a message the reader has just sent. Anything else leaves a reader who is not at the end
@@ -184,6 +193,7 @@ export function Conversation({
   // scroll anchoring is off for the stream (`overflow-anchor`), so nothing else scrolls it.
   const first = messages[0]?.id, last = messages.at(-1);
   const held = useRef<{ conversationId?: string | undefined; last?: string | undefined; atEnd: boolean; top: number; anchor?: { id: string; node: HTMLElement; offset: number } | undefined }>({ atEnd: true, top: 0 });
+  const bounce = useRef<number | null>(null);
   const offsetOf = (element: HTMLElement, anchor: { id: string; node: HTMLElement }) => {
     // Prefer the exact row the reader saw. After a remount only an unambiguous ID can restore it.
     let node = anchor.node;
@@ -204,7 +214,7 @@ export function Conversation({
     const begins = (item: HTMLElement) => { const at = item.getBoundingClientRect().top; return at >= top && at < top + element.clientHeight; };
     const node = nodes.find(begins) ?? nodes.find((item) => item.getBoundingClientRect().bottom > top);
     const id = node?.getAttribute("data-room-message-id");
-    held.current = { ...held.current, atEnd: element.scrollHeight - element.scrollTop - element.clientHeight < 48, top: element.scrollTop,
+    held.current = { ...held.current, atEnd: element.scrollHeight - element.scrollTop - element.clientHeight <= 2, top: element.scrollTop,
       anchor: node && id ? { id, node, offset: node.getBoundingClientRect().top - top } : undefined };
   };
   /**
@@ -214,13 +224,24 @@ export function Conversation({
    * the reader never went to, at a message that has not taken its height yet. A stream that became shorter than where
    * it was scrolled to is scrolled back by the browser, which is not the reader's doing either.
    */
-  const keep = (element: HTMLElement) => {
-    const { atEnd, anchor, top } = held.current, end = Math.max(0, element.scrollHeight - element.clientHeight), moved = element.scrollTop - Math.min(top, end);
-    // A reader at the end who scrolled up has left it.
-    if (atEnd && moved < 0) return look(element);
+  const keep = (element: HTMLElement, source: "commit" | "resize") => {
+    const { atEnd, anchor, top } = held.current, end = Math.max(0, element.scrollHeight - element.clientHeight);
+    const from = element.scrollTop, moved = from - Math.min(top, end);
+    // Past an edge the browser is rubber-banding: it settles by itself.
+    if (from < 0 || from > end) {
+      if (atEnd && from > end) bounce.current ??= end;
+      onScrollSample?.(element, source, from, from, end, atEnd, moved);
+      return;
+    }
+    // A growing stream can put the same overshoot inside its new bounds mid-gesture.
+    if (bounce.current !== null && end > bounce.current && from >= bounce.current - 2) return;
+    if (atEnd && moved <= -1) return look(element);
     const at = !atEnd && anchor ? { ...anchor, offset: anchor.offset - moved } : undefined, now = at ? offsetOf(element, at) : undefined;
-    const to = atEnd ? end : now !== undefined ? element.scrollTop + now - at!.offset : element.scrollTop;
-    if (Math.abs(to - element.scrollTop) >= 1) element.scrollTop = to;
+    const to = atEnd ? end : now !== undefined ? from + now - at!.offset : from;
+    if (Math.abs(to - from) >= 1) {
+      element.scrollTop = to;
+      onScrollSample?.(element, source, from, element.scrollTop, end, atEnd, moved);
+    }
     held.current = { ...held.current, top: element.scrollTop, anchor: at };
     if (Math.abs(moved) >= 1 || (!atEnd && now === undefined)) look(element);
   };
@@ -239,18 +260,60 @@ export function Conversation({
     if (!element) return;
     const before = held.current, toEnd = before.conversationId !== conversationId || (last?.role === "user" && last.id !== before.last);
     held.current = { ...before, conversationId, last: last?.id, ...(toEnd ? { atEnd: true, top: element.scrollTop } : {}) };
-    keep(element);
+    if (toEnd) bounce.current = null;
+    keep(element, "commit");
     nearStart();
   }, [messages.length, conversationId, first, last?.id]);
   useEffect(() => {
     const element = stream.current;
     if (!element) return;
-    const scrolled = () => { keep(element); nearStart(); };
+    // Content can grow under a rubber band. If WebKit settles at the old edge,
+    // finish the missed resize only after scrolling stops. Scrolling up cancels it.
+    let settleTimer = 0;
+    const settled = () => {
+      clearTimeout(settleTimer);
+      settleTimer = 0;
+      const edge = bounce.current;
+      if (edge === null) return;
+      const top = element.scrollTop, end = Math.max(0, element.scrollHeight - element.clientHeight);
+      if (top < 0 || top > end) return;
+      bounce.current = null;
+      if (end > edge && Math.abs(top - edge) <= 2) {
+        held.current = { ...held.current, atEnd: true, top };
+        keep(element, "resize");
+      }
+    };
+    const deferResize = () => {
+      clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(settled, 150);
+    };
+    // A scroll is the reader's: note where it went, never answer it with another scroll.
+    const scrolled = () => {
+      const end = Math.max(0, element.scrollHeight - element.clientHeight);
+      const { top, atEnd } = held.current, to = element.scrollTop, moved = to - Math.min(top, end);
+      if (to > end && atEnd) bounce.current ??= end;
+      if (bounce.current !== null) {
+        if (to < bounce.current - 2) bounce.current = null;
+        else if (to <= end) deferResize();
+      }
+      if (to >= 0 && to <= end && Math.abs(moved) >= 1) look(element);
+      onScrollSample?.(element, "scroll", top, to, end, held.current.atEnd, moved);
+      nearStart();
+    };
     // Messages take their height after they are shown (a rendered answer, an image): the reader stays where they were.
-    const resized = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => { keep(element); nearStart(); });
-    for (const child of element.children) resized?.observe(child);
+    const resized = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => { keep(element, "resize"); nearStart(); });
+    resized?.observe(element);
+    // Padding can change when the first row switches between a date and a user message.
+    for (const child of element.children) resized?.observe(child, { box: "border-box" });
     element.addEventListener("scroll", scrolled, { passive: true });
-    return () => { element.removeEventListener("scroll", scrolled); resized?.disconnect(); };
+    element.addEventListener("scrollend", settled, { passive: true });
+    return () => {
+      element.removeEventListener("scroll", scrolled);
+      element.removeEventListener("scrollend", settled);
+      clearTimeout(settleTimer);
+      bounce.current = null;
+      resized?.disconnect();
+    };
   }, [conversationId, messages.length === 0]);
   // More became loadable while the reader was already at the top.
   useEffect(() => { nearStart(); }, [!!onReachStart]);

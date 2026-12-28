@@ -216,3 +216,10 @@
 .og-disclosure--exploration .thread-activity-row-detail {
   color: var(--thread-activity-detail-fg);
 }
+
+/* The live line changes with every step: one line, so that it never changes the height of the reply. */
+.og-disclosure--room-run > .og-disclosure-row .og-disclosure-summary > span:has(> [data-text-shimmer]) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

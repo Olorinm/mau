@@ -53,8 +53,9 @@ final class TelemetryFiles {
 
 // The script bridge is an input boundary too. Never copy arbitrary fields or error text.
 enum WebRecord {
-    static let numbers = Set("ts event_ts editable_focus button buttons trusted seq original_seq ix thread_events roster_rows streaming input_delay_ms move_px scroll_delta_px press_ms paint_ms previous_ix previous_paint_ms previous_delay_ms duration_ms gap_ms prev_dwell_ms active_ms wait_ms dwell_ms attachments status width_bucket height_bucket roster_width ctx used focused dark collapsed opened open_called clicked moved superseded composing down_connected was_current cancelled has_focus page_changed selected_changed selected_changed_0 page_changed_0 previous_open previous_changed has_quote is_steer allowed render_ms roots_ms timeline_ms layout_ms message_count preview".split(separator: " ").map(String.init))
+    static let numbers = Set("ts event_ts editable_focus button buttons trusted seq original_seq ix thread_events roster_rows streaming input_delay_ms move_px scroll_delta_px press_ms paint_ms previous_ix previous_paint_ms previous_delay_ms duration_ms gap_ms prev_dwell_ms active_ms wait_ms dwell_ms attachments status width_bucket height_bucket roster_width ctx used focused dark collapsed opened open_called clicked moved superseded composing down_connected was_current cancelled has_focus page_changed selected_changed selected_changed_0 page_changed_0 previous_open previous_changed has_quote is_steer allowed render_ms roots_ms timeline_ms layout_ms message_count preview from to end client_height at_end".split(separator: " ").map(String.init))
     static let vocabulary = Set("""
+    scroll_write scroll_anomaly commit resize scroll overscroll reversal wheel_write
     activation_click chat_render mousedown mouseup orphan_mouseup orphan_pointerup pointermove recovery_open
     pointerdown pointerup pointercancel click nav_click press_without_click click_no_change slow_commit repeat_click rage_click dead_click ui_hitch ui_timing js_error ws_state api_error nav_switch feature_action msg_send layout_change app_visibility
     thread_new thread_restore thread_archive approval_decide stop_turn side_view_open side_view_close search_close menu_close context_menu_close slash_menu_close
@@ -111,6 +112,7 @@ final class Telemetry {
     // Queue-owned state. No synchronous callback to AppKit.
     private var page = "startup", serial = 0, counter = 0
     private var pending = [Int: Row](), recent = [Row]()
+    private var wheels = [Wheel]()
     private var down = 0
     private var writing: Bool
     init(root: URL) {
@@ -124,13 +126,14 @@ final class Telemetry {
     }
     func stop() {
         if let monitor { NSEvent.removeMonitor(monitor) }
-        queue.sync {}
+        queue.sync { flushWheels() }
     }
     func toggle() {
         enabled.toggle()
         UserDefaults.standard.set(enabled, forKey: Self.preference)
         queue.async { [enabled] in
             self.writing = enabled
+            self.wheels.removeAll()
             self.pending.removeAll()
             self.recent.removeAll()
             if enabled { self.write("recording_enabled") }
@@ -233,10 +236,47 @@ final class Telemetry {
         if (data["pressure"] as? Float ?? 0) > 1 { write("native_pressure",data) }
     }
 
+    // Group continuous wheel samples by phase and direction. The click context is independent.
+    private struct Wheel {
+        let ts: Double, phase: UInt, momentumPhase: UInt
+        var x: Double, y: Double, count = 1
+    }
+    func scrollWheel(ts: Double, phase: UInt, momentumPhase: UInt, x: Double, y: Double) {
+        guard enabled else { return }
+        let sample = Wheel(ts: ts, phase: phase, momentumPhase: momentumPhase, x: x, y: y)
+        queue.async {
+            if var last = self.wheels.last, ts - last.ts < 100, phase == last.phase,
+               momentumPhase == last.momentumPhase, x * last.x >= 0, y * last.y >= 0 {
+                last.x += x
+                last.y += y
+                last.count += 1
+                self.wheels[self.wheels.count - 1] = last
+                return
+            }
+            if self.wheels.isEmpty {
+                self.queue.asyncAfter(deadline: .now() + 2) { self.flushWheels() }
+            }
+            self.wheels.append(sample)
+            if self.wheels.count >= 64 { self.flushWheels() }
+        }
+    }
+    private func flushWheels() {
+        guard !wheels.isEmpty else { return }
+        store(wheels.map { row("native_wheel", ["ts": $0.ts, "phase": $0.phase, "momentumPhase": $0.momentumPhase,
+            "scrollingDeltaX": $0.x, "scrollingDeltaY": $0.y, "count": $0.count]) })
+        wheels.removeAll(keepingCapacity: true)
+    }
+
     func attach(_ window: NSWindow) {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown,.leftMouseUp,.scrollWheel,.pressure]) { [weak self,weak window] e in
             guard let self, self.enabled, let window, e.window === window else { return e }
-            if e.type == .scrollWheel { self.wheel = e.timestamp; return e }
+            if e.type == .scrollWheel {
+                self.wheel = e.timestamp
+                let time = Date().timeIntervalSince1970 - ProcessInfo.processInfo.systemUptime + e.timestamp
+                self.scrollWheel(ts: (time * 1000).rounded(), phase: e.phase.rawValue, momentumPhase: e.momentumPhase.rawValue,
+                                 x: e.scrollingDeltaX, y: e.scrollingDeltaY)
+                return e
+            }
             if e.type == .pressure {
                 // AppKit only defines stage on pressure events.
                 if e.stage >= 2 {

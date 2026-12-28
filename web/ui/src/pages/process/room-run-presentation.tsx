@@ -240,8 +240,13 @@ function RoomAgentMessageBody(props: {
       : t("activity.waitingConfirmLabel", { label: model.approvalLabel(first.part) }),
     open: activate ? () => activate(first.key) : undefined,
   } : undefined;
+  // Text shown as a reply that turned out to precede a step stays in its bubble until there is newer text.
+  const latest = props.status === "running" && !shouldRenderFallbackText && !props.answerGroups.some(group => group.type === "text" || group.type === "note")
+    ? props.processGroups.findLast((group): group is Extract<AssistantPartGroup, { type: "note" }> => group.type === "note" &&
+      isNativeAgentCommentaryNote(group.part)) : undefined;
+  const interim = (latest?.part.data as { source?: string } | undefined)?.source === "inferred" ? latest : undefined;
   const visibleProcessGroups = props.processGroups.filter((group) =>
-    roomPartGroupHasDisplay(group, processActivityEntries),
+    group !== interim && roomPartGroupHasDisplay(group, processActivityEntries),
   );
   const hasProcess = !!(visibleProcessGroups.length || props.incoming?.length || props.placeholder || props.plan?.length);
   const agentStackRef = useRef<HTMLDivElement | null>(null);
@@ -334,6 +339,8 @@ function RoomAgentMessageBody(props: {
           />
         ) : null,
       )}
+      {interim ? <RoomTextBubble key={interim.key} text={interim.part.text} isUser={false} measureRef={takeMeasureRef()}
+        onPreviewImage={props.onPreviewImage} onOpenResource={props.onOpenResource} resourceContext={props.resourceContext} /> : null}
       {shouldRenderFallbackText ? (
         <RoomTextBubble
           text={props.fallbackText}
