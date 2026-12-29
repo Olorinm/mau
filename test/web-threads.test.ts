@@ -1741,20 +1741,44 @@ it.skipIf(!built)("retries a steer with the same key, preserves the new draft an
   await see(panel.getByRole("button", { name: "停止运行", exact: true })).toBeVisible();
   const input = panel.locator("textarea");
   const send = async (text: string) => { await input.fill(text); await input.press("Enter"); };
-  await send("这条补充给当前任务");
-  await see.poll(() => f.steers).toEqual([{ runId: a.runId, input: "这条补充给当前任务" }]);
-  await see(panel.locator("article.from-user").last()).toContainText("这条补充给当前任务");
   const route = "**/chats/obs*/turns/*/steer";
   const keys: string[] = [];
+  const releaseFirst = Promise.withResolvers<void>();
+  const releaseTimeout = Promise.withResolvers<void>();
+  let firstSeen = false;
   await page.route(route, async request => {
-    keys.push(request.request().postDataJSON().idempotencyKey);
-    if (keys.length === 1) return request.fulfill({ status: 503, json: { error: "request_timeout" } });
+    const { text, idempotencyKey } = request.request().postDataJSON();
+    if (text === "这条补充给当前任务") {
+      firstSeen = true;
+      await releaseFirst.promise;
+      return request.continue();
+    }
+    keys.push(idempotencyKey);
+    if (keys.length === 1) {
+      await releaseTimeout.promise;
+      return request.fulfill({ status: 503, json: { error: "request_timeout" } });
+    }
     await request.continue();
   });
-  await send("回执未知的补充");
-  await see.poll(() => keys.length).toBe(1);
-  await input.fill("新草稿");
-  await see.poll(() => f.steers.length).toBe(2);
+  // Send a second supplement while the first is still awaiting its receipt.
+  // Hold its 503 until the new draft is present so the retry cannot win the race.
+  try {
+    await send("这条补充给当前任务");
+    await see.poll(() => firstSeen).toBe(true);
+    await see(panel.locator("article.from-user").last()).toContainText("这条补充给当前任务");
+    await send("回执未知的补充");
+    await see.poll(() => keys.length).toBe(1);
+    await input.fill("新草稿");
+    releaseFirst.resolve();
+    await see.poll(() => f.steers).toEqual([{ runId: a.runId, input: "这条补充给当前任务" }]);
+  } finally {
+    releaseFirst.resolve();
+    releaseTimeout.resolve();
+  }
+  await see.poll(() => f.steers).toEqual([
+    { runId: a.runId, input: "这条补充给当前任务" },
+    { runId: a.runId, input: "回执未知的补充" },
+  ]);
   expect(keys).toEqual([expect.any(String), keys[0]]);
   await see(input).toHaveValue("新草稿");
   await see(panel.locator("article.from-user").filter({ hasText: "回执未知的补充" })).toHaveCount(1);

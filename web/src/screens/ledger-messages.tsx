@@ -1599,7 +1599,10 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     ? [...activeFold.turns.values()].filter(turn => !terminalTurn.includes(turn.state)).sort((a, b) => a.seq - b.seq) : [];
   const executing = activeTurns.find(turn => turn.state === "running" || turn.state === "waiting");
   const runningTurn = executing ?? activeTurns.find(turn => turn.phase === "starting") ?? activeTurns[0];
-  const steerableTurn = executing && !executing.cancelRequested && activeTurns.length === 1 && !activeView?.pending.length ? executing : undefined;
+  // An earlier steer awaiting its receipt is still part of this turn. Only a
+  // separate, unconfirmed send must keep later messages behind it.
+  const steerableTurn = executing && !executing.cancelRequested && activeTurns.length === 1 &&
+    !activeView?.pending.some(item => item.steerTurnId !== executing.turnId) ? executing : undefined;
   const nativeCommands = useQuery({
     queryKey: ["native-commands", session.token, activeAgentId, activeChat?.chatId, activeChat?.generation],
     enabled: Boolean((isThread || (current?.kind === "dm" && !current.readOnly)) && activeAgentId && drafts[activeChat?.chatId ?? ""]?.startsWith("/")),
