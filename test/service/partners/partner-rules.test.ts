@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { join } from "node:path";
 import { ConnectorCallerClient } from "../../../src/connector-client.js";
@@ -156,14 +157,16 @@ it("dismisses a partner by archiving it and restores it when its name is recruit
   expect(await call({ dismiss: { name: "helper" } })).toMatchObject({ isError: true, error: "partner_is_self" });
   const admitted = await f.admission(turn);
   expect((await f.mau.partners.turnContext(admitted, true, "session-a")).partners).toContain("- trip:");
+  f.mau.partners.acknowledgeRoster(admitted.owner, admitted.agentId, "session-a", createHash("sha256").update((await f.mau.partners.turnContext(admitted, true, "session-a")).partners!).digest("hex"));
   expect(await call({ dismiss: { name: "trip" } })).toEqual({ status: "dismissed", name: "trip" });
   expect(await call({ dismiss: { name: "trip" } })).toMatchObject({ status: "dismissed" });
   // Hidden from the roster and from what a turn is shown, listed on request, and not messaged.
   expect((await call({ roster: {} })).partners).toEqual([]);
-  expect((await call({ roster: { includeDismissed: true } })).partners).toMatchObject([{ name: "trip", status: "dismissed", dismissedAt: expect.any(String) }]);
+  expect((await call({ roster: { includeDismissed: true, name: "trip" } })).partners).toMatchObject([{ name: "trip", status: "dismissed", dismissedAt: expect.any(String) }]);
   // Only a session that previously saw a partner needs to be told the roster is now empty.
   expect(await f.mau.partners.turnContext(admitted, false, "session-a")).toEqual({});
   expect(await f.mau.partners.turnContext(admitted, true, "session-a")).toEqual({ partners: "No other partners." });
+  f.mau.partners.acknowledgeRoster(admitted.owner, admitted.agentId, "session-a", createHash("sha256").update((await f.mau.partners.turnContext(admitted, true, "session-a")).partners!).digest("hex"));
   expect(await f.mau.partners.turnContext(admitted, true, "session-a")).toEqual({});
   expect(await f.mau.partners.turnContext(admitted, true, "session-b")).toEqual({});
   expect(await call({ message: { to: "trip", text: "Any news?" } })).toMatchObject({ isError: true, error: "partner_dismissed" });
@@ -205,7 +208,7 @@ it("dismisses a partner by archiving it and restores it when its name is recruit
   const back = await f.turnOf(f.agent.id, 2);
   await f.until(async () => (await f.answers(f.agent.id)).find(answer => answer.includes("partner_owner_turn_required")), "refusal");
   expect(back.text).toContain("Nothing new.");
-  expect(permissionResults).toEqual(Array(2).fill({ isError: true, error: "partner_owner_conversation_required" }));
+  expect(permissionResults).toMatchObject(Array(2).fill({ isError: true, outcome: "not_run", error: "partner_owner_conversation_required" }));
   expect(f.partner("extra")).toBeUndefined();
   expect((await f.api(`/agents/${trip.id}`)).data.dismissed).toBeNull();
 }, 60_000);
@@ -233,7 +236,7 @@ it("lets a turn that handles a partner's message read the roster but not recruit
   });
   await f.say(f.agent.id, "Ask the trip partner who else works with us");
   await f.until(() => inner.length, "partner turn");
-  expect(inner[0]).toMatchObject({ you: { name: "trip", duty }, partners: [{ name: "helper", status: "working" }] });
+  expect(inner[0]).toMatchObject({ partners: [{ name: "helper", status: "working" }] });
   for (const result of inner.slice(1, 5)) expect(result).toMatchObject({ isError: true, error: "partner_layer_limit" });
   expect(f.service.agents(alice).map(agent => agent.name)).toEqual(["helper", "trip"]);
   expect(f.messages()).toHaveLength(1);
@@ -257,7 +260,7 @@ it("works only from the owner's private conversation: other owner turns read the
   const turn = await f.turnOf(f.agent.id);
   await f.until(() => results.length, "tool results");
   expect(turn.told.partners).toBeUndefined();
-  expect(results[0]).toMatchObject({ you: { name: "helper" }, partners: [] });
+  expect(results[0]).toMatchObject({ partners: [] });
   for (const result of results.slice(1)) expect(result).toMatchObject({ isError: true, error: "partner_owner_conversation_required", instruction: expect.stringContaining("private conversation") });
   expect(f.service.agents(alice)).toHaveLength(1);
   // The owner's turn in a group of the owner and the owner's partners is the owner's too, and still not a private
@@ -269,7 +272,7 @@ it("works only from the owner's private conversation: other owner turns read the
   await f.until(() => results.length, "tool results in the group");
   expect(inGroup.body.sessionId).not.toBe(turn.body.sessionId);
   expect(inGroup.told.partners).toBeUndefined();
-  expect(results[0]).toMatchObject({ you: { name: "helper" }, partners: [] });
+  expect(results[0]).toMatchObject({ partners: [] });
   for (const result of results.slice(1)) expect(result).toMatchObject({ isError: true, error: "partner_owner_conversation_required" });
   expect(f.service.agents(alice)).toHaveLength(1); expect(f.messages()).toEqual([]);
 }, 60_000);
@@ -284,6 +287,7 @@ it("queues additional messages while four replies are outstanding", async () => 
   // change neither, so the session is not shown it again: the roster action answers how a partner is doing.
   const admitted = await f.admission(turn);
   expect((await f.mau.partners.turnContext(admitted, true, "session")).partners).toBe(`Other partners:\n- trip: ${JSON.stringify(duty)}`);
+  f.mau.partners.acknowledgeRoster(admitted.owner, admitted.agentId, "session", createHash("sha256").update((await f.mau.partners.turnContext(admitted, true, "session")).partners!).digest("hex"));
   for (const n of [1, 2, 3, 4]) sent.push(await send(`Question ${n}`));
   expect(sent.map(result => result.status)).toEqual(["sent", "sent", "sent", "sent"]);
   expect((await call({ roster: {} })).partners).toMatchObject([{ name: "trip", status: "working", waiting: { messages: 4 } }]);
@@ -372,7 +376,7 @@ it("gives a partner's turn its own assigned connections, never the owner's perso
   for (const record of Object.values(records)) { expect(record!.sender).not.toHaveProperty("ownerPrivate"); expect(record!.grants).not.toHaveProperty("ownerPrivate"); }
   // The connection that acts as the owner's personal identity works in the turn the owner started and nowhere else:
   // not in a turn that handles a partner's message, and not in the turn that brings the results back.
-  const refusal = { status: "failed", error: "connected_app_owner_private_only", connection: "alice-feishu",
+  const refusal = { isError: true, outcome: "not_run", status: "failed", error: "connected_app_owner_private_only", connection: "alice-feishu",
     message: "这个连接使用你的个人身份（例如飞书个人权限），只能在你与 Agent 的私聊中、由你发起的那一轮里使用，群聊、其他人的对话和伙伴之间的消息中不可用。",
     instruction: expect.stringContaining("the owner has to ask in that private conversation") };
   expect(seen.get("helper owner")![0]).toMatchObject({ status: "completed" });

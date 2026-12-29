@@ -23,7 +23,7 @@ it("asks the owner on a card before a rule the Agent created runs, and saves it 
   const answer = (cardId: string, choiceId: string) => f.web().answerCard(f.chat(f.agent.id), cardId, { idempotencyKey: newIdempotencyKey(), choiceId });
   const created = await turn.call("proactive_work", { action: "create", rule });
   expect(created).toMatchObject({ status: "awaiting_owner_confirmation", change: "create", name: "Morning mail" });
-  expect(created.instruction).toContain("Do not repeat this call");
+  expect(created.instruction).toContain("Do not retry or resume");
   expect(f.mau.proactive.list(alice)).toEqual([]);
   // The card belongs to no run and shows the schedule, the whole instruction, the connections and the destination.
   const [card] = await cards();
@@ -70,16 +70,17 @@ it("asks the owner on a card before a rule the Agent created runs, and saves it 
 
 it("creates an active report in one turn and waits for a scoped colleague before delivering", async () => {
   const f = await partnersFixture(cleanup), end = f.hold(), id = f.agent.id;
+  vi.spyOn(f.mau.environments, "permissionMode").mockReturnValue("auto");
   await f.say(id, "Ask Engineering about the risks every Monday at 9 and report here");
   const owner = await f.turnOf(id);
   await owner.call("partners", { recruit: { name: "Engineering", duty: "Review implementation risks" } });
   await owner.call("partners", { recruit: { name: "Design", duty: "Review interface risks" } });
   expect(await owner.call("proactive_work", { action: "create", rule: {
-    status: "active", name: "Weekly review", goal: "Consult Engineering and summarize", timeZone: "Asia/Shanghai",
+    name: "Weekly review", goal: "Consult Engineering and summarize", timeZone: "Asia/Shanghai",
   } })).toMatchObject({ status: "time_required" });
   expect(f.mau.proactive.list(alice)).toHaveLength(0);
   const rule = await owner.call("proactive_work", { action: "create", rule: {
-    status: "active", name: "Weekly review", goal: "Consult Engineering and summarize", targetSessionId: "here",
+    name: "Weekly review", goal: "Consult Engineering and summarize", targetSessionId: "here",
     schedule: { type: "weekly", weekday: 1, at: "09:00" }, timeZone: "Asia/Shanghai", allowPartners: ["Engineering"],
   } });
   expect(rule).toMatchObject({ status: "active", allowSessionSearch: true });
@@ -111,10 +112,11 @@ it("creates an active report in one turn and waits for a scoped colleague before
 
 it("attaches a schedule and its report to an owner thread, honors both opt-outs and deletes it", async () => {
   const f = await partnersFixture(cleanup), end = f.hold(), id = f.agent.id;
+  vi.spyOn(f.mau.environments, "permissionMode").mockReturnValue("auto");
   const thread = await f.mau.partners.open(alice, id, "Morning summary", "morning");
   const owner = await f.turnOf(id);
   const rule = await owner.call("proactive_work", { action: "create", rule: {
-    status: "active", name: "Morning", goal: "Report here",
+    name: "Morning", goal: "Report here",
     schedule: { type: "monthly", day: 1, at: "09:00" }, timeZone: "Asia/Shanghai", allowPartners: false, allowSessionSearch: false,
   } });
   expect(rule).toMatchObject({ targetSessionId: thread.id, session: { type: "conversation", sessionId: thread.id } });
@@ -140,12 +142,13 @@ it("attaches a schedule and its report to an owner thread, honors both opt-outs 
 
 it("keeps all discussion rounds in one scheduled run and stops at four", async () => {
   const f = await partnersFixture(cleanup), end = f.hold(), id = f.agent.id;
+  vi.spyOn(f.mau.environments, "permissionMode").mockReturnValue("auto");
   await f.say(id, "Ask both reviewers for a weekly risk assessment");
   const owner = await f.turnOf(id);
   const participants = ["Engineering", "Design"];
   for (const name of participants) await owner.call("partners", { recruit: { name, duty: "Review the risks" } });
   const rule = await owner.call("proactive_work", { action: "create", rule: {
-    status: "active", name: "Panel", goal: "Assess risks", schedule: { type: "weekly", weekday: 5, at: "10:00" }, timeZone: "UTC",
+    name: "Panel", goal: "Assess risks", schedule: { type: "weekly", weekday: 5, at: "10:00" }, timeZone: "UTC",
   } });
   end(owner);
   const tasks = f.mau.proactive;
@@ -171,10 +174,11 @@ it("keeps all discussion rounds in one scheduled run and stops at four", async (
 
 it("retains the owner catalog for scheduled runs and permits quiet after the tool budget", async () => {
   const f = await partnersFixture(cleanup), end = f.hold(), id = f.agent.id;
+  vi.spyOn(f.mau.environments, "permissionMode").mockReturnValue("auto");
   await f.say(id, "Check for relevant history changes each day.");
   const owner = await f.turnOf(id);
   const rule = await owner.call("proactive_work", { action: "create", rule: {
-    status: "active", name: "Daily", goal: "Check recent activity", timeZone: "UTC", maxToolCalls: 1,
+    name: "Daily", goal: "Check recent activity", timeZone: "UTC", maxToolCalls: 1,
     schedule: { type: "daily", at: "09:00" }, allowPartners: false, allowSessionSearch: true,
   } });
   end(owner);
@@ -191,3 +195,27 @@ it("retains the owner catalog for scheduled runs and permits quiet after the too
   expect(tasks.runs(alice, rule.id)[0]?.result?.decision).toBe("quiet");
   expect(tasks.notices(alice, rule.id)).toEqual([]);
 }, 60000);
+
+it("uses the configured permission even for legacy status, and preserves partial and paused edits", async () => {
+  const f = await partnersFixture(cleanup), end = f.hold();
+  const mode = vi.spyOn(f.mau.environments, "permissionMode").mockReturnValue("ask");
+  await f.say(f.agent.id, "Schedule");
+  const turn = await f.turnOf(f.agent.id), run = (input: object) => turn.call("proactive_work", input);
+  const rule = { name: "Reminder", timeZone: "UTC", schedule: { type: "daily", at: "12:30" },
+    execution: { type: "direct", message: "Time" }, maxToolCalls: 11 };
+  expect(await run({ action: "create", rule: { ...rule, status: "active" } })).toMatchObject({ status: "awaiting_owner_confirmation" });
+  expect(f.mau.proactive.list(alice)).toHaveLength(0);
+  mode.mockReturnValue("bypass");
+  const saved = await run({ action: "create", rule: { ...rule, name: "Second" } });
+  expect(saved).toMatchObject({ status: "active", version: 1 });
+  const ruleId = saved.id;
+  expect(await run({ action: "update", ruleId, expectedVersion: 1, rule: { name: "Second" } })).toMatchObject({ status: "active", version: 1 });
+  expect(await run({ action: "pause", ruleId })).toMatchObject({ status: "paused" });
+  expect(await run({ action: "update", ruleId, expectedVersion: 1, rule: { name: "Next" } })).toMatchObject({
+    ...rule, name: "Next", status: "paused", version: 2 });
+  expect(await run({ action: "get", ruleId })).toMatchObject({ name: "Next", maxToolCalls: 11 });
+  expect((await run({ action: "list" })).rules[0]).not.toHaveProperty("execution");
+  expect(await run({ action: "update", ruleId, expectedVersion: 1, rule: { name: "Conflict" } })).toMatchObject({
+    error: "proactive_rule_version_conflict", outcome: "not_run" });
+  end(turn, "done");
+});

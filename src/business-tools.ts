@@ -1,3 +1,5 @@
+import { modelCatalog, resultPage, resultRead, toolFailure, visibleResult } from "./tool-output.js";
+import { toolSchema } from "./tool-schema.js";
 import { callPending, Settlements, transition } from "./owner-questions.js";
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
@@ -24,7 +26,7 @@ export const feishuBotReadersSchema = z.array(z.union([feishuBotReaderSchema.ext
 const feishuInput = z.object({ args: z.array(z.string().max(100_000)).min(1).max(100) }).strict();
 const feishuDefinition = { name: "feishu_bot_read", timeoutMs: 90_000,
   description: "Read Feishu resources using the existing bot's permissions through the server-side official CLI. Start with args=[\"skills\",\"read\",\"lark-shared\"] and the relevant domain skill, or args=[\"--help\"]. Inspect a command with args=[\"schema\",\"drive files list\"]. Avoid the full schema catalog. Pass args without the executable, --as, --profile, shell syntax or local paths. Writes are refused. Sending replies/files in the current conversation uses the separate channel tool.",
-  inputSchema: z.toJSONSchema(feishuInput) };
+  inputSchema: toolSchema(feishuInput) };
 type BotReader = Pick<FeishuBotReader, "read">;
 // Older Codex threads may still offer removed dynamic tools.
 // Answer those calls at once instead of leaving them pending until Host's deadline.
@@ -42,7 +44,7 @@ export interface PartnerAuthority {
 export interface PartnerTools {
   definitions: NonNullable<Parameters<HostPort["start"]>[0]["tools"]>;
   context(admission: RunAdmission, input: string, sessionKey?: string): unknown;
-  sourceCall?(admission: RunAdmission, key: string, result?: unknown): void;
+  sourceCall?(admission: RunAdmission, key: string, result?: unknown, source?: string): void;
   scheduleId?(admission: RunAdmission): string | undefined;
   liveMemory?(admission: RunAdmission, sessionKey: string): { frozen: string; revision: string; text: string } | Promise<{ frozen: string; revision: string; text: string } | undefined> | undefined;
   scheduledContext?(admission: RunAdmission): ScheduledMemoryContext | Promise<ScheduledMemoryContext> | undefined;
@@ -51,6 +53,7 @@ export interface PartnerTools {
    */
   turnContext?(admission: RunAdmission, sessionId: string, tools: string[]): Promise<Record<string, unknown>>;
   inheritMemory?(source: string, target: string): void;
+  acknowledgeRoster?(session: string, digest?: string): void;
   inheritRoster?(source: string, target: string): void;
   /** Defined only for a turn a partner's message started: one that handles the message, or one that hands its result over. */
   authority?(admission: RunAdmission): PartnerAuthority | undefined;
@@ -214,11 +217,11 @@ export class BusinessHost extends SandboxHost {
   /** Site and operation approvals both complete a previously pending scheduled source call. */
   private async resolveAppCall(record: { runId: string; callId: string }, value: unknown) {
     const receiptKey = `${this.scope}:${record.runId}:${record.callId}`;
-    const receipt = this.store.get<{ hash: string }>("business_call_receipts", receiptKey);
-    if (receipt) this.store.set("business_call_receipts", receiptKey, { hash: receipt.hash, result: value });
+    const receipt = this.store.get<{ hash: string; relay?: boolean }>("business_call_receipts", receiptKey);
+    if (receipt) this.store.set("business_call_receipts", receiptKey, { hash: receipt.hash, relay: receipt.relay, result: value });
     const origin = this.store.get<{ admission?: RunAdmission }>("business_runs", `${this.scope}:${record.runId}`)?.admission;
     if (origin?.kind === "schedule") this.partner?.sourceCall?.(origin, receiptKey, value);
-    await this.deliver(record.runId, record.callId, value, true);
+    await this.deliver(record.runId, record.callId, value, !!receipt?.relay, true, true);
   }
   override async start(input: Parameters<HostPort["start"]>[0] & { admission?: RunAdmission }) {
     const { admission: supplied, ...request } = input;
@@ -264,17 +267,26 @@ export class BusinessHost extends SandboxHost {
         toolOutput = { ...toolOutput, output: JSON.stringify({ ...body, scheduledMemory }) };
       }
       // Keep the original task details (e.g. time zone and cursor) when adding per-turn data.
-      const extra = scheduledMemory && !toolOutput ? { ...told, scheduledMemory } : told;
+      const { continues, discussion, delegation, ...data } = told;
+      const extra = scheduledMemory && !toolOutput ? { ...data, scheduledMemory } : data;
+      const directive = typeof continues === "string" ? continues : undefined;
+      const supports = (this as { supportsTurnInstructions?: boolean }).supportsTurnInstructions;
+      const prefix = discussion || delegation;
+      const input = prefix ? [prefix, discussion ? discussionQuestion(request.input) ?? request.input : request.input].join("\n\n") : request.input;
+      // Native slash commands can skip context.
+      const skipsContext = /^\/[\w-]+(?:\s|$)/.test(input);
+      const rosterDigest = !skipsContext && admission?.kind !== "schedule" && typeof data.partners === "string"
+        ? createHash("sha256").update(data.partners).digest("hex") : undefined;
       const context = request.context;
       const base = context == null ? {} : typeof context === "object" && !Array.isArray(context) ? context : { data: context };
       // Consume the web command before native kernels can interpret it as a slash command of their own.
       const { attachments: _attachments, files: _files, ...metadata } = request;
       const forwarded = { ...metadata, ...(admission?.expiresAt && { deadlineAt: admission.expiresAt }),
-        ...(told.discussion ? { input: discussionQuestion(request.input) ?? request.input } : {}),
-        instructions, ...(added.length ? { tools: [...(request.tools ?? []), ...added] } : {}),
+        input, instructions: directive && !supports ? [instructions, directive].filter(Boolean).join("\n\n") : instructions,
+        ...(directive && supports && { turnInstructions: directive }), ...(added.length ? { tools: [...(request.tools ?? []), ...added] } : {}),
         ...(toolOutput ? { toolOutput } : {}),
         ...(Object.keys(extra).length ? { context: { ...base, ...extra } } : {}) };
-      return { hash, request: forwarded, sessionKey, memoryRevision: memory?.revision ?? scheduledMemory?.revision,
+      return { hash, request: forwarded, sessionKey, rosterDigest, memoryRevision: skipsContext ? undefined : memory?.revision ?? scheduledMemory?.revision,
         ...(admission ? { admission } : {}) };
     };
     let selected = requestId ? this.store.get<Awaited<ReturnType<typeof prepare>>>("business_run_requests", requestId) : undefined;
@@ -302,7 +314,7 @@ export class BusinessHost extends SandboxHost {
     }
     this.saveGrant(run.id, selected.admission);
     // Only an owner's turn has a human's input. Delivered input is a tool output, or text for a runtime that takes no tool output.
-    this.store.set("business_turn_inputs", `${this.scope}:${run.id}`, { sessionKey, requestId, memoryRevision: selected.memoryRevision, mode, sessionId: input.sessionId,
+    this.store.set("business_turn_inputs", `${this.scope}:${run.id}`, { sessionKey, requestId, rosterDigest: selected.rosterDigest, memoryRevision: selected.memoryRevision, mode, sessionId: input.sessionId,
       input: input.toolOutput ? JSON.stringify(input.toolOutput) : input.input, inputRole: delivered(selected.admission, input.toolOutput) ? "tool" : "user" });
     await this.observed(run);
     return run;
@@ -311,11 +323,11 @@ export class BusinessHost extends SandboxHost {
     const run = await super.findRun(runtimeId, requestKey);
     if (run) {
       const requestId = `${this.scope}:${runtimeId}:${requestKey}`;
-      const pending = this.store.get<{ memoryRevision?: string; request: { mode?: string; sessionId: string; input: string; instructions: string; toolOutput?: unknown }; sessionKey: string; admission?: RunAdmission }>(
+      const pending = this.store.get<{ rosterDigest?: string; memoryRevision?: string; request: { mode?: string; sessionId: string; input: string; instructions: string; toolOutput?: unknown }; sessionKey: string; admission?: RunAdmission }>(
         "business_run_requests", requestId);
       if (pending) {
         if (run.runtimeId !== runtimeId || run.sessionId !== pending.request.sessionId) throw new RouterError("business_run_scope_mismatch", 409);
-        this.store.set("business_turn_inputs", `${this.scope}:${run.id}`, { memoryRevision: pending.memoryRevision, mode: pending.request.mode, sessionKey: pending.sessionKey, requestId, sessionId: pending.request.sessionId,
+        this.store.set("business_turn_inputs", `${this.scope}:${run.id}`, { rosterDigest: pending.rosterDigest, memoryRevision: pending.memoryRevision, mode: pending.request.mode, sessionKey: pending.sessionKey, requestId, sessionId: pending.request.sessionId,
           input: pending.request.toolOutput ? JSON.stringify(pending.request.toolOutput) : pending.request.input, inputRole: delivered(pending.admission, pending.request.toolOutput) ? "tool" : "user" });
         this.saveGrant(run.id, pending.admission);
         await this.observed(run);
@@ -360,17 +372,20 @@ export class BusinessHost extends SandboxHost {
     if (run.status === "running") return;
     const key = `${this.scope}:${run.id}`;
     const grant = this.store.get<{ admission?: RunAdmission }>("business_runs", key);
-    const turn = this.store.get<{ memoryRevision?: string; mode?: string; sessionKey: string; sessionId: string; input: string; inputRole?: "user" | "tool" }>("business_turn_inputs", key);
+    const turn = this.store.get<{ rosterDigest?: string; memoryRevision?: string; mode?: string; sessionKey: string; sessionId: string; input: string; inputRole?: "user" | "tool" }>("business_turn_inputs", key);
     if (!grant?.admission || !turn || this.store.get("business_turn_observed", key)) return;
     // A retry reuses the journaled snapshot. Only acknowledge a delivered turn, once.
-    const { memoryRevision, mode, ...observed } = turn;
+    const { rosterDigest, memoryRevision, mode, ...observed } = turn;
     // Rediscovering a run restores its original inputs. The writer's later revision belongs to the run.
     const revision = this.store.get<string>("business_memory_writes", key) ?? memoryRevision;
     if (!this.store.get("business_memory_observed", key)) this.store.transaction(() => {
-      if ((run as { compacted?: boolean }).compacted || (mode === "compact" && run.status === "completed"))
+      if ((run as { compacted?: boolean }).compacted || (mode === "compact" && run.status === "completed")) {
         this.store.set("business_memory_delivery", turn.sessionKey, { refresh: true });
-      else if (revision && run.status === "completed" && !run.outcome?.outcomeUnknown)
-        this.store.set("business_memory_delivery", turn.sessionKey, { revision });
+        this.partner?.acknowledgeRoster?.(turn.sessionId);
+      } else if (run.status === "completed" && !run.outcome?.outcomeUnknown) {
+        if (revision) this.store.set("business_memory_delivery", turn.sessionKey, { revision });
+        if (rosterDigest) this.partner?.acknowledgeRoster?.(turn.sessionId, rosterDigest);
+      }
       this.store.delete("business_memory_writes", key);
       this.store.set("business_memory_observed", key, true);
     });
@@ -430,13 +445,18 @@ export class BusinessHost extends SandboxHost {
           const grantKey = `${this.scope}:${id}`;
           const grant = this.store.get<{ admission?: RunAdmission; count: number }>("business_runs", grantKey);
           let result: unknown, delivered: (() => void) | undefined;
+          const relay = call.nativeCallId?.startsWith("relay:") === true;
+          let started: { key: string; hash: string } | undefined;
           try {
+            if (grant?.admission?.expiresAt && Date.parse(grant.admission.expiresAt) <= Date.now())
+              throw new Error("business_tool_deadline_exceeded");
             const admission = this.admission(grant?.admission);
             if (!grant || !admission || call.runId !== id) throw new Error("business_tool_not_authorized");
             const productTool = this.partner?.definitions.some(d => sameTool(d, call));
             const kind = call.name === connectedAppDefinition.name ? "connectedApps" : "feishu";
             const assigned = kind === "connectedApps" && this.partner?.authority?.(admission);
-            if (productTool ? !scheduledTool(admission, call.name) : !assigned && !(admission.kind === "owner" && !admission.toolGrants) && !admission.toolGrants?.[kind]) throw new Error("business_tool_not_authorized");
+            const read = productTool && call.name === "session_search" && resultRead.safeParse(call.input);
+            if (productTool ? !(read && read.success) && !scheduledTool(admission, call.name) : !assigned && !(admission.kind === "owner" && !admission.toolGrants) && !admission.toolGrants?.[kind]) throw new Error("business_tool_not_authorized");
             if (!productTool && (kind === "connectedApps" ? !this.appReader : !this.bot)) throw new Error("business_tool_not_authorized");
             const receiptKey = `${grantKey}:${call.id}`;
             const hash = createHash("sha256").update(JSON.stringify([call.namespace ?? null, call.name, call.input])).digest("hex");
@@ -449,27 +469,26 @@ export class BusinessHost extends SandboxHost {
               if (productTool && prior.result !== undefined) delivered = () => this.partner?.delivered?.(call.name, admission, call.id);
             } else {
             // A call past its deadline is not started. One that waits for the owner is ended by its approval record above.
-            if (call.deadlineAt !== null && !(Date.parse(call.deadlineAt) > Date.now())) throw new Error("business_tool_not_authorized");
+            if (call.deadlineAt !== null && !(Date.parse(call.deadlineAt) > Date.now())) throw new Error("business_tool_deadline_exceeded");
             const scheduleKey = this.partner?.scheduleId?.(admission);
             const count = scheduleKey ? this.store.get<number>("schedule_calls", scheduleKey) ?? 0 : grant.count;
             const quiet = admission.kind === "schedule" && call.name === "proactive_work" &&
               z.object({ action: z.literal("quiet") }).strict().safeParse(call.input).success;
-            if (!quiet && admission.maxToolCalls !== undefined && count >= admission.maxToolCalls) throw new Error("business_tool_budget_exhausted");
+            // Reading the receipt of an already charged call consumes no new scheduled operation.
+            const charged = !quiet && !(read && read.success);
+            if (charged && admission.maxToolCalls !== undefined && count >= admission.maxToolCalls) throw new Error("business_tool_budget_exhausted");
             this.store.transaction(() => {
-              if (!quiet && scheduleKey) this.store.set("schedule_calls", scheduleKey, count + 1);
-              else if (!quiet && admission.maxToolCalls !== undefined) this.store.set("business_runs", grantKey, { ...grant, count: count + 1 });
-              this.store.set("business_call_receipts", receiptKey, { hash });
+              if (charged && scheduleKey) this.store.set("schedule_calls", scheduleKey, count + 1);
+              else if (charged && admission.maxToolCalls !== undefined) this.store.set("business_runs", grantKey, { ...grant, count: count + 1 });
+              this.store.set("business_call_receipts", receiptKey, { hash, relay });
             });
+            started = { key: receiptKey, hash };
             if (productTool) {
-              const read = call.name === "session_search" && z.object({ action: z.literal("read"),
-                sessionId: z.string().startsWith("result:"), textOffset: z.number().int().nonnegative().default(0) }).safeParse(call.input);
               if (read && read.success) {
                 const { sessionId, textOffset } = read.data;
                 const receipt = this.store.get<{ result?: unknown }>("business_call_receipts", `${grantKey}:${sessionId.slice(7)}`);
-                const text = JSON.stringify(receipt?.result);
-                const end = textOffset + 32_768;
-                result = text ? { text: text.slice(textOffset, end), ...(end < text.length && { nextOffset: end }) }
-                  : { isError: true, error: "result_not_found" };
+                result = receipt?.result === undefined ? { isError: true, error: "result_not_found" }
+                  : resultPage(JSON.stringify(visibleResult(receipt.result, true)), textOffset);
               } else result = await this.partner!.execute(call.name, call.input, admission, call.id, id);
               if (call.name === "memory" && result && typeof result === "object" && "done" in result && result.done) {
                 const turn = this.store.get<{ sessionKey: string }>("business_turn_inputs", grantKey);
@@ -479,9 +498,9 @@ export class BusinessHost extends SandboxHost {
               delivered = () => this.partner?.delivered?.(call.name, admission, call.id);
             } else if (call.name === connectedAppDefinition.name) {
               const parsed = connectedAppInput.safeParse(call.input);
-              if (!this.appReader || !parsed.success) throw new Error("business_tool_not_authorized");
+              if (!parsed.success) throw parsed.error;
               const tracked = admission.kind === "schedule" && parsed.data.action === "call";
-              if (tracked) this.partner?.sourceCall?.(admission, receiptKey);
+              if (tracked) this.partner?.sourceCall?.(admission, receiptKey, undefined, hash);
               try { result = await this.connectedApp(parsed.data, admission, call); }
               catch (error) {
                 if (tracked) this.partner?.sourceCall?.(admission, receiptKey, error);
@@ -490,21 +509,17 @@ export class BusinessHost extends SandboxHost {
               if (tracked && result !== WAITING) this.partner?.sourceCall?.(admission, receiptKey, result);
             } else {
               const parsed = feishuInput.safeParse(call.input);
-              if (!this.bot || !parsed.success) throw new Error("invalid_business_arguments");
-              result = await this.bot.read(parsed.data.args);
+              if (!parsed.success) throw parsed.error;
+              result = await this.bot!.read(parsed.data.args);
             }
-            this.store.set("business_call_receipts", receiptKey, result === WAITING ? { hash, approval: true } : { hash, result });
+            this.store.set("business_call_receipts", receiptKey, result === WAITING ? { hash, relay, approval: true } : { hash, relay, result });
             }
           } catch (error) {
-            const known = error instanceof Error && ["business_tool_not_authorized", "business_call_changed", "business_tool_budget_exhausted", "invalid_business_arguments", "feishu_write_requires_owner_approval", "proactive_owner_admission_required"].includes(error.message);
-            // The model is told only that the tool is unavailable; the operator's log has the cause, never the tool's input.
-            if (!known) process.stderr.write(JSON.stringify({ event: "mau.tool_failed", runId: id, tool: call.name,
-              name: error instanceof Error ? error.name : typeof error, message: error instanceof Error ? error.message : String(error) }) + "\n");
-            result = { isError: true, error: known ? (error as Error).message
-                : call.name === connectedAppDefinition.name ? "connected_app_unavailable" : this.partner?.definitions.some(d => d.name === call.name) ? "partner_tool_unavailable" : "feishu_read_unavailable" };
+            result = toolFailure(call.name, error);
+            if (started) this.store.set("business_call_receipts", started.key, { hash: started.hash, relay, result });
           }
           // A write awaiting the owner keeps its Host call pending; the approval card resolves it.
-          if (result !== WAITING) { await this.deliver(id, call.id, result); delivered?.(); }
+          if (result !== WAITING) { await this.deliver(id, call.id, result, relay, call.name === "connected_apps" || call.name === "feishu_bot_read"); delivered?.(); }
         })().finally(() => this.pending.delete(pendingKey));
         this.pending.set(pendingKey, operation);
       }
@@ -537,16 +552,26 @@ export class BusinessHost extends SandboxHost {
     await this.siteWork.waitFor(`${this.scope}:${runId}:`);
     await this.approvals?.waitFor(runId);
   }
-  private async deliver(runId: string, callId: string, result: unknown, tolerateClosed = false) {
+  private async deliver(runId: string, callId: string, result: unknown, relay: boolean, connector: boolean, tolerateClosed = false) {
     const images = result && typeof result === "object" && Array.isArray((result as Record<string, unknown>)[IMAGE_ITEMS])
       ? (result as Record<string, unknown>)[IMAGE_ITEMS] as string[] : [];
-    const { [IMAGE_ITEMS]: _images, ...visible } = result && typeof result === "object" && !Array.isArray(result) ? result as Record<string, unknown> : { value: result };
-    const body = result && typeof result === "object" && !Array.isArray(result) ? visible : result;
+    const body = visibleResult(result, connector, relay);
     let text = JSON.stringify(body);
-    if (Buffer.byteLength(text) > 1_000_000) {
-      // The immutable receipt precedes delivery. Read pages only within this run's grant.
-      text = JSON.stringify({ reference: "result:" + callId, bytes: Buffer.byteLength(text),
-        instruction: "In this run use session_search with action=read, sessionId=reference and textOffset=nextOffset for each following page." });
+    const bytes = Buffer.byteLength(text);
+    if (!relay && bytes > 100_000) {
+      const preview = resultPage(text, 0, 2048).text;
+      let path: string | undefined;
+      if ((this as { supportsTemporaryResults?: boolean }).supportsTemporaryResults) {
+        try {
+          const file = await this.http.request("/v1/runs/" + encodeURIComponent(runId) + "/result-file", { body: { content: text } });
+          path = z.string().regex(/^\.agent-host\/results\/[a-f0-9-]+\.json$/).parse(file.path);
+        } catch { /* Hosts without writable files still serve the same-run receipt. */ }
+      }
+      const meta = { bytes, preview, ...(body && typeof body === "object" && "isError" in body && body.isError
+        ? { isError: true, outcome: "outcome" in body ? body.outcome : "unknown" } : {}) };
+      text = JSON.stringify(path ? { ...meta, path, instruction: "Read or search the JSON file in your workspace during this turn." }
+        : { ...meta, reference: "result:" + callId,
+          instruction: "In this run use session_search with action=read, sessionId=reference and textOffset=0, then follow nextOffset." });
     }
     const value = toolEnvelope(body, text, images);
     try { await super.resolve(runId, callId, value); }
@@ -581,7 +606,7 @@ export class BusinessHost extends SandboxHost {
     if (input.action === "tools") {
       const catalog = blocked.length && !connections.length ? { status: "completed", tools: [] } : agentCatalog(await read(input), browser);
       if (!catalog || typeof catalog !== "object" || Array.isArray(catalog)) return catalog;
-      return { ...catalog, ...(unavailable.length ? { unavailableHere: unavailable } : {}) };
+      return { ...modelCatalog(catalog, input.name), ...(unavailable.length ? { unavailableHere: unavailable } : {}) };
     }
     const refused = blocked.find(id => input.name?.startsWith(`${id.replaceAll("-", "_")}__`));
     if (refused) return ownerPrivateRefusal(refused);

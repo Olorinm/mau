@@ -22,7 +22,7 @@ function fixture() {
   const store = new DurableStore(":memory:", "model-visible"); cleanup.push(() => store.close());
   const directory = join(root, "memories");
   const memory = new PartnerContext(store, () => {}, { directory });
-  const tools = new NativePartnerTools(owner, agentId, noPartners, memory, {} as ProactiveWork, true);
+  const tools = new NativePartnerTools(owner, agentId, noPartners, memory, {} as ProactiveWork, true, { miniApps: {} as never });
   const requests: any[] = [];
   const http = new class extends ServiceHttp {
     override async request(path: string, options: any = {}): Promise<any> {
@@ -60,16 +60,23 @@ it("keeps tool schemas portable and private context out of stable definitions", 
   await start("degraded");
   const [empty, blocked, degraded] = f.requests;
   expect(empty.tools.map((tool: { name: string }) => tool.name)).toEqual(
-    ["feishu_bot_read", "connected_apps", "partners", "threads", "memory", "session_search", "proactive_work"]);
+    ["feishu_bot_read", "connected_apps", "partners", "threads", "memory", "session_search", "proactive_work", "apps"]);
   expect(empty.instructions).toBe("Stable role");
   const schedule = empty.tools.find((tool: { name: string }) => tool.name === "proactive_work");
+  expect(schedule.inputSchema.properties.rule.properties).not.toHaveProperty("status");
+  expect(schedule.inputSchema.properties.rule.required ?? []).toEqual([]);
+  for (const { inputSchema } of empty.tools) {
+    expect(inputSchema).toMatchObject({ type: "object" });
+    expect(inputSchema).not.toHaveProperty("$schema");
+    expect(JSON.stringify(inputSchema)).not.toContain(String(Number.MAX_SAFE_INTEGER));
+  }
   expect(schedule.inputSchema.properties.rule.properties).toHaveProperty("allowSessionSearch");
   expect(schedule.inputSchema.properties.rule.properties).toHaveProperty("allowPartners");
   const partners = empty.tools.find((tool: { name: string }) => tool.name === "partners");
   const fields = partners.inputSchema.properties;
   expect(partners.inputSchema).toMatchObject({ minProperties: 1, maxProperties: 1, additionalProperties: false });
   expect(Object.keys(fields)).toEqual(["roster", "recruit", "configure", "message", "discuss", "dismiss"]);
-  expect(Object.keys(fields.roster.properties)).toEqual(["includeDismissed", "options"]);
+  expect(Object.keys(fields.roster.properties)).toEqual(["name", "includeDismissed", "options"]);
   expect(Object.keys(fields.recruit.properties)).toEqual(["name", "duty", "kernel", "model", "effort", "permissionMode"]);
   expect(Object.keys(fields.configure.properties)).toEqual(["name", "permissionMode"]);
   expect(Object.keys(fields.dismiss.properties)).toEqual(["name"]);
@@ -102,6 +109,8 @@ it("keeps tool schemas portable and private context out of stable definitions", 
     instructions: [empty.instructions, blocked.instructions, degraded.instructions],
     scheduledMemory: [scheduled, screened, f.memory.scheduledContext(owner, agentId).text],
   };
+  // Measure the definitions sent with every turn, without provider wrappers.
+  expect(seen.tools.reduce((bytes: number, tool: unknown) => bytes + Buffer.byteLength(JSON.stringify(tool)), 0)).toBeLessThan(19_000);
   expect(JSON.stringify(degraded.tools)).toBe(JSON.stringify(empty.tools));
   // Partner names travel with the turn, outside the stable tool descriptions.
   expect(JSON.stringify(seen)).not.toContain("korea-trip");

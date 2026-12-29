@@ -145,6 +145,14 @@ it("drives a Mau service behind its edge: partners, chat, memory, connectors and
 
   // The API reference and a direct call.
   const reference = await ok("api");
+  expect((await ok("--help")).help).not.toContain("mau partner list");
+  expect((await ok("partner", "list", "--help")).help).not.toContain("mau partner create");
+  expect((await ok("help", "partner", "list")).help).toContain("mau partner list");
+  expect(reference.routes.some((r: any) => "body" in r)).toBe(false);
+  const description = await ok("api", "PUT", "/_mau/v1/agents/:id/connectors", "--describe");
+  expect(description.body).toHaveProperty("properties.connections");
+  expect((await ok("api", "--full")).routes).toContainEqual(description);
+  expect((await mau("api", "DELETE", "/_mau/v1/no-such-route", "--describe")).error).toMatchObject({ error: "route_not_found" });
   expect(reference.routes).toContainEqual(expect.objectContaining({ method: "PUT", path: "/_mau/v1/agents/:id/connectors" }));
   expect((await ok("api", "GET", `/_mau/v1/agents/${f.agent.id}/connectors`))).toEqual({ connections: [] });
   expect(await ok("api", "PUT", `/_mau/v1/agents/${f.agent.id}/connectors`, "--data", JSON.stringify({ connections: ["alice-gmail"] }))).toEqual({ connections: ["alice-gmail"] });

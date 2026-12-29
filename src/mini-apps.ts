@@ -1,3 +1,4 @@
+import { toolSchema } from "./tool-schema.js";
 import { randomUUID } from "node:crypto";
 import { RouterError, type HostCall } from "@agent-router/server";
 import { z } from "zod";
@@ -27,10 +28,13 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("data"), id, record: dataAction }).strict(),
 ]);
 export const appCall = z.object({ version, name: z.string().min(1).max(64), arguments: z.record(z.string(), z.unknown()).default({}) }).strict();
-export const miniAppTool = { name: "apps", description: "Build, update or delete a private HTML app for the owner or work with its versioned records. Read action=guide first. Declare exact assigned connector method names.", inputSchema: z.toJSONSchema(input), timeoutMs: 60_000 };
+export const miniAppTool = { name: "apps", description: "Build, update or delete a private HTML app for the owner or work with its versioned records. Read action=guide first. Declare exact assigned connector method names.", inputSchema: toolSchema(z.strictObject({
+  action: z.enum(input.options.map(option => option.shape.action.value)), id: id.optional(), version: version.optional(),
+  ...page.partial().shape, record: dataAction.optional(),
+})), timeoutMs: 60_000 };
 const guide = `# MAU apps
 Call apps with action=create, name, a complete single HTML document and methods (use [] for no connectors).
-Use connected_apps action=tools for exact names. Declare each as {connectionId,name}. Never include secrets.
+Use connected_apps action=tools for exact names and add name for the full input schema. Declare each as {connectionId,name}. Never include secrets.
 Return the app name and URL. For edits use action=get with id, then update with id, version and all three fields.
 To permanently delete an app and all its records when the owner asks, use action=delete with id and version.
 Use inline CSS and JavaScript only. No network, cookies, persistent browser storage or server code.

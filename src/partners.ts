@@ -1,3 +1,4 @@
+import { toolSchema, invalidInput } from "./tool-schema.js";
 import type { PartnerRefusal } from "./refusal-codes.js";
 import { WakeLoop } from "./wake.js";
 import { fileCapabilities, fileType } from "./partner-files.js";
@@ -44,7 +45,7 @@ const MESSAGES = "partner_messages", RETURNS = "partner_returns", CURSORS = "par
 /** How often the contexts that have grown large and cold are looked for. */
 const RETIRE_MS = 5 * 60_000;
 /** The sessions one call of session_search lists by default, and how many recent sessions roster shows per partner. */
-const LISTED_SESSIONS = 20, RECENT_SESSIONS = 3;
+const LISTED_SESSIONS = 20;
 /** A partner's threads one page of the owner's list holds, and how many of the ones something happened in last come with the first. */
 const THREAD_PAGE = 60, ACTIVE_THREADS = 60;
 /** Results handed to a sender in one turn. */
@@ -106,9 +107,9 @@ const fileInput = z.union([
   z.strictObject({ attachmentId: z.string().regex(/^at_[0-9A-Z]{26}$/).describe("A file already available in this conversation.") }),
 ]);
 const messageInput = z.strictObject({
-  attachments: z.array(fileInput).min(1).max(16).optional().describe("Files to send. Use one path or attachmentId per entry. Text may be empty. Check roster files before external delivery."),
+  attachments: z.array(fileInput).min(1).max(16).optional().describe("Files to send. Use one path or attachmentId per entry. Text may be empty. See roster by name for file limits."),
   to: name.min(1).describe("Current partner name from the roster."),
-  text: z.string().optional().describe("Self-contained body for external partners. For internal partners, fill only when needed (e.g., key context missing from the owner's words, details the owner asked to convey, or verified paths/facts)."),
+  text: z.string().optional().describe("Self-contained for external partners. Internally add only missing context."),
   forwardOwner: z.boolean().optional().describe("Include the owner's exact words. Defaults to true internally and false for external partners."),
   session: z.string().max(160).optional().describe("For related work, reuse the session you opened at the recipient. Omit for a new topic."),
   title: topicTitle,
@@ -127,13 +128,14 @@ function oneOperation<T extends z.ZodRawShape>(shape: T) {
 }
 export const partnersInput = oneOperation({
   roster: z.strictObject({
+    name: name.min(1).optional().describe("One partner with settings and file limits."),
     includeDismissed: z.boolean().optional().describe("Also list dismissed partners."),
     options: z.boolean().optional().describe("Include kernel, model, effort and permission mode choices."),
-  }).optional().describe("Check duties, status, recent sessions and pending replies."),
+  }).optional().describe("List duties, availability and pending replies."),
   recruit: recruitInput.optional().describe("Create or restore a partner. Check roster with options=true for available settings."),
   configure: z.strictObject({ name: name.min(1), permissionMode }).optional().describe("Change a direct recruit's approval mode."),
-  message: messageInput.optional().describe("Send work to a partner. Finish independent work and end your turn. Report the reply to the owner when it arrives."),
-  discuss: discussInput.optional().describe("Start with participants or continue with discussionId alone. End your turn and wait for replies or timeouts."),
+  message: messageInput.optional().describe("Send work to one partner."),
+  discuss: discussInput.optional().describe("Start with participants or continue with discussionId alone."),
   dismiss: z.strictObject({ name: name.min(1) }).optional().describe("Archive a partner at the owner's request."),
 });
 const openingInput = z.object({
@@ -153,8 +155,8 @@ export const threadsInput = oneOperation({
 
 export const collaborationTools = [
   // One tool call can stage a full batch and run file checks with independent deadlines.
-  { name: "partners", description: PARTNERS_DESCRIPTION, inputSchema: z.toJSONSchema(partnersInput), timeoutMs: 600_000 },
-  { name: "threads", description: THREADS_DESCRIPTION, inputSchema: z.toJSONSchema(threadsInput), timeoutMs: 30_000 },
+  { name: "partners", description: PARTNERS_DESCRIPTION, inputSchema: toolSchema(partnersInput), timeoutMs: 600_000 },
+  { name: "threads", description: THREADS_DESCRIPTION, inputSchema: toolSchema(threadsInput), timeoutMs: 30_000 },
 ];
 
 interface RecruitRecord { owner: string; name: string; by: Party; at: string; agentId?: string; createdId?: string; permissionMode?: PermissionMode }
@@ -489,7 +491,7 @@ export class Partners {
 
   async executeThread(admission: RunAdmission, raw: unknown): Promise<unknown> {
     const parsed = threadsInput.safeParse(raw);
-    if (!parsed.success) return { isError: true, error: "threads_invalid_input", issues: parsed.error.issues };
+    if (!parsed.success) return invalidInput("threads_invalid_input", parsed.error);
     try {
       const turn = this.turn(admission);
       if (!turn) throw new PartnerError("partner_tool_not_authorized");
@@ -525,8 +527,8 @@ export class Partners {
       if (!scheduledTool(admission, "partners") || admission.kind === "schedule" && !(roster || message || discuss))
         throw new PartnerError("partner_tool_not_authorized");
       if (roster && admission.kind === "schedule") return { partners: this.summary(admission.owner, false)
-        .filter(p => p.id !== admission.agentId && this.permitted(admission, p.id, p.name)).map(({ name, duty }) => ({ name, duty })) };
-      if (roster) return await this.roster(admission, roster.includeDismissed ?? false, roster.options ?? false);
+        .filter(p => p.id !== admission.agentId && (!roster.name || p.name === roster.name) && this.permitted(admission, p.id, p.name)).map(({ name, duty }) => ({ name, duty })) };
+      if (roster) return await this.roster(admission, roster.includeDismissed ?? false, roster.options ?? false, roster.name);
       if (turn.kind === "message") throw new PartnerError("partner_layer_limit", { instruction:
         "This turn handles a partner's message. Only roster is available. If another partner is needed, say so in your answer." });
       if ((configure || recruit?.permissionMode !== undefined) && turn.kind !== "owner")
@@ -552,8 +554,8 @@ export class Partners {
       if (error instanceof z.ZodError) {
         const [operation, field] = error.issues[0]?.path ?? [];
         if (operation === "recruit" && (field === "name" || field === "duty"))
-          return { isError: true, error: "partner_" + field + "_invalid", issues: error.issues };
-        return { isError: true, error: "partners_invalid_input", issues: error.issues };
+          return invalidInput("partner_" + field + "_invalid", error);
+        return invalidInput("partners_invalid_input", error);
       }
       throw error;
     }
@@ -613,14 +615,14 @@ export class Partners {
   }
   private external(owner: string, agentId: string) { return this.port.presence(owner, agentId)?.external === true; }
   /** The owner's partners with their settings, activity and what waits at each: the roster, and the owner's list. */
-  async list(owner: string, includeDismissed = true) {
+  async list(owner: string, includeDismissed = true, only?: string) {
     const waiting = this.outstanding(owner, ["sending", "running"]);
     const approvals = this.store.entriesByStatus<{ agentId: string; desk?: unknown }>("connector_approvals", ["pending"]).map(entry => entry.value).filter(record => record.desk);
     const cards = this.openCards(owner);
     const recruits = new Map(this.store.entries<{ owner: string; agentId?: string; by: Party; at: string }>(RECRUITS)
       .map(entry => entry.value).filter(record => record.owner === owner && record.agentId).map(record => [record.agentId, record]));
     const names = new Map(this.partners(owner).map(agent => [agent.id, agent.name]));
-    return Promise.all(this.summary(owner, includeDismissed).map(async partner => {
+    return Promise.all(this.summary(owner, includeDismissed).filter(p => !only || only === p.name).map(async partner => {
       const work = await this.port.sessions(owner, partner.id).catch(() => undefined);
       const settings = work?.defaultSettings() ?? {} as Record<string, unknown>;
       // Router runs the turns of an agent on the owner's computer without Mau's Host, so its open runs are read from Router.
@@ -638,47 +640,35 @@ export class Partners {
     }));
   }
   /** Who the partners are, how each one is doing and what waits; with `options`, also available kernels, models, efforts and permissionModes. */
-  private async roster(admission: RunAdmission, includeDismissed: boolean, options: boolean) {
-    const self = this.self(admission), owner = admission.owner, working = this.working(owner);
-    const names = new Map(this.partners(owner).map(agent => [agent.id, agent.name]));
-    const mine = this.outstanding(owner, ["sending", "running", "settled", "returning"]).filter(message => message.from.agentId === self.agentId);
-    const asked = new Set(this.openCards(owner).map(card => card.messageId));
-    const partners = (await this.list(owner, includeDismissed)).filter(partner => partner.id !== self.agentId);
-    const files = new Map(await Promise.all(partners.filter(p => p.external).map(async p =>
-      [p.id, await this.port.fileCapabilities?.(p.id) ?? fileCapabilities()] as const)));
-    const recentFor = (partnerId: string) => {
-      const seen = new Map<string, PartnerSession>();
-      const openedByMe = (id: string) => {
-        const s = this.sessions.get(id);
-        return s?.owner === owner && s.agentId === partnerId && s.startedBy.agentId === self.agentId ? s : undefined;
-      };
-      for (const id of working) { const s = openedByMe(id); if (s && seen.size < RECENT_SESSIONS) seen.set(s.id, s); }
-      for (const u of this.sessions.uses(partnerId, 50)) { const s = openedByMe(sessionOf(u.sessionId)); if (s && seen.size < RECENT_SESSIONS) seen.set(s.id, s); }
-      if (seen.size < RECENT_SESSIONS) {
-        for (const s of this.sessions.began(owner, partnerId, RECENT_SESSIONS, { startedBy: self.agentId })) {
-          if (seen.size >= RECENT_SESSIONS) break;
-          seen.set(s.id, s);
-        }
-      }
-      return [...seen.values()].map(s => ({ id: s.id, title: s.title, state: working.has(s.id) ? "working" : "idle" }));
-    };
-    return {
-      you: { name: self.name, duty: self.duty ?? null },
-      partners: partners.map(({ id, sharesEnvironmentOf, ...partner }) => {
-        const recent = this.singleConversation(owner, id) || partner.status === "dismissed" ? [] : recentFor(id);
-        return { ...partner, ...(partner.external && { files: files.get(id) }), ...(partner.external && !this.singleConversation(owner, id) ? { partnerSessions: true } : {}),
-          // The model reads names. Each member keeps its place, so a roster reads as it did before.
-          ...(partner.recruitedBy ? { recruitedBy: partner.recruitedBy.name } : {}),
-          model: partner.model ?? "default", effort: partner.effort ?? "default",
-          ...(sharesEnvironmentOf ? { sharesEnvironmentOf: names.get(sharesEnvironmentOf) ?? "another partner" } : {}),
-          ...(recent.length ? { recentSessions: recent } : {}) };
-      }),
-      waitingForReplies: mine.map(message => ({ messageId: message.id, to: message.to.name, sentAt: message.createdAt,
+  private async roster(admission: RunAdmission, includeDismissed: boolean, options: boolean, name?: string) {
+    const self = this.self(admission), owner = admission.owner, holder = this.port.environmentHolder(self.agentId);
+    const outstanding = this.outstanding(owner, ["sending", "running", "settled", "returning"]);
+    const mine = outstanding.filter(message => message.from.agentId === self.agentId);
+    const cards = this.openCards(owner), asked = new Set(cards.map(card => card.messageId));
+    const approvals = this.store.entriesByStatus<{ agentId: string; desk?: unknown }>("connector_approvals", ["pending"])
+      .map(entry => entry.value).filter(record => record.desk);
+    const detail = name && (await this.list(owner, includeDismissed, name))[0];
+    const rows = this.summary(owner, includeDismissed).filter(p => p.id !== self.agentId && (!name || p.name === name));
+    const partners = await Promise.all(rows.map(async ({ id, ...partner }) => {
+      const files = partner.external && (await this.port.fileCapabilities?.(id) ?? fileCapabilities());
+      const busy = !detail && partner.external && partner.status === "idle" &&
+        (await this.port.sessions(owner, id).catch(() => undefined))?.hasActiveRuns();
+      const messages = outstanding.filter(m => m.to.agentId === id && ["sending", "running"].includes(m.status)).length;
+      const count = approvals.filter(a => a.agentId === id).length + cards.filter(c => c.agentId === id).length;
+      return { ...partner, ...(busy && { status: "working" }), ...(detail && { status: detail.status, kernel: detail.kernel,
+        model: detail.model, effort: detail.effort, permissionMode: detail.permissionMode, lastActivityAt: detail.lastActivityAt,
+        recruitedBy: detail.recruitedBy?.name, recruitedAt: detail.recruitedAt, dismissedAt: detail.dismissedAt }),
+        ...(messages || count ? { waiting: { messages, approvals: count } } : {}),
+        ...(files ? { files: detail ? files : { send: files.send }, ...(!this.singleConversation(owner, id) && { partnerSessions: true }) }
+          : { sharedWorkspace: !!holder && holder === this.port.environmentHolder(id) }) };
+    }));
+    return { partners,
+      ...(mine.length && { waitingForReplies: mine.map(message => ({ messageId: message.id, to: message.to.name, sentAt: message.createdAt,
         state: message.status === "settled" || message.status === "returning" ? "answered, on its way to you"
-          : asked.has(message.id) ? "waiting for the owner's approval" : "not answered yet" })),
-      ...(asked.size ? { ownerApprovalNote: OWNER_APPROVAL } : {}),
-      ...(partners.some(partner => partner.external) ? { externalNote: EXTERNAL_PARTNERS } : {}),
-      ...(options ? { recruit: await this.recruitChoices(owner, self.agentId) } : {}),
+          : asked.has(message.id) ? "waiting for the owner's approval" : "not answered yet" })) }),
+      ...(mine.some(message => asked.has(message.id)) && { ownerApprovalNote: OWNER_APPROVAL }),
+      ...(partners.some(partner => partner.external) && { externalNote: EXTERNAL_PARTNERS }),
+      ...(options && { recruit: await this.recruitChoices(owner, self.agentId) }),
     };
   }
   /** The kernels, models and efforts a recruit of this partner may name. */
@@ -1342,10 +1332,17 @@ export class Partners {
     const base = { status: "sent", messageId: message.id, to: message.to.name,
       ...(session ? { session: session.id, title: session.title } : {}) };
     const presence = this.port.presence(message.owner, message.to.agentId);
-    return { ...base, expectsReply: true, ...(presence?.external && presence.state !== "ready" ? { next: NEXT.offline } : {}) };
+    // Keep this reminder in both the base instructions and the receipt. The sender must yield for asynchronous replies.
+    return { ...base, expectsReply: true, instruction: "End this turn after sending. Report the reply when it arrives.", ...(presence?.external && presence.state !== "ready" ? { next: NEXT.offline } : {}) };
   }
 
   // ---- What each turn is shown ----
+
+  acknowledgeRoster(owner: string, self: string, session: string, digest?: string) {
+    const key = [owner, self, session].join(":");
+    if (digest) this.store.set(SENT_ROSTER, key, { digest });
+    else this.store.delete(SENT_ROSTER, key);
+  }
 
   /** The branch has read the source's roster. A later change in either session is independent. */
   inheritRoster(owner: string, self: string, source: string, target: string) {
@@ -1364,7 +1361,7 @@ export class Partners {
       ? this.recoveredContext(owner, self, session, sessionKey) : undefined;
     const continued = session ? this.sessions.continuation(self, session, admission.reference, recovery) : undefined;
     const instructions: { delegation?: string; continues?: string; discussion?: string } = {};
-    if (continued) instructions.continues = continuedText(continued.earlier, this.sessions.get(continued.sessionId)?.title, !!continued.renewal);
+    if (continued) instructions.continues = continuedText(continued.earlier, !!continued.renewal);
     if (!hasPartners || turn.kind === "message") return instructions;
     if (turn.kind === "owner") {
       const chat = await this.ownerConversation(admission, true).catch(() => undefined);
@@ -1386,7 +1383,6 @@ export class Partners {
     if (key) {
       const digest = createHash("sha256").update(partners).digest("hex");
       if (sent && sent.digest === digest) return instructions;
-      this.store.set(SENT_ROSTER, key, { digest });
     }
     return { ...instructions, partners };
   }

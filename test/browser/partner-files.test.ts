@@ -125,7 +125,9 @@ it.skipIf(!process.env.CLAUDE_CHANNEL_ROOT).each(["unguarded", "guarded", "messa
       });
       return JSON.parse(result.contentItems[0].text);
     };
-    const rosterFiles = async () => (await call({ roster: {} })).partners.find((p: any) => p.id === id || p.name === "Remote").files;
+    const remoteFiles = async (roster: { name?: string }) => (await call({ roster })).partners.find((p: any) => p.name === "Remote").files;
+    expect(await remoteFiles({})).toEqual({ send: false });
+    const rosterFiles = () => remoteFiles({ name: "Remote" });
     expect(await rosterFiles()).toMatchObject({ send: false, receive: false });
     const settings = await fetch(f.base + "/_mau/v1/agents/" + id + "/files", {
       method: "PATCH",

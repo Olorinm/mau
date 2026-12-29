@@ -16,7 +16,7 @@ async function recruit(turn: Turn) {
   for (const name of participants) await turn.call("partners", { recruit: { name, duty: "Evaluate designs" } });
 }
 
-it("only signals /discuss for that web turn even when the roster is unchanged", async () => {
+it("expands /discuss once and retries the roster after a native slash command", async () => {
   const f = await partnersFixture(cleanup), id = f.agent.id;
   f.respond(async turn => {
     if (turn.text === "prepare") await recruit(turn);
@@ -30,9 +30,11 @@ it("only signals /discuss for that web turn even when the roster is unchanged", 
   const [, plain, command, followup] = f.turns;
   expect(plain!.text).toBe(inputs[1]);
   expect(plain!.told.discussion).toBeUndefined();
-  expect(command!.text).toBe(question);
-  expect(command!.told.partners).toBeUndefined();
-  expect(command!.told.discussion).toContain("discuss operation of partners");
+  expect(command!.text.endsWith(question)).toBe(true);
+  expect(command!.told.partners).toBe(plain!.told.partners);
+  expect(followup!.told.partners).toBeUndefined();
+  expect(command!.told.discussion).toBeUndefined();
+  expect(command!.text).toContain("discuss operation of partners");
   expect(followup!.told.discussion).toBeUndefined();
 }, 30000);
 

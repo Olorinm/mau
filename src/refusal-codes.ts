@@ -77,3 +77,18 @@ export type MemoryRefusal =
   | "memory_undo_conflict"
   | "memory_unsafe_content"
   | "memory_write_failed";
+
+/** Service tool refusals safe to disclose in a model result. Never pass through exception messages. */
+export const toolRefusals = [
+  "business_tool_not_authorized", "business_call_changed", "business_tool_budget_exhausted", "business_tool_deadline_exceeded",
+  "invalid_business_arguments", "feishu_write_requires_owner_approval", "partner_tool_not_authorized", "partner_tool_unknown",
+  "proactive_owner_admission_required", "scheduled_run_required", "session_search_unavailable", "rule_required",
+  "rule_id_required", "rule_and_version_required", "agent_goal_required", "task_schedule_required", "schedule_time_in_past",
+  "invalid_schedule_target", "thread_requires_web", "scheduled_session_busy", "proactive_rule_completed",
+  "proactive_notify_channel_not_found", "proactive_connection_not_assigned", "proactive_skill_not_available",
+  "not_available_for_external_partner", "app_version_conflict", "app_method_not_granted", "app_not_found", "app_value_invalid",
+  "precheck_source_not_granted", "proactive_authorization_required", "proactive_daily_budget_exhausted",
+  "proactive_owner_confirmation_limit", "proactive_owner_confirmation_unavailable", "proactive_rule_has_active_run",
+  "proactive_rule_limit", "proactive_rule_not_found", "proactive_rule_version_conflict", "schedule_next_occurrence_unavailable",
+] as const;
+export type ToolRefusal = typeof toolRefusals[number];

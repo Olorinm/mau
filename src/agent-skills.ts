@@ -6,11 +6,10 @@ import type { SandboxFiles } from "./browser-relay.js";
 /**
  * How an Agent learns the connectors of its environment, the same on every kernel.
  *
- * The connectors' official skills (`agent-browser`, `lark-*`, `gws-*`) are installed by the environment's own
+ * Feishu instructions are discoverable via lark-cli skills read. The other official skills are installed by the environment's own
  * installer into each kernel's skill directory, for the groups the environment's connections cover. The official CLIs
  * they describe (`gws`, `lark-cli`, `agent-browser`) are shell commands that relay to the connector through Agent
- * Host, which finds the running session the shell belongs to. Mau writes no guide of its own and puts none in a tool:
- * a kernel reads its skills where it always does. Credentials and approvals stay with Mau and the connector service.
+ * Host, which finds the running session the shell belongs to. Credentials and approvals stay with Mau and the connector service.
  */
 const RELAY_CLIENT = "/opt/agent-host/node_modules/@olorinm/agent-host/dist/service/relay-cli.js";
 const MARKER = "Installed by Mau";
@@ -252,7 +251,7 @@ export class AgentSkills {
     const key = `official:${binding}`, selection = JSON.stringify([revision, groups]);
     if (this.synced.get(key) === selection) return;
     this.synced.delete(key);
-    const run = await (await files()).exec(["sh", "-c", OFFICIAL_INSTALL, "mau-skills", ...groups.filter(group => group !== "mail")]);
+    const run = await (await files()).exec(["sh", "-c", OFFICIAL_INSTALL, "mau-skills", ...groups.filter(group => group !== "mail" && group !== "lark")]);
     if (run.exitCode !== 0) throw new Error("official_skills_installer_failed");
     // Missing bundles leave no receipt, so a later run retries after provisioning or an upgrade.
     if (run.stdout.trim().split("\n").at(-1) === "installed") {

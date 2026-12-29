@@ -69,8 +69,8 @@ it("recruits a partner for the owner's topic, hands it the request and brings it
   const trip = await f.until(() => f.partner("korea-trip"), "recruit");
   const work = await f.turnOf(trip.id);
   // The roster is who the partners are and what waits. Recruit/configure choices come when options=true.
-  expect(seen.plain).toEqual({ you: { name: "helper", duty: null }, partners: [], waitingForReplies: [] });
-  expect(seen.roster).toMatchObject({ you: { name: "helper", duty: null }, partners: [], waitingForReplies: [],
+  expect(seen.plain).toEqual({ partners: [] });
+  expect(seen.roster).toMatchObject({ partners: [],
     recruit: { kernels: ["codex"], efforts: ["low", "high"], yours: { kernel: "codex", model: "large", effort: "default" },
       models: [{ id: "large", label: "Large", efforts: ["low", "high"] }, { id: "small", label: "Small", efforts: ["low"] }] } });
   expect(seen.recruit).toEqual({ status: "recruited", partner: { name: "korea-trip", duty, kernel: "codex", permissionMode: "default", model: "default", effort: "default" } });
@@ -299,7 +299,7 @@ it("updates permission on the next turn without resetting a used session", async
   const cards = async () => (await f.events(f.agent.id)).filter(e => e.kind === "card").map(e => e.card).filter(c => c.status === "pending");
   expect(await configure()).toMatchObject({ status: "configured" });
   expect(await cards()).toHaveLength(0);
-  expect((await lead.call("partners", { roster: {} })).partners).toMatchObject([{ name: "analyst", permissionMode: "bypass" }]);
+  expect((await lead.call("partners", { roster: { name: "analyst" } })).partners).toMatchObject([{ name: "analyst", permissionMode: "bypass" }]);
   expect(f.mau.environments.permissionMode(f.agent.id)).toBe("default");
   expect(await f.answers(analyst.id)).toContain("Report saved");
   end(lead);

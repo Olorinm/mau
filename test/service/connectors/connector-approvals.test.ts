@@ -546,3 +546,30 @@ it("withdraws a run-bound request on terminal observation without another call p
   expect(f.executed).toEqual([]);
   expect(f.store.entries("connector_approvals")[0]?.value).toMatchObject({ status: "settled", outcome: { error: "run_ended" } });
 });
+
+it.each(["allow", "deny"] as const)("honors %s on scheduled writes through the assigned connector", async setting => {
+  const lead = desk(), f = await fixture({ employeeDesk: lead.value });
+  await f.service.setPolicy("browser", { settings: { write: setting } }, AbortSignal.timeout(5000));
+  await f.start(scheduleAdmission);
+  f.call("browser__click", { site: "https://work.example", ref: "send" });
+  expect(await f.host.calls("run")).toEqual([]);
+  expect(f.grants).toEqual([]);
+  expect(f.executed).toHaveLength(setting === "allow" ? 1 : 0);
+  expect(f.text()).toMatchObject(setting === "allow" ? { status: "completed" }
+    : { status: "failed", error: "connector_operation_denied", outcome: "not_run" });
+});
+
+it("keeps an approved shell write unmodified across restarts", async () => {
+  const f = await fixture();
+  await f.start();
+  f.call("browser__click", { site: "https://work.example", ref: "send" });
+  f.pending()[0].nativeCallId = "relay:shell:1";
+  const [card] = await f.host.calls("run");
+  expect(card).toMatchObject({ id: "mau-approval:call-1" });
+  expect(f.store.get("business_call_receipts", "agent:binding:run:call-1")).toMatchObject({ relay: true });
+  const restarted = f.make();
+  await restarted.resolve("run", card!.id, { choice: "once" });
+  await restarted.settled("run");
+  expect(f.text()).toMatchObject({ status: "completed", result: { clicked: true } });
+  expect(f.executed).toHaveLength(1);
+});

@@ -1,3 +1,4 @@
+import { toolSchema } from "./tool-schema.js";
 import { resolve } from "node:path";
 import { z } from "zod";
 import { ConnectorReadClient, readClientSchema } from "@olorinm/agent-connectors/read-client";
@@ -14,8 +15,8 @@ export const connectorAssignmentInput = z.object({ connections: z.array(connecti
 export const connectedAppInput = z.object({ action: z.enum(["tools", "accounts", "call"]), name: z.string().max(64).optional(),
   arguments: z.record(z.string(), z.unknown()).optional() }).strict();
 export const connectedAppDefinition = { name: "connected_apps", timeoutMs: null,
-  description: "Use the connections assigned to this partner. List tools with action=tools, then call one with its name and arguments. The connector applies the owner's allow, ask or deny setting before execution. Requests for approval wait for the owner's decision.",
-  inputSchema: z.toJSONSchema(connectedAppInput) };
+  description: "List assigned tools, add name for the full schema, then call with name and arguments. Feishu skills are available via lark-cli skills read lark-shared. Connector permissions apply.",
+  inputSchema: toolSchema(connectedAppInput) };
 interface ConnectedAppScope { connections: string[]; operations?: string[] | undefined; }
 /** `write` is set only by Mau for owner admissions; model arguments never select it. */
 interface ConnectedAppOptions { write?: boolean; }

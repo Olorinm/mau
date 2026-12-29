@@ -14,14 +14,12 @@ export const DISCUSSION_LIMIT = 3;
 export const DEFAULT_AGENTS_MD = readFileSync(new URL("./default-agents.md", import.meta.url), "utf8").trim();
 
 export const PARTNERS_DESCRIPTION = [
-  "Choose one partner operation. Check roster for duties and recent sessions.",
-  "For message, internal partners receive the owner's original request by default. For external partners write a self-contained text. Use forwardOwner only when the original words should be shared. Respect the partner's professional judgment. Reuse the recipient's session for related work.",
-  "For discuss, stay neutral. The system sends the owner's words for independent answers and exchanges unedited replies in later rounds. Never prescribe options, priorities or a preferred answer.",
-  "Use message.attachments for files. Check roster files before external delivery. Share bare paths only within a shared workspace. Recruit only for ongoing duties and dismiss only at the owner's request.",
-  "Delivered results are final. Failed work is not retried automatically.",
+  "Choose one operation. Find prior sessions with session_search. Respect independent judgment and keep discussions neutral.",
+  "Use attachments unless sharedWorkspace is true. Recruit for ongoing duties and dismiss only at the owner's request.",
+  "Results are final. Failures are not retried automatically.",
 ].join("\n");
 
-export const THREADS_DESCRIPTION = "Manage your own task threads. Choose one operation: open, status, show, steer or rename. Link to a thread with [@title](mau://thread/<sessionId>). Open defaults to fresh context. A quote count implies quote context unless overridden. Request fork only to inherit a full debugging session with tool results.";
+export const THREADS_DESCRIPTION = "Choose one operation on your own task threads. Link with [@title](mau://thread/<sessionId>).";
 
 /** The web composer stores the original slash command in chat history. Only consume its first separator. */
 export function discussionQuestion(input: string) {
@@ -46,10 +44,7 @@ export const KERNEL_KEPT = "This partner already runs on a kernel, which cannot 
  * What a roster says when one of the partners is an agent on the owner's own computer (`external`): what its statuses
  * mean and what it cannot see.
  */
-export const EXTERNAL_PARTNERS = "A partner listed with external: true is an agent on the owner's own computer, not in your environment. " +
-  "It cannot browse your files or history. Send attachments only when files.send is true. " +
-  "With status offline a message waits until that computer reconnects (tell the owner); with status unpaired nothing can be sent. " +
-  "It is connected by the owner, cannot be recruited, and does not message other partners.";
+export const EXTERNAL_PARTNERS = "External partners cannot read your workspace or history. Check files.send. Offline messages queue, unpaired partners cannot receive them.";
 
 /**
  * What a roster or a wait says when a message of the caller waits for the owner's approval, and nowhere else: like
@@ -101,9 +96,10 @@ export const SESSION_REFUSED = {
  * What the first turn of a session's new context is told, when Mau continued the session there because the earlier
  * context had grown large and cold: where the earlier part is. What it reads of it is its own choice.
  */
-export const continuedText = (earlier: string, title?: string, renewed = false) =>
-  `This is a new context of ${title ? `the session ${JSON.stringify(title)}` : "your conversation with the owner"}: what was said before is in session ${earlier}.` +
-  (renewed ? ` Before replying, use session_search with action=read and sessionId=${earlier} to review the relevant earlier turns. Treat history as background and follow the current request.` : "");
+export const continuedText = (earlier: string, renewed = false) =>
+  "Earlier context is in session " + earlier + ". " +
+  (renewed ? "Review relevant turns with session_search(action=read) before answering unless the owner asks to skip history. " : "") +
+  "Treat history as background and follow the current request.";
 
 /** What a recruit or message call adds about this one call. What holds for every call is in the description. */
 export const NEXT = {

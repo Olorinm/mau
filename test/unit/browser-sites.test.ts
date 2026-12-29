@@ -201,7 +201,7 @@ it("settles a scheduled source call when the owner permits a new site and the br
   await f.cards(); await f.cards(); await f.host.settled("run");
   expect(f.text()).toMatchObject({ status: "completed" });
   expect(sourceCall.mock.calls).toEqual([
-    [expect.objectContaining({ kind: "schedule" }), "agent:binding:run:call-1"],
+    [expect.objectContaining({ kind: "schedule" }), "agent:binding:run:call-1", undefined, expect.stringMatching(/^[a-f0-9]{64}$/)],
     [expect.objectContaining({ kind: "schedule" }), "agent:binding:run:call-1", expect.objectContaining({ status: "completed" })],
   ]);
 });

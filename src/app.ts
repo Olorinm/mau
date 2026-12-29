@@ -489,7 +489,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     return !!id && proactive.allows(admission, id);
   });
   business.setPartnerTools((agentId, owner) => new NativePartnerTools(owner, agentId, partners,
-    facts, proactive, options.nativeWork.partnerTools, { history, miniApps }));
+    facts, proactive, options.nativeWork.partnerTools, { history, miniApps, permissionMode: () => environments.permissionMode(agentId) }));
   business.onCompleted(turn => {
     if(!turn.outcome || turn.outcome==="completed")partners.turnCompleted(turn.admission);
     completedTurns.enqueue(turn);

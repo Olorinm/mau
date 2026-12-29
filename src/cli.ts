@@ -39,19 +39,26 @@ const commands: Command[] = [
 ];
 
 const nouns = [...new Set(commands.map(command => command.path[0]))];
-function help(noun?: string): string {
-  const shown = noun ? commands.filter(command => command.path[0] === noun) : commands;
+function help(noun?: string, verb?: string): string {
+  if (!noun) return [
+    "mau COMMAND [SUBCOMMAND] [options]",
+    "Commands: " + nouns.join(", "),
+    "Use mau COMMAND --help or mau help COMMAND SUBCOMMAND for details.",
+    "mau api lists routes. Use --describe with METHOD PATH to inspect one.",
+    "One JSON document on stdout. Errors end with JSON on stderr (exit 1). Add --pretty for readable help.",
+  ].join("\n");
+  const group = commands.filter(command => command.path[0] === noun);
+  const shown = verb && group.some(command => command.path[1] === verb)
+    ? group.filter(command => command.path[1] === verb) : group;
   const entry = (command: Command) => [`  ${usage(command)}`, `      ${command.summary}`,
-    ...(noun ? Object.entries(command.options ?? {}).map(([name, option]) => `      --${name}: ${option.help}`) : [])];
+    ...Object.entries(command.options ?? {}).map(([name, option]) => `      --${name}: ${option.help}`)];
   return [
     "Mau: command-line client for a Mau service. Use a current name or ID for an existing partner. Scripts can use id:UUID.", "",
     ...shown.flatMap(entry), "",
-    ...(noun ? [] : ["  mau help | mau --help | mau NOUN --help | mau --version", ""]),
     "Output: one JSON document on stdout. Progress, links and QR codes go to stderr. On failure the exit code is 1 and",
     'the last stderr line is one JSON object: {"error":"<code>", ...}. Nothing is asked interactively.',
     "Every command also takes the Cloudflare Access credential options and the Mau access token (a service started by `mau local` needs none):",
     ...Object.entries(accessOptions).map(([name, option]) => `  --${name} ${option.value}: ${option.help}`),
-    ...(noun ? [] : ["Options of one group of commands: mau NOUN --help (" + nouns.join(", ") + ")."]), "",
   ].join("\n");
 }
 
@@ -65,16 +72,16 @@ async function main(argv: string[]): Promise<void> {
   const pretty = argv[0] === "--pretty";
   if (pretty) argv = argv.slice(1);
   const [first, second] = argv;
-  const show = (noun?:string) => process.stdout.write((pretty ? help(noun) : JSON.stringify({help:help(noun)})) + "\n");
+  const show = (noun?: string, verb?: string) => process.stdout.write((pretty ? help(noun, verb) : JSON.stringify({ help: help(noun, verb) })) + "\n");
   if (first === "--version") { process.stdout.write(JSON.stringify({ product: "mau", version: JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version }, null, pretty ? 2 : undefined) + "\n"); return; }
   if (first === undefined || first === "--help" || first === "help") {
     const noun = first === "help" ? second : undefined;
     if (noun !== undefined && !nouns.includes(noun)) fail("unknown_command", { commands: nouns });
-    show(noun); return;
+    show(noun, argv[2]); return;
   }
   const group = commands.filter(command => command.path[0] === first);
   if (!group.length) fail("unknown_command", { commands: nouns });
-  if (argv.includes("--help") && !argv.slice(0, argv.indexOf("--help")).includes("--")) { show(first); return; }
+  if (argv.includes("--help") && !argv.slice(0, argv.indexOf("--help")).includes("--")) { show(first, second); return; }
   const command = group.find(item => item.path.length === 1) ?? group.find(item => item.path[1] === second)
     ?? fail("unknown_command", { usage: group.map(usage) });
   let parsed: { values: OptionValues; positionals: string[] };

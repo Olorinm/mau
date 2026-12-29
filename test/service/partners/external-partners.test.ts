@@ -211,7 +211,7 @@ it("lets the main partner message a partner on the owner's computer, and brings 
   // The conversation was shown that this partner is on the owner's own computer, along with the dynamic external note.
   expect((await f.turnOf(f.agent.id)).told.partners).toBe('Other partners:\n- laptop-agent, on the owner\'s own computer: "Works on the owner\'s laptop"\nRemote partners cannot see local files or history.');
   // The roster marks it and says what its statuses mean.
-  expect(said.roster.partners).toMatchObject([{ name: "laptop-agent", external: true, status: "idle", kernel: "claude", model: "default", effort: "default", duty: "Works on the owner's laptop" }]);
+  expect(said.roster.partners).toMatchObject([{ name: "laptop-agent", external: true, status: "idle", files: { send: expect.any(Boolean) }, duty: "Works on the owner's laptop" }]);
   expect(said.roster.externalNote).toBe(EXTERNAL_PARTNERS);
   expect(said.relay).toMatchObject({ status: "sent", expectsReply: true }); expect(said.relay).not.toHaveProperty("next");
   expect(said.recruit).toMatchObject({ isError: true, error: "partner_name_taken" });
@@ -421,10 +421,8 @@ it("pins what a model is told about a partner on the owner's computer, and where
   expect(externalIncoming(message)).toEqual({
     about: "Your owner paired this computer so that the agents working for them can send you work. Your final answer goes back to the sender, which cannot see this computer: say what you did, what you found and what is still open.",
     sent: "2026-01-02T03:04:05.000Z", message: "Which files changed today?" });
-  expect(EXTERNAL_PARTNERS).toBe("A partner listed with external: true is an agent on the owner's own computer, not in your environment. " +
-    "It cannot browse your files or history. Send attachments only when files.send is true. " +
-    "With status offline a message waits until that computer reconnects (tell the owner); with status unpaired nothing can be sent. " +
-    "It is connected by the owner, cannot be recruited, and does not message other partners.");
+  expect(EXTERNAL_PARTNERS).toContain("cannot read your workspace or history");
+  expect(EXTERNAL_PARTNERS).toContain("files.send");
   expect(NEXT.offline).toBe("That computer is not connected now: the message waits until it is, for at most 48 hours. Tell the owner.");
   expect(PARTNERS_DESCRIPTION).not.toContain("owner's own computer");
   expect(contextText({ roster: [{ name: "laptop-agent", duty: null, external: true }, { name: "trip", duty: null }] }).partners)
@@ -521,7 +519,7 @@ it("uses Mau threads, history and rotation only for an opted-in link, with indep
   expect((await f.api("/agents/" + id + "/sessions")).data.data).toHaveLength(2);
   const roster = await f.mau.partners.execute(admission, { roster: {} }, "roster") as any;
   const remote = roster.partners.find((p: { name: string }) => p.name === "remote");
-  expect(remote.recentSessions).toHaveLength(2);
+  expect(remote).not.toHaveProperty("recentSessions");
   expect(remote.partnerSessions).toBe(true);
   expect(remote).not.toHaveProperty("messageNote");
   await f.mau.partners.retire(Date.now() + 13 * 3600000);

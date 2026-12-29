@@ -82,7 +82,9 @@ it("a Codex partner recruits a Claude partner into its environment; the message 
     expect(doc).not.toContain("<MEMORY.md>");
     expect(doc).not.toContain("Use the channel tool");
   }
-  expect(hub.body.instructions).toContain("Use the channel tool");
+  // Older Routers put this warning in instructions, current ones put it on the tool.
+  const channel = hub.body.tools.find((tool: { name: string }) => tool.name === "channel");
+  expect([hub.body.instructions, channel.description].join(" ").split("Never automatically repeat an operation with an uncertain outcome.")).toHaveLength(2);
   expect(hub.body.input).toBe("Have this week's letter drafted");
   expect(hub.body.context).toBeUndefined();
   expect(work.told).toEqual({ partnerMessage: { id: seen.sent.messageId, intent: "relay" } });
@@ -154,7 +156,7 @@ it("checks a recruit against the kernel it names, carries nothing over to anothe
   end(turn);
   // A Claude partner's own roster describes its kernel, and a recruit that names none stays on it.
   const writer = f.partner("writer"), second = await ownerTurn(f, writer.id);
-  const roster = await second.call({ roster: { options: true } });
+  const roster = await second.call({ roster: { options: true, name: "clerk" } });
   expect(roster.recruit).toMatchObject({ kernels: ["claude", "codex"], yours: { kernel: "claude", model: "claude-small", effort: "default" },
     models: [{ id: "claude-main" }, { id: "claude-small" }], otherKernels: [{ kernel: "codex", models: [{ id: "large" }, { id: "small" }], default: { model: "large", effort: "default" } }] });
   expect(roster.partners.find((partner: { name: string }) => partner.name === "clerk")).toMatchObject({ kernel: "codex", model: "small", recruitedBy: "helper" });

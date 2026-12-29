@@ -97,7 +97,7 @@ it.each([theme])(
         await page.getByText("预填 /discuss", { exact: true }).click();
         await see(page.locator(".rooms-command-prefix")).toHaveText("discuss");
         await see(page.locator(".opengrove-question")).toHaveValue(/^@顾问 @工程师 .*周末/s);
-        expect(f.turns[0]!.told.delegation).toContain("partners.message");
+        expect(f.turns[0]!.text).toContain("partners.message");
       } else {
         await see(page.locator(".mau-guide-skip")).toHaveCount(0);
         await page.locator(".opengrove-question").fill("你好");

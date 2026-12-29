@@ -12,6 +12,7 @@ afterEach(() => { stores.splice(0).forEach(s => s.close()); vi.restoreAllMocks()
 function fixture() {
   const store = new DurableStore(":memory:", "fixture"); stores.push(store);
   let submitted: any, pending: any[] = [], resolved: any[] = [], loseStart = false;
+  const files: string[] = [];
   const byRequest = new Map<string, { body: string; run: any }>();
   const http = new class extends ServiceHttp {
     override async request(path: string, options: any = {}): Promise<any> {
@@ -31,6 +32,7 @@ function fixture() {
         const query = new URL(path, "https://host.fixture").searchParams;
         return { run: byRequest.get(JSON.stringify([query.get("runtimeId"), query.get("requestKey")]))?.run ?? null };
       }
+      if (path.endsWith("/result-file")) { files.push(options.body.content); return { path: ".agent-host/results/0123-abcd.json" }; }
       if (path.endsWith("/calls")) return { calls: pending };
       if (path.endsWith("/result")) { resolved.push(options.body.result); return {}; }
       throw new Error("unexpected_request");
@@ -38,8 +40,8 @@ function fixture() {
   }("https://host.fixture", "host-secret");
   const call = vi.fn(async (_args: string[]) => ({ isError: false, content: [{ type: "text", text: "read-result" }] }));
   const host = new BusinessHost(http, { read: call }, store, "agent:binding", undefined, principal);
-  return { host, http, store, call, submitted: () => submitted, resolved, lose: () => { loseStart = true; }, setCalls: (name = "feishu_bot_read", command = "--help", body?: unknown, callId = "bot-call", runId = "run", namespace?: string) => pending = [
-    { id: callId, runId, name, ...(namespace ? { namespace } : {}), kind: "tool", status: "pending", input: body ?? { args: [command] }, deadlineAt: new Date(Date.now() + 60_000).toISOString() },
+  return { host, http, store, files, call, submitted: () => submitted, resolved, lose: () => { loseStart = true; }, setCalls: (name = "feishu_bot_read", command = "--help", body?: unknown, callId = "bot-call", runId = "run", namespace?: string, nativeCallId?: string, deadlineAt?: string) => pending = [
+    { id: callId, runId, name, nativeCallId, ...(namespace ? { namespace } : {}), kind: "tool", status: "pending", input: body ?? { args: [command] }, deadlineAt: deadlineAt ?? new Date(Date.now() + 60_000).toISOString() },
     { id: "channel-call", runId: "run", name: "channel", kind: "tool", status: "pending", input: {}, deadlineAt: new Date(Date.now() + 60_000).toISOString() },
   ] };
 }
@@ -130,7 +132,7 @@ it("agent and owner configuration must both match before tools are attached", as
 it("refuses malformed reader arguments before calling the reader even for an authorized run", async () => {
   const f=fixture(); await f.host.start({...input,tools,admission}); f.setCalls("feishu_bot_read","",{args:[],sql:"select"});
   await f.host.calls("run"); expect(f.call).not.toHaveBeenCalled();
-  expect(JSON.stringify(f.resolved)).toContain("invalid_business_arguments");
+  expect(JSON.stringify(f.resolved)).toContain("feishu_bot_read_invalid_input");
 });
 it("Cloudflare tools stay bound to the configured agent and owner", async () => {
   const f=fixture(), id=randomUUID();
@@ -405,7 +407,7 @@ it("stores an oversized tool result before delivery and reads it by reference on
   const read = { action: "read", sessionId: output().reference };
   f.setCalls("session_search", "", read, "first");
   await host.calls("run");
-  expect(output().text).toBe(JSON.stringify(payload).slice(0, output().nextOffset));
+  expect(output().text).toBe(Buffer.from(JSON.stringify(payload)).subarray(0, output().nextOffset).toString());
   await host.start({ ...input, sessionId: "other", admission });
   f.setCalls("session_search", "", read, "second", "child-run");
   await host.calls("child-run");
@@ -481,4 +483,84 @@ it("sweeps bounded startup pages, retains unresolved bindings, and leaves new an
   expect(load.mock.calls.length).toBeGreaterThan(4);
   expect(store.entries(table).map(r => r.id)).toEqual([prefix + "3", prefix + "42", "offline:binding:runtime:key", prefix + "new"]);
   expect(store.get("business_turn_inputs", "agent:binding:run")).toMatchObject({ requestId: prefix + "3" });
+});
+
+it("delivers 100 KB inline, writes larger results to the Host, and preserves relay stdout", async () => {
+  const f = fixture();
+  let payload = { status: "completed", result: { output: JSON.stringify({ data: "x".repeat(50) }) } };
+  const host = new BusinessHost(f.http, undefined, f.store, "agent:binding", async () => payload, principal);
+  Object.assign(host, { supportsTemporaryResults: true });
+  await host.start({ ...input, admission });
+  const send = async (id: string, relay = false) => {
+    f.setCalls("connected_apps", "", { action: "call", name: "drive__gws_read" }, id, "run", undefined, relay ? "relay:shell:1" : undefined);
+    await host.calls("run");
+    return JSON.parse(f.resolved.at(-1).contentItems[0].text);
+  };
+  const base = await send("json");
+  expect(base.result.output.data).toHaveLength(50);
+  payload.result.output = "a".repeat(100_000 - Buffer.byteLength(JSON.stringify({ status: "completed", result: { output: "" } })));
+  expect(await send("boundary")).toEqual(payload);
+  expect(f.files).toEqual([]);
+  payload.result.output = JSON.stringify({ data: "文🌍".repeat(17000) });
+  const large = await send("large");
+  expect(large.path).toEqual(".agent-host/results/0123-abcd.json");
+  expect(JSON.parse(f.files[0]!).result.output).toEqual(JSON.parse(payload.result.output));
+  expect(large.bytes).toBe(Buffer.byteLength(f.files[0]!));
+  expect(f.files[0]!.startsWith(large.preview)).toBe(true);
+  expect(await send("shell", true)).toEqual(payload);
+  expect(f.files).toHaveLength(1);
+});
+
+it("separates expired calls and argument errors from unknown outcomes without disclosing exception text", async () => {
+  const f = fixture();
+  await f.host.start({ ...input, admission });
+  f.setCalls("feishu_bot_read", "", {}, "expired", "run", undefined, undefined, new Date(0).toISOString());
+  await f.host.calls("run");
+  const out = () => JSON.parse(f.resolved.at(-1).contentItems[0].text);
+  expect(out()).toMatchObject({ error: "business_tool_deadline_exceeded", outcome: "not_run" });
+  expect(f.call).not.toHaveBeenCalled();
+  f.call.mockRejectedValueOnce(new Error("secret transport detail"));
+  f.setCalls("feishu_bot_read", "info", undefined, "uncertain");
+  await f.host.calls("run");
+  expect(out()).toMatchObject({ error: "feishu_read_unavailable", outcome: "unknown" });
+  expect(JSON.stringify(f.resolved)).not.toContain("secret transport detail");
+});
+
+it("carries only trusted continuation text on the instruction channel and acknowledges a delivered roster once", async () => {
+  const f = fixture(), acknowledgeRoster = vi.fn();
+  const partner: PartnerTools = { definitions: [], context: () => undefined, execute: async () => ({}), acknowledgeRoster,
+    turnContext: async () => ({ continues: "Review prior session", partners: "Untrusted duty" }) };
+  const host = new BusinessHost(f.http, undefined, f.store, "agent:binding", undefined, principal, partner);
+  Object.assign(host, { supportsTurnInstructions: true });
+  const run = await host.start({ ...input, admission });
+  expect(f.submitted()).toMatchObject({ turnInstructions: "Review prior session", context: { partners: "Untrusted duty" } });
+  expect(f.submitted().context.continues).toBeUndefined();
+  expect(f.submitted().instructions).not.toContain("Untrusted duty");
+  expect(acknowledgeRoster).not.toHaveBeenCalled();
+  const original = f.http.request.bind(f.http);
+  vi.spyOn(f.http, "request").mockImplementation((path, options) => path === "/v1/runs/run"
+    ? Promise.resolve({ ...run, status: "completed" }) : original(path, options));
+  await host.get("run"); await host.get("run");
+  expect(acknowledgeRoster).toHaveBeenCalledExactlyOnceWith("session", expect.stringMatching(/^[a-f0-9]{64}$/));
+});
+
+it("permits only same-run fallback reads without a history grant, even at the scheduled budget", async () => {
+  const f = fixture(), execute = vi.fn(async () => ({}));
+  const host = new BusinessHost(f.http, undefined, f.store, "agent:binding", async () => ({ status: "completed", result: "文".repeat(40000) }), principal, {
+    definitions: [{ name: "session_search", description: "Read", inputSchema: { type: "object" }, timeoutMs: 10_000 }],
+    context: () => undefined, execute,
+  });
+  await host.start({ ...input, admission: { ...admission, kind: "schedule", maxToolCalls: 1,
+    toolGrants: { allowSessionSearch: false, connectedApps: { connections: ["drive"] } } } });
+  const result = () => JSON.parse(f.resolved.at(-1).contentItems[0].text);
+  f.setCalls("connected_apps", "", { action: "call", name: "drive__read" }, "big");
+  await host.calls("run");
+  expect(result().reference).toBe("result:big");
+  f.setCalls("session_search", "", { action: "read", sessionId: result().reference }, "page");
+  await host.calls("run");
+  expect(result().text).toContain("文");
+  f.setCalls("session_search", "", { action: "read", sessionId: "other" }, "blocked");
+  await host.calls("run");
+  expect(result()).toMatchObject({ error: "business_tool_not_authorized", outcome: "not_run" });
+  expect(execute).not.toHaveBeenCalled();
 });

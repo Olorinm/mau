@@ -67,7 +67,8 @@ it("recovers the active history window after a native renewal, once per successf
   await f.until(async () => { await f.mau.partners.retire(); return await windows(f, agent, id) === 1; }, "idle rotation");
   await f.reply(agent, id, "New budget", "budget2");
   const second = await f.turnOf(agent, 1);
-  expect(second.told.continues).toBe(continuedText(id, title));
+  expect(second.body.instructions).toContain(continuedText(id));
+  expect(second.told.continues).toBeUndefined();
   end(second, "Updated estimate");
   const active = id + ".w2";
   await use(f, agent, active, 1);
@@ -75,8 +76,8 @@ it("recovers the active history window after a native renewal, once per successf
   await f.reply(agent, id, "Continue", "budget3");
   const recovered = await f.turnOf(agent, 2);
   expect(recovered.body.sessionId).not.toBe(second.body.sessionId);
-  expect(recovered.told.continues).toContain(continuedText(active, title));
-  expect(recovered.told.continues).toContain("session_search with action=read and sessionId=" + active);
+  expect(recovered.body.instructions).toContain(continuedText(active, true));
+  expect(recovered.body.instructions).toContain("unless the owner asks to skip history");
   expect(recovered.text).toBe("Continue");
   expect((await recovered.call("session_search", { action: "read", sessionId: active })).turns)
     .toMatchObject([{ asked: "New budget", answered: "Updated estimate" }]);
@@ -99,12 +100,12 @@ it("retries a failed main chat handoff and leaves a manual new chat independent"
   f.respond(() => { throw new Error("unavailable"); });
   await f.say(agent, "Continue");
   const failed = await f.turnOf(agent, 1);
-  expect(failed.told.continues).toContain(continuedText(main));
+  expect(failed.body.instructions).toContain(continuedText(main, true));
   await f.until(async () => (await f.events(agent)).some(e => e.kind === "turn" && e.state === "failed"), "failed turn");
   f.respond(() => "Done");
   await f.say(agent, "Try again");
   const retry = await f.turnOf(agent, 2);
-  expect(retry.told.continues).toBe(failed.told.continues);
+  expect(retry.body.instructions).toBe(failed.body.instructions);
   await use(f, agent, main, 2);
   await f.until(async () => (await f.answers(agent)).includes("Done"), "published retry");
   await f.web().reset(f.chat(agent), "explicit-new-chat");
@@ -294,8 +295,8 @@ it("continues a session in a new context when it has grown large and cold, and l
   // The turn runs in a new context at the Host, and is told where the earlier part is: one line, nothing of what was said.
   const closest = await f.turnOf(trip.id, 3);
   expect(closest.body.sessionId).not.toBe(hotels.body.sessionId);
-  expect(closest.told).toEqual({ partnerMessage: { id: more.messageId, intent: "relay" }, continues: continuedText(session, "Find three hotels in Seoul.") });
-  expect(closest.told.continues).toBe(`This is a new context of the session "Find three hotels in Seoul.": what was said before is in session ${session}.`);
+  expect(closest.told).toEqual({ partnerMessage: { id: more.messageId, intent: "relay" } });
+  expect(closest.body.instructions).toContain(continuedText(session));
   // The partner sees both parts among its own sessions, the one used last first: the new one stands before the
   // earlier one, which it continues and which is closed.
   expect((await closest.call("session_search", { action: "list" })).sessions).toMatchObject([
@@ -391,8 +392,8 @@ it("continues a conversation with the owner in a new session when it is large an
   await f.say(f.agent.id, "Are you there?");
   const next = await f.turnOf(f.agent.id, 2);
   expect(next.body.sessionId).not.toBe(asked.body.sessionId);
-  expect(next.told.continues).toBe(`This is a new context of your conversation with the owner: what was said before is in session ${conversation}.`);
-  expect(next.told.continues).toBe(continuedText(conversation));
+  expect(next.told.continues).toBeUndefined();
+  expect(next.body.instructions).toContain(continuedText(conversation));
   expect(await f.mau.partners.listSessions(await f.admission(next), undefined, 0)).toMatchObject({ sessions: [
     { id: `${conversation}.w2`, title: SESSIONS_NOTE.conversation, state: "idle", continues: conversation },
     { id: conversation, title: SESSIONS_NOTE.conversation, first: "Ask trip for hotels in Seoul", turns: 2, state: "closed", continuedIn: `${conversation}.w2` }] });

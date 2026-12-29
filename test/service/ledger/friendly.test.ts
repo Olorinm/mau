@@ -69,12 +69,12 @@ it("resumes the same team on retries, signals one owner input and advances only 
   const intent = { action: "delegate", text, key: "try", version };
   for (let i = 0; i < 2; i++) expect((await f.api("/onboarding/action", intent)).data.version).toBe(version + 1);
   f.respond(async (turn) => {
-    if (turn.agentId === leaderId && turn.text === text) await turn.call("partners", { message: { to: "工程师" } });
+    if (turn.agentId === leaderId && turn.text.endsWith(text)) await turn.call("partners", { message: { to: "工程师" } });
     return "ok";
   });
   await f.say(leaderId, text);
   await f.until(async () => (await f.api("/onboarding")).data.stage === "discuss", "guide");
-  expect(f.turns[0]!.told.delegation).toContain("partners.message");
+  expect(f.turns[0]!.text).toContain("partners.message");
   expect(f.turns[1]!.told.delegation).toBeUndefined();
   expect(f.turns[0]!.body.instructions).not.toContain("For this request");
   const last = (await f.api("/onboarding")).data;

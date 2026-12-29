@@ -49,7 +49,7 @@ it("installs the relay commands of an environment that has connections, the same
   const install = (m = manager) => m.install("agent", "owner", "binding", async () => box.files);
   expect(await install()).toMatchObject({ commands: ["gws", "lark-cli:kept-unmanaged", "agent-browser"], removed: [] });
   // The skills are the official ones, from the environment's own installer.
-  expect(box.official).toEqual([["agent-browser", "gws", "lark"]]);
+  expect(box.official).toEqual([["agent-browser", "gws"]]);
   const gws = readFileSync(join(box.bin, "gws"), "utf8");
   expect(gws).toContain(JSON.stringify(join(box.root, "relay-cli.js")));
   expect(statSync(join(box.bin, "gws")).mode & 0o777).toBe(0o755);
@@ -85,10 +85,10 @@ it("selects the union of a shared environment's assignments, reconciles changes 
   assignments.set("lead", []);
   assignments.set("backend", []);
   const next = start(), same = start();
-  expect(running).toEqual([["agent-browser", "gws", "lark"]]);
+  expect(running).toEqual([["agent-browser", "gws"]]);
   release.resolve();
   await Promise.all([firstRun, next, same]);
-  expect(box.official).toEqual([["agent-browser", "gws", "lark"], ["agent-browser"]]);
+  expect(box.official).toEqual([["agent-browser", "gws"], ["agent-browser"]]);
   await start("restored");
   expect(box.official.at(-1)).toEqual(["agent-browser"]);
   expect(box.official).toHaveLength(3);
@@ -142,7 +142,7 @@ it("reapplies the previous selection after an interrupted reconciliation", async
   await start();
   ids = ["drive"]; await start();
   ids = ["work-feishu"]; await start();
-  expect(applied).toEqual([["agent-browser", "lark"], ["agent-browser", "gws"], ["agent-browser", "lark"]]);
+  expect(applied).toEqual([["agent-browser"], ["agent-browser", "gws"], ["agent-browser"]]);
 });
 
 it("uses the external account directory or the employees' caller catalogs when the connector runs separately", async () => {
@@ -158,7 +158,7 @@ it("uses the external account directory or the employees' caller catalogs when t
   await caller.install("agent", "owner", "binding", async () => box.files);
   await caller.install("agent", "owner", "binding", async () => box.files);
   expect(reader).toHaveBeenCalledTimes(1);
-  expect(box.official.at(-1)).toEqual(["agent-browser", "lark"]);
+  expect(box.official.at(-1)).toEqual(["agent-browser"]);
   assigned[0]!.connections = ["other"];
   await caller.install("agent", "owner", "binding", async () => box.files);
   expect(box.official.at(-1)).toEqual(["agent-browser", "gws"]);

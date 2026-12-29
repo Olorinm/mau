@@ -110,7 +110,7 @@ it("blocks poisoned disk notes in a snapshot without deleting original text", ()
 it("preserves oversized external edits and refuses destructive partial repair", () => {
   const f = fixture(); f.add("Old note"); const external = "External text ".repeat(300); writeFileSync(f.location(), external);
   const snapshot = f.memory.snapshot("alice", "partner", "oversized");
-  expect(snapshot.text).toContain("在第 4000 字处截断");
+  expect(snapshot.text).toContain("Truncated at 4000 characters");
   expect(snapshot.text).toContain(external.slice(0, 4000)); expect(snapshot.overCapacity).toBe(true);
   expect(() => f.add("New note")).toThrow("memory_capacity_exceeded");
   expect(() => f.memory.mutate("alice", "partner", { action: "remove", old_text: "External" })).toThrow("memory_external_drift");
@@ -143,7 +143,7 @@ it("serializes independent process writers and leaves no partial files", async (
   const f = fixture(), runtime = join(f.root, "runtime"); mkdirSync(runtime);
   symlinkSync(resolve("node_modules"), join(runtime, "node_modules"), "dir");
   writeFileSync(join(runtime, "package.json"), '{"type":"module"}');
-  for (const name of ["partner-context", "memory-safety", "store"]) writeFileSync(join(runtime, `${name}.js`),
+  for (const name of ["partner-context", "memory-safety", "store", "tool-schema"]) writeFileSync(join(runtime, `${name}.js`),
     stripTypeScriptTypes(readFileSync(resolve(`src/${name}.ts`), "utf8"), { mode: "transform" }));
   const script = join(runtime, "writer.mjs"); writeFileSync(script, `import { PartnerContext } from './partner-context.js';
 import { DurableStore } from './store.js';

@@ -468,9 +468,10 @@ it("keeps the saved version of a rule running until the owner confirms the Agent
   expect(f.withdrawn).toEqual([change.id]); expect(f.store.get<any>("rule_proposals", change.id).status).toBe("superseded");
   f.cards.set(again.id, "confirmed"); await f.service.tick();
   expect(f.service.rule("alice", rule.id)).toMatchObject({ version: 2, status: "active", goal: "Summarize unread mail" });
-  // The same rule sent again changes nothing and asks nothing; with status=paused it pauses at once.
+  // The same rule sent again changes nothing and asks nothing. Only pause suspends it.
   await expect(f.service.propose("alice", agent, { ...content, goal: "Summarize unread mail", status: "active" }, rule.id, 2)).resolves.toMatchObject({ version: 2, status: "active" });
-  await expect(f.service.propose("alice", agent, { ...content, goal: "Summarize unread mail" }, rule.id, 2)).resolves.toMatchObject({ version: 2, status: "paused" });
+  await expect(f.service.propose("alice", agent, { ...content, goal: "Summarize unread mail" }, rule.id, 2)).resolves.toMatchObject({ version: 2, status: "active" });
+  await f.service.state("alice", rule.id, "paused");
   expect(f.service.proposals("alice")).toEqual([]);
   // Enabling it again is the owner's to confirm.
   const resume = await f.service.proposeResume("alice", rule.id) as any;
@@ -584,17 +585,19 @@ it("holds an in-flight one-time report while paused and delivers exactly once on
 
 it.each([
   ["invalid arguments followed by a corrected call", "invalid_arguments", "read"],
+  ["read routing to write", "gws_command_requires_write_tool", "gws_write"],
+  ["retry of the same failed source", "network_error", "read"],
   ["gws read refused then write approved", "write_required", "gws_write"],
   ["agent-browser read refused then write approved", "write_required", "agent_browser_write"],
   ["a browser failure followed by successful navigation", "browser_command_failed", "agent_browser_read"],
   ["an unresolved call", "pending", "read"],
-])("delivers a report but holds its source checkpoint after %s", async (_case, error, operation) => {
+])("updates the checkpoint only after recovery for %s", async (_case, error, operation) => {
   const f = fixture();
   const rule = await f.service.save("alice", { ...f.input, precheck: { connectionId: "gmail", tool: "messages.list", arguments: {} } });
   f.port.check = async () => ({ changed: true, checkpoint: "new" });
   const submit = f.port.submit;
   f.port.submit = async (task, input) => {
-    f.service.sourceCall(input.eventId, "first");
+    f.service.sourceCall(input.eventId, "first", undefined, "read");
     if (error !== "pending") f.service.sourceCall(input.eventId, "first", { status: "failed", error });
     f.service.sourceCall(input.eventId, operation!);
     f.service.sourceCall(input.eventId, operation!, { status: "completed" });
@@ -604,7 +607,9 @@ it.each([
   await f.service.tick(); await f.service.tick();
   expect(f.notifications).toMatchObject([{ text: "Report 1" }]);
   expect(f.service.runs("alice", rule.id)[0]).toMatchObject({ status: "completed", result: { decision: "notify" } });
-  expect(f.store.get("precheck_checkpoints", rule.id)).toBeUndefined();
+  if (error === "invalid_arguments" || error === "network_error" || error === "gws_command_requires_write_tool")
+    expect(f.store.get("precheck_checkpoints", rule.id)).toBeDefined();
+  else expect(f.store.get("precheck_checkpoints", rule.id)).toBeUndefined();
 });
 
 it.each(["complete", "cancel queued", "cancel running"])("keeps a one-time reservation after a manual run: %s", async action => {

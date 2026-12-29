@@ -66,8 +66,8 @@ it("the owner opens a thread with a partner, which names it, sends work out of i
   expect(await first.call("partners", { recruit: { name: "data", duty } })).toMatchObject({ status: "recruited", partner: { name: "data" } });
   const sent = await first.call("partners", { message: { to: "data", title: "Signup query", text: "Count last week's signups by channel." } });
   expect(sent).toMatchObject({ status: "sent", title: "Signup query" });
-  // Roster exposes recentSessions for the managed partner right away.
-  expect((await first.call("partners", { roster: {} })).partners).toMatchObject([{ name: "data", recentSessions: [{ id: sent.session, title: "Signup query", state: "working" }] }]);
+  // Session history is available on demand.
+  expect((await first.call("partners", { roster: {} })).partners[0]).not.toHaveProperty("recentSessions");
   // Unified owner permissions: configure and dismiss work inside owner threads too.
   expect(await first.call("partners", { configure: { name: "data", permissionMode: "default" } })).toMatchObject({ status: "configured", partner: { name: "data", permissionMode: "default" } });
   const data = f.partner("data"), query = await f.turnOf(data.id, 0);

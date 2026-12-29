@@ -98,7 +98,7 @@ Refer to partners by name or ID (in scripts, `id:UUID` keeps working even if you
 | `mau card list` · `mau card answer helper CARD_ID Approve` | See and answer pending approvals or questions |
 | `mau memory show helper` · `mau channel connect helper feishu` | Read a partner's memory or link a chat app |
 | `mau token create my-agent --scope chat --scope approve` | Create a scoped, expiring, revocable token for automation |
-| `mau api` | List every HTTP route; `mau api METHOD PATH` calls one |
+| `mau api` | List routes. Inspect one with `mau api METHOD PATH --describe`, see all schemas with `mau api --full`, or call one with `mau api METHOD PATH` |
 
 Commands never stop to ask interactive prompts: stdout is one JSON document, and errors exit with code 1 and one JSON object on the last stderr line. Full list: [docs/cli.md](docs/cli.md) or `mau --help`.
 
