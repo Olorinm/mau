@@ -37,14 +37,18 @@ try {
   for (const cwd of [checkout, join(checkout, "web")]) {
     const file = join(cwd, "package-lock.json");
     const lock = JSON.parse(await readFile(file, "utf8"));
-    for (const [key, component] of Object.entries(components)) {
-      const entry = lock.packages["node_modules/" + component.name];
-      if (entry) entry.integrity = pin.integrity[key];
+    // Re-resolve each local archive and its nested dependencies together.
+    for (const component of Object.values(components)) {
+      const prefix = "node_modules/" + component.name;
+      for (const key of Object.keys(lock.packages)) {
+        if (key === prefix || key.startsWith(prefix + "/")) delete lock.packages[key];
+      }
     }
     await writeFile(file, JSON.stringify(lock, null, 2) + "\n");
+    run(cwd, "npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-fund", "--no-audit"]);
     run(cwd, "npm", install);
   }
-  for (const script of ["build", "build:web"]) run(checkout, "npm", ["run", script]);
+  for (const script of ["typecheck", "build", "build:web"]) run(checkout, "npm", ["run", script]);
   run(checkout, process.execPath, ["scripts/verify-packages.mjs"]);
-  run(checkout, "npm", ["test", "--", "--maxWorkers=4"]);
+  run(checkout, "npm", ["test", "--", "--maxWorkers=3", "--testTimeout=30000"]);
 } finally { await rm(temp, { recursive: true, force: true }); }

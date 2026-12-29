@@ -233,7 +233,9 @@ body {
 .mau-app-mark-slides { color: #e7a716; }
 .mau-app-mark-weixin { color: #24a565; }
 .mau-app-mark-telegram { color: #248ac5; }
-.mau-app-mark-browser { color: #3b7be0; }
+.mau-app-mark-browser, .mau-app-mark-custom { color: #326acf; }
+.mau-app-mark-remote { color: #18785c; }
+.mau-app-mark-github, .mau-app-mark-notion { color: #17181b; }
 .mau-letter-mark { font: 700 19px Georgia, serif; }
 .agent-app-icon[data-size="card"] .mau-letter-mark { font-size: 24px; }
 .mau-app-mark > svg { width: 60%; height: 60%; }
@@ -1287,7 +1289,7 @@ button.mau-chat-title:enabled:hover {
   box-shadow: none;
 }
 /* Apps. An app's mark is its icon, or its first letter on its own colour. */
-.mau-app-mark {
+.mau-app-mark:not(.agent-app-icon) {
   display: grid;
   flex: none;
   border-radius: 28%;
@@ -1824,9 +1826,10 @@ button.mau-chat-title:enabled:hover {
 .mau-inline-error { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
 
 /* The mailbox form is inside the same settings dialog in both color schemes. */
-.mau-mail-form { display: grid; gap: 14px; min-width: 0; text-align: start; }
+.mau-mail-form { display: grid; max-height: 56dvh; overflow-y: auto; padding: 3px; gap: 14px; min-width: 0; text-align: start; }
 .mau-mail-form label { display: grid; gap: 6px; min-width: 0; font-weight: var(--fw-medium); font-size: var(--fs-note); }
-.mau-mail-form input { width: 100%; min-width: 0; padding: 10px 12px; font: inherit; color: var(--c-text); background: var(--c-bg); border: 1px solid var(--c-border); border-radius: 10px; }
+.mau-mail-server { display: grid; grid-template-columns: minmax(0,1fr) 92px; gap: 10px; }
+.mau-mail-form select, .mau-mail-form input { width: 100%; min-width: 0; padding: 10px 12px; font: inherit; color: var(--c-text); background: var(--c-bg); border: 1px solid var(--c-border); border-radius: 10px; }
 .mau-mail-form input:read-only { color: var(--c-text-secondary); }
 .mau-mail-form a { white-space: nowrap; color: var(--c-text); text-decoration: underline; text-underline-offset: 3px; }
 .mau-mail-form p { margin: 0; }

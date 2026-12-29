@@ -10,7 +10,9 @@ function mailError(error: unknown, zh: boolean) {
   switch (error instanceof ApiError ? error.code : "") {
     case "invalid_request": case "mail_domain_invalid": case "mail_address_mismatch":
       return zh ? "请检查邮箱地址和所选服务商。" : "Check the address and selected provider.";
-    case "mail_code_invalid": case "mail_auth_failed":
+    case "public_host_required": return zh ? "请填写可解析的公网服务器地址。" : "Enter a public server address.";
+    case "mail_auth_failed": return zh ? "请检查应用密码和邮箱协议设置。" : "Check your app password and mail settings.";
+    case "mail_code_invalid":
       return zh ? "请检查 16 位应用专用密码或授权码，并确认已开启 IMAP 和 SMTP。" : "Check your 16-character app password and enable IMAP and SMTP.";
     case "mail_imap_unavailable": case "mail_smtp_unavailable":
       return zh ? "无法连接收件或发件服务器。请检查网络和邮箱协议设置。" : "Cannot connect to the mail servers. Check your network and IMAP/SMTP settings.";
@@ -30,8 +32,9 @@ export function MailboxForm({ session, provider, account, onClose, onSaved }: {
   const { language } = useI18n(), zh = language === "zh-CN", gmail = provider === "gmail";
   const form = useRef<HTMLFormElement>(null);
   const [pending, setPending] = useState(false), [error, setError] = useState("");
-  const name = gmail ? "Gmail" : zh ? "网易邮箱" : "NetEase Mail";
-  const code = gmail ? zh ? "Google 应用专用密码" : "Google app password" : zh ? "客户端授权码" : "Client authorization code";
+  const custom = provider === "custom";
+  const name = custom ? zh ? "自定义邮箱" : "Custom mailbox" : gmail ? "Gmail" : zh ? "网易邮箱" : "NetEase Mail";
+  const code = custom ? zh ? "应用密码" : "App password" : gmail ? zh ? "Google 应用专用密码" : "Google app password" : zh ? "客户端授权码" : "Client authorization code";
   const save = async () => {
     if (!form.current || pending || !form.current.reportValidity()) return;
     const data = new FormData(form.current);
@@ -41,6 +44,8 @@ export function MailboxForm({ session, provider, account, onClose, onSaved }: {
     setError("");
     try {
       const { id } = await mauApi(session.token).bindMailbox({ provider, email: String(data.get("email")).trim(),
+        ...(custom && { imap: { host: String(data.get("imap")).trim(), port: Number(data.get("imapPort")) },
+          smtp: { host: String(data.get("smtp")).trim(), port: Number(data.get("smtpPort")) } }),
         password: String(data.get("password")), ...(account ? { replace: account.id } : {}) });
       await onSaved(id);
     } catch (failure) { setError(mailError(failure, zh)); }
@@ -56,19 +61,26 @@ export function MailboxForm({ session, provider, account, onClose, onSaved }: {
     <form ref={form} className="mau-mail-form" method="post" autoComplete="off" onSubmit={event => { event.preventDefault(); void save(); }}>
       <label>{zh ? "邮箱地址" : "Email address"}
         <input type="email" autoCapitalize="none" spellCheck={false} name="email" required maxLength={200}
-          placeholder={"name@" + (gmail ? "gmail.com" : "163.com")} defaultValue={account?.label} readOnly={!!account || pending} />
+          placeholder={"name@" + (custom ? "example.com" : gmail ? "gmail.com" : "163.com")} defaultValue={account?.label} readOnly={!!account || pending} />
       </label>
+      {custom ? (["imap","smtp"] as const).map(protocol => <div className="mau-mail-server" key={protocol}>
+        <label>{protocol.toUpperCase()} {zh ? "服务器" : "host"}<input name={protocol} required readOnly={pending} autoCapitalize="none" spellCheck={false}
+          defaultValue={account?.mailbox?.[protocol]?.host} placeholder={protocol+".example.com"} /></label>
+        <label>{zh ? "端口" : "Port"}<input type="number" name={protocol + "Port"} min="1" max="65535" required readOnly={pending}
+          defaultValue={account?.mailbox?.[protocol]?.port ?? (protocol === "imap" ? 993 : 465)} /></label>
+      </div>) : null}
       <label>{code}
-        <input type="password" name="password" autoComplete="new-password" required maxLength={128} readOnly={pending}
-          placeholder={zh ? gmail ? "16 位应用专用密码" : "16 位授权码" : "16 characters"} />
+        <input type="password" name="password" autoComplete="new-password" required maxLength={custom ? 512 : 128} readOnly={pending}
+          placeholder={custom ? "" : zh ? gmail ? "16 位应用专用密码" : "16 位授权码" : "16 characters"} />
       </label>
+      {custom ? <p className="mau-settings-note">{zh ? "仅连接公网服务器。IMAP 143 和 SMTP 587 强制使用 STARTTLS，其他端口使用直接 TLS。" : "Public hosts only. IMAP 143 and SMTP 587 require STARTTLS. Other ports use implicit TLS."}</p> :
       <p className="mau-settings-note">{gmail
         ? zh ? "开启 Google 两步验证后生成应用专用密码。仅支持 gmail.com 和 googlemail.com。" : "Enable Google 2-Step Verification to generate an app password. Supports gmail.com and googlemail.com."
         : zh ? "支持 163、126 和 Yeah。开启 IMAP/SMTP 后新增授权密码。" : "For 163, 126 and Yeah, enable IMAP/SMTP and create an authorization code in mail settings."}
         {" "}<a href={gmail ? "https://myaccount.google.com/apppasswords" : "https://email.163.com/"} target="_blank" rel="noopener noreferrer">
           {zh ? "前往设置" : "Open settings"} ↗</a>
-      </p>
-      <p className="mau-settings-note">{zh ? "请勿输入邮箱登录密码。授权凭据在本机加密保存。" : "Do not use your sign-in password. Credentials are encrypted on this computer."}</p>
+      </p>}
+      <p className="mau-settings-note">{zh ? "使用应用专用密码。凭据由连接器服务加密保存。" : "Use an app password. The connector service encrypts credentials."}</p>
       {error ? <p role="alert" className="mau-error">{error}</p> : null}
       <button type="submit" hidden disabled={pending} />
     </form>

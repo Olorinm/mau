@@ -97,7 +97,7 @@ export class ConnectedApps {
         const emails = await this.accountEmails?.(owner);
         const accounts = directory.flatMap(({ id, kind }) => {
           const methods = kind === "google" ? ["gws_read", "gws_write"] : kind === "feishu" ? ["cli_read", "cli_write"]
-            : kind === "gmail" || kind === "netease" ? ["search_inbox", "read_message", "send_message"] : [];
+            : kind === "mail" ? ["list_folders","search_inbox","read_message","download_attachment","send_message","save_draft","set_flag","move_message","archive_message"] : [];
           if (!methods.some(method => !scope?.operations || scope.operations.includes(browserToolName(id, method)))) return [];
           return [{ id, kind, email: emails?.get(id) }];
         });

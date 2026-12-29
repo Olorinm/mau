@@ -17,7 +17,7 @@ export const alice = "@alice:example.test",
   root = "/_mau/v1";
 export async function mauFixture(cleanup: Array<() => unknown>, serving: { webRoot?: string; host?: (url: URL, init?: RequestInit) => Response | Promise<Response>;
   guardConfig?: unknown;
-  localMail?: import("../../src/local-mail.js").LocalMail;
+  embedded?: import("../../src/local-connectors.js").EmbeddedConnectors;
   hostCapabilities?: { runIdempotency?: boolean; streamFiles?: boolean; inputItems?: boolean };
   /** Members added to the runtime description Host returns, for example `capabilities`. */
   runtime?: Record<string, unknown>;

@@ -4,14 +4,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, expect as see } from "@playwright/test";
-import { ConnectorError } from "@olorinm/agent-connectors";
-import { LocalMail } from "../src/local-mail.js";
-import { type MailTransport } from "../src/mail-transport.js";
+import { localConnectors } from "../src/local-connectors.js";
+import { ConnectorError, mailTransport, mailConnector, remoteConnector, start, type MailTransport } from "@olorinm/agent-connectors";
+import { generateSigningKey } from "@olorinm/agent-connectors/issuer";
+import { privateFile } from "../src/files.js";
 import { ConnectedApps, browserToolName } from "../src/connected-apps.js";
 import { ConnectorAccounts } from "../src/connector-accounts.js";
 import { DurableStore } from "../src/store.js";
 import { alice, bob, mauFixture } from "./fixtures/mau.js";
 
+const embeddedService = async (owner:string, directory:string, transport:MailTransport) =>
+  (await localConnectors({},owner,directory,transport))!;
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); vi.unstubAllGlobals(); });
 function temporary() {
@@ -26,6 +29,7 @@ const addresses = [mailbox("one", "gmail.com"), mailbox("two", "gmail.com"), mai
 const outbound = { to: "recipient@example.test", subject: "Meeting", text: "Can we talk?" };
 function transport(): MailTransport {
   return {
+    ...mailTransport,
     verify: vi.fn(async ({ password }) => { if (password !== code) throw new ConnectorError("mail_auth_failed"); }),
     read: vi.fn(async ({ email }) => ({ text: "Body from " + email })),
     search: vi.fn(async ({ email }) => ({ email, messages: [{ id: "123:4" }] })),
@@ -34,13 +38,13 @@ function transport(): MailTransport {
 }
 
 it("enrolls multiple accounts per provider, rejects duplicates, and scopes single-connection changes to the owner and partner", async () => {
-  const io = transport(), localMail = await LocalMail.start(alice, temporary(), io);
-  const f = await mauFixture(cleanup, { localMail }, { edgeIdentity: undefined });
+  const io = transport(), embedded = await embeddedService(alice, temporary(), io);
+  const f = await mauFixture(cleanup, { embedded }, { edgeIdentity: undefined });
   const second = await f.service.create(alice, "second");
   const grant = (agent: string, id: string, enabled: boolean, caller = "alice") =>
     f.api(`/agents/${agent}/connectors/${id}`, { enabled }, caller, undefined, "PUT");
   const list = async () => (await f.api("/connector-accounts")).data;
-  expect(await list()).toEqual({ configured: true, localMail: true, data: [] });
+  expect(await list()).toEqual({ configured: true, managedKinds: ["mail","remote"], data: [] });
   const ids: string[] = [];
   for (const email of addresses) {
     const saved = await f.api("/mailboxes", box(email));
@@ -87,7 +91,7 @@ it("uses real signed Agent Kit calls, separate policies and single-use approvals
   const assignments = new DurableStore(":memory:", "mail");
   cleanup.push(() => assignments.close());
   async function open() {
-    const mail = await LocalMail.start(alice, directory, io);
+    const mail = await embeddedService(alice, directory, io);
     const accounts = new ConnectorAccounts(mail.accounts, directory);
     const apps = new ConnectedApps(mail.apps, directory, assignments, true);
     mail.clearSigningFiles();
@@ -95,8 +99,8 @@ it("uses real signed Agent Kit calls, separate policies and single-use approvals
   }
   let local = await open();
   cleanup.push(() => local.mail.close());
-  const a = (await local.mail.bind(alice, box(mailbox("one", "gmail.com")))).id;
-  const b = (await local.mail.bind(alice, box(mailbox("two", "yeah.net")))).id;
+  const a = (await local.accounts.enroll(alice,"mail", box(mailbox("one", "gmail.com")))).id;
+  const b = (await local.accounts.enroll(alice,"mail", box(mailbox("two", "yeah.net")))).id;
   local.apps.assign(alice, "first", [a]);
   local.apps.assign(alice, "second", [b]);
   await local.accounts.setPolicy(alice, a, { settings: { "mail.send": "deny" } });
@@ -139,9 +143,9 @@ it("uses real signed Agent Kit calls, separate policies and single-use approvals
   expect(await second(call(b,"search_inbox"))).toMatchObject({error:"mail_auth_failed"});
   const status = async () => (await local.accounts.list(alice)).data.find(c => c.id === b)?.state;
   expect(await status()).toBe("expired");
-  await expect(local.mail.bind(alice, { ...box(mailbox("two", "yeah.net")), password:"bad1".repeat(4) }, b)).rejects.toThrow("mail_auth_failed");
+  await expect(local.accounts.enroll(alice,"mail", { ...box(mailbox("two", "yeah.net")), password:"bad1".repeat(4) }, b)).rejects.toThrow("mail_auth_failed");
   expect(await status()).toBe("expired");
-  await local.mail.bind(alice, box(mailbox("two", "yeah.net")), b);
+  await local.accounts.enroll(alice,"mail", box(mailbox("two", "yeah.net")), b);
   expect(await status()).toBe("connected");
   expect(local.apps.connections("second",alice)).toEqual([b]);
   const before = await pending();
@@ -150,30 +154,33 @@ it("uses real signed Agent Kit calls, separate policies and single-use approvals
   expect(await local.accounts.approve(alice, before.id, before.digest)).toMatchObject({outcome:{status:"completed",result:{sentFrom:mailbox("two", "yeah.net")}}});
   expect(await local.accounts.approve(alice, before.id, before.digest)).toHaveProperty("refused");
   const renewed = await pending();
-  await local.mail.bind(alice, box(mailbox("two", "yeah.net")), b);
+  await local.accounts.enroll(alice,"mail", box(mailbox("two", "yeah.net")), b);
   expect(await local.accounts.approve(alice, renewed.id, renewed.digest)).toHaveProperty("refused");
   const revoked = await pending();
-  local.mail.revoke(b, "second");
+  await local.accounts.revoke(alice,b, "second");
   expect(await local.accounts.approve(alice, revoked.id, revoked.digest)).toHaveProperty("refused");
   expect(io.send).toHaveBeenCalledTimes(1);
   local.apps.assign(alice,"second",[]);
   expect(await second(call(b,"search_inbox"))).toMatchObject({ error:"connected_app_not_granted" });
-  local.mail.remove(alice,a);
+  await local.accounts.action(alice,a,"disconnect");
   expect(await first(call(a,"search_inbox"))).toMatchObject({status:"failed"});
-  expect((await local.mail.bind(alice,box(mailbox("one", "gmail.com")))).id).not.toBe(a);
+  expect((await local.accounts.enroll(alice,"mail",box(mailbox("one", "gmail.com")))).id).not.toBe(a);
   expect(await first(call(a,"search_inbox"))).toMatchObject({status:"failed"});
 });
 
 const webRoot = fileURLToPath(new URL("../web/dist/", import.meta.url));
 it.skipIf(!existsSync(webRoot + "index.html"))("manages two provider lists and partner switches from real local settings", async () => {
-  const io = transport(), mail = await LocalMail.start(alice, temporary(), io);
-  const f = await mauFixture(cleanup, { localMail:mail, webRoot }, { edgeIdentity: undefined });
+  const io = transport(), mail = await embeddedService(alice, temporary(), io);
+  const f = await mauFixture(cleanup, { embedded:mail, webRoot }, { edgeIdentity: undefined });
   await f.service.create(alice,"second");
   const browser = await chromium.launch();
   cleanup.push(() => browser.close());
   const page = await browser.newPage({ locale:"zh-CN", reducedMotion:"reduce" });
   const errors:string[] = [];
   page.on("pageerror", e => errors.push(e.message));
+  page.on("console", message => {
+    if (message.type() === "error") errors.push(message.location().url + " " + message.text());
+  });
   page.setDefaultTimeout(4000);
   await page.addInitScript(() => sessionStorage.setItem("mau.localToken", "alice"));
   await page.goto(f.base);
@@ -181,17 +188,22 @@ it.skipIf(!existsSync(webRoot + "index.html"))("manages two provider lists and p
   const settings = page.getByRole("dialog", {name:"设置"});
   const button = (name: string) => settings.getByRole("button", { name, exact:true });
   await button("连接器").click();
-  for (const [email,provider,partner] of [[mailbox("one", "gmail.com"),"Gmail","helper"],[mailbox("two", "gmail.com"),"Gmail","second"],[mailbox("three", "163.com"),"网易邮箱","helper"]]) {
+  for (const [email,provider,partner] of [[mailbox("one", "gmail.com"),"Gmail (IMAP)","helper"],[mailbox("two", "gmail.com"),"Gmail (IMAP)","second"],[mailbox("three", "163.com"),"网易邮箱","helper"]]) {
     await button(provider!).click();
     await button("添加邮箱").click();
-    const form = page.getByRole("dialog",{name:"添加 " + provider});
+    const form = page.getByRole("dialog",{name:"添加 " + provider!.replace(" (IMAP)","")});
     await form.getByLabel("邮箱地址").fill(email!);
     const password = form.locator('input[type="password"]');
     if (email === mailbox("one", "gmail.com")) {
+      // Chromium logs the intentionally rejected password as one HTTP error.
+      expect(errors).toEqual([]);
+      const rejected = page.waitForResponse(r => r.url().endsWith("/mailboxes") && r.request().method() === "POST");
       await password.fill("bad0".repeat(4));
       await form.getByRole("button",{name:"验证并保存"}).click();
       await see(form.getByRole("alert")).toBeVisible();
       await see(password).toHaveValue("");
+      expect((await rejected).status()).toBe(400);
+      expect(errors.splice(0)).toEqual([expect.stringMatching(/\/mailboxes Failed to load resource: .*400/)]);
     }
     await password.fill(code);
     await form.getByRole("button",{name:"验证并保存"}).click();
@@ -199,12 +211,12 @@ it.skipIf(!existsSync(webRoot + "index.html"))("manages two provider lists and p
     await see(toggle).not.toBeChecked();
     await toggle.click();
     await see(toggle).toBeChecked();
-    await see(settings.getByRole("combobox",{name:"发送邮件"})).toHaveText(/请求/);
+    await see(settings.getByRole("combobox",{name:"发送或回复邮件"})).toHaveText(/请求/);
     await button(provider!).click();
     await see(button(email!)).toBeVisible();
     await button("所有连接器").click();
   }
-  await button("Gmail").click();
+  await button("Gmail (IMAP)").click();
   await button(mailbox("one", "gmail.com")).click();
   await see(settings.getByRole("switch",{name:"second"})).not.toBeChecked();
   await button("断开并移除邮箱").click();
@@ -214,3 +226,103 @@ it.skipIf(!existsSync(webRoot + "index.html"))("manages two provider lists and p
   expect(errors).toEqual([]);
   expect(io.send).not.toHaveBeenCalled();
 }, 30000);
+
+it.skipIf(!existsSync(webRoot + "index.html"))("uses the same external service for OAuth providers, IMAP and managed remote MCP in light and dark settings", async () => {
+  const dir = temporary(), io = transport();
+  const [caller, authority] = await Promise.all([generateSigningKey("caller"),generateSigningKey("authority")]);
+  const trust = { issuer:"fixture", audience:"connectors" };
+  const callerKeyFile = join(dir,"caller.json"), authorityKeyFile = join(dir,"authority.json");
+  privateFile(callerKeyFile,caller.privateJwk);
+  privateFile(authorityKeyFile,authority.privateJwk);
+  const preset = ["google","feishu","github","notion"];
+  const ok = async () => ({ status:"connected" });
+  const service = await start({ listen:{ host:"127.0.0.1",port:0 }, stateDirectory:dir,
+    encryption:{provider:"development-file",key:Buffer.alloc(32,8)},
+    trust:{...trust,callerKeys:{keys:[caller.publicJwk]},authorityKeys:{keys:[authority.publicJwk]}},
+    connections:preset.map(kind=>({kind,owner:alice,id:kind==="google"?"gmail-oauth":kind,label:kind==="google"?"Gmail":kind})) },
+    [...preset.map(kind=>({kind,tools:[],account:{status:ok,connect:ok,disconnect:ok}})),mailConnector(io),
+      remoteConnector("remote",{fetch:async () => new Response(null,{status:503}), redirectUrl:"https://owner.example.test/oauth/callback"})]);
+  cleanup.push(()=>service.close());
+  const options = {connectorAccounts:{...trust,url:service.url,authorityKeyFile,consentOrigins:["https://auth.example.test"]},
+    connectedApps:{...trust,url:service.url,callerKeyFile,browserConnections:[]}};
+  expect(await localConnectors(options,alice,dir)).toBeUndefined();
+  const f = await mauFixture(cleanup,{webRoot},options);
+  const gmail = await f.api("/mailboxes",box(addresses[0]!));
+  const netease = await f.api("/mailboxes",box(addresses[2]!));
+  expect([gmail.status,netease.status]).toEqual([200,200]);
+  const assigned = ["gmail-oauth",gmail.data.id,netease.data.id];
+  expect((await f.api(`/agents/${f.agent.id}/connectors`,{connections:assigned},"alice",undefined,"PUT")).status).toBe(200);
+  const browser = await chromium.launch();
+  cleanup.push(()=>browser.close());
+  const token = ["mcp","fixture","credential"].join("-");
+  for (const theme of ["light","dark"] as const) {
+    const page = await browser.newPage({locale:"zh-CN",extraHTTPHeaders:f.edgeHeaders({}),colorScheme:theme,
+      reducedMotion:"reduce",viewport:{width:1220,height:940}});
+    const errors:string[] = [];
+    page.on("pageerror",e=>errors.push(e.message));
+    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+    const shot = async (name:string) => {
+      if (!process.env.MAU_SETTINGS_SHOTS) return;
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await page.screenshot({path:join(process.env.MAU_SETTINGS_SHOTS,theme+"-"+name+".png"), animations:"disabled"});
+    };
+    page.setDefaultTimeout(12000);
+    await page.goto(f.base);
+    await page.getByRole("button",{name:"我",exact:true}).click();
+    const settings = page.getByRole("dialog",{name:"设置"});
+    const button = (name:string) => settings.getByRole("button",{name,exact:true});
+    await button("连接器").click();
+    for (const product of ["Gmail","Gmail (IMAP)","远程 MCP","自定义邮箱"]) await see(button(product)).toBeVisible();
+    await shot("directory");
+    await button("Gmail (IMAP)").click();
+    await see(button(addresses[0]!)).toBeVisible();
+    await button("所有连接器").click();
+    await button("自定义邮箱").click();
+    await button("添加邮箱").click();
+    const modal = page.getByRole("dialog",{name:"添加 自定义邮箱"});
+    const email = "user-"+theme+"@example.test";
+    await modal.getByLabel("邮箱地址").fill(email);
+    await modal.getByLabel("IMAP 服务器").fill("imap.example.test");
+    await modal.getByLabel("SMTP 服务器").fill("smtp.example.test");
+    await shot("mailbox");
+    await modal.getByLabel("应用密码").fill(code);
+    await modal.getByRole("button",{name:"验证并保存"}).click();
+    const grant = settings.getByRole("switch",{name:"helper",exact:true});
+    await grant.click();
+    await see(grant).toBeChecked();
+    await see(settings.getByRole("combobox",{name:"下载附件"})).toBeVisible();
+    await shot("policy");
+    await button("更新授权").click();
+    const update = page.getByRole("dialog",{name:"更新邮箱授权"});
+    await see(update.getByLabel("SMTP 服务器")).toHaveValue("smtp.example.test");
+    await see(update.getByLabel("应用密码")).toHaveValue("");
+    await update.getByRole("button",{name:"取消"}).click();
+    await button("自定义邮箱").click();
+    await button("所有连接器").click();
+    await button("远程 MCP").click();
+    await button("添加服务器").click();
+    const remote = page.getByRole("dialog",{name:"添加远程 MCP"});
+    await remote.getByLabel("名称").fill("Fixture "+theme);
+    await remote.getByLabel("服务地址").fill("https://tools.example.test/mcp");
+    await remote.getByLabel("授权方式").selectOption("bearer");
+    await remote.getByLabel("只读工具").fill("lookup, search");
+    await shot("remote");
+    await remote.locator('input[name="token"]').fill(token);
+    await remote.getByRole("button",{name:"保存"}).click();
+    await button("编辑").click();
+    const edit = page.getByRole("dialog",{name:"编辑服务器"});
+    await see(edit.locator('input[name="token"]')).toHaveValue("");
+    await see(edit.getByLabel("只读工具")).toHaveValue("lookup, search");
+    await edit.getByRole("button",{name:"取消"}).click();
+    const all = (await f.api("/connector-accounts")).data;
+    const data = JSON.stringify(all);
+    expect(data).not.toContain(token);
+    expect(data).not.toContain(code);
+    for (const id of assigned)
+      expect(all.data.find((a:any)=>a.id === id).assignedAgents).toEqual([f.agent.id]);
+    expect(all.data.find((a:any)=>a.account?.email === email).assignedAgents).toEqual([f.agent.id]);
+    expect(all.data.map((a:any)=>a.kind)).toEqual(expect.arrayContaining([...preset,"remote","mail"]));
+    expect(errors).toEqual([]);
+    await page.close();
+  }
+}, 90000);

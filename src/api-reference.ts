@@ -6,7 +6,7 @@ import { guideAction } from "./onboarding.js";
 import { z } from "zod";
 import { agentProfileName, routerApiReference, routerRouteScope } from "@agent-router/server";
 import { connectInputSchema, policySettingsSchema, siteAccessInputSchema } from "./connector-accounts.js";
-import { mailboxInput } from "./mail-transport.js";
+import { mailboxInput, remoteInput } from "@olorinm/agent-connectors";
 import { appCall } from "./mini-apps.js";
 import { connectorAssignmentInput } from "./connected-apps.js";
 import { dutySchema, permissionModeSchema } from "./environments.js";
@@ -42,6 +42,7 @@ export const apiInput = {
   historyImport: z.object({ sessionId: z.string().min(1).max(160), cursor: z.string().max(10000).optional() }).strict(),
   skillState: z.object({ path: z.string().min(1).max(4096), enabled: z.boolean() }).strict(),
   sessionMemoryMode: z.object({ mode: z.enum(["enabled", "disabled"]) }).strict(),
+  remoteServer: remoteInput.extend({ replace: z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/).optional() }),
   mailbox: mailboxInput.extend({ replace: z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/).optional() }),
   connectorGrant: z.strictObject({ enabled: z.boolean() }),
   feishuApplication: z.object({ agentId: z.uuid() }).strict(),
@@ -177,7 +178,8 @@ export const mauApiReference: ApiRoute[] = [
   route("GET", "/apps", "The owner's private and deployment-provided apps."),
   route("GET", "/apps/:id", "Read an owned app page and its version."),
   route("POST", "/apps/:id/call", "Call an app record operation or a declared connector method.", appCall, "owner"),
-  route("POST", "/mailboxes", "Verify and save a local mailbox or renew its app password for the same address.", apiInput.mailbox, "owner"),
+  route("POST", "/remote-servers", "Add or update an HTTPS MCP server and its read-only allowlist.", apiInput.remoteServer, "owner"),
+  route("POST", "/mailboxes", "Verify and save a mailbox or renew its app password for the same address.", apiInput.mailbox, "owner"),
   route("GET", "/connector-accounts", "The owner's connector connections with their authorization state and the partners that can use each."),
   route("POST", account + "/feishu-application", "Give the app of a partner's Feishu chat channel to the owner's Feishu connection.", apiInput.feishuApplication, "manage"),
   route("GET", account + "/policy", "The connection's operations with the owner's setting for each: allow, ask or deny."),

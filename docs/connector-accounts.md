@@ -4,15 +4,17 @@ Mau's **Connectors** page (设置 → 连接器) composes the public Agent Conne
 
 Per-partner assignments ([which partners can use a connection](#which-partners-can-use-a-connection)) also expose a stable `connected_apps` read tool through Host's native tool protocol. The page shows assigned Agents before consent. Assignment alone does not authorize a provider account; provider consent and matching owner/Agent/connection assignment are both required. Writes require a write-capable admission and follow the operation policy. An OAuth check is not proof that every product API works.
 
-## Local mailboxes
+## Mailboxes and custom MCP servers
 
-When neither `connectorAccounts` nor `connectedApps` is configured, `mau local` starts a single-owner mail service on loopback. The console offers **Settings → Connectors → Gmail / NetEase Mail → Add mailbox**. Each mailbox needs its own [Google app password](https://support.google.com/accounts/answer/185833) or [NetEase client authorization code](https://help.mail.126.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2a5feb28b66796d3b). Supported domains are gmail.com, googlemail.com, 163.com, 126.com and yeah.net. Google accounts that cannot issue app passwords need a separately configured OAuth deployment. Explicit connector deployments keep their existing catalog.
+Open **Settings → Connectors**. Agent Connectors can manage IMAP mailboxes and custom remote MCP servers alongside configured accounts such as Google OAuth, Feishu, GitHub and Notion. Each managed connection starts with no assignments. Grant access to individual partners, then check the connection's operation policy. Writes default to asking the owner. Revoking an assignment expires pending requests for that partner. Replacing credentials keeps the connection ID, permissions and assignments and expires pending requests. Disconnecting removes the managed account. Revoke unused credentials at the provider as well.
 
-The owner can enroll or renew a mailbox in the console. Mau checks TLS IMAP (993, read-only INBOX) and SMTP (465, authentication only) before saving. The limit is 64 mailboxes. The per-mailbox tool prefix stays stable across renewals. Search returns up to 50 messages at a time. Reading returns plain text up to 32,000 characters plus attachment metadata, with a 5 MiB message limit. Sending supports one recipient and plain text. A lost delivery response is uncertain and should be checked before retrying.
+- Choose Gmail (IMAP) with a [Google app password](https://support.google.com/accounts/answer/185833), or NetEase with a client authorization code for 163.com, 126.com or yeah.net. Google OAuth has a separate entry. Presets use TLS on IMAP 993 and SMTP 465.
+- For a custom mailbox supply public IMAP and SMTP hostnames and ports. Ports 143 and 587 respectively require STARTTLS. Other ports require direct TLS. Verification opens INBOX read-only and checks SMTP login without sending a message.
+- For remote MCP supply a public HTTPS endpoint without embedded credentials, query or fragment. Choose OAuth with dynamic registration or a Bearer token. OAuth can use an additional authorization origin and scopes. Add only verified read-only tool names to the exact allowlist. All other tools are treated as writes, regardless of server hints. Review the provider and tool behavior before trusting it with private data.
 
-A new mailbox has no grants. Switches in the mailbox page grant or revoke one managed partner at a time. The same assignments are visible to `mau connector list` and editable via `mau connector assign ID NAME` and `unassign`. Mailboxes use `owner_private`. Search and read default to allow, send defaults to ask. Operation settings apply to everyone assigned that mailbox. Revoking a partner expires its pending requests for that mailbox. Updating credentials preserves the address, grants and policy while expiring pending requests. Disconnect removes the local connection and assignments. Revoke the app password at the provider as well if it is no longer needed.
+Local Mau starts a loopback ConnectorService if no operator service is configured. Protect the local key, sealed records in `state/connectors` and backups. Unrestricted processes running under the same OS account can access the key and stored data. Use OS or sandbox isolation for untrusted processes.
 
-The local service seals records under a private file key in `state/local-mail`. Protect this directory and its backups. Native processes with unrestricted filesystem access under the same OS user can read the local state and key. Connector permissions govern calls through Mau. Use separate OS or sandbox boundaries for untrusted processes.
+With an operator service, use the matching Agent Connectors build with its built-in connectors. Mau discovers enrollment support via `managedKinds`. The same service handles enrollment, credentials, approvals and tool calls. Older services without this capability continue to show their configured accounts. Connect both the account-management and caller interfaces to the same service to use accounts from partners.
 
 ## Operator configuration
 
@@ -158,7 +160,7 @@ The following account routes require the signed-in owner. No route accepts an ow
 | POST | `/_mau/v1/connector-accounts/:id/complete` | Feishu: finish the device-flow authorization; returns the consent link while it waits |
 | POST | `/_mau/v1/connector-accounts/:id/feishu-application` | Feishu: body `{ "agentId" }`; hands that Agent's chat app to this connection (see below) |
 
-POST bodies must be `{}`, except `feishu-application` and `connect`. An unknown account and another owner's account both return 404. Responses use a small status vocabulary and allow-listed fields; raw upstream errors, credentials, arbitrary metadata and private keys are never forwarded. Management requests use fresh two-minute service tokens and do not retry automatically. The upstream response has a time and size bound.
+Account action POST bodies must be `{}` except for `feishu-application` and `connect`. Owner enrollment uses the separate `/mailboxes` and `/remote-servers` routes. An unknown account and another owner's account both return 404. Responses use a small status vocabulary and allow-listed fields; raw upstream errors, credentials, arbitrary metadata and private keys are never forwarded. Management requests use fresh two-minute service tokens and do not retry automatically. The upstream response has a time and size bound.
 
 A failed mutation can have already changed authorization or invalidated pending writes. Mau reports `connector_action_unknown`, leaves the outcome unresolved, and the UI requires a status check before another mutation. Checking state is not a retry. Disconnect clears local authorization and denies pending writes in ConnectorService; the provider grant may still need to be revoked in provider settings. Already dispatched writes are not cancelled by disconnect.
 
@@ -301,6 +303,34 @@ Account connection status is distinct from successful business API execution. Th
 
 ## Multiple shell accounts
 
-Use `mau-mail accounts`, `gws accounts` or `lark-cli accounts` in the partner's shell. Put `--account <id|email>` before the first subcommand. A single account is selected automatically. For local mail use `mau-mail --account <id> search --unread`, `mau-mail read <ref>`, `mau-mail reply <ref> --stdin` or `mau-mail --account <id> send --to <recipient> --subject <subject> --stdin`. A reference from search includes the mailbox ID. Send and reply both use the account's normal approval settings.
+Use `mau-mail accounts`, `gws accounts` or `lark-cli accounts` in the partner's shell. Put `--account <id|email>` before the first subcommand. A single account is selected automatically. A message reference returned by `search` includes the account and folder identity.
 
-The native Host adds wrapper commands only to its own process tree and uses its bound loopback port. The partner process still runs with the local user's OS permissions. Mail credentials and the signing key stay with Mau.
+```sh
+mau-mail --account "$id" folders
+mau-mail --account "$id" search --folder Projects --unread --limit 10
+mau-mail read "$ref"
+mau-mail download "$ref" "$attachmentId" --out ./new-file
+mau-mail --account "$id" draft --to "$recipient" --subject "$subject" --stdin
+mau-mail --account "$id" send --to "$first" --to "$second" --cc "$copy" --subject "$subject" --stdin
+mau-mail reply "$ref" --cc "$copy" --stdin
+mau-mail seen "$ref"
+mau-mail unread "$ref"
+mau-mail star "$ref"
+mau-mail unstar "$ref"
+mau-mail move "$ref" --destination Projects
+mau-mail archive "$ref"
+```
+
+Search returns up to 50 results. Reading uses PEEK and returns up to 32,000 characters and the first 50 attachment descriptors. The MIME message limit is 5 MiB. Download accepts an attachment ID from read, caps decoded data at 512 KiB and requires a new file. Drafts use IMAP APPEND with `\Draft`. Specify `--folder` if the server doesn't identify the drafts folder. Archive uses the server's archive folder or All Mail. Reply uses the original message ID and reference chain when available. Check the mailbox before retrying an uncertain write.
+
+The native Host adds wrapper commands only to its own process tree and uses its bound loopback port. The partner process still runs with the local user's OS permissions. The connector service holds mailbox credentials. Mau signs the caller requests.
+
+## Testing with an unpublished Agent Kit checkout
+
+Use clean sibling checkouts of Mau and Agent Kit at their matching review revisions. Install Node.js 24 and Playwright Chromium. Run this from Mau.
+
+```sh
+MAU_WEB_E2E=1 node scripts/test-kit-branch.mjs ../agent-kit
+```
+
+This packs all four Agent Kit components in a disposable copy, refreshes the temporary lockfiles, runs type checking, builds Mau and its web console, checks an independent package consumer and runs the test suite. The checked-in release pin stays unchanged. Connector tests use synthetic accounts, local TLS servers and simulated provider responses. The optional OpenSSH tests need the [Claude Channel test fixture](outbound-guards.md).

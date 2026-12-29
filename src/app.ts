@@ -30,7 +30,7 @@ import { ProactiveWork, type ProactiveRule, confirmationCard, confirmationEvent,
 import { NativePartnerTools } from "./native-work.js";
 import { Partners, PartnerError, environmentPresence } from "./partners.js";
 import { homedir } from "node:os";
-import type { LocalMail } from "./local-mail.js";
+import type { EmbeddedConnectors } from "./local-connectors.js";
 import { localOwner } from "./local-login.js";
 import { enrich } from "./usage-metadata.js";
 import { InvalidUsageRange, UsageStore, type Measurement } from "./usage.js";
@@ -95,15 +95,14 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   environments?: () => Promise<Environments>;
   /** The owner's apps, from the deployment's app service. Without it the console is told there is none. */
   apps?: AppDirectory;
-} = {}, serving: { localMail?: LocalMail; updates?: SelfUpdate; webRoot?: string; restart?: RestartService; desktopProof?(challenge: unknown): { instance: string; proof: string } | undefined } = {}) {
+} = {}, serving: { embedded?: EmbeddedConnectors; updates?: SelfUpdate; webRoot?: string; restart?: RestartService; desktopProof?(challenge: unknown): { instance: string; proof: string } | undefined } = {}) {
   const base = dirname(resolve(optionsFile));
   const options = optionsSchema.parse(JSON.parse(readFileSync(optionsFile, "utf8")));
-  const mail = serving.localMail;
-  if (mail) {
-    if (options.connectorAccounts || options.connectedApps || config.edgeIdentity || options.edgeIdentity || !dependencies.router?.authenticate)
-      throw new Error("local_mail_requires_local_login");
-    options.connectorAccounts = mail.accounts;
-    options.connectedApps = mail.apps;
+  const { embedded } = serving;
+  if (embedded) {
+    if (config.edgeIdentity || options.edgeIdentity || !dependencies.router?.authenticate) throw new Error("local_login_required");
+    options.connectorAccounts = embedded.accounts;
+    options.connectedApps = embedded.apps;
   }
   let environments: EnvironmentManager;
   const businessStore = new DurableStore(join(config.stateDir, "business-tools.sqlite"), config.serverName);
@@ -113,7 +112,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     { sharedFrom: agentId => environments.sharedFrom(agentId), sharedBy: agentId => environments.sharedBy(agentId) });
   const business = new BusinessTools(options.feishuBotReaders, base, businessStore, connectedApps);
   const connectorAccounts = new ConnectorAccounts(options.connectorAccounts, base);
-  mail?.clearSigningFiles();
+  embedded?.clearSigningFiles();
   if (connectorAccounts.configured) connectedApps.accountEmails = async owner => {
     const accounts = await connectorAccounts.list(owner);
     return new Map(accounts.data.flatMap(a => a.account?.email ? [[a.id, a.account.email] as const] : []));
@@ -658,7 +657,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   product.post("/apps/:id/call", async (req, res) => res.json(await miniApps.call(res.locals.owner, String(req.params.id), req.body)));
   product.get("/connector-accounts", async (_req, res) => {
     const result = await connectorAccounts.list(res.locals.owner);
-    res.json({ ...result, ...(mail ? { localMail: true } : {}), data: result.data.map(account => {
+    res.json({ ...result, data: result.data.map(account => {
       const assignedAgents = connectedApps.assigned(res.locals.owner, account.id)
         .filter(id => router.service.agents(res.locals.owner).some(agent => agent.id === id));
       return { ...account, ...(assignedAgents.length ? { assignedAgents } : {}) };
@@ -667,9 +666,13 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   product.post("/mailboxes", rateLimit({ windowMs: 60_000, limit: 10, skipSuccessfulRequests: true,
     message: { error: "rate_limited" }, standardHeaders: "draft-8", legacyHeaders: false }), async (req, res) => {
     const owner = tokenOwner(res);
-    if (!mail) throw new RouterError("local_mail_unavailable", 409);
     const { replace, ...input } = apiInput.mailbox.parse(req.body);
-    res.json(await mail.bind(owner, input, replace));
+    res.json(await connectorAccounts.enroll(owner, "mail", input, replace));
+  });
+  product.post("/remote-servers", rateLimit({ windowMs: 60_000, limit: 10, skipSuccessfulRequests: true,
+    message: { error: "rate_limited" }, standardHeaders: "draft-8", legacyHeaders: false }), async (req, res) => {
+    const { replace, ...input } = apiInput.remoteServer.parse(req.body);
+    res.json(await connectorAccounts.enroll(tokenOwner(res), "remote", input, replace));
   });
   // Unified 飞书 entry, step 2: hand the app of the Agent's Feishu chat channel to the owner's Feishu connection.
   product.post("/connector-accounts/:id/feishu-application", async (req, res) => {
@@ -696,15 +699,12 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     // Connect may name operations whose missing scopes to add; every other action takes no input.
     const input = action === "connect" ? connectInputSchema.parse(req.body ?? {}) : (apiInput.empty.parse(req.body), {});
     const id = String(req.params.id);
-    if (mail && action === "disconnect") {
-      const owner = tokenOwner(res);
-      mail.remove(owner, id);
+    const owner = tokenOwner(res);
+    const result = await connectorAccounts.action(owner, id, action, input);
+    if (result.removed) {
       for (const agent of connectedApps.assigned(owner, id))
         connectedApps.assign(owner, agent, connectedApps.connections(agent, owner).filter(item => item !== id));
-      res.json({ state: "disconnected", verification: "none", scopes: [] });
-      return;
     }
-    const result = await connectorAccounts.action(res.locals.owner, id, action, input);
     if (result.authorizationUrl) connectorRuntime?.bind(result.authorizationUrl, res);
     res.json(result);
   });
@@ -972,14 +972,11 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     const owner = res.locals.owner as string;
     res.json(connectors(owner, router.service.owned(String(req.params.id), owner).id));
   });
-  function setAssignments(owner: string, id: string, connections: string[]) {
+  async function setAssignments(owner: string, id: string, connections: string[], managed: string[]) {
     if (connections.length > 64) throw new RouterError("connector_limit", 409);
-    if (mail) {
-      if (connections.some(connection => !mail.has(owner, connection))) throw new RouterError("connector_not_found", 400);
-      for (const previous of connectedApps.connections(id, owner))
-        if (!connections.includes(previous)) mail.revoke(previous, id);
-    }
+    const removed = connectedApps.connections(id, owner).filter(previous => managed.includes(previous) && !connections.includes(previous));
     connectedApps.assign(owner, id, connections);
+    await Promise.all(removed.map(previous => connectorAccounts.revoke(owner,previous,id)));
   }
   // One switch changes one grant. Resolve the current assignment after any service I/O.
   product.put("/agents/:id/connectors/:connection", async (req, res) => {
@@ -991,14 +988,14 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     const next = new Set(connectedApps.connections(id, owner));
     if (enabled) next.add(connection);
     else next.delete(connection);
-    setAssignments(owner, id, [...next]);
+    await setAssignments(owner, id, [...next], known.data.filter(c => c.managed).map(c => c.id));
     res.json(connectors(owner, id));
   });
   product.put("/agents/:id/connectors", async (req, res) => {
     const { connections } = connectorAssignmentInput.parse(req.body), owner = res.locals.owner as string;
-    const id = router.service.owned(String(req.params.id), owner).id, known = (await connectorAccounts.list(owner)).data.map(account => account.id);
-    if (connections.some(connection => !known.includes(connection))) throw new RouterError("connector_not_found", 400);
-    setAssignments(owner, id, connections);
+    const id = router.service.owned(String(req.params.id), owner).id, known = (await connectorAccounts.list(owner)).data;
+    if (connections.some(connection => !known.some(c => c.id === connection))) throw new RouterError("connector_not_found", 400);
+    await setAssignments(owner, id, connections, known.filter(c => c.managed).map(c => c.id));
     res.json(connectors(owner, id));
   });
   product.get("/agents/:id/environment", (req, res) => res.json(environments.summary(res.locals.owner, String(req.params.id)) ?? { state: "unconfigured", busy: false }));
@@ -1053,7 +1050,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     attach: (server: Server) => { sshServers.add(attachSsh(server, async req => (await authenticateRequest(req)).ownerId,
       (owner, agentId, keyId) => environments.connectSsh(owner, agentId, keyId),
       (req, socket, head) => router.upgrade(req, socket, head))); },
-    close: async () => { stopUpdates?.(); restart?.close(); for (const close of sshServers) close(); await proactive.close(); await partners.close(); await completedTurns.close(); await usage.close(); await nativeRelay.close(); await environments.close(); externals.close(); await router.close(); await connectorRuntime?.close(); await mail?.close(); proactiveStore.close(); appsStore.close(); businessStore.close(); } };
+    close: async () => { stopUpdates?.(); restart?.close(); for (const close of sshServers) close(); await proactive.close(); await partners.close(); await completedTurns.close(); await usage.close(); await nativeRelay.close(); await environments.close(); externals.close(); await router.close(); await connectorRuntime?.close(); await embedded?.close(); proactiveStore.close(); appsStore.close(); businessStore.close(); } };
 }
 
 function assertThreadText(text: string) {

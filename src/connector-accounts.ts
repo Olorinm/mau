@@ -2,6 +2,7 @@ import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { z } from "zod";
 import { RouterError } from "@agent-router/server";
+import { mailboxInput, remoteInput } from "@olorinm/agent-connectors";
 import { signGrant, signServiceToken } from "@olorinm/agent-connectors/issuer";
 
 export const connectorAccountsSchema = z.object({
@@ -11,7 +12,10 @@ export const connectorAccountsSchema = z.object({
   runtimeConfigFile: z.string().min(1).optional(),
 }).strict().optional();
 const idSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/);
-const entrySchema = z.object({ id: idSchema, kind: z.string().max(64), owner: z.string().max(256),
+// Whitelist display fields before anything enters a browser response.
+const mailboxView = mailboxInput.omit({ password: true }).strip();
+const remoteView = remoteInput.omit({ token: true, label: true }).strip();
+const entrySchema = z.object({ managed: z.boolean().optional(), remote: remoteView.optional(), id: idSchema, kind: z.string().max(64), owner: z.string().max(256),
   label: z.string().max(200), usage: z.string().max(64).optional(), account: z.record(z.string(), z.unknown()) });
 /** An application the product already holds (Router's Feishu chat bot), handed to the connector for owner authorization. */
 export interface FeishuApplication { appId: string; appSecret: string; domain: "feishu" | "lark"; ownerOpenId: string }
@@ -46,6 +50,7 @@ const errorCode = (body: unknown) => {
   return typeof code === "string" && /^[a-z0-9_]{1,80}$/.test(code) ? code : "operation_refused";
 };
 interface AccountState {
+  removed?: true;
   state: "connected" | "authorization_required" | "authorization_pending" | "expired" | "disconnected" | "needs_setup" | "needs_attention";
   verification: "oauth" | "provider" | "none";
   scopes: string[];
@@ -144,14 +149,29 @@ export class ConnectorAccounts {
     const raw = await this.request(`/v1/operations/${id}/${reason === "system" ? "expire" : "deny"}`, true, { service: "mau-approvals", status: (_status, body) => ({ refused: errorCode(body) }) });
     return raw && typeof raw === "object" && "refused" in raw ? raw as { refused: string } : {};
   }
-  private async entries() {
-    const result = z.object({ connections: z.array(entrySchema).max(1000) }).safeParse(await this.request("/v1/connections"));
+  async enroll(owner: string, kind: "mail" | "remote", configuration: unknown, replace?: string) {
+    const raw = await this.request("/v1/connections",true,{ body:{ owner, kind, configuration, replace },
+      status: (status,body) => ({ refused: errorCode(body), status }) });
+    const failure = z.object({ refused:z.string(), status:z.number() }).safeParse(raw);
+    if (failure.success) throw new RouterError(failure.data.refused, failure.data.status);
+    const saved = z.object({ id: idSchema }).safeParse(raw);
+    if (!saved.success) throw new RouterError("connector_action_unknown",409);
+    return saved.data;
+  }
+  async revoke(owner: string, id: string, agentId: string) {
+    await this.request("/v1/connections/" + idSchema.parse(id) + "/revoke",true,{ body: { owner, agentId } });
+  }
+  private async directory() {
+    const result = z.object({ managedKinds: z.array(z.enum(["remote","mail"])).optional(), connections: z.array(entrySchema).max(1000) }).safeParse(await this.request("/v1/connections"));
     if (!result.success || new Set(result.data.connections.map(c => c.id)).size !== result.data.connections.length)
       throw new RouterError("connector_service_unavailable", 502);
-    return result.data.connections;
+    return result.data;
+  }
+  private async entries() {
+    return (await this.directory()).connections;
   }
   /** `includeConsent` returns the consent link (refusing a foreign one); `pendingConsent` adds it only while pending, dropping a foreign one. */
-  private state(raw: unknown, includeConsent = false, pendingConsent = false): AccountState {
+  private state(raw: unknown, includeConsent = false, pendingConsent = false, remote?: z.infer<typeof remoteView>): AccountState {
     const parsed = z.record(z.string(), z.unknown()).safeParse(raw);
     if (!parsed.success) throw new RouterError("connector_service_unavailable", 502);
     const account = parsed.data, status = account.status;
@@ -178,7 +198,8 @@ export class ConnectorAccounts {
       if (typeof rawUrl === "string") {
         try {
           const url = new URL(rawUrl);
-          if (rawUrl.length > 16_384 || /[\x00-\x20\x7f]/.test(rawUrl) || url.username || url.password || !this.origins.has(url.origin)) throw new Error();
+          if (rawUrl.length > 16_384 || /[\x00-\x20\x7f]/.test(rawUrl) || url.username || url.password || (remote ? url.protocol !== "https:" || ![remote.endpoint, remote.authorizationOrigin].some(v => v && new URL(v).origin === url.origin)
+              : !this.origins.has(url.origin))) throw new Error();
           result.authorizationUrl = url.href;
         } catch { throw new RouterError("connector_consent_url_refused", 502); }
       }
@@ -188,8 +209,12 @@ export class ConnectorAccounts {
   }
   async list(owner: string) {
     if (!this.configured) return { configured: false, data: [] };
-    return { configured: true, data: (await this.entries()).filter(entry => entry.owner === owner)
-      .map(entry => ({ id: entry.id, kind: entry.kind, label: entry.label, ...(entry.usage === "owner_private" ? { usage: "owner_private" as const } : {}),
+    const { connections, managedKinds } = await this.directory();
+    return { configured: true, ...(managedKinds && { managedKinds }), data: connections.filter(entry => entry.owner === owner)
+      .map(entry => ({ id: entry.id, kind: entry.kind, label: entry.label,
+        ...(entry.managed && { managed: true }),
+        ...(entry.kind === "remote" && entry.remote && { remote: entry.remote }),
+        ...(entry.kind === "mail" && { mailbox: mailboxView.safeParse(entry.account.mailbox).data }), ...(entry.usage === "owner_private" ? { usage: "owner_private" as const } : {}),
         ...this.state(entry.account, false, true) })) };
   }
   /** Connection IDs and declared usage, for admission policy. Service-wide; never returned to a browser. */
@@ -276,6 +301,9 @@ export class ConnectorAccounts {
     if (action === "connect" && this.state(entry.account).state === "connected") return this.state(entry.account);
     // Device-flow consent (Feishu) is finished by `complete`; while it waits, the same consent link is returned.
     if (action === "complete" && entry.kind !== "feishu") throw new RouterError("connector_action_not_supported", 409);
-    return this.state(await this.request(`/v1/connections/${id}/${action}`, true), action === "connect" || action === "complete");
+    const result = this.state(await this.request(`/v1/connections/${id}/${action}`, true), action === "connect" || action === "complete",false,
+      entry.kind === "remote" ? entry.remote : undefined);
+    if (action === "disconnect" && entry.managed && result.state === "disconnected") result.removed = true;
+    return result;
   }
 }

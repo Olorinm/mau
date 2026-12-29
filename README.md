@@ -109,7 +109,7 @@ Mau is a thin product layer on top of [Agent Kit](https://github.com/Olorinm/age
 ```text
 you ── web · CLI · chat apps ──▶ Router ──▶ Host ──▶ native agent (Codex, Claude, Antigravity, …)
                                    │           └── runs in Environment (Cloudflare, Docker, or native)
-                                   └── Connectors: Google, GitHub, Notion, Feishu, browser
+                                   └── Connectors: Google, GitHub, Notion, Feishu, mail, remote MCP, browser
 ```
 
 | Part | What it handles |
@@ -126,7 +126,7 @@ you ── web · CLI · chat apps ──▶ Router ──▶ Host ──▶ nat
 - **Cloud deployments.** Each deployment runs one container (`mau ssh` does not work on Worker deployments). Rolling backups keep only one snapshot, and passing a checksum check does not mean a full decrypt-and-restore was verified.
 - **Local mode is for trying Mau out.** It listens on `127.0.0.1` only and signs in with a token in a private file. Docker sandboxes have open internet access, no backups, and a 3-environment cap. `local --mode native` has no isolation at all—it uses your own files, logins, and network, and stays running when idle (cloud and Docker sandboxes pause after 10 idle minutes by default).
 - **Agents on your computer.** Mau only exchanges messages and supported attachments, forwards approvals, and stops runs. They do not get Mau's memory, connectors, skills, schedules, or SSH; they cannot be recruited and do not message other partners. What they can touch depends on that machine's Host setup, and an unused pairing code works like a password.
-- **Approvals, services, and memory.** Connector writes wait for your approval by default, though you can allow specific actions. A kernel's bypass mode is separate: it skips the kernel's own command/edit prompts, and on Codex it also opens up the native sandbox. Local Mau supports [multiple Gmail and NetEase mailboxes](docs/connector-accounts.md#local-mailboxes) with separate partner assignments. Custom connector deployments use their configured catalog. Memory screening is an extra layer of defense, not a guarantee, and history search indexes questions and final answers rather than intermediate steps.
+- **Approvals, services, and memory.** Connector writes wait for your approval by default, though you can allow specific actions. A kernel's bypass mode is separate: it skips the kernel's own command/edit prompts, and on Codex it also opens up the native sandbox. [IMAP mailboxes and custom MCP servers](docs/connector-accounts.md#mailboxes-and-custom-mcp-servers) share the connector catalog and per-partner permissions with OAuth accounts. Memory screening is an extra layer of defense, not a guarantee, and history search indexes questions and final answers rather than intermediate steps.
 
 ## Documentation
 
