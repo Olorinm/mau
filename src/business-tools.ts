@@ -154,6 +154,10 @@ interface ConnectedAppHosting {
   files?: () => Promise<SandboxFiles>;
   ownerPrivate?: OwnerPrivatePolicy;
 }
+export function toolEnvelope(body: unknown, text = JSON.stringify(body), images: string[] = []) {
+  return { success: !(body as any)?.isError && !["failed", "uncertain", "unconfirmed", "unknown"].includes((body as any)?.status),
+      contentItems: [{ type: "inputText" as const, text }, ...images.map(imageUrl => ({ type: "inputImage" as const, imageUrl }))] };
+}
 const WAITING = Symbol("approval_waiting");
 const delivered = (admission: RunAdmission | undefined, toolOutput: unknown) => Boolean(toolOutput) || (admission !== undefined && admission.kind !== "owner");
 const HANDOFF_PREFIX = "mau-handoff:";
@@ -544,8 +548,7 @@ export class BusinessHost extends SandboxHost {
       text = JSON.stringify({ reference: "result:" + callId, bytes: Buffer.byteLength(text),
         instruction: "In this run use session_search with action=read, sessionId=reference and textOffset=nextOffset for each following page." });
     }
-    const value = { success: !(body as any)?.isError && !["failed", "uncertain", "unconfirmed", "unknown"].includes((body as any)?.status),
-      contentItems: [{ type: "inputText" as const, text }, ...images.map(imageUrl => ({ type: "inputImage" as const, imageUrl }))] };
+    const value = toolEnvelope(body, text, images);
     try { await super.resolve(runId, callId, value); }
     catch (error) {
       // An approval decided after Host closed the call has nowhere to go; a transient failure retries.

@@ -23,19 +23,13 @@ async function relay(url, tool, input) {
   });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) fail(`relay refused: ${body.error ?? response.status}`);
-  if (!body.result?.success)
-    fail(
-      body.result?.contentItems?.map((item) => item.text).join(" ") ||
-        "connector call failed",
-      1,
-    );
-  const text =
-    body.result?.contentItems?.map((item) => item.text ?? "").join("") ?? "";
-  try {
-    return JSON.parse(text);
-  } catch {
-    return text;
-  }
+  const text = body.result?.contentItems?.map(item => item.text ?? "").join("") ?? "";
+  let value = text;
+  try { value = JSON.parse(text); } catch { /* Some hosts return plain text. */ }
+  // Connector refusals carry the write-tool redirect or the native command's stderr.
+  if (!body.result?.success && !(input.action === "call" && value?.status === "failed"))
+    fail(text || "connector call failed", 1);
+  return value;
 }
 
 function print(outcome) {

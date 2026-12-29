@@ -1,3 +1,4 @@
+import { toolEnvelope } from "../src/business-tools.js";
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import { createServer } from "node:http";
@@ -17,7 +18,7 @@ test("relay client forwards a command's arguments, falling back to the write too
         : action.name.endsWith("_read") ? { status: "failed", error: "gws_command_requires_write_tool" }
         : { status: "completed", result: { output: "sent" } };
       response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ result: { success: true, contentItems: [{ type: "inputText", text: JSON.stringify(result) }] } }));
+      response.end(JSON.stringify({ result: toolEnvelope(result) }));
     });
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r)); t.onTestFinished(() => server.close());

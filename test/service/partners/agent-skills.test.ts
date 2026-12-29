@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { toolEnvelope } from "../../../src/business-tools.js";
 import * as skills from "../../../src/agent-skills.js";
 import type { ConnectedApps } from "../../../src/connected-apps.js";
 
@@ -181,7 +182,7 @@ it("the browser client forwards the shell's arguments and directory, retries upl
   const server = createServer((req, res) => {
     let body = ""; req.on("data", chunk => body += chunk); req.on("end", () => {
       const request = JSON.parse(body); received.push(request);
-      const input = request.input, reply = (value: unknown) => res.end(JSON.stringify({ result: { success: true, contentItems: [{ type: "inputText", text: JSON.stringify(value) }] } }));
+      const input = request.input, reply = (value: unknown) => res.end(JSON.stringify({ result: toolEnvelope(value) }));
       if (input.action === "tools") return reply({ status: "completed", tools: [{ name: "coco_browser__agent_browser_read" }, { name: "coco_browser__agent_browser_write" }, { name: "google_gmail__gws_read" }] });
       const [command] = input.arguments.args;
       if (input.name.endsWith("_read") && command === "upload") return reply({ status: "failed", error: "agent_browser_command_requires_write_tool" });
