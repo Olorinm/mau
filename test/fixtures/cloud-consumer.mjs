@@ -181,9 +181,9 @@ try {
     const value = await response.json(); assert.ok(response.ok, JSON.stringify(value)); return value;
   };
   const chat = await web("/chats/dm", { agentId: agent.id });
-  // Scheduled notices recorded in the owner's conversation (Router's ledger).
-  const recorded = async text => (await web(`/chats/${encodeURIComponent(chat.chatId)}/events?limit=200`)).events
-    .filter(event => event.kind === "notice" && event.text === text).length;
+  // Web delivery appends a schedule report to the owner's conversation. Distinguish it from the creation card.
+  const recorded = async (ruleId, text) => (await web(`/chats/${encodeURIComponent(chat.chatId)}/events?limit=200`)).events
+    .filter(event => event.kind === "message" && event.display?.scheduleReport === ruleId && event.text === text).length;
   await web(`/chats/${encodeURIComponent(chat.chatId)}/messages`, { idempotencyKey: "fixture-owner-message-1", text: "partner-orchestrate" });
   let incoming;
   for (let n = 0; n < 300 && !incoming; n++) {
@@ -267,7 +267,7 @@ try {
   assert.equal((await api(`/proactive/${rule.id}/run`, { requestId: "fixture-trigger" })).id, trigger.id);
   await mau.proactive.tick();
   assert.equal(mau.proactive.runs(owner, rule.id).length, 1); assert.equal(count(), 1);
-  assert.equal(await recorded("Scheduled fixture report"), 1);
+  assert.equal(await recorded(rule.id, "Scheduled fixture report"), 1);
   const allNative = (await readFile(logs, "utf8")).trim().split("\n").map(JSON.parse);
   const scheduled = allNative.find(value => value.method === "turn/start" && value.params.toolOutput?.name === "proactive_work");
   assert.ok(scheduled && !scheduled.params.input?.length);
@@ -296,7 +296,7 @@ try {
   assert.equal((await readFile(logs, "utf8")).trim(), beforeDirect);
   // A rule without notify defaults to `web`: the reminder is recorded in the conversation.
   assert.equal(mau.proactive.rule(owner, direct.id).notify.channel, "web");
-  assert.equal(await recorded("Fixed fixture reminder"), 1);
+  assert.equal(await recorded(direct.id, "Fixed fixture reminder"), 1);
   // The environment cannot go while a partner still works in it; that partner is deleted first, with its records.
   const removed = await fetch(`${base}/_mau/v1/agents/${scout.id}`, { method: "DELETE", headers: { authorization: "Bearer fixture-owner" } });
   assert.equal(removed.status, 204);
