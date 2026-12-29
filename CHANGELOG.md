@@ -4,6 +4,12 @@ Notable changes to Mau, newest first. Each version has a GitHub Release with the
 archives. When releasing, add the new section here in the version-bump commit; the Release notes are
 copied from it.
 
+## [0.1.0-alpha.97] - 2026-12-29
+
+- Use Agent Kit 0.11.0-alpha.46 for event-driven Router/Partners/CompletedTurns/NativeRelay wakes (retaining periodic fallbacks), selective per-partner native updates without streaming delta storms, and detached native Host handoff across managed Mau restarts with verified process identity and clean `SIGHUP`/shutdown isolation.
+- Reorganize the test suite into Vitest `unit`, `service`, and `browser` projects with a single shared CLI build, per-file browser reuse, shrinking test-hygiene checks, and independent release-manifest track verification with incremental nightly full-matrix runs.
+- Remove the unreachable legacy Matrix `api.answer` fallback from chat run surfaces.
+
 ## [0.1.0-alpha.96] - 2026-12-29
 
 - Use indexed Agent Kit 0.11.0-alpha.45 session and run queries, batch business request cleanup and partner deletion, read host tokens and memory asynchronously, and tighten outbound guard deadlines, capability caching and event-loop monitoring.
