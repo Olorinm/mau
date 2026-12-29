@@ -162,3 +162,21 @@ store.close();`);
 }, 15000);
 
 /** The two-file layout of earlier releases, written straight to disk for a partner. */
+
+it("keeps read-only memory outside write transactions, rechecks concurrent writes, and refuses symlinks", async () => {
+  const f = fixture();
+  f.add("Original memory");
+  const read = f.memory.readAsync("alice", "partner", true);
+  f.add("Later fact");
+  const tx = vi.spyOn(f.store, "transaction");
+  expect((await read).entries).toEqual(["Original memory", "Later fact"]);
+  const snapshot = await f.memory.snapshotAsync("alice", "partner", "turn");
+  expect(snapshot.text).toContain("Later fact");
+  expect((await f.memory.scheduledContextAsync("alice", "partner")).text).toContain("Later fact");
+  expect(tx).not.toHaveBeenCalled();
+  const path = f.location();
+  rmSync(path);
+  symlinkSync(f.path, path);
+  await expect(f.memory.readAsync("alice", "partner")).rejects.toThrow("memory_file_unreadable");
+  await expect(f.memory.snapshotAsync("alice", "partner", "turn")).resolves.toEqual(snapshot);
+});

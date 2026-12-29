@@ -1,6 +1,7 @@
 import type { DurableStore } from "./store.js";
 import { blockFile, closedFiles, fileRule, fileCapabilities, classifyFile, filePermissions, filePermissionPatch, fileType, type FileRule } from "./partner-files.js";
 import type { LinkFilePolicy, FileSnapshot } from "@agent-router/server";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
@@ -37,34 +38,103 @@ const decision = z.discriminatedUnion("decision", [
 ]);
 const unavailable = () => new OutboundBlockedError("guard_unavailable");
 
+type Operation = OutboundCheck["operation"] | "file.upload";
+type Failure = "queue_timeout" | "timeout" | "capacity" | "spawn" | "io" | "exit" | "output_limit" |
+  "invalid_input" | "invalid_output" | "invalid_schema" | "unsupported" | "policy_block" | "internal";
+class GuardError extends Error {
+  constructor(readonly kind: Failure) { super(kind); }
+}
+const remaining = (limit: number) => Math.ceil(limit - performance.now());
+function checkTime(limit: number) {
+  if (performance.now() >= limit) throw new GuardError("timeout");
+}
+
+// No message fields, subprocess streams, user-supplied error strings, or policy details in diagnostics.
+class Attempt {
+  readonly start = performance.now();
+  readonly deadline: number;
+  acquired?: number;
+  rule = 0;
+  stage: "queue" | "prepare" | "classify" | "capabilities" | "decision" | "cleanup" = "queue";
+  exitCode: number | null = null;
+  signal: NodeJS.Signals | null = null;
+  stdoutBytes = 0;
+  ruleBudgetMs: number | null = null;
+  constructor(readonly operation: Operation, readonly phase: OutboundCheck["phase"], readonly budgetMs: number) {
+    this.deadline = this.start + budgetMs;
+  }
+  fail(error: unknown, eventLoopDelayMs: number): never {
+    const now = performance.now(), acquired = this.acquired ?? now;
+    const category: Failure = error instanceof GuardError ? error.kind :
+      error instanceof OutboundBlockedError && error.code === "policy_block" ? "policy_block" : "internal";
+    console.warn(JSON.stringify({ event: "outbound_guard_failed", operation: this.operation, phase: this.phase, stage: this.stage,
+      rule: this.rule, queueMs: Math.round(acquired - this.start), executionMs: Math.round(now - acquired),
+      budgetMs: this.budgetMs, ruleBudgetMs: this.ruleBudgetMs, eventLoopDelayMs, exitCode: this.exitCode,
+      signal: this.signal, stdoutBytes: this.stdoutBytes, category }));
+    if (error instanceof OutboundBlockedError) throw error;
+    throw unavailable();
+  }
+}
+
+/** A timed wait for a shared capabilities check. One waiter cannot cancel another's subprocess. */
+async function waitFor<T>(pending: Promise<T>, limit: number) {
+  checkTime(limit);
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const result = await Promise.race([pending, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new GuardError("timeout")), remaining(limit));
+    })]);
+    checkTime(limit);
+    return result;
+  } finally { clearTimeout(timer); }
+}
+
 // Deliberately no inherited environment, shell, user cwd or diagnostic streams.
-function invoke(entry: Rule, input: unknown, deadline: number): Promise<unknown> {
+function invoke<T>(entry: Rule, input: unknown, limit: number, attempt: Attempt, schema: z.ZodType<T>): Promise<T> {
   return new Promise((resolve, reject) => {
+    checkTime(limit);
     const [exe, ...args] = entry.command;
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) return reject(unavailable());
-    const proc = spawn(exe, args, { detached: true, shell: false, cwd: dirname(exe),
-      env: { PATH: "/usr/bin:/bin", LANG: "en_US.UTF-8" }, stdio: ["pipe", "pipe", "ignore"] });
+    attempt.exitCode = null; attempt.signal = null; attempt.stdoutBytes = 0;
+    let proc: ReturnType<typeof start>;
+    function start() {
+      return spawn(exe, args, { detached: true, shell: false, cwd: dirname(exe),
+        env: { PATH: "/usr/bin:/bin", LANG: "en_US.UTF-8" }, stdio: ["pipe", "pipe", "ignore"] });
+    }
+    try { proc = start(); } catch { throw new GuardError("spawn"); }
     const chunks: Buffer[] = [];
-    let size = 0, done = false;
-    const timer = setTimeout(() => finish(false), remaining);
-    function finish(ok: boolean) {
+    let done = false;
+    const timer = setTimeout(() => finish("timeout"), remaining(limit));
+    function finish(failure?: Failure) {
       if (done) return;
       done = true; clearTimeout(timer);
       if (proc.pid) try { process.kill(-proc.pid, "SIGKILL"); } catch { /* already exited */ }
       proc.stdin.destroy(); proc.stdout.destroy();
-      if (ok) try { return resolve(JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(Buffer.concat(chunks)))); } catch { /* invalid output */ }
-      reject(unavailable());
+      if (failure) return reject(new GuardError(failure));
+      try {
+        checkTime(limit);
+        const parsed = schema.safeParse(JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(Buffer.concat(chunks))));
+        checkTime(limit);
+        if (!parsed.success) throw new GuardError("invalid_schema");
+        resolve(parsed.data);
+      } catch (error) {
+        reject(error instanceof GuardError ? error : new GuardError("invalid_output"));
+      }
     }
-    proc.once("error", () => finish(false));
-    proc.stdin.on("error", () => finish(false));
-    proc.stdout.on("error", () => finish(false));
+    proc.once("error", () => finish("spawn"));
+    proc.stdin.on("error", () => finish("io"));
+    proc.stdout.on("error", () => finish("io"));
     proc.stdout.on("data", (chunk: Buffer) => {
-      size += chunk.length;
-      if (size > 8192) finish(false); else chunks.push(chunk);
+      if (done) return;
+      attempt.stdoutBytes += chunk.length;
+      if (attempt.stdoutBytes > 8192) finish("output_limit"); else chunks.push(chunk);
     });
-    proc.once("close", code => finish(code === 0 && Date.now() <= deadline));
-    proc.stdin.end(JSON.stringify(input) + "\n");
+    proc.once("close", (code, signal) => {
+      if (done) return;
+      attempt.exitCode = code; attempt.signal = signal;
+      finish(code === 0 ? undefined : "exit");
+    });
+    try { proc.stdin.end(JSON.stringify(input) + "\n"); }
+    catch { finish("io"); }
   });
 }
 
@@ -84,7 +154,7 @@ export function readGuards(base: string, store?: DurableStore): OutboundGuards {
 
 export class OutboundGuards {
   private active = 0;
-  private readonly waiting: Array<() => void> = [];
+  private readonly waiting: Array<() => boolean> = [];
   private readonly supported = new WeakMap<Rule, Promise<z.infer<typeof capabilities>>>();
   private scanning = 0;
   constructor(
@@ -134,53 +204,41 @@ export class OutboundGuards {
       send,
       receive,
       check: async ({ direction, phase, files }) => {
-        if (direction === "receive") return receive ? "allow" : blockFile("file_receive_disabled");
-        if (!send) return blockFile("file_send_disabled");
-        const text: FileSnapshot[] = [];
-        for (const file of files) if (await classifyFile(file, limits) === "text") text.push(file);
-        if (!limits.scanText || !text.length) return "allow";
-        if (this.scanning >= 4) throw unavailable();
-        this.scanning++;
+        const attempt = new Attempt("file.upload", phase, policy.scanTimeoutMs);
+        const controller = new AbortController();
+        let timer: NodeJS.Timeout | undefined;
+        let acquired = false;
         try {
-          const deadline = Date.now() + policy.scanTimeoutMs;
+          attempt.stage = "prepare";
+          if (direction === "receive") return receive ? "allow" : blockFile("file_receive_disabled");
+          if (!send) return blockFile("file_send_disabled");
+          if (limits.scanText) {
+            if (this.scanning >= 4) throw new GuardError("capacity");
+            this.scanning++; acquired = true;
+            timer = setTimeout(() => controller.abort(), remaining(attempt.deadline));
+          }
+          attempt.acquired = performance.now();
+          attempt.stage = "classify";
+          const text: FileSnapshot[] = [];
+          for (const file of files) {
+            if (await classifyFile(file, limits, controller.signal) === "text") text.push(file);
+            if (limits.scanText) checkTime(attempt.deadline);
+          }
+          if (!limits.scanText || !text.length) return "allow";
           const payload = {
             directories: [],
-            files: text.map((f) => ({
-              name: f.name,
-              path: f.path,
-              source: f.path,
-              destination: f.name,
-              bytes: f.size,
-              sha256: f.sha256,
-              contentType: f.contentType,
-              executable: false,
-            })),
+            files: text.map(f => ({ name: f.name, path: f.path, source: f.path, destination: f.name,
+              bytes: f.size, sha256: f.sha256, contentType: f.contentType, executable: false })),
           };
-          for (const entry of entries) {
-            const hello = capabilities.parse(await invoke(entry, { version: 1, operation: "capabilities" }, deadline));
-            if (!hello.operations.includes("file.upload")) throw unavailable();
-            const result = decision.parse(
-              await invoke(
-                entry,
-                {
-                  version: 1,
-                  operation: "file.upload",
-                  phase,
-                  source: "local",
-                  target: { agentId: peer.agentId, owner: peer.owner, external: true, transport: "host-link" },
-                  payload,
-                },
-                deadline,
-              ),
-            );
-            if (result.decision === "block") return blockFile("file_content_blocked");
-          }
+          await this.evaluate(entries, attempt, { version: 1, operation: "file.upload", phase, source: "local",
+            target: { agentId: peer.agentId, owner: peer.owner, external: true, transport: "host-link" }, payload });
+          checkTime(attempt.deadline);
           return "allow";
         } catch (error) {
-          if (error instanceof OutboundBlockedError) throw error;
-          throw unavailable();
+          return attempt.fail(controller.signal.aborted ? new GuardError("timeout") : error, this.delayMs);
         } finally {
-          this.scanning--;
+          clearTimeout(timer);
+          if (acquired) this.scanning--;
         }
       },
     };
@@ -201,52 +259,101 @@ export class OutboundGuards {
     if (!target.external) throw new RouterError("guard_requires_linked_host", 409);
     return (check) => this.run(entries, target, check);
   };
-  private async run(entries: Rule[], target: OutboundTarget, check: OutboundCheck): Promise<"allow"> {
-    if (this.active >= 4) await new Promise<void>(resolve => this.waiting.push(resolve));
-    else this.active++;
-    const deadline = Date.now() + 10000;
-    let directory: string | undefined;
-    try {
-      const payload = { ...check.payload };
-      // Authenticated HTTP grants stay inside the adapter. File checks have their own budget.
-      delete payload.linkFiles;
-      if (Array.isArray(payload.attachments)) {
-        directory = await mkdtemp(join(tmpdir(), "mau-outbound-"));
-        const snapshots = [];
-        for (const item of payload.attachments) {
-          const data = Buffer.from(item.data, "base64");
-          if (data.toString("base64") !== item.data) throw unavailable();
-          const path = join(directory, String(snapshots.length));
-          await writeFile(path, data, { mode: 0o400, flag: "wx" });
-          const { data: _data, ...meta } = item;
-          snapshots.push({ ...meta, path, bytes: data.length, sha256: createHash("sha256").update(data).digest("hex") });
-        }
-        payload.attachments = snapshots;
+  private readonly delay = monitorEventLoopDelay({ resolution: 20 });
+  private lastDelay = 0;
+  private get delayMs() { return Math.max(this.lastDelay, Math.round(this.delay.max / 1e6)); }
+  monitor() {
+    this.delay.enable();
+    const timer = setInterval(() => {
+      this.lastDelay = Math.round(this.delay.max / 1e6);
+      this.delay.reset();
+      if (this.lastDelay >= 250) console.warn(JSON.stringify({ event: "event_loop_delay", eventLoopDelayMs: this.lastDelay }));
+    }, 1000);
+    timer.unref();
+    return () => { clearInterval(timer); this.delay.disable(); };
+  }
+  private async evaluate(entries: Rule[], attempt: Attempt, input: unknown) {
+    for (const entry of entries) {
+      attempt.rule = this.entries.indexOf(entry) + 1;
+      attempt.stage = "capabilities";
+      attempt.stdoutBytes = 0; attempt.exitCode = null; attempt.signal = null;
+      const message = attempt.operation !== "file.upload";
+      attempt.ruleBudgetMs = message ? entry.timeoutMs : attempt.budgetMs;
+      const limit = message ? Math.min(attempt.deadline, performance.now() + entry.timeoutMs) : attempt.deadline;
+      let pending = this.supported.get(entry);
+      if (!pending) {
+        pending = invoke(entry, { version: 1, operation: "capabilities" }, limit, attempt, capabilities);
+        this.supported.set(entry, pending);
+        void pending.catch(() => this.supported.delete(entry));
       }
-      for (const entry of entries) {
-        const limit = Math.min(deadline, Date.now() + entry.timeoutMs);
-        let pending = this.supported.get(entry);
-        if (!pending) {
-          pending = invoke(entry, { version: 1, operation: "capabilities" }, limit).then(value => capabilities.parse(value));
-          this.supported.set(entry, pending);
-          void pending.catch(() => this.supported.delete(entry));
-        }
-        const hello = await pending;
-        if (!hello.operations.includes(check.operation)) throw unavailable();
-        const result = decision.parse(await invoke(entry, { version: 1, ...check, target, payload }, limit));
-        if (result.decision === "block") throw new OutboundBlockedError("policy_block", result.code);
-      }
-      return "allow";
-    } catch (error) {
-      if (error instanceof OutboundBlockedError) throw error;
-      throw unavailable();
-    } finally {
-      try {
-        if (directory) await rm(directory, { recursive: true, force: true });
-      } finally {
-        const next = this.waiting.shift();
-        if (next) next(); else this.active--;
+      const hello = await waitFor(pending, limit);
+      if (!hello.operations.includes(attempt.operation)) throw new GuardError("unsupported");
+      attempt.stage = "decision";
+      const result = await invoke(entry, input, limit, attempt, decision);
+      checkTime(limit);
+      if (result.decision === "block") {
+        if (!message) return blockFile("file_content_blocked");
+        throw new OutboundBlockedError("policy_block", result.code);
       }
     }
+    checkTime(attempt.deadline);
+  }
+  private async acquire(attempt: Attempt) {
+    if (this.active < 4) { this.active++; return; }
+    await new Promise<void>((resolve, reject) => {
+      const expire = () => reject(new GuardError("queue_timeout"));
+      const timer = setTimeout(() => {
+        const index = this.waiting.indexOf(take);
+        if (index >= 0) this.waiting.splice(index, 1);
+        expire();
+      }, remaining(attempt.deadline));
+      const take = () => {
+        clearTimeout(timer);
+        if (performance.now() >= attempt.deadline) { expire(); return false; }
+        resolve();
+        return true;
+      };
+      this.waiting.push(take);
+    });
+  }
+  private release() {
+    while (this.waiting.length) if (this.waiting.shift()!()) return;
+    this.active--;
+  }
+  private async run(entries: Rule[], target: OutboundTarget, check: OutboundCheck): Promise<"allow"> {
+    const attempt = new Attempt(check.operation, check.phase, 10_000);
+    let directory: string | undefined;
+    try {
+      await this.acquire(attempt);
+      attempt.acquired = performance.now();
+      try {
+        checkTime(attempt.deadline);
+        attempt.stage = "prepare";
+        const payload = { ...check.payload };
+        // Authenticated HTTP grants stay inside the adapter. File checks have their own budget.
+        delete payload.linkFiles;
+        if (Array.isArray(payload.attachments)) {
+          directory = await mkdtemp(join(tmpdir(), "mau-outbound-"));
+          const snapshots = [];
+          for (const item of payload.attachments) {
+            checkTime(attempt.deadline);
+            const data = Buffer.from(item.data, "base64");
+            if (data.toString("base64") !== item.data) throw new GuardError("invalid_input");
+            const path = join(directory, String(snapshots.length));
+            await writeFile(path, data, { mode: 0o400, flag: "wx" });
+            const { data: _data, ...meta } = item;
+            snapshots.push({ ...meta, path, bytes: data.length, sha256: createHash("sha256").update(data).digest("hex") });
+          }
+          payload.attachments = snapshots;
+        }
+        await this.evaluate(entries, attempt, { version: 1, ...check, target, payload });
+        attempt.stage = "cleanup";
+      } finally {
+        try { if (directory) await rm(directory, { recursive: true, force: true }); }
+        finally { this.release(); }
+      }
+      checkTime(attempt.deadline);
+      return "allow";
+    } catch (error) { return attempt.fail(error, this.delayMs); }
   }
 }

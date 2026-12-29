@@ -1,3 +1,4 @@
+import { lstat, open } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, openSync, closeSync, readFileSync, writeFileSync, fsyncSync, fstatSync, lstatSync, mkdirSync, chmodSync, renameSync, unlinkSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -60,6 +61,8 @@ const scope = (owner: string, agentId: string) => digest(JSON.stringify([owner, 
 /** One private document per partner, serialized by the product SQLite lock across Mau processes.
  * Callers sharing these files must also share the product store. Never truncate to fit. */
 export class PartnerContext {
+  // Synchronous writers atomically rename the file. Retry a read whose descriptor predates a local change.
+  private generation = 0;
   private readonly directory: string;
   private readonly writeApproval: boolean;
   constructor(private readonly store: DurableStore, private readonly assertOwned: (owner: string, agentId: string) => void,
@@ -68,20 +71,66 @@ export class PartnerContext {
     this.ensureDirectory(this.directory);
   }
   /** Remove a deleted Agent's memory. */
-  forget(owner: string, agentId: string) { rmSync(join(this.directory, scope(owner, agentId)), { recursive: true, force: true }); }
+  forget(owner: string, agentId: string) { this.generation++; rmSync(join(this.directory, scope(owner, agentId)), { recursive: true, force: true }); }
   read(owner: string, agentId: string) {
     this.assertOwned(owner, agentId);
-    return this.store.transaction(() => ({ ...this.load(owner, agentId), writeApproval: this.writeApproval,
-      snapshots: "frozen_per_session" as const }));
+    return this.view(this.load(owner, agentId));
   }
   readScreened(owner: string, agentId: string) {
     this.assertOwned(owner, agentId);
-    return this.store.transaction(() => {
-      const file = this.load(owner, agentId);
-      const entries = file.entries.filter(entry => !scanMemory(entry).length);
-      const blocked = file.entries.length - entries.length;
-      return { ...file, entries, content: entries.join(MEMORY_DELIMITER), ...(blocked ? { blocked } : {}),
-        writeApproval: this.writeApproval, snapshots: "frozen_per_session" as const };
+    return this.view(this.load(owner, agentId), true);
+  }
+  private view(file: FileState, screen = false) {
+    const entries = screen ? file.entries.filter(entry => !scanMemory(entry).length) : file.entries;
+    const blocked = file.entries.length - entries.length;
+    return { ...file, entries, content: screen ? entries.join(MEMORY_DELIMITER) : file.content, ...(blocked ? { blocked } : {}),
+      writeApproval: this.writeApproval, snapshots: "frozen_per_session" as const };
+  }
+  private async withFile<T>(owner: string, agentId: string, consume: (state: FileState) => T) {
+    const directory = join(this.directory, scope(owner, agentId));
+    for (;;) {
+      this.assertOwned(owner, agentId);
+      const version = this.generation;
+      let bytes: Buffer;
+      try {
+        for (const path of [this.directory, directory]) {
+          const info = await lstat(path);
+          if (!info.isDirectory() || info.isSymbolicLink()) throw new MemoryError("memory_directory_unavailable", {}, 500);
+        }
+        const file = await open(join(directory, MEMORY_FILE), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try {
+          const info = await file.stat();
+          if (!info.isFile() || info.size > 16 * 1024 * 1024) throw new MemoryError("memory_file_unreadable");
+          bytes = await file.readFile();
+        } finally { await file.close(); }
+      } catch (error) {
+        if (missing(error)) bytes = Buffer.alloc(0);
+        else if (error instanceof MemoryError) throw error;
+        else throw new MemoryError("memory_file_unreadable", {}, 500);
+      }
+      this.assertOwned(owner, agentId);
+      if (version === this.generation) return consume(this.decode(bytes));
+    }
+  }
+  readAsync(owner: string, agentId: string, screen = false) {
+    return this.withFile(owner, agentId, file => this.view(file, screen));
+  }
+  liveContextAsync(owner: string, agentId: string): Promise<MemorySnapshot> {
+    return this.withFile(owner, agentId, file => this.format(file, "update"));
+  }
+  scheduledContextAsync(owner: string, agentId: string): Promise<ScheduledMemoryContext> {
+    return this.withFile(owner, agentId, file => ({ ...this.format(file, true), mode: "read_only" as const }));
+  }
+  async snapshotAsync(owner: string, agentId: string, sessionKey: string) {
+    this.assertOwned(owner, agentId);
+    if (!sessionKey || sessionKey.length > 2000) throw new MemoryError("memory_session_required", {}, 400);
+    const key = this.snapshotKey(owner, agentId, sessionKey);
+    const prior = this.store.get<MemorySnapshot>("employee_memory_snapshots", key);
+    if (prior) return prior;
+    return this.withFile(owner, agentId, file => {
+      const snapshot = this.format(file, false);
+      if (this.store.insert("employee_memory_snapshots", key, snapshot)) return snapshot;
+      return this.store.get<MemorySnapshot>("employee_memory_snapshots", key)!;
     });
   }
   existingSnapshot(owner: string, agentId: string, sessionKey: string) {
@@ -107,7 +156,7 @@ export class PartnerContext {
     this.assertOwned(owner, agentId);
     // This is a fresh read, not a session snapshot. BusinessHost persists the
     // first view with its request key before sending the turn to the kernel.
-    return this.store.transaction(() => ({ ...this.format(this.load(owner, agentId), true), mode: "read_only" as const }));
+    return { ...this.format(this.load(owner, agentId), true), mode: "read_only" };
   }
   inheritSnapshot(owner: string, agentId: string, sourceKey: string, targetKey: string): MemorySnapshot | undefined {
     this.assertOwned(owner, agentId);
@@ -285,6 +334,9 @@ export class PartnerContext {
       bytes = readFileSync(descriptor);
     } catch (error) { if (missing(error)) bytes = Buffer.alloc(0); else if (error instanceof MemoryError) throw error; else throw new MemoryError("memory_file_unreadable", {}, 500); }
     finally { if (descriptor !== undefined) closeSync(descriptor); }
+    return this.decode(bytes, file);
+  }
+  private decode(bytes: Buffer, file = MEMORY_FILE): FileState {
     let content: string;
     try { content = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { throw new MemoryError("memory_file_invalid_utf8", {}, 500); }
     const entries = content.split(MEMORY_DELIMITER).map(entry => entry.trim()).filter(Boolean);
@@ -300,7 +352,7 @@ export class PartnerContext {
     try {
       descriptor = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
       writeFileSync(descriptor, entries.join(MEMORY_DELIMITER), "utf8"); fsyncSync(descriptor); closeSync(descriptor); descriptor = undefined;
-      renameSync(temporary, path);
+      renameSync(temporary, path); this.generation++;
       const directoryFd = openSync(directory, constants.O_RDONLY | constants.O_NOFOLLOW);
       try { fsyncSync(directoryFd); } finally { closeSync(directoryFd); }
     } catch (error) { if (error instanceof MemoryError) throw error; throw new MemoryError("memory_write_failed", {}, 500); }

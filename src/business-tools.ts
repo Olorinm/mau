@@ -44,8 +44,8 @@ export interface PartnerTools {
   context(admission: RunAdmission, input: string, sessionKey?: string): unknown;
   sourceCall?(admission: RunAdmission, key: string, result?: unknown): void;
   scheduleId?(admission: RunAdmission): string | undefined;
-  liveMemory?(admission: RunAdmission, sessionKey: string): { frozen: string; revision: string; text: string } | undefined;
-  scheduledContext?(admission: RunAdmission): ScheduledMemoryContext | undefined;
+  liveMemory?(admission: RunAdmission, sessionKey: string): { frozen: string; revision: string; text: string } | Promise<{ frozen: string; revision: string; text: string } | undefined> | undefined;
+  scheduledContext?(admission: RunAdmission): ScheduledMemoryContext | Promise<ScheduledMemoryContext> | undefined;
   /**
    * Roster changes and session continuation. `tools` names the session's original product tools.
    */
@@ -187,8 +187,8 @@ class SandboxHost extends HttpAgentHost {
 }
 
 // A transient read failure must leave the last acknowledged revision intact.
-function optionalMemory<T>(read: () => T): T | undefined {
-  try { return read(); }
+async function optionalMemory<T>(read: () => T | Promise<T>): Promise<T | undefined> {
+  try { return await read(); }
   catch { console.warn("Memory unavailable for this turn"); return undefined; }
 }
 
@@ -237,17 +237,17 @@ export class BusinessHost extends SandboxHost {
       ];
       return proposed;
     };
-    const instructionsFor = (added: ReturnType<typeof catalog>) => {
-      const snapshot = admission ? optionalMemory(() => this.partner?.context(admission, input.input, sessionKey)) : undefined;
+    const instructionsFor = async (added: ReturnType<typeof catalog>) => {
+      const snapshot = admission ? await optionalMemory(() => this.partner?.context(admission, input.input, sessionKey)) : undefined;
       const memory = snapshot && typeof snapshot === "object" && "text" in snapshot && typeof snapshot.text === "string" ? snapshot.text : "";
       const duty = this.currentInstructions?.(request.instructions, added) ?? request.instructions;
       return [duty, memory].filter(Boolean).join("\n\n");
     };
-    const prepare = (added: ReturnType<typeof catalog>, told: Record<string, unknown>) => {
-      const instructions = instructionsFor(added);
+    const prepare = async (added: ReturnType<typeof catalog>, told: Record<string, unknown>) => {
+      const instructions = await instructionsFor(added);
       // Admission is consumed here; native model input cannot grant itself access.
-      const scheduledMemory = admission?.kind === "schedule" ? optionalMemory(() => this.partner?.scheduledContext?.(admission)) : undefined;
-      const memory = admission && optionalMemory(() => this.partner?.liveMemory?.(admission, sessionKey));
+      const scheduledMemory = admission?.kind === "schedule" ? await optionalMemory(() => this.partner?.scheduledContext?.(admission)) : undefined;
+      const memory = admission && await optionalMemory(() => this.partner?.liveMemory?.(admission, sessionKey));
       const last = this.store.get<{ revision?: string; refresh?: boolean }>("business_memory_delivery", sessionKey);
       if (memory && mode !== "compact" && (last?.refresh || (last?.revision ?? memory.frozen) !== memory.revision))
         told = { ...told, currentMemory: memory.text };
@@ -264,31 +264,41 @@ export class BusinessHost extends SandboxHost {
       const context = request.context;
       const base = context == null ? {} : typeof context === "object" && !Array.isArray(context) ? context : { data: context };
       // Consume the web command before native kernels can interpret it as a slash command of their own.
-      const forwarded = { ...request, ...(admission?.expiresAt && { deadlineAt: admission.expiresAt }),
+      const { attachments: _attachments, files: _files, ...metadata } = request;
+      const forwarded = { ...metadata, ...(admission?.expiresAt && { deadlineAt: admission.expiresAt }),
         ...(told.discussion ? { input: discussionQuestion(request.input) ?? request.input } : {}),
         instructions, ...(added.length ? { tools: [...(request.tools ?? []), ...added] } : {}),
         ...(toolOutput ? { toolOutput } : {}),
         ...(Object.keys(extra).length ? { context: { ...base, ...extra } } : {}) };
-      return { hash, request: forwarded, sessionKey, added, memoryRevision: memory?.revision ?? scheduledMemory?.revision,
+      return { hash, request: forwarded, sessionKey, memoryRevision: memory?.revision ?? scheduledMemory?.revision,
         ...(admission ? { admission } : {}) };
     };
-    let selected = requestId ? this.store.get<ReturnType<typeof prepare>>("business_run_requests", requestId) : undefined;
+    let selected = requestId ? this.store.get<Awaited<ReturnType<typeof prepare>>>("business_run_requests", requestId) : undefined;
     if (selected && selected.hash !== hash) throw new RouterError("business_run_request_conflict", 409);
     if (!selected) {
       // What the turn is told is read once, with its first request; a retry sends what was saved.
       const added = catalog();
-      selected = prepare(added, admission
+      selected = await prepare(added, admission
         ? await this.partner?.turnContext?.(admission, input.sessionId, added.map(tool => tool.name)) ?? {} : {});
       if (requestId && !this.store.insert("business_run_requests", requestId, selected)) {
-        selected = this.store.get<ReturnType<typeof prepare>>("business_run_requests", requestId)!;
+        selected = this.store.get<Awaited<ReturnType<typeof prepare>>>("business_run_requests", requestId)!;
         if (selected.hash !== hash) throw new RouterError("business_run_request_conflict", 409);
       }
     }
-    // The request journal serializes metadata. Reattach only the live Router stream handles on retry.
-    const run = await this.submit(request.files?.length ? { ...selected.request, files: request.files } : selected.request);
+    // Even a legacy journal may supply only metadata. Authenticate the live bytes with the original hash above.
+    const { attachments: _legacy, files: _streams, ...metadata } = selected.request as typeof request;
+    let run: Awaited<ReturnType<HostPort["start"]>>;
+    try {
+      run = await this.submit({ ...metadata, ...(files && { files }), ...(attachments && { attachments }) });
+    } catch (error) {
+      // Match Router's definite submission rejections. Transport errors must remain recoverable by findRun.
+      if (requestId && (error instanceof ChannelHttpError || error instanceof RouterError) &&
+          [400, 401, 403, 404, 409, 413, 422].includes(error.status)) this.store.delete("business_run_requests", requestId);
+      throw error;
+    }
     this.saveGrant(run.id, selected.admission);
     // Only an owner's turn has a human's input. Delivered input is a tool output, or text for a runtime that takes no tool output.
-    this.store.set("business_turn_inputs", `${this.scope}:${run.id}`, { sessionKey, memoryRevision: selected.memoryRevision, mode, sessionId: input.sessionId,
+    this.store.set("business_turn_inputs", `${this.scope}:${run.id}`, { sessionKey, requestId, memoryRevision: selected.memoryRevision, mode, sessionId: input.sessionId,
       input: input.toolOutput ? JSON.stringify(input.toolOutput) : input.input, inputRole: delivered(selected.admission, input.toolOutput) ? "tool" : "user" });
     await this.observed(run);
     return run;
@@ -296,11 +306,12 @@ export class BusinessHost extends SandboxHost {
   override async findRun(runtimeId: string, requestKey: string) {
     const run = await super.findRun(runtimeId, requestKey);
     if (run) {
-      const pending = this.store.get<{ memoryRevision?: string; request: { mode?: string; sessionId: string; input: string; instructions: string; toolOutput?: unknown }; sessionKey: string; added: unknown; admission?: RunAdmission }>(
-        "business_run_requests", `${this.scope}:${runtimeId}:${requestKey}`);
+      const requestId = `${this.scope}:${runtimeId}:${requestKey}`;
+      const pending = this.store.get<{ memoryRevision?: string; request: { mode?: string; sessionId: string; input: string; instructions: string; toolOutput?: unknown }; sessionKey: string; admission?: RunAdmission }>(
+        "business_run_requests", requestId);
       if (pending) {
         if (run.runtimeId !== runtimeId || run.sessionId !== pending.request.sessionId) throw new RouterError("business_run_scope_mismatch", 409);
-        this.store.set("business_turn_inputs", `${this.scope}:${run.id}`, { memoryRevision: pending.memoryRevision, mode: pending.request.mode, sessionKey: pending.sessionKey, sessionId: pending.request.sessionId,
+        this.store.set("business_turn_inputs", `${this.scope}:${run.id}`, { memoryRevision: pending.memoryRevision, mode: pending.request.mode, sessionKey: pending.sessionKey, requestId, sessionId: pending.request.sessionId,
           input: pending.request.toolOutput ? JSON.stringify(pending.request.toolOutput) : pending.request.input, inputRole: delivered(pending.admission, pending.request.toolOutput) ? "tool" : "user" });
         this.saveGrant(run.id, pending.admission);
         await this.observed(run);
@@ -314,6 +325,11 @@ export class BusinessHost extends SandboxHost {
     return run;
   }
   private async observed(run: Awaited<ReturnType<HostPort["get"]>>) {
+    if (run.status !== "running" && !run.outcome?.outcomeUnknown) {
+      const key = `${this.scope}:${run.id}`;
+      const requestId = this.store.get<{ requestId?: string }>("business_turn_inputs", key)?.requestId;
+      if (requestId?.startsWith(this.scope + ":")) this.store.delete("business_run_requests", requestId);
+    }
     this.partner?.observe?.(run);
     if (run.status !== "running" && this.apps && this.principal) {
       const prefix = `${this.scope}:${run.id}:`;
@@ -453,7 +469,7 @@ export class BusinessHost extends SandboxHost {
               } else result = await this.partner!.execute(call.name, call.input, admission, call.id, id);
               if (call.name === "memory" && result && typeof result === "object" && "done" in result && result.done) {
                 const turn = this.store.get<{ sessionKey: string }>("business_turn_inputs", grantKey);
-                const own = turn && optionalMemory(() => this.partner?.liveMemory?.(admission, turn.sessionKey));
+                const own = turn && await optionalMemory(() => this.partner?.liveMemory?.(admission, turn.sessionKey));
                 if (own) this.store.set("business_memory_writes", grantKey, own.revision);
               }
               delivered = () => this.partner?.delivered?.(call.name, admission, call.id);

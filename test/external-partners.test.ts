@@ -254,6 +254,7 @@ it("lets the main partner message a partner on the owner's computer, and brings 
   });
   await f.say(f.agent.id, "Ask the laptop which hotel");
   const carried = await f.until(() => computer.turns[2], "second partner turn");
+  await f.until(() => said.ask?.messageId, "second message receipt");
   expect(JSON.parse(carried.body.input)).toEqual({ from: { partner: "helper" }, ...externalIncoming(f.record(said.ask.messageId)) });
 }, 60_000);
 

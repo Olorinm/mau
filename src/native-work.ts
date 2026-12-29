@@ -32,13 +32,12 @@ export class NativePartnerTools implements PartnerTools {
   context(admission: RunAdmission, _input = "", sessionKey?: string) {
     if (!this.mine(admission) || !sessionKey) return undefined;
     if (admission.kind === "schedule") return this.facts.existingSnapshot(this.owner, this.agentId, sessionKey);
-    const snapshot = this.facts.snapshot(this.owner, this.agentId, sessionKey);
-    return snapshot.usage.used ? snapshot : undefined;
+    return this.facts.snapshotAsync(this.owner, this.agentId, sessionKey).then(snapshot => snapshot.usage.used ? snapshot : undefined);
   }
-  liveMemory(admission: RunAdmission, sessionKey: string) {
+  async liveMemory(admission: RunAdmission, sessionKey: string) {
     if (!this.mine(admission) || admission.kind === "schedule") return;
-    const frozen = this.facts.snapshot(this.owner, this.agentId, sessionKey);
-    const { revision, text } = this.facts.liveContext(this.owner, this.agentId);
+    const frozen = await this.facts.snapshotAsync(this.owner, this.agentId, sessionKey);
+    const { revision, text } = await this.facts.liveContextAsync(this.owner, this.agentId);
     return { frozen: frozen.revision, revision, text };
   }
   scheduleId(admission: RunAdmission) { return admission.kind === "schedule" ? this.partners.scheduleId(admission) : undefined; }
@@ -48,7 +47,7 @@ export class NativePartnerTools implements PartnerTools {
   }
   scheduledContext(admission: RunAdmission) {
     if (!this.mine(admission) || admission.kind !== "schedule") return undefined;
-    return this.facts.scheduledContext(this.owner, this.agentId);
+    return this.facts.scheduledContextAsync(this.owner, this.agentId);
   }
   inheritMemory(source: string, target: string) {
     this.facts.inheritSnapshot(this.owner, this.agentId, source, target);
@@ -80,12 +79,12 @@ export class NativePartnerTools implements PartnerTools {
       if (admission.kind === "schedule") throw new Error("partner_tool_not_authorized");
       try {
         const input = memoryInput.parse(raw);
-        if (input.action === "read") return this.facts.readScreened(this.owner, this.agentId);
+        if (input.action === "read") return await this.facts.readAsync(this.owner, this.agentId, true);
         return this.facts.mutate(this.owner, this.agentId, input, { origin: admission.kind,
           source: this.partners.memorySource(admission) });
       } catch (error) {
         if (error instanceof MemoryError) {
-          let live: unknown; try { live = this.facts.readScreened(this.owner, this.agentId).entries; } catch { /* Preserve the original fail-closed error. */ }
+          let live: unknown; try { live = (await this.facts.readAsync(this.owner, this.agentId, true)).entries; } catch { /* Preserve the original fail-closed error. */ }
           return { isError: true, error: error.message, ...error.details, ...(live ? { entries: live } : {}) };
         }
         if (error instanceof z.ZodError) return { isError: true, error: "memory_invalid_input", issues: error.issues };

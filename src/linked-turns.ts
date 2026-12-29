@@ -11,12 +11,11 @@ export function watchLinkedTurns(work: WorkSessions, completed: CompletedTurns, 
   store.set("external_session_since", agentId, since);
   function collect(key?: string) {
     try {
-      const contexts = key ? [ledger.contextFor(key)] : work.list().map(s => s.sessionId);
-      for (const context of contexts) {
+      const id = key ? ledger.contextFor(key) : undefined;
+      const contexts = id ? (work.hasSession(id) ? [work.getSession(id)] : []) : work.list();
+      for (const { sessionId: context, runs } of contexts) {
         const session = sessionOf(context);
         if (!session.startsWith("ps-") && ledger.session(session)?.kind !== "owner_main") continue;
-        let runs;
-        try { runs = work.getSession(context).runs; } catch { continue; }
         for (const { runId, taskId, phase } of runs) {
           if (!runId || phase !== "finished" || store.get("employee_completed_turns", JSON.stringify([owner, agentId, runId]))) continue;
           const turn = ledger.turn(taskId);

@@ -290,7 +290,8 @@ it("queues additional messages while four replies are outstanding", async () => 
   expect(f.messages()).toHaveLength(6);
   expect((await call({ roster: {} })).waitingForReplies).toHaveLength(6);
   // A settled message still counts toward this sender’s turn budget.
-  const first = await f.turnOf(f.partner("trip").id);
+  // Concurrent sessions can finish loading their metadata in a different order.
+  const first = await f.until(() => f.turns.find(item => item.body.context?.partnerMessage?.id === sent[0].messageId), "first message at Host");
   end(first, "Answer 1");
   await f.until(() => f.record(sent[0].messageId).status === "settled", "first settled");
   for (let n = 7; n <= 16; n++) expect(await send("Question " + n)).toMatchObject({ status: "sent" });

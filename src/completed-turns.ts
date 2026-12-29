@@ -1,3 +1,4 @@
+import { setImmediate as yieldLoop } from "node:timers/promises";
 import type { WorkSessions } from "@agent-router/server";
 import type { CompletedPartnerTurn } from "./business-tools.js";
 import { DurableStore } from "./store.js";
@@ -14,7 +15,7 @@ interface Job {
   next: number;
   status: "queued";
 }
-type Record = CompletedPartnerTurn & { status: "queued" | "completed" };
+type Record = CompletedPartnerTurn & { attempts?: number; next?: number; status: "queued" | "completed" };
 /** Durable bookkeeping queue: resolving public session identity never delays a foreground turn. */
 export class CompletedTurns {
   private timer?: ReturnType<typeof setInterval>;
@@ -58,19 +59,34 @@ export class CompletedTurns {
     });
     return this.pending;
   }
+  private async *due<T>(collection: string) {
+    // Bound a drain to work present when it started. New arrivals wait for the next tick.
+    const until = Number(this.store.db.prepare("SELECT max(rowid) last FROM documents").get()?.last ?? 0);
+    let after = 0;
+    const now = Date.now();
+    const page = this.store.db.prepare(`SELECT rowid,id,value FROM documents INDEXED BY document_status
+      WHERE collection=? AND json_extract(value,'$.status')='queued' AND rowid>? AND rowid<=?
+      AND coalesce(json_extract(value,'$.next'),0)<=? ORDER BY rowid LIMIT 25`);
+    while (!this.closed) {
+      const rows = page.all(collection, after, until, now);
+      for (const row of rows) {
+        after = Number(row.rowid);
+        yield { id: String(row.id), value: JSON.parse(String(row.value)) as T };
+      }
+      if (rows.length < 25) break;
+      await yieldLoop();
+    }
+  }
   private async drain() {
-    for (const { id, value: turn } of this.store
-      .entriesByStatus<Record>("employee_completed_turns", ["queued"])
-      .slice(0, 100)) {
+    for await (const { id, value: turn } of this.due<Record>("employee_completed_turns")) {
       if (this.closed) return;
       try {
         const { owner, agentId } = turn.admission,
           work = await this.sessions(owner, agentId);
-        const session = work.list().find((session) => session.runs.some((run) => run.runId === turn.runId));
-        if (!session) continue;
+        const session = work.sessionForRun(turn.runId);
+        if (!session) throw new Error("turn_session_pending");
         const { sessionId } = session;
-        const run = session.runs.find((run) => run.runId === turn.runId)!;
-        const ledgerTurn = work.communication?.ledger.turn(run.taskId);
+        const ledgerTurn = work.communication?.ledger.turn(session.taskId);
         const at = turn.finishedAt || ledgerTurn?.finishedAt || Date.now();
         const start = turn.createdAt || ledgerTurn?.startedAt;
         const timing = {
@@ -110,15 +126,17 @@ export class CompletedTurns {
           this.store.set("employee_completed_turns", id, { ...turn, input: "", answer: "", status: "completed" });
         });
       } catch {
-        /* Retain the durable queue for retry; never fail the owner turn. */
+        // A concurrent purge may have removed this turn while resolving its session.
+        const current = this.store.get<Record>("employee_completed_turns", id);
+        if (current?.status === "queued") {
+          const attempts = (current.attempts ?? 0) + 1;
+          this.store.set("employee_completed_turns", id, { ...current, attempts, next: Date.now() + Math.min(60_000, 500 * 2 ** attempts) });
+        }
       }
     }
     // Independent retries have no conversation content and never replay the history append.
     if (this.used)
-      for (const { id, value: j } of this.store
-        .entriesByStatus<Job>("usage_jobs", ["queued"])
-        .filter((r) => r.value.next <= Date.now())
-        .slice(0, 100)) {
+      for await (const { id, value: j } of this.due<Job>("usage_jobs")) {
         if (this.closed) return;
         try {
           await this.used(j.owner, j.agentId, j.sessionId, j.runId, j.timing);

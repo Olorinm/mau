@@ -7,7 +7,7 @@ function fixture() {
   const state = {incoming:"done",sending:"accepted",status:"sleeping",transport:true, active:false,
     approvals:0,phase:"finished",events:0};
   const runtime = {
-    store:{entries:()=>[{value:{phase:state.phase}}]},
+    store:{runs:{active:(phases:string[]) => phases.includes(state.phase)}},
     extension:{communication:{status:()=>({connections:[{kind:"feishu"}],inbox:[{state:state.incoming}],outbox:[{state:state.sending}]})}}
   };
   const next = Date.now()+3600000;
@@ -25,7 +25,7 @@ it("idle decision includes unfinished turns, active sandboxes, callbacks, approv
   const {state,mau,next}=fixture();
   const initial=await activity(mau,"app");
   expect(initial).toMatchObject({busy:false,next});
-  for(const part of [{phase:"unknown"},{status:"ready"},{transport:false},{active:true},
+  for(const part of [{phase:"submitting"},{phase:"unknown"},{status:"ready"},{transport:false},{active:true},
     {approvals:1},{sending:"submitting"},{incoming:"received"},{phase:"running"}]) {
     const previous={...state};Object.assign(state,part);
     expect((await activity(mau,"app")).busy).toBe(true);

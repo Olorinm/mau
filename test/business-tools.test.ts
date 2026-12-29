@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { ServiceHttp } from "@agent-router/server";
+import { cleanRequests } from "../src/request-cleanup.js";
+import { ChannelHttpError, ServiceHttp } from "@agent-router/server";
 import { BusinessHost, BusinessTools, type PartnerTools } from "../src/business-tools.js";
 import { DurableStore } from "../src/store.js";
 import { randomUUID } from "node:crypto";
@@ -409,4 +410,75 @@ it("stores an oversized tool result before delivery and reads it by reference on
   f.setCalls("session_search", "", read, "second", "child-run");
   await host.calls("child-run");
   expect(output()).toMatchObject({ isError: true, error: "result_not_found" });
+});
+
+it("recovers a lost submit with live attachments only and drops the journal on a definite terminal result", async () => {
+  const f = fixture(), requestKey = "upload", id = "agent:binding:personal:upload";
+  const attachments = [{ name: "upload.txt", mediaType: "text/plain", data: "c2VjcmV0" }];
+  const request = { ...input, admission, requestKey, attachments };
+  await f.host.connect();
+  f.lose();
+  await expect(f.host.start(request)).rejects.toThrow("response_lost");
+  const stored = () => f.store.get<any>("business_run_requests", id);
+  expect(stored().request.tools).toBeDefined();
+  expect(stored()).not.toHaveProperty("added");
+  expect(stored().request).not.toHaveProperty("attachments");
+  expect(JSON.stringify(stored())).not.toContain(attachments[0]!.data);
+  const host = new BusinessHost(f.http, { read: f.call }, f.store, "agent:binding", undefined, principal);
+  await host.connect();
+  await expect(host.start({ ...request, attachments: [] })).rejects.toThrow("business_run_request_conflict");
+  await host.start(request);
+  expect(f.submitted().attachments).toEqual(attachments);
+  const run = await host.findRun("personal", requestKey);
+  expect(run?.id).toEqual("run");
+  expect(stored()).toBeDefined();
+  const http = vi.spyOn(f.http, "request");
+  http.mockResolvedValueOnce({ ...run, status: "failed", outcome: { status: "failed", outcomeUnknown: true } });
+  await host.get("run");
+  expect(stored()).toBeDefined();
+  http.mockResolvedValueOnce({ ...run, status: "completed" });
+  await host.get("run");
+  expect(stored()).toBeUndefined();
+});
+
+it("retains ambiguous submissions and deletes definite rejection and already-terminal journals", async () => {
+  const f = fixture(), id = "agent:binding:personal:";
+  await f.host.connect();
+  const http = vi.spyOn(f.http, "request");
+  http.mockRejectedValueOnce(new ChannelHttpError(503, "unavailable"));
+  await expect(f.host.start({ ...input, requestKey: "maybe" })).rejects.toThrow();
+  expect(f.store.get("business_run_requests", id + "maybe")).toBeDefined();
+  http.mockRejectedValueOnce(new ChannelHttpError(422, "rejected"));
+  await expect(f.host.start({ ...input, requestKey: "no" })).rejects.toThrow();
+  expect(f.store.get("business_run_requests", id + "no")).toBeUndefined();
+  http.mockResolvedValueOnce({ ...input, id: "quick", status: "cancelled", answer: "" });
+  await f.host.start({ ...input, requestKey: "quick" });
+  expect(f.store.get("business_run_requests", id + "quick")).toBeUndefined();
+});
+
+it("sweeps bounded startup pages, retains unresolved bindings, and leaves new and unreadable scopes alone", async () => {
+  const f = fixture(), { store } = f, table = "business_run_requests";
+  const prefix = "agent:binding:personal:";
+  for (let i = 0; i < 80; i++) store.set(table, prefix + i, { input: "stale" });
+  store.set(table, "missing:binding:runtime:orphan", {});
+  store.set(table, "offline:binding:runtime:key", {});
+  store.set("business_turn_inputs", "agent:binding:run", { sessionId: "session" });
+  let firstPage = 0, scheduled = false;
+  const load = vi.fn(async (agent: string) => {
+    if (!scheduled) {
+      scheduled = true;
+      setImmediate(() => { firstPage = store.entries(table).length; });
+    }
+    if (agent === "offline") throw Error("ledger_offline");
+    if (agent === "missing") return [];
+    return [{ requestKey: "3", runId: "run" }, { requestKey: "42" }];
+  });
+  const promise = cleanRequests(store, load, new AbortController().signal);
+  store.set(table, prefix + "new", {});
+  await promise;
+  expect(firstPage).toBeGreaterThan(16);
+  expect(firstPage).toBeLessThan(83);
+  expect(load.mock.calls.length).toBeGreaterThan(4);
+  expect(store.entries(table).map(r => r.id)).toEqual([prefix + "3", prefix + "42", "offline:binding:runtime:key", prefix + "new"]);
+  expect(store.get("business_turn_inputs", "agent:binding:run")).toMatchObject({ requestId: prefix + "3" });
 });

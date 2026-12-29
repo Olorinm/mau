@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { DurableStore } from "./store.js";
 
+const nativePage = z.object({ source: z.literal("native"), items: z.array(z.unknown()).max(1000), cursor: z.string().nullable().optional() });
 export const historyQuery = z.object({ query: z.string().trim().min(1).max(1000), sessionId: z.string().max(160).optional(),
   start: z.string().max(40).optional(), end: z.string().max(40).optional(),
   limit: z.number().int().min(1).max(50).default(10), offset: z.number().int().min(0).max(10000).default(0) }).strict();
@@ -117,28 +118,36 @@ export class SessionHistory {
     this.store.transaction(()=>{
       const key=JSON.stringify([owner,agent,session]);
       this.store.set("history_purge",key,Math.max(through,this.store.get<number>("history_purge",key)??0));
-      const sessions=new Set(native);
-      for(const {id,value} of this.store.entries<string>("employee_session_aliases")){
-        const [o,a,n]=JSON.parse(id);
-        if(o===owner && a===agent && this.erased(owner,agent,value)){
-          sessions.add(n);this.store.delete("employee_session_aliases",id);
-        }
+      const sessions = new Set(native);
+      const prefix = JSON.stringify([owner, agent]).slice(0, -1);
+      const aliases = this.store.db.prepare(`SELECT id,value FROM documents WHERE collection='employee_session_aliases'
+        AND id>=? AND id<?`).all(prefix + ",", prefix + "-");
+      for (const { id, value } of aliases) {
+        if (!this.erased(owner, agent, JSON.parse(String(value)))) continue;
+        sessions.add(JSON.parse(String(id))[2]);
+        this.store.delete("employee_session_aliases", String(id));
       }
-      for(const n of sessions)this.store.set("history_purged_native",JSON.stringify([owner,agent,n]),true);
-      const rows=this.store.db.prepare("SELECT rowid,session,text FROM memory_history WHERE owner=? AND agent=?").all(owner,agent);
-      const unindex=this.store.db.prepare("INSERT INTO memory_history_fts(memory_history_fts,rowid,text) VALUES('delete',?,?)");
-      const remove=this.store.db.prepare("DELETE FROM memory_history WHERE rowid=?");
-      for(const row of rows)if(this.erased(owner,agent,String(row.session))){
-        unindex.run(row.rowid!,row.text!);remove.run(row.rowid!);
+      for (const n of sessions) this.store.set("history_purged_native", JSON.stringify([owner, agent, n]), true);
+      // The scope index covers this prefix. Names with the same prefix still need the exact window check.
+      const windows = this.store.db.prepare(`SELECT DISTINCT session FROM memory_history
+        WHERE owner=? AND agent=? AND session>=? AND session<?`).all(owner, agent, session + ".w", session + ".x");
+      for (const row of windows) {
+        const id = String(row.session);
+        if (this.erased(owner, agent, id)) sessions.add(id);
       }
-      for(const {id,value} of this.store.entries<{admission:{owner:string;agentId:string};sessionId:string}>("employee_completed_turns")){
-        if(value.admission.owner===owner && value.admission.agentId===agent && this.erased(owner,agent,value.sessionId))
-          this.store.delete("employee_completed_turns",id);
-      }
-      for(const collection of ["business_turn_inputs","business_run_requests"]){
-        for(const {id,value} of this.store.entries<{sessionId?:string;request?:{sessionId?:string}}>(collection)){
-          const sid=value.sessionId??value.request?.sessionId;
-          if(id.startsWith(agent+":") && sid && this.erased(owner,agent,sid))this.store.delete(collection,id);
+      if (this.erased(owner, agent, session)) sessions.add(session);
+      for (const id of sessions) this.removeHistory(owner, agent, id);
+      const queued = this.store.db.prepare(`SELECT id,json_extract(value,'$.sessionId') sid FROM documents
+        WHERE collection='employee_completed_turns' AND ((id>=? AND id<?) OR substr(id,1,1)<>'[')
+          AND json_extract(value,'$.admission.owner')=? AND json_extract(value,'$.admission.agentId')=?`)
+        .all(prefix + ",", prefix + "-", owner, agent);
+      for (const row of queued) if (this.erased(owner, agent, String(row.sid)))
+        this.store.delete("employee_completed_turns", String(row.id));
+      const scoped = this.store.db.prepare(`SELECT id,coalesce(json_extract(value,'$.sessionId'),json_extract(value,'$.request.sessionId')) sid
+        FROM documents WHERE collection=? AND id>=? AND id<?`);
+      for (const collection of ["business_turn_inputs", "business_run_requests"]) {
+        for (const row of scoped.all(collection, agent + ":", agent + ";")) {
+          if (row.sid && this.erased(owner, agent, String(row.sid))) this.store.delete(collection, String(row.id));
         }
       }
     });
@@ -146,34 +155,50 @@ export class SessionHistory {
   append(owner: string, agent: string, session: string, source: string, text: string) {
     if(this.erased(owner,agent,session))return;
     this.assertOwned(owner, agent);
+    this.write(owner, agent, session, source, text);
+  }
+  private write(owner: string, agent: string, session: string, source: string, text: string) {
     if (!text) return;
     if (Buffer.byteLength(text) > 2_000_000) {
       const chunks = text.match(/[\s\S]{1,500000}/gu)!;
       this.store.transaction(() => chunks.forEach((chunk, index) =>
-        this.append(owner, agent, session, source + "#" + index, chunk)));
+        this.write(owner, agent, session, source + "#" + index, chunk)));
       return;
     }
     const id = createHash("sha256").update(JSON.stringify([owner, agent, session, source])).digest("hex");
     this.store.db.prepare(`INSERT INTO memory_history(id,owner,agent,session,source,text,created) VALUES(?,?,?,?,?,?,?)
-      ON CONFLICT(id) DO UPDATE SET text=excluded.text`).run(id, owner, agent, session, source, text, new Date().toISOString());
+      ON CONFLICT(id) DO UPDATE SET text=excluded.text WHERE memory_history.text<>excluded.text`).run(id, owner, agent, session, source, text, new Date().toISOString());
+  }
+  private removeHistory(owner: string, agent: string, session?: string) {
+    const where = "owner=? AND agent=?" + (session === undefined ? "" : " AND session=?");
+    const args = session === undefined ? [owner, agent] : [owner, agent, session];
+    this.store.db.prepare(`INSERT INTO memory_history_fts(memory_history_fts,rowid,text)
+      SELECT 'delete',rowid,text FROM memory_history WHERE ${where}`).run(...args);
+    this.store.db.prepare("DELETE FROM memory_history WHERE " + where).run(...args);
   }
   /** Remove a deleted Agent's original text, keeping the external-content index in step. */
   forget(owner: string, agent: string) {
-    this.store.transaction(() => {
-      const rows = this.store.db.prepare("SELECT rowid, text FROM memory_history WHERE owner=? AND agent=?").all(owner, agent) as Array<{ rowid: number; text: string }>;
-      const unindex = this.store.db.prepare("INSERT INTO memory_history_fts(memory_history_fts,rowid,text) VALUES('delete',?,?)");
-      for (const row of rows) unindex.run(row.rowid, row.text);
-      this.store.db.prepare("DELETE FROM memory_history WHERE owner=? AND agent=?").run(owner, agent);
-    });
+    this.store.transaction(() => this.removeHistory(owner, agent));
+  }
+  /** HTTP imports yield between small, replay-safe batches and recheck ownership and purge fences on resume. */
+  async importBatches(owner: string, agent: string, session: string, page: unknown) {
+    this.assertOwned(owner, agent);
+    const parsed = nativePage.parse(page);
+    for (let i = 0; i < parsed.items.length; i += 10) {
+      if (i) await new Promise<void>(resolve => setImmediate(resolve));
+      this.importPage(owner, agent, session, { source: "native", items: parsed.items.slice(i, i + 10) });
+    }
+    return { imported: parsed.items.length, nextCursor: parsed.cursor ?? null };
   }
   importPage(owner: string, agent: string, session: string, page: unknown) {
     this.assertOwned(owner, agent);
-    const parsed = z.object({ source: z.literal("native"), items: z.array(z.unknown()).max(1000), cursor: z.string().nullable().optional() }).passthrough().parse(page);
+    const parsed = nativePage.parse(page);
     this.store.transaction(() => {
+      if (this.erased(owner, agent, session)) return;
       for (const entry of parsed.items) {
         const raw = JSON.stringify(entry), id = typeof entry === "object" && entry && "id" in entry && typeof entry.id === "string"
           ? entry.id : createHash("sha256").update(raw).digest("hex");
-        this.append(owner, agent, session, `native:${id}`, raw);
+        this.write(owner, agent, session, `native:${id}`, raw);
       }
     });
     return { imported: parsed.items.length, nextCursor: parsed.cursor ?? null };

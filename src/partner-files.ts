@@ -101,6 +101,7 @@ export function fileCapabilities(policy = closedFiles, online = false, guarded =
 export async function classifyFile(
   file: FileSnapshot,
   limits: ReturnType<typeof fileCapabilities>,
+  signal?: AbortSignal,
 ): Promise<"text" | "binary"> {
   const ext = extname(file.name).toLowerCase();
   const binary = signature[file.contentType];
@@ -119,7 +120,7 @@ export async function classifyFile(
   if (limits.scanText && file.size > limits.textBytes) return blockFile("file_text_scan_limit");
   const utf8 = new TextDecoder("utf8", { fatal: true });
   try {
-    for await (const chunk of createReadStream(file.path)) {
+    for await (const chunk of createReadStream(file.path, { signal })) {
       if (chunk.includes(0)) return blockFile("file_binary_denied");
       utf8.decode(chunk, { stream: true });
     }

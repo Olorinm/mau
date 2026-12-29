@@ -50,6 +50,7 @@ import { installedKernels, probeLogin } from "./cli/preflight.js";
 import { ModelSettings } from "./model-settings.js";
 import { privateConnections, ownerPrivateAdmission } from "./owner-private.js";
 import { chatChannelApplication } from "./feishu-entry.js";
+import { cleanRequests } from "./request-cleanup.js";
 import { readGuards } from "./outbound-guards.js";
 import type { SelfUpdate } from "./cli/self-update.js";
 import { LocalRestart, type RestartService } from "./local-restart.js";
@@ -77,11 +78,24 @@ interface OwnerRequest { headers: IncomingMessage["headers"]; method?: string | 
 /** One product process composes independent components; it shares Router accounts, never duplicates them. */
 /** Product records keyed or tagged by a deleted partner: its own documents (connector assignment), business scopes
  * (`agentId:operation`), JSON keys starting with [owner, agentId], and values naming the Agent. Hashed index rows are unreachable once the ID is gone. */
-function forgetPartnerRecords(store: DurableStore, owner: string, agentId: string) {
+async function forgetPartnerRecords(store: DurableStore, owner: string, agentId: string) {
   const prefix = JSON.stringify([owner, agentId]).slice(0, -1);
-  store.db.prepare(`DELETE FROM documents WHERE id=? OR substr(id,1,length(?)+1)=?||':' OR substr(id,1,length(?))=?
-    OR json_extract(value,'$.agentId')=? OR json_extract(value,'$.admission.agentId')=?`)
-    .run(agentId, agentId, agentId, prefix, prefix, agentId, agentId);
+  // Keep the original value-tagged fallback for arbitrary keys. Skip JSON parsing for other agents'
+  // scoped request journals and inputs, and yield between bounded rowid ranges.
+  const last = Number(store.db.prepare("SELECT max(rowid) last FROM documents").get()?.last ?? 0);
+  const page = store.db.prepare("SELECT rowid FROM documents WHERE rowid>? AND rowid<=? ORDER BY rowid LIMIT 32");
+  const remove = store.db.prepare(`DELETE FROM documents WHERE rowid>? AND rowid<=? AND
+    (id=? OR (id>=? AND id<?) OR substr(id,1,length(?))=? OR
+     CASE WHEN collection NOT IN ('business_turn_inputs','business_run_requests')
+       THEN json_extract(value,'$.agentId')=? OR json_extract(value,'$.admission.agentId')=? ELSE 0 END)`);
+  let after = 0;
+  while (after < last) {
+    const end = page.all(after, last).at(-1)?.rowid;
+    if (!end) break;
+    remove.run(after, end, agentId, agentId + ":", agentId + ";", prefix, prefix, agentId, agentId);
+    after = Number(end);
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
 }
 
 /** One start-failure line for operators: the error's name, message and first stack frame, never its properties. */
@@ -106,6 +120,8 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   }
   let environments: EnvironmentManager;
   const businessStore = new DurableStore(join(config.stateDir, "business-tools.sqlite"), config.serverName);
+  const cleanup = new AbortController();
+  let cleaning: Promise<void> | undefined;
   const guards = readGuards(base, businessStore);
   // Owner writes need an approval presenter: only Mau's authority key (connectorAccounts) can sign grants.
   const connectedApps = new ConnectedApps(options.connectedApps, base, businessStore, !!options.connectorAccounts,
@@ -153,7 +169,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
         history.forget(agent.owner, agent.id);
         proactive.forgetAgent(agent.id);
         await miniApps.forgetAgent(agent.owner, agent.id);
-        forgetPartnerRecords(businessStore, agent.owner, agent.id);
+        await forgetPartnerRecords(businessStore, agent.owner, agent.id);
         modelSettings.forget(agent.id);
         await dependencies.router?.afterDelete?.(agent);
       },
@@ -530,6 +546,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
         return { agentId, peak, main: !!main, title, name: names.get(String(agentId)) };
       }) });
   });
+  let stopMonitoring: (() => void) | undefined;
   let stopUpdates: (() => void) | undefined;
   product.get("/local/update", (_req, res) => {
     const owner = tokenOwner(res);
@@ -583,7 +600,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     res.status(202).json(await proactive.runNow(res.locals.owner, String(req.params.id), requestId));
   });
   product.post("/proactive/:id/cancel", async (req, res) => { apiInput.empty.parse(req.body); await proactive.cancel(res.locals.owner, String(req.params.id)); res.json({ status: "requested" }); });
-  product.get("/agents/:id/memory", (req, res) => res.json(facts.read(res.locals.owner, String(req.params.id))));
+  product.get("/agents/:id/memory", async (req, res) => res.json(await facts.readAsync(res.locals.owner, String(req.params.id))));
   product.post("/agents/:id/memory", (req, res) => res.json(facts.mutate(res.locals.owner, String(req.params.id), req.body, { origin: "owner" })));
   product.get("/agents/:id/memory/mutations", (req, res) => res.json({ data: facts.mutations(res.locals.owner, String(req.params.id)) }));
   product.post("/agents/:id/memory/mutations/seen", (req, res) => {
@@ -597,7 +614,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   product.post("/agents/:id/memory/history/import", async (req, res) => {
     const input = apiInput.historyImport.parse(req.body);
     const page = await (await sessions(res.locals.owner, String(req.params.id))).history(input.sessionId, { limit: 100, itemsView: "full", sortDirection: "asc", ...(input.cursor ? { cursor: input.cursor } : {}) });
-    res.json(history.importPage(res.locals.owner, String(req.params.id), input.sessionId, page));
+    res.json(await history.importBatches(res.locals.owner, String(req.params.id), input.sessionId, page));
   });
   product.get("/agents/:id/memory/pending", (req, res) => res.json({ data: facts.pending(res.locals.owner, String(req.params.id)) }));
   product.post("/agents/:id/memory/pending/:pendingId/approve", (req, res) => {
@@ -621,7 +638,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
       const ledger = runtime.communication.ledger;
       const dm = ledger.sessions().find(row => row.kind === "owner_main" && !row.archived);
       const context = dm && ledger.contextFor(dm.sessionKey);
-      if (context && runtime.sessions.list().some(row => row.sessionId === context)) {
+      if (context && runtime.sessions.hasSession(context)) {
         const value = await runtime.sessions.native(context, { action: "commands" });
         source = z.object({ commands: z.unknown().optional() }).parse(value).commands;
       }
@@ -810,7 +827,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
       const { ledger } = router.service.hubs.hub(owner).resolve("dm:" + id);
       if (partners.busyForKernelChange(owner, id) ||
           proactive.list(owner).some(rule => rule.agentId === id && rule.activeRun) ||
-          work.list().some(s => s.runs.some(run => run.phase !== "finished")) ||
+          work.hasActiveRuns() ||
           ledger.sessions().some(({sessionKey}) => {
             const busy = ledger.busy(sessionKey);
             return busy.activeTurns.length || busy.queuedInputs.length || ledger.pendingCards(sessionKey);
@@ -1044,6 +1061,12 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   const sshServers = new Set<() => void>();
   return { app, router, environments, proactive, miniApps, facts, partners, completedTurns, restart, start: async () => { await connectorRuntime?.start(); await router.start();
     for (const {id, value} of businessStore.entries<KernelCleanup>(kernelChanges)) await finishSwitch(id, value);
+    stopMonitoring = guards.monitor();
+    const known = new Set(router.service.agents().map(agent => agent.id));
+    cleaning = cleanRequests(businessStore, async agent => {
+      if (!known.has(agent)) return [];
+      return (await router.service.runtime(agent)).store.runs.open().map(({ value }) => value);
+    }, cleanup.signal).catch(() => console.warn("business_request_cleanup_failed"));
     proactive.start(); completedTurns.start();
     stopUpdates = serving.updates?.start(() => preferences(businessStore, localOwner(config.serverName))["updates.auto"], signal=>usage.prices.refresh(signal));
     nativeRelay.start(); if (options.nativeWork.partnerTools) partners.start(); },
@@ -1052,7 +1075,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     attach: (server: Server) => { sshServers.add(attachSsh(server, async req => (await authenticateRequest(req)).ownerId,
       (owner, agentId, keyId) => environments.connectSsh(owner, agentId, keyId),
       (req, socket, head) => router.upgrade(req, socket, head))); },
-    close: async () => { stopUpdates?.(); restart?.close(); for (const close of sshServers) close(); await proactive.close(); await partners.close(); await completedTurns.close(); await usage.close(); await nativeRelay.close(); await environments.close(); externals.close(); await router.close(); await connectorRuntime?.close(); await embedded?.close(); proactiveStore.close(); appsStore.close(); businessStore.close(); } };
+    close: async () => { stopMonitoring?.(); cleanup.abort(); await cleaning; stopUpdates?.(); restart?.close(); for (const close of sshServers) close(); await proactive.close(); await partners.close(); await completedTurns.close(); await usage.close(); await nativeRelay.close(); await environments.close(); externals.close(); await router.close(); await connectorRuntime?.close(); await embedded?.close(); proactiveStore.close(); appsStore.close(); businessStore.close(); } };
 }
 
 function assertThreadText(text: string) {

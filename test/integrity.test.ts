@@ -247,7 +247,7 @@ it("retries failed usage independently, never indexes a failed answer and respec
   const store = new DurableStore(":memory:", "jobs"),
     history = new SessionHistory(store, () => {});
   const source = async () =>
-    ({ list: () => [{ sessionId: "public", runs: [{ runId: "run" }] }] }) as unknown as WorkSessions;
+    ({ sessionForRun: () => ({ sessionId: "public", taskId: "task" }) }) as unknown as WorkSessions;
   const used = vi.fn().mockRejectedValueOnce(Error("offline")).mockResolvedValue(undefined);
   const queue = new CompletedTurns(store, history, source, used);
   try {

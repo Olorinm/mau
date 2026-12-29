@@ -27,3 +27,25 @@ it("retrieves original Chinese/Latin history with owner isolation, literal queri
     expect(history.search("alice", "alice-agent", { query: "王总" }).data).toHaveLength(0);
   } finally { store.close(); }
 });
+
+it("fences an in-flight native import and erases only the requested agent prefix and windows", async () => {
+  const store = new DurableStore(":memory:", "scope");
+  try {
+    const history = new SessionHistory(store, () => {});
+    for (const collection of ["business_turn_inputs", "business_run_requests"]) {
+      for (const agent of ["a", "aa"]) for (const id of ["host", "later"]) {
+        const data = { sessionId: id, input: "erase" };
+        store.set(collection, agent + ":op:" + id, collection === "business_turn_inputs" ? data : { request: data });
+      }
+    }
+    const pending = history.importBatches("owner", "a", "chat.w2", { source: "native",
+      items: Array.from({ length: 24 }, (_, id) => ({ id: String(id), text: "erase" })) });
+    expect(store.db.prepare("SELECT count(*) n FROM memory_history").get()?.n).toBe(10);
+    history.purge("owner", "a", "chat", 2, ["host"]);
+    await pending;
+    expect(store.db.prepare("SELECT count(*) n FROM memory_history").get()?.n).toBe(0);
+    expect(store.db.prepare("SELECT count(*) n FROM memory_history_fts WHERE memory_history_fts MATCH 'erase'").get()?.n).toBe(0);
+    for (const collection of ["business_turn_inputs", "business_run_requests"])
+      expect(store.entries(collection).map(r => r.id)).toEqual(["a:op:later", "aa:op:host", "aa:op:later"]);
+  } finally { store.close(); }
+});

@@ -621,10 +621,10 @@ export class Partners {
       .map(entry => entry.value).filter(record => record.owner === owner && record.agentId).map(record => [record.agentId, record]));
     const names = new Map(this.partners(owner).map(agent => [agent.id, agent.name]));
     return Promise.all(this.summary(owner, includeDismissed).map(async partner => {
-      const settings = await this.port.sessions(owner, partner.id).then(work => work.defaultSettings(), () => ({} as Record<string, unknown>));
+      const work = await this.port.sessions(owner, partner.id).catch(() => undefined);
+      const settings = work?.defaultSettings() ?? {} as Record<string, unknown>;
       // Router runs the turns of an agent on the owner's computer without Mau's Host, so its open runs are read from Router.
-      const busy = partner.external && partner.status === "idle" && await this.port.sessions(owner, partner.id)
-        .then(work => work.list().some(session => session.runs.some(run => run.phase !== "finished")), () => false);
+      const busy = partner.external && partner.status === "idle" && work?.hasActiveRuns();
       const holder = this.port.environmentHolder(partner.id), recruit = recruits.get(partner.id);
       const dismissal = this.dismissed(partner.id);
       return { ...partner, ...(busy ? { status: "working" } : {}), kernel: this.port.kernel(partner.id) ?? null,
@@ -1879,10 +1879,16 @@ export class Partners {
    * copy is withdrawn when that card is answered elsewhere, expires or its turn ends.
    */
   private async passCards() {
+    const sessions = new Map<string, WorkSessions>();
     const pending = new Map<string, WorkPendingCard>(), key = (agentId: string, cardId: string) => `${agentId}:${cardId}`;
     for (const { value: message } of this.store.entriesByStatus<PartnerMessage>(MESSAGES, ["running"])) {
       let cards: WorkPendingCard[];
-      try { cards = (await this.port.sessions(message.owner, message.to.agentId)).lookup(message.id)?.pendingCards ?? []; }
+      try {
+        const scope = JSON.stringify([message.owner, message.to.agentId]);
+        const work = sessions.get(scope) ?? await this.port.sessions(message.owner, message.to.agentId);
+        sessions.set(scope, work);
+        cards = work.lookup(message.id)?.pendingCards ?? [];
+      }
       catch (error) { report("partner_cards_unread", error); continue; }
       for (const card of cards) {
         const id = key(message.to.agentId, card.cardId);
@@ -1956,6 +1962,8 @@ export class Partners {
       for (const entry of page.data) if (entry.kind === "work") await this.ended(entry.event, Date.parse(entry.settledAt));
       if (page.cursor === cursor) break;
       cursor = page.cursor; this.store.set(CURSORS, agentId, cursor);
+      if (page.data.length >= 100) await new Promise<void>(resolve => setImmediate(resolve));
+      if (this.closed) return;
     }
     // What the feed does not say is read from the work events themselves, less often: a turn whose outcome is unknown
     // is not in the feed until someone closes it, and a turn that ended while a release without the feed was running

@@ -149,11 +149,14 @@ it.skipIf(!existsSync(webRoot + "index.html"))("shows tool events and streamed t
   await see(approval.locator(".pending-card-footer button")).toHaveText(["拒绝", "允许"]);
   const approve = approval.getByRole("button", { name: "允许", exact: true });
   await see(approve).toBeEnabled(); await approve.click();
-  await see(approve).toHaveCount(0); expect(decisions).toEqual([{ decision: "accept" }]); expect(starts).toBe(1);
+  await see(approve).toHaveCount(0);
+  // The card is hidden when the ledger accepts the decision. Host delivery completes asynchronously.
+  await expect.poll(() => decisions.slice()).toEqual([{ decision: "accept" }]);
+  expect(starts).toBe(1);
   calls.push({ id: "deny", runId: run!.id, kind: "interaction", name: "item/commandExecution/requestApproval", input: { command: "denied-command" }, status: "pending", deadlineAt: new Date(Date.now() + 60000).toISOString() });
   const deny = approval.filter({hasText: "denied-command"}).getByRole("button", { name: "拒绝", exact: true }); await see(deny).toBeEnabled(); await deny.click();
   await see(deny).toHaveCount(0);
-  expect(decisions).toEqual([{ decision: "accept" }, { decision: "decline" }]);
+  await expect.poll(() => decisions.slice()).toEqual([{ decision: "accept" }, { decision: "decline" }]);
   await see(page.locator(".mau-run .thread-question-card")).toHaveCount(0);
   await see(page.getByText("card_not_found", { exact: true })).toHaveCount(0);
   calls.push({ id: "question", runId: run!.id, kind: "interaction", name: "item/tool/requestUserInput", input: { questions: [{ id: "destination", question: "选择目录", options: [{ label: "workspace", description: "工作目录" }] }] }, status: "pending", deadlineAt: new Date(Date.now() + 60000).toISOString() });
@@ -173,7 +176,9 @@ it.skipIf(!existsSync(webRoot + "index.html"))("shows tool events and streamed t
   await see(summary.locator(".thread-question-summary-answer")).toHaveText("workspace");
   await summaryToggle.press("Enter");
   await see(summary.locator(".thread-question-summary-body")).toBeHidden();
-  expect(decisions[2]).toEqual({ answers: { destination: { answers: ["workspace"] } } });
+  await expect.poll(() => decisions.slice()).toEqual([
+    { decision: "accept" }, { decision: "decline" }, { answers: { destination: { answers: ["workspace"] } } },
+  ]);
   if (await processToggle.getAttribute("aria-expanded") === "false") await processToggle.click();
   // A step is a row of its own: nothing groups a single command, and what it printed opens from the row.
   await see(page.locator(".og-disclosure--exploration:not(.thread-question-summary)")).toHaveCount(0);
@@ -578,7 +583,7 @@ it.skipIf(!existsSync(webRoot + "index.html"))("keeps partner questions readable
   } finally { turnReady.resolve(); historyReady.resolve(); }
 }, 30000);
 
-it.skipIf(!existsSync(webRoot + "index.html"))("keeps kernel notes inside the disclosure and surfaces only unresolved MCP failures", async () => {
+it.skipIf(!existsSync(webRoot + "index.html"))("keeps kernel diagnostics and MCP failure alerts out of chat and expanded steps", async () => {
   const f = await mauFixture(cleanup, { webRoot });
   await f.api(f.path, { profileId: "cloud" });
   await f.settled();
@@ -591,8 +596,13 @@ it.skipIf(!existsSync(webRoot + "index.html"))("keeps kernel notes inside the di
   const ledger = await fakeLedger(page, f.agent.id, () => ({state:"running", runs:[{runId,claimId:"mcp-claim",phase:"running"}]}));
   ledger.ask("mcp-turn", "检查工具状态", "running");
   const note = (method: string, params: Record<string, unknown>) => ({runId, type:"native.notification", notification:{method,params}});
-  const startup = (status:string) => note("mcpServer/startupStatus/updated", {name:"node_repl",status});
-  const events = [startup("ready"), note("host/diagnostic", {category:"mcp",source:"codex_mcp",code:"timeout",message:"private"})];
+  const events: Record<string, unknown>[] = [
+    note("host/diagnostic", {category:"mcp",source:"codex_mcp",code:"timeout",message:"private"}),
+    {runId, type:"diagnostic", code:"hook_failed"},
+    note("mcpServer/startupStatus/updated", {name:"node_repl",status:"failed"}),
+    note("item/completed", {item:{type:"mcpToolCall",server:"cua_repl",status:"failed"}}),
+    {runId, type:"assistant.delta", text:"已收到检查请求"},
+  ];
   await page.route("**/communication/runs/**", route => {
     const url = new URL(route.request().url()), after = Number(url.searchParams.get("after") ?? 0);
     if (!url.pathname.endsWith("/events")) return route.fulfill({json:{claimId:"mcp-claim",runId,calls:[],
@@ -601,21 +611,29 @@ it.skipIf(!existsSync(webRoot + "index.html"))("keeps kernel notes inside the di
       cursor:events.length,hasMore:false,historyTruncated:false,liveGap:false}});
   });
   await signIn(page, f.base);
-  const surface = page.locator(".mau-run");
-  const toggle = surface.getByRole("button", {name:"正在执行", exact:true});
-  const detail = surface.getByText("内核诊断 · MCP 工具 · timeout · codex_mcp");
-  await see(toggle).toHaveAttribute("aria-expanded","false");
-  await see(detail).toBeHidden();
-  await see(surface.getByRole("alert")).toHaveCount(0);
-  await toggle.click();
-  await see(detail).toBeVisible();
-  await see(surface).not.toContainText("private");
-  await toggle.click();
-  await see(detail).toBeHidden();
-  events.push(startup("failed"));
-  await see(surface.getByRole("alert")).toHaveText("MCP 服务启动失败 · node_repl");
-  events.push(startup("ready"),note("item/completed",{item:{type:"mcpToolCall",server:"cua_repl",status:"failed"}}));
-  await see(surface.getByRole("alert")).toHaveText("MCP 工具调用失败 · cua_repl");
+  const stream = page.locator(".room-chat-workspace-shell .room-message-stream");
+  const surface = stream.locator(".mau-run");
+  const checkChat = async () => {
+    await see(stream).not.toContainText(/内核诊断|MCP 服务启动失败|MCP 工具调用失败|钩子执行失败|codex_mcp|private/);
+    await see(surface.getByRole("alert")).toHaveCount(0);
+  };
+  // The last event confirms the batch was rendered. Diagnostics alone must not create a disclosure.
+  await see(surface).toContainText("已收到检查请求");
+  await checkChat();
+  await see(surface.locator(".og-disclosure--room-run")).toHaveCount(0);
+  events.push({runId, type:"native.tool", callId:"pwd", phase:"finished",
+    native:{type:"commandExecution",command:"pwd",exitCode:0}});
+  const toggle = surface.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle");
+  for (const theme of ["light", "dark"] as const) {
+    await page.emulateMedia({colorScheme:theme});
+    await see(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await see(toggle).toHaveAttribute("aria-expanded","false");
+    await checkChat();
+    await toggle.click();
+    await see(surface.locator(".thread-activity-row-title")).toContainText("pwd");
+    await checkChat();
+    await toggle.click();
+  }
   expect(errors).toEqual([]);
 }, 30000);
 

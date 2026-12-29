@@ -4,6 +4,11 @@ Notable changes to Mau, newest first. Each version has a GitHub Release with the
 archives. When releasing, add the new section here in the version-bump commit; the Release notes are
 copied from it.
 
+## [0.1.0-alpha.96] - 2026-12-29
+
+- Use indexed Agent Kit 0.11.0-alpha.45 session and run queries, batch business request cleanup and partner deletion, read host tokens and memory asynchronously, and tighten outbound guard deadlines, capability caching and event-loop monitoring.
+- Remove MCP failure banners and raw kernel diagnostic noise from chat and expanded activity steps.
+
 ## [0.1.0-alpha.95] - 2026-12-29
 
 - **Breaking change.** The first start removes legacy structured agent rules and their history. Conversational tasks and direct reminders survive. If you still use legacy rules, save a database snapshot before upgrading. See the [migration decision](https://github.com/Olorinm/mau/blob/v0.1.0-alpha.95/docs/decisions/0001-plain-reports.md).

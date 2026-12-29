@@ -1,7 +1,8 @@
 import { fileURLToPath } from "node:url";
 import { kernelProfile, permissionModes, supportedPermissionModes, type NativePermissionMode } from "./host-permission-profiles.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, realpathSync } from "node:fs";
+import { open } from "node:fs/promises";
+import { constants, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, realpathSync } from "node:fs";
 import { dirname, join, posix, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
@@ -1320,15 +1321,22 @@ export class EnvironmentManager {
           record.ref.id,
           profile.port,
         );
-        // Resolving the port may cross the start of a pause. A poll that began while ready must also
-        // check the current binding before opening its guest request.
-        if (!allowStarting && coordinator.bound(agentId, operationId)?.phase !== "ready")
+        const file = await open(coordinator.token(record), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        let token: string;
+        try {
+          if (!(await file.stat()).isFile()) throw new WorkError("environment_not_ready", 409);
+          token = (await file.readFile("utf8")).trim();
+        } finally { await file.close(); }
+        // Both awaits can cross a pause, rotation, or reassignment to a shared environment.
+        const current = coordinator.bound(agentId, operationId);
+        if (!current?.ref || current.ref.id !== record.ref.id || current.agentId !== record.agentId ||
+            (!allowStarting && current.phase !== "ready"))
           throw new WorkError("environment_not_ready", 409);
         // Reconnecting Router workers probe the Host after a refused pause. Only real work extends the idle window.
         if (marksActivity && path !== "/v1/health" && path !== "/v1/runtimes/inspect") coordinator.activity.set(record.agentId, Date.now());
         const headers = new Headers(endpoint.headers);
         new Headers(request.headers).forEach((v, k) => headers.set(k, v));
-        const host = new ServiceHttp(endpoint.url, readFileSync(coordinator.token(record), "utf8").trim());
+        const host = new ServiceHttp(endpoint.url, token);
         return host.request(path, { ...request, headers });
       }
     })(`https://${agentId}.mau.invalid`, "");

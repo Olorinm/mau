@@ -16,7 +16,6 @@ import { cardErrorMessage, errorMessage, errorSentence, localizeApprovalChoices,
 import {OpenWorkspace} from "./workspace";
 import { InlineError } from "./inline-error";
 import { formatRunDuration } from "./run-duration";
-import { runDiagnostics } from "./run-diagnostics";
 
 function sameNativeAnswer(left: unknown, right: unknown): boolean {
   if (Object.is(left, right)) return true;
@@ -254,15 +253,6 @@ function RunSurface({ task, run, token, agentId, fallback, segments, controls, p
   const refresh = <Button disabled={query.isFetching} onClick={() => void query.refetch()}>{zh ? "立即刷新" : "Refresh now"}</Button>;
   const historyError = terminal && opened && !sleeping && interrupted;
   const historyNotice = historyError ? <p className="mau-muted">{progressError(failure, zh)} {refresh}</p> : null;
-  const diagnosticLabels: Record<string, string> = zh
-    ? { mcp: "MCP 工具", plugin: "插件", auth: "登录或凭据", runtime: "内核运行" }
-    : { mcp: "MCP tools", plugin: "Plugin", auth: "Login or credentials", runtime: "Runtime" };
-  const diagnostics = useMemo(() => runDiagnostics(data?.view.events ?? []), [data?.view.events]);
-  const readable:Record<string,string> = zh
-    ? {hook_failed:"钩子执行失败",tool_search_failed:"工具检索失败",retry:"正在重试",rate_limit:"已达到使用上限",runtime_error:"内核运行错误"}
-    : {hook_failed:"Hook failed",tool_search_failed:"Tool lookup failed",retry:"Retrying",rate_limit:"Rate limit reached",runtime_error:"Runtime error"};
-  const notes = diagnostics.details.map(({category, trace}) =>
-    <p key={category + trace} className="mau-muted">{[zh ? "内核诊断" : "Kernel diagnostic", diagnosticLabels[category], readable[trace] ?? trace].filter(Boolean).join(" · ")}</p>);
   const answer = active ? data?.view.text : data?.detail.run.answer || data?.view.text || fallback;
   const interactions = calls.map(call => ({call, request: describeInteraction({method: call.name, params: call.input} as NativeRequest)}));
   // A refused call of a product tool says why in words; the partners tool always does, whatever its code.
@@ -318,9 +308,9 @@ function RunSurface({ task, run, token, agentId, fallback, segments, controls, p
     <RunMessage plan={plan} processSummary={saved ?? (run?.toolCount ? {toolCount: run.toolCount} : {})} duration={durationLabel} id={claimId} parts={parts} fallbackText={!data || staleRun ? normalizeFileMarkdownLinks(fallback) : ""}
       {...(notice ? {progressNotice: {label: notice, stopped: blocked, action: !stoppingNow && (blocked || manual) ? refresh : null}} : {})}
       onProcessToggle={setOpened}
-      {...(placeholder || notes.length || historyError || (delegated && !terminal && !parts.length) ? {placeholder: {
+      {...(placeholder || historyError || (delegated && !terminal && !parts.length) ? {placeholder: {
         ...(wake.isPending ? {label: zh ? "正在唤醒伙伴…" : "Waking the partner…"} : {}),
-        content: historyNotice ?? (notes.length ? notes : delegated && !terminal && !parts.length ? <p className="mau-muted">{label}</p> : sleeping ? <p className="mau-muted">{wake.isPending ? zh ? "伙伴醒来后会自动加载执行过程。" : "The process loads once the partner is awake."
+        content: historyNotice ?? (delegated && !terminal && !parts.length ? <p className="mau-muted">{label}</p> : sleeping ? <p className="mau-muted">{wake.isPending ? zh ? "伙伴醒来后会自动加载执行过程。" : "The process loads once the partner is awake."
           : <InlineError message={t(wake.error ? "run.wakeFailed" : "run.partnerUnavailable")} retryLabel={t("run.retryWake")} onRetry={() => wake.mutate()} />}</p>
           : opened && query.isFetching ? <p className="mau-muted">{zh ? "正在加载步骤…" : "Loading steps…"}</p> : null),
       }} : {})}
@@ -332,12 +322,6 @@ function RunSurface({ task, run, token, agentId, fallback, segments, controls, p
       onOpenResource={handleOpenResource}
       {...(task.native && run?.runId && openWorkspace ? { resourceContext: { allowParentTextLinks: true } } : {})}
       onResolveApproval={reply} onResolveQuestion={reply} />
-    {diagnostics.startupFailures.map(server => <p key={"startup:" + server} role="alert">
-      {[zh ? "MCP 服务启动失败" : "MCP server failed to start", server].filter(Boolean).join(" · ")}
-    </p>)}
-    {diagnostics.callFailures.map(server => <p key={"call:" + server} role="alert">
-      {[zh ? "MCP 工具调用失败" : "MCP tool call failed", server].filter(Boolean).join(" · ")}
-    </p>)}
     {data?.truncated || history.some(q => q.error || q.data?.truncated) ? <p className="mau-muted">{zh ? "部分执行过程未能保留。" : "Part of the execution process was not retained."}</p> : null}
 
   </section>;

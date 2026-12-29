@@ -29,8 +29,7 @@ export async function activity(mau: Mau, app: string) {
     if (env && (env.busy || !["sleeping","paused","deleted","needs_action"].includes(env.state))) busy = true;
     const runtime = await mau.router.service.runtime(agent.id);
     const status = runtime.extension?.communication?.status();
-    if (runtime.store.entries<{phase:string}>("communication_runs")
-      .some(({value}) => ["running","submitting","unknown"].includes(value.phase))) busy = true;
+    if (runtime.store.runs.active(["running", "submitting", "unknown"])) busy = true;
     for (const link of status?.connections ?? []) {
       if (link.kind === "feishu") bots++;
       if (["telegram","weixin","grove-mail"].includes(link.kind)) busy = true;

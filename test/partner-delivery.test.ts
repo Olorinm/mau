@@ -193,19 +193,20 @@ it("tells the sender when the outcome of a partner's turn is unknown, and that a
   expect(f.turns.filter(turn => f.name(turn.agentId) === "trip")).toHaveLength(1);
   await f.until(() => f.record(id).status === "returned", "returned");
   // A partner that is deleted while a message waits for it: the sender gets a failure, not silence.
-  let hold = () => {};
+  // The message is durable before the tool response reaches the scripted sender.
+  const hold = Promise.withResolvers<void>();
   f.respond(async (turn: Turn) => {
     if (turn.delivered?.results) return "Reported.";
     await turn.call("partners", { recruit: { name: "second", duty: "Second partner" } });
     const sent = await turn.call("partners", { message: { to: "second", text: "Wait for me." } });
-    await new Promise<void>(resolve => { hold = resolve; });
+    await hold.promise;
     return sent.messageId;
   });
   await f.say(f.agent.id, "Ask a second partner");
   const second = await f.until(() => f.messages().find(message => message.to.name === "second"), "second message");
   f.mau.partners.forget("@alice:example.test", second.to.id);
   expect(f.record(second.id)).toMatchObject({ status: "settled", result: { status: "failed", error: "partner_deleted" } });
-  hold();
+  hold.resolve();
   const failure = await f.until(() => results(f)[1], "failure handed over");
   expect(failure.text).toContain('"status":"failed","error":"partner_deleted"');
 }, 90_000);

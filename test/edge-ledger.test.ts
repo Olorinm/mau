@@ -45,6 +45,9 @@ it("creates, configures and deletes partners and serves the edge-only info", asy
   const created = await f.api("/agents", { name: "writer", profileId: "cloud" });
   expect(created.status).toBe(202);
   expect(created.data.agent).toMatchObject({ name: "writer" });
+  // A 202 acknowledges provisioning. Deletion is forbidden until the asynchronous Host checks finish.
+  await expect.poll(async () => (await f.api(`/agents/${created.data.agent.id}/environment`)).data)
+    .toMatchObject({ state: "ready", busy: false });
   const removed = await fetch(`${f.base}${root}/agents/${created.data.agent.id}`, { method: "DELETE", headers: { authorization: "Bearer alice" } });
   expect(removed.status).toBe(204);
   expect(f.service.store.entries("matrix_orphans")).toEqual([]);
