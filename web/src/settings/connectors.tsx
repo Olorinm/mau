@@ -20,7 +20,7 @@ import {
   TextButton,
   useToast,
 } from "@olorinm/agent-ui/app";
-import { mauApi, type AgentSummary, type ConnectorAccount, type ConnectorPolicy, type PolicyOperation, type PolicySetting, type SiteAccess, type WebAccess } from "../api/client";
+import { mauApi, type ConnectorAccount, type ConnectorPolicy, type PolicyOperation, type PolicySetting, type SiteAccess, type WebAccess } from "../api/client";
 import { ApiError, safeExternalUrl } from "../api/http";
 import type { Session } from "../api/session";
 import { errorMessage, failureMessage, useI18n } from "../i18n";
@@ -250,11 +250,10 @@ function AccountDetail({ session, account, product }: { session: Session; accoun
   useEffect(() => { if (polling.data && polling.data.state !== account.state) changed({ ...account, ...polling.data }); }, [polling.data]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const connected = isConnected(account), feishu = account.kind === "feishu";
-  const assigned = (account.assignedAgents ?? []).map((id) => agents.data?.find((agent) => agent.agent.id === id)).filter((agent): agent is AgentSummary => !!agent);
-  // A dismissed partner keeps its connections and is not listed.
-  const listed = assigned.filter((agent) => !agent.dismissed);
-  const feishuAgent = feishu ? assigned[0] : undefined;
-  const chatReady = !feishu || !!feishuAgent?.connections.some((connection) => connection.kind === "feishu");
+  // Personal authorization needs a chat app from a partner who has this grant.
+  const chatPartners = feishu ? agents.data?.filter(a => !a.dismissed && a.kind !== "external" &&
+    a.connections.some(connection => connection.kind === "feishu")) : undefined;
+  const feishuAgent = account.assignedAgents?.find(id => chatPartners?.some(a => a.agent.id === id));
   const identity = account.account?.email ?? account.account?.name;
   const busy = disconnect.isPending || check.isPending;
   const name = zh ? product.name : product.en ?? product.name;
@@ -270,10 +269,11 @@ function AccountDetail({ session, account, product }: { session: Session; accoun
     </SettingsSection> : null}
     {connected ? <SettingsSection>
       <ListRow tone="danger" title={zh ? "断开" : "Disconnect"} onClick={uncertain || busy ? undefined : () => setConfirmDisconnect(true)} />
-    </SettingsSection> : feishu && !chatReady ? <SettingsSection>
+    </SettingsSection> : feishu && !feishuAgent ? <SettingsSection>
+      {chatPartners?.length ? <ListRow muted title={zh ? "先在下方选择已接入飞书聊天的伙伴" : "Enable a partner with Feishu chat below first"} /> :
       <ListRow muted title={zh ? "先在消息渠道连接飞书聊天" : "Connect Feishu chat in Messaging first"}
         subtitle={zh ? "个人权限使用同一个飞书应用，聊天连接后才能授权。" : "Personal access uses the same Feishu app; authorize it once chat is connected."}
-        trailing={<TextButton onClick={() => openSettings({ section: "channels" })}>{zh ? "前往" : "Open"}</TextButton>} />
+        trailing={<TextButton onClick={() => openSettings({ section: "channels" })}>{zh ? "前往" : "Open"}</TextButton>} />}
     </SettingsSection> : qr ? <SettingsSection>
       <div className="mau-settings-qr" aria-live="polite">
         <p>{zh ? "用飞书扫码或打开链接，以你的身份授权。确认后这里会自动更新。" : "Scan with Feishu or open the link to authorize as yourself. This updates automatically."}</p>
@@ -289,12 +289,7 @@ function AccountDetail({ session, account, product }: { session: Session; accoun
     {connected && identity ? <SettingsSection>
       <ListRow icon={<InitialAvatar name={identity} />} title={identity} />
     </SettingsSection> : null}
-    <SettingsSection title={zh ? "使用此连接的伙伴" : "Partners using this connection"}>
-      {listed.length ? listed.map((agent) => <ListRow key={agent.agent.id}
-        icon={<PartnerAvatar seed={agent.agent.id} fallbackName={agent.agent.name} size={32} />} title={agent.agent.name}
-        trailing={account.usage === "owner_private" || feishu ? <span>{zh ? "仅私聊" : "Private chat only"}</span> : null} />)
-        : <ListRow muted title={!agents.data ? "…" : zh ? "暂未分配伙伴" : "No partner assigned"} />}
-    </SettingsSection>
+    <ConnectorGrants session={session} account={account} />
     {account.kind === "browser" ? <SiteAccessSections session={session} account={account} /> : null}
     <PolicySections session={session} account={account} product={product} />
     <Modal open={confirmDisconnect} onOpenChange={setConfirmDisconnect} closeLabel={zh ? "关闭" : "Close"}
@@ -302,7 +297,7 @@ function AccountDetail({ session, account, product }: { session: Session; accoun
       description={zh ? "断开后，Mau 将清除此连接保存的授权，伙伴无法继续访问。服务方的授权可能还需要在其账号设置中撤销。" : "Disconnecting removes the saved authorization and stops partner access. You may also need to revoke it in the provider's account settings."}
       actions={<ModalActions danger confirmLabel={zh ? "断开" : "Disconnect"} cancelLabel={zh ? "取消" : "Cancel"} pending={disconnect.isPending}
         onConfirm={() => disconnect.mutate()} onCancel={() => setConfirmDisconnect(false)} />} />
-    {consent ? <ConnectConsent session={session} account={account} product={product} {...(feishuAgent ? { agentId: feishuAgent.agent.id } : {})}
+    {consent ? <ConnectConsent session={session} account={account} product={product} {...(feishuAgent ? { agentId: feishuAgent } : {})}
       onClose={() => setConsent(false)} /> : null}
   </>;
 }
@@ -417,14 +412,15 @@ function mapOperations(policy: ConnectorPolicy, map: (operation: PolicyOperation
     ...(policy.background ? { background: policy.background.map(map) } : {}) };
 }
 
-/** Feishu personal access for one Agent, shown next to its chat connection in 消息渠道. */
 /** Row status under an app's name: green connected, red when it needs re-authorization, grey otherwise. */
 export function accountStatus(accounts: ConnectorAccount[], zh: boolean) {
   const count = accounts.filter(isConnected).length;
   if (count && accounts.length > 1) {
     const kind = accounts[0]?.kind;
     const unit = kind === "mail" ? (zh ? "邮箱" : "mailboxes") : kind === "remote" ? (zh ? "服务" : "services") : (zh ? "账号" : "accounts");
-    return <StatusLine tone={count === accounts.length ? "success" : "warning"}>
+    if (count === accounts.length) return <StatusLine tone="success">
+      {zh ? `已连接 ${count} 个${unit}` : `${count} ${unit} connected`}</StatusLine>;
+    return <StatusLine tone="warning">
       {zh ? `已连接 ${count} / ${accounts.length} 个${unit}` : `${count} of ${accounts.length} ${unit} connected`}</StatusLine>;
   }
   if (count) return <StatusLine tone="success">{zh ? "已连接" : "Connected"}</StatusLine>;
@@ -444,19 +440,18 @@ export function feishuPersonalState(account: ConnectorAccount | undefined, zh: b
   }
 }
 
-function MailboxGrants({ session, account }: { session: Session; account: ConnectorAccount }) {
+function ConnectorGrants({ session, account }: { session: Session; account: ConnectorAccount }) {
   const { language } = useI18n(), zh = language === "zh-CN";
   const agents = useAgents(session), client = useQueryClient();
-  const partners = agents.data?.filter(a => a.kind !== "external" && (!a.dismissed || account.assignedAgents?.includes(a.agent.id))) ?? [];
+  const partners = agents.data?.filter(a => a.kind !== "external" && !a.dismissed) ?? [];
   const grant = useMutation({
     mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) => mauApi(session.token).connectorGrant(id, account.id, enabled),
     onSettled: () => client.invalidateQueries({ queryKey: ["connector-accounts", session.owner] }),
   });
-  return <SettingsSection title={zh ? "分配给伙伴" : "Assign partners"}
-    note={account.usage === "owner_private" ? zh ? "仅在你的私聊和授权的定时任务中可用。调整分配立即生效。" : "For your private chats and authorized schedules only. Changes apply immediately." : undefined}>
-    {partners.map(({ agent, dismissed }) => <ListRow key={agent.id} title={agent.name}
+  return <SettingsSection title={zh ? "使用此连接的伙伴" : "Partners using this connection"}
+    note={account.kind === "feishu" ? zh ? "仅私聊" : "Private chat only" : account.usage === "owner_private" ? zh ? "仅在你的私聊和授权的定时任务中可用。调整分配立即生效。" : "For your private chats and authorized schedules only. Changes apply immediately." : undefined}>
+    {partners.map(({ agent }) => <ListRow key={agent.id} title={agent.name}
       icon={<PartnerAvatar seed={agent.id} fallbackName={agent.name} size={32} />}
-      subtitle={dismissed ? zh ? "已解散" : "Dismissed" : undefined}
       trailing={<Switch checked={!!account.assignedAgents?.includes(agent.id)} aria-label={agent.name} disabled={grant.isPending}
         onCheckedChange={enabled => grant.mutate({ id: agent.id, enabled })} />} />)}
     {!partners.length ? <ListRow muted title={agents.isPending ? "…" : agents.isError ? zh ? "无法获取伙伴列表" : "Could not load partners"
@@ -470,7 +465,6 @@ function ManagedAccounts({ session, provider, product, accounts }: {
 }) {
   const client = useQueryClient(), { language } = useI18n(), zh = language === "zh-CN";
   const { toast } = useToast();
-  const agents = useAgents(session);
   const [selected, select] = useState<string>(), [editing, edit] = useState(false), [confirm, setConfirm] = useState(false);
   const current = accounts.find(a => a.id === selected);
   const remote = provider === "remote", connect = useConnect(session, product);
@@ -493,15 +487,9 @@ function ManagedAccounts({ session, provider, product, accounts }: {
     select(id);
     toast({ kind: "success", title: remote ? zh ? "已保存服务器" : "Server saved" : zh ? "邮箱已验证" : "Mailbox verified" });
   };
-  const summary = (account: ConnectorAccount) => {
-    const assigned = agents.data?.filter(a => account.assignedAgents?.includes(a.agent.id)).map(a => a.agent.name);
-    return !isConnected(account) ? accountStatus([account], zh) : assigned?.length ? assigned.join(" · ")
-      : account.assignedAgents?.length ? "…" : zh ? "暂未分配伙伴" : "No partner assigned";
-  };
   return <SettingsPage onBack={() => current ? select(undefined) : openSettings({ section: "connectors" })}
     backLabel={current ? name : zh ? "所有连接器" : "All connectors"}
-    hero={<DetailHero icon={<AppMark id={provider} size="card" />} title={name}
-      subtitle={remote ? zh ? "只连接你信任的服务器。每台服务器单独授权。" : "Connect trusted servers and assign access separately." : zh ? "每个邮箱可分别设置伙伴和操作权限。" : "Assign partners and permissions separately for each mailbox."} />}>
+    hero={<DetailHero icon={<AppMark id={provider} size="card" />} title={name} />}>
     {current ? <>
       <SettingsSection>
         <ListRow title={current.label} subtitle={accountStatus([current], zh)} icon={<InitialAvatar name={current.label} />}
@@ -512,7 +500,7 @@ function ManagedAccounts({ session, provider, product, accounts }: {
             onClick={() => connect.mutate({ account:current })}>{zh ? "授权" : "Authorize"}</TextButton> : undefined} /> : null}
         {connect.isError ? <ListRow tone="danger" title={zh ? "无法发起授权，请检查服务和回调地址。" : "Check the server and callback URL."} /> : null}
       </SettingsSection>
-      <MailboxGrants session={session} account={current} />
+      <ConnectorGrants session={session} account={current} />
       <PolicySections key={current.id} session={session} account={current} product={product} />
       <SettingsSection>
         <ListRow tone="danger" title={remote ? zh ? "断开连接" : "Disconnect" : zh ? "断开并移除邮箱" : "Disconnect and remove mailbox"} onClick={() => setConfirm(true)} />
@@ -524,7 +512,7 @@ function ManagedAccounts({ session, provider, product, accounts }: {
         actions={<ModalActions danger confirmLabel={zh ? "移除" : "Remove"} cancelLabel={zh ? "取消" : "Cancel"} pending={disconnect.isPending}
           onConfirm={() => disconnect.mutate(current.id)} onCancel={() => setConfirm(false)} />} />
     </> : <SettingsSection title={remote ? zh ? "服务器" : "Servers" : zh ? "邮箱账号" : "Mailboxes"}>
-      {accounts.map(account => <ListRow key={account.id} title={account.label} ariaLabel={account.label} subtitle={summary(account)}
+      {accounts.map(account => <ListRow key={account.id} title={account.label} ariaLabel={account.label} subtitle={isConnected(account) ? undefined : accountStatus([account], zh)}
         icon={<InitialAvatar name={account.label} />} onClick={() => select(account.id)}
         trailing={<TextButton onClick={() => select(account.id)}>{zh ? "管理" : "Manage"}</TextButton>} />)}
       <ListRow tone="action" title={remote ? zh ? "添加服务器" : "Add server" : zh ? "添加邮箱" : "Add mailbox"} onClick={() => edit(true)} />

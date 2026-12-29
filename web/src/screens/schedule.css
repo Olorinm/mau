@@ -35,6 +35,7 @@
 .mau-rule-line input[type="datetime-local"] { width: 100%; max-width: 100%; flex: 1 0 min(100%, 255px); }
 .mau-rule-line input[type="time"] { width: auto; max-width: 170px; }
 .mau-rule-line small { margin-left: auto; overflow-wrap: anywhere; }
+.mau-schedule-advanced .agent-segmented { margin-top: 0; }
 .mau-schedule-advanced .og-disclosure-toggle { padding-block: 4px; }
 .mau-schedule-editor [role=alert], .mau-task-item [role=alert] { color: var(--c-error); }
 .mau-schedule-editor .agent-select-trigger { max-width: 65%; }

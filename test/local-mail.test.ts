@@ -254,6 +254,7 @@ it.skipIf(!existsSync(webRoot + "index.html"))("manages a unified mailbox list a
     await see(settings.getByRole("combobox",{name:"发送或回复邮件"})).toHaveText(/请求/);
     await button(provider!).click();
     await see(button(email!)).toBeVisible();
+    await see(button(email!)).not.toContainText(partner!);
     await button("所有连接器").click();
   }
   await button("邮箱（IMAP）").click();
@@ -320,12 +321,42 @@ it.skipIf(!existsSync(webRoot + "index.html"))("uses the same external service f
     const button = (name:string) => settings.getByRole("button",{name,exact:true});
     await button("连接器").click();
     for (const product of ["Gmail","邮箱（IMAP）","远程 MCP"]) await see(button(product)).toBeVisible();
+    await see(settings.getByText(`已连接 ${theme === "light" ? 2 : 3} 个邮箱`, { exact: true })).toBeVisible();
     await shot("directory");
+    await button("Gmail").click();
+    const oauth = settings.getByRole("switch", {name:"helper",exact:true});
+    await see(oauth).toBeChecked();
+    await oauth.click();
+    await see(oauth).not.toBeChecked();
+    const current = (await f.api("/connector-accounts")).data.data;
+    expect(current.find((a:any) => a.id === "gmail-oauth").assignedAgents ?? []).toEqual([]);
+    expect(current.find((a:any) => a.id === gmail.data.id).assignedAgents).toEqual([f.agent.id]);
+    await oauth.click();
+    await see(oauth).toBeChecked();
+    await button("所有连接器").click();
+    const checkFields = async () => {
+      const form = page.locator(".mau-mail-form");
+      await see(form.getByRole("combobox")).toBeVisible();
+      for (const width of [390,1220]) {
+        await page.setViewportSize({ width, height:940 });
+        await see.poll(() => form.evaluate(el => {
+          const rect = el.getBoundingClientRect();
+          const fields = Array.from(el.querySelectorAll(":scope > label input, .agent-select-trigger"));
+          const first = fields[0]!.getBoundingClientRect();
+          return fields.length >= 3 && el.scrollWidth <= el.clientWidth && first.left > rect.left && first.right < rect.right &&
+            fields.every(field => {
+              const { left, right, height } = field.getBoundingClientRect();
+              return left === first.left && right === first.right && height === first.height;
+            });
+        })).toBe(true);
+      }
+    };
     await button("邮箱（IMAP）").click();
     await see(button(addresses[0]!)).toBeVisible();
     await see(button(addresses[2]!)).toBeVisible();
     await button("添加邮箱").click();
     const modal = page.getByRole("dialog",{name:"添加邮箱"});
+    await checkFields();
     await see(modal.getByLabel("IMAP 服务器")).toHaveCount(0);
     await see(modal.locator(".mau-app-mark-mail")).toHaveCSS("color", "rgb(50, 106, 207)");
     await modal.getByLabel("邮箱地址").fill("person@qq.com");
@@ -352,6 +383,7 @@ it.skipIf(!existsSync(webRoot + "index.html"))("uses the same external service f
     await button("远程 MCP").click();
     await button("添加服务器").click();
     const remote = page.getByRole("dialog",{name:"添加远程 MCP"});
+    await checkFields();
     await remote.getByLabel("名称").fill("Fixture "+theme);
     await remote.getByLabel("服务地址").fill("https://tools.example.test/mcp");
     await remote.getByRole("combobox",{name:"授权方式"}).click();

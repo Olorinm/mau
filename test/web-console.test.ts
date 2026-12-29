@@ -1323,6 +1323,11 @@ it.skipIf(!built)("one 飞书 entry: chat in 消息渠道, personal access with 
   let state: Record<string, unknown> = { state: "expired", reason: "refresh_token_expired" }, confirmed = false;
   const requests: Array<[string, unknown]> = [];
   const link = "https://accounts.feishu.cn/oauth/v1/device/verify?user_code=FIXTURE";
+  let assigned = false;
+  await page.route(`**/_mau/v1/agents/${f.agent.id}/connectors/alice-feishu`, route => {
+    assigned = route.request().method() === "PUT" && route.request().postDataJSON().enabled;
+    return route.fulfill({ json: { connections: assigned ? ["alice-feishu"] : [] } });
+  });
   await page.route("**/_mau/v1/agents", async route => {
     const response = await route.fetch(), body = await response.json();
     body.data = body.data.map((a: any) => ({ ...a, connections: [...a.connections, { id: "feishu", kind: "feishu" }] }));
@@ -1331,7 +1336,7 @@ it.skipIf(!built)("one 飞书 entry: chat in 消息渠道, personal access with 
   await page.route("**/_mau/v1/connector-accounts**", async route => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/connector-accounts")) return route.fulfill({ json: { configured: true, data: [
-      { id: "alice-feishu", kind: "feishu", label: "飞书", usage: "owner_private", verification: "none", scopes: [], assignedAgents: [f.agent.id], permission: "read-only", ...state }] } });
+      { id: "alice-feishu", kind: "feishu", label: "飞书", usage: "owner_private", verification: "none", scopes: [], assignedAgents: assigned ? [f.agent.id] : [], permission: "read-only", ...state }] } });
     if (path.endsWith("/policy")) return route.fulfill({ status: 404, json: { error: "not_found" } });
     const action = path.split("/").at(-1)!; requests.push([action, route.request().postDataJSON()]);
     if (action === "check") return route.fulfill({ json: { verification: "none", scopes: [], ...state } });
@@ -1348,8 +1353,12 @@ it.skipIf(!built)("one 飞书 entry: chat in 消息渠道, personal access with 
   await see(settings.getByText("飞书的授权已过期")).toBeVisible();
   await settings.getByRole("button", { name: "重新授权", exact: true }).click();
   await see(settings.getByRole("heading", { name: "飞书" })).toBeVisible();
-  await see(settings.getByText(/授权已到期。伙伴暂时无法使用，请重新授权。/)).toBeVisible();
   await see(settings.getByText("仅私聊")).toBeVisible();
+  await see(settings.getByRole("button", { name: "重新授权", exact: true })).toHaveCount(0);
+  const grant = settings.getByRole("switch", { name: f.agent.name });
+  await grant.click();
+  await see(grant).toBeChecked();
+  await see(settings.getByText(/授权已到期。伙伴暂时无法使用，请重新授权。/)).toBeVisible();
   await settings.getByRole("button", { name: "重新授权", exact: true }).click();
   const consent = page.getByRole("dialog", { name: "飞书" });
   await see(consent).toContainText("只在你和伙伴的私聊中可用，群聊中不可用");

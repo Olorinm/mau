@@ -74,7 +74,8 @@ export function MailboxForm({ session, account, onClose, onSaved }: {
           placeholder="name@example.com" value={email} onChange={event => setEmail(event.target.value)} readOnly={!!account || pending} />
       </label>
       <div className="mau-mail-choice"><span>{zh ? "服务商" : "Provider"}</span>
-        <SelectMenu label={zh ? "服务商" : "Provider"} value={choice} options={[...options]} onChange={value => { if (!pending) choose(value); }} />
+        <SelectMenu className="agent-field" align="start" disabled={pending} label={zh ? "服务商" : "Provider"} value={choice}
+          options={options} onChange={value => choose(value)} />
       </div>
       {showServers ? (["imap","smtp"] as const).map(protocol => <div className="mau-mail-server" key={protocol}>
         <label>{protocol.toUpperCase()} {zh ? "服务器" : "host"}<input className="agent-field" name={protocol} required readOnly={pending} autoCapitalize="none" spellCheck={false}

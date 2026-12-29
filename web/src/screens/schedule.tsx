@@ -210,9 +210,6 @@ export function Editor({ rule, session, close, initialAgent, onOpen }: {
       {targets.isError && <p role="alert">{zh ? "无法加载伙伴对话" : "Could not load conversations"}</p>}
     </>}
     <label>{zh ? "名称" : "Name"}<input className="agent-field" maxLength={100} value={draft.name} onChange={e => set({ ...draft, name: e.target.value })} /></label>
-    <SegmentedControl label={zh ? "执行方式" : "Execution"} value={execution.type}
-      options={[{ value: "agent", label: zh ? "交给伙伴" : "Run partner" }, { value: "direct", label: zh ? "直接提醒" : "Fixed reminder" }]}
-      onChange={type => set({ ...draft, goal, execution: type === "direct" ? { type, message: goal } : { type: "agent" } })} />
     <label>{execution.type === "direct" ? zh ? "提醒内容" : "Reminder" : zh ? "要做什么" : "Instructions"}<textarea className="agent-field" maxLength={12000} value={goal}
       onChange={e => set(execution.type === "direct" ? { ...draft, execution: { ...execution, message: e.target.value } } : { ...draft, goal: e.target.value })} /></label>
     <div>{repeat}
@@ -237,6 +234,11 @@ export function Editor({ rule, session, close, initialAgent, onOpen }: {
       <small>{draft.timeZone}</small>
     </div>
     <Disclosure className="mau-schedule-advanced" summary={t("schedule.advanced")}>
+      <div className="mau-rule-line">{zh ? "执行方式" : "Execution"}
+        <SegmentedControl label={zh ? "执行方式" : "Execution"} value={execution.type}
+          options={[{ value: "agent", label: zh ? "交给伙伴" : "Run partner" }, { value: "direct", label: zh ? "直接提醒" : "Fixed reminder" }]}
+          onChange={type => set({ ...draft, goal, execution: type === "direct" ? { type, message: goal } : { type: "agent" } })} />
+      </div>
       {!rule && targets.data && <div className="mau-rule-line">{zh ? "归属对话" : "Conversation"}
         <SelectMenu label={zh ? "归属对话" : "Conversation"} value={draft.targetSessionId}
           options={[{ value: "", label: zh ? "主对话" : "Main conversation" }, ...targets.data.data.filter(t =>

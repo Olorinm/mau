@@ -243,6 +243,38 @@ it.skipIf(!built)("filters and searches task groups across themes and screen siz
   expect(errors).toEqual([]);
 }, 35000);
 
+it.skipIf(!built)("keeps execution in Advanced and preserves direct reminders when reopening and editing", async () => {
+  const { f, page, errors } = await setup();
+  await page.goto(f.base);
+  await page.locator('.app-switch-item[data-id="schedules"]').click();
+  const tasks = page.locator(".mau-tasks-surface"), editor = page.locator(".mau-schedule-editor");
+  const advanced = editor.locator(".mau-schedule-advanced");
+  const toggle = advanced.locator(".og-disclosure-toggle");
+  const execution = editor.getByRole("group", { name: "执行方式" });
+  const direct = advanced.getByRole("button", { name: "直接提醒" });
+  await tasks.getByRole("button", { name: "新建" }).click();
+  await see(execution).toBeHidden();
+  await editor.getByLabel("名称").fill("午休");
+  await editor.getByLabel("要做什么").fill("站起来走一走");
+  await toggle.click();
+  await see(execution).toBeVisible();
+  await direct.click();
+  await toggle.click();
+  await see(execution).toBeHidden();
+  await see(editor.getByLabel("提醒内容")).toHaveValue("站起来走一走");
+  await editor.getByRole("button", { name: "创建并启用" }).click();
+  const card = tasks.locator(".mau-task-card-trigger");
+  await card.click();
+  await see(execution).toBeHidden();
+  await editor.getByLabel("提醒内容").fill("休息五分钟");
+  await toggle.click();
+  await see(direct).toHaveAttribute("aria-pressed", "true");
+  await editor.getByRole("button", { name: "保存" }).click();
+  await see(editor).toBeHidden();
+  expect(f.mau.proactive.list(alice)).toMatchObject([{ execution: { type: "direct", message: "休息五分钟" } }]);
+  expect(errors).toEqual([]);
+}, 35000);
+
 it.skipIf(!built)("separates completed reminders and shows both date and time in the one-time editor", async () => {
   const { f, page, agentId, errors } = await setup();
   const targetSessionId = (await f.service.runtime(agentId)).extension!.sessions!.openOwnerConversation().sessionId;

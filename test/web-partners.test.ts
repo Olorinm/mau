@@ -614,7 +614,11 @@ it.skipIf(!built)("dismissed partners leave the roster and can be restored from 
   await see(settings.locator(".agent-settings-section h3")).toHaveText(["helper", "korea-trip", "notes"]);
   await settings.getByRole("button", { name: "连接器", exact: true }).click();
   await settings.getByRole("button", { name: "Gmail", exact: true }).click();
-  await see(settings.locator(".agent-settings-section", { hasText: "使用此连接的伙伴" }).locator(".agent-list-row-title")).toHaveText(["helper", "korea-trip"]);
+  const grants = settings.locator(".agent-settings-section", { hasText: "使用此连接的伙伴" });
+  await see(grants.locator(".agent-list-row-title")).toHaveText(["helper", "korea-trip", "notes"]);
+  await see(grants.getByRole("switch", { name: "helper" })).toBeChecked();
+  await see(grants.getByRole("switch", { name: "korea-trip" })).toBeChecked();
+  await see(grants.getByRole("switch", { name: "notes" })).not.toBeChecked();
   await openChat(page, f, f.agent.id);
   await see(chip(page, scene.trip.id)).toBeVisible();
   await see(chip(page, scene.visa.id)).toHaveCount(0);

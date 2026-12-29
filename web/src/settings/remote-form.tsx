@@ -51,9 +51,9 @@ export function RemoteForm({ session, account, onClose, onSaved }: {
       <label>{zh ? "服务地址" : "Endpoint"}<input className="agent-field" name="endpoint" type="url" required pattern="https://.+" placeholder="https://example.com/mcp"
         defaultValue={current?.endpoint} readOnly={pending || !!account} /></label>
       <div className="mau-mail-choice"><span>{zh ? "授权方式" : "Authorization"}</span>
-        <SelectMenu label={zh ? "授权方式" : "Authorization"} value={auth}
+        <SelectMenu className="agent-field" align="start" disabled={pending} label={zh ? "授权方式" : "Authorization"} value={auth}
           options={[{ value: "oauth", label: "OAuth" }, { value: "bearer", label: "Bearer Token" }]}
-          onChange={value => { if (!pending) setAuth(value); }} />
+          onChange={value => setAuth(value)} />
       </div>
       {auth === "bearer" ? <label>Bearer Token<input className="agent-field" type="password" name="token" minLength={8} maxLength={8192}
         autoComplete="new-password" required readOnly={pending} /></label> : <>
