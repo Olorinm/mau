@@ -273,7 +273,7 @@ link, which the Agent passes to the owner.
 
 ### Production configuration
 
-Requires Agent Connectors 0.1.0-alpha.9 and Router 0.7.0-alpha.12 or later (the versions pinned in `components.json`).
+Managed mail and remote enrollment require a matching Agent Kit build with `managedKinds` and binary file claims. The released `0.11.0-alpha.43` pin predates these APIs. For review, use the [paired checkout test](#testing-with-an-unpublished-agent-kit-checkout). For a release, publish Agent Kit first and update Mau's component pin and lockfiles together.
 
 1. `connectors.json` (runtime): a Feishu connection per owner whose `owner` is the exact Router account and whose
    `directory` is inside the encrypted `secretFiles` bundle, e.g.
