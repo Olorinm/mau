@@ -171,7 +171,7 @@ The coordinator lives in Mau's process, with a separate SQLite lease and records
 
 An optional `precheck` hashes the result of an assigned read. Unchanged results skip execution. A failed check or connector call holds the checkpoint. Expired authorization pauses the rule and alerts the owner. Consecutive identical failures produce one alert until a successful run clears the incident.
 
-The partner receives up to three recently delivered reports. It returns plain text or calls `proactive_work` with `{"action":"quiet"}` when there is nothing to report. Quiet does not consume the tool budget or suppress a failed source. An empty answer alone is an error. The upgrade removes obsolete JSON rules and cursors on the first start. Back up `proactive.sqlite` before upgrading and recreate affected rules. Existing plain reports and fixed reminders remain available.
+The partner receives up to three recently delivered reports. It returns plain text or calls `proactive_work` with `{"action":"quiet"}` when there is nothing to report. Quiet does not consume the tool budget or suppress a failed source. An empty answer alone is an error. The upgrade removes obsolete JSON rules and cursors on the first start. See the [approved clean break](decisions/0001-plain-reports.md) for affected records and rollback. Existing plain reports and fixed reminders remain available.
 
 ## Session memory and private apps
 
@@ -206,3 +206,5 @@ reader and may still be present in the sandbox.
 ## Verification
 
 `npm test`, `npm run typecheck`, and the independent package consumer test cover implementation and protocol fixtures. The partner tests run real Router runtimes against a scripted Host: recruiting, the three intents, the reply's way back, restarts, the delivery limits and the approval card in the sender's conversation. The package consumer runs a recruit, a message read with `wait` and a reply returned as a turn through a real Host process. None of this shows how a model uses the tool, or delivery on an external channel. Proactive tests cover lost submission/restart, source isolation, missing and forged cursor proofs, cursor regression, atomic notifications, daily limits, overlap, cancellation during submission, pause, quiet hours, invalid authorization, and DST. These are distinct from real model, cloud wakeup, account access and provider delivery acceptance, which require separate evidence.
+
+The owner can delete a private app from its header. Partners can use `apps` with `action=delete`, the app ID and its current version. Removing a partner also removes its apps and records. App lists read an index that excludes HTML. Only an open app checks for live record updates.

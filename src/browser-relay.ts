@@ -314,6 +314,10 @@ const safeName = (name: string) => {
 async function saveFile(files: SandboxFiles, result: z.infer<typeof fileResult>) {
   const bytes = Buffer.from(result.contentBase64, "base64");
   if (bytes.length > MAX_RELAY_BYTES) throw new RelayError("browser_download_too_large");
+  return saveWorkspaceFile(files, result, bytes, "browser_downloads");
+}
+export async function saveWorkspaceFile(files: SandboxFiles, result: { name:string; mediaType:string }, bytes:Buffer,
+  directory: "mail_downloads" | "browser_downloads") {
   const file = `${randomUUID().slice(0, 8)}-${safeName(result.name)}`;
   const prepared = await files.exec(["node", "-e", PREPARE_STAGE, "--", files.stageDirectory ?? ""]);
   const stagePath = prepared.stdout.trim();
@@ -321,7 +325,7 @@ async function saveFile(files: SandboxFiles, result: z.infer<typeof fileResult>)
     throw new RelayError("browser_download_unwritable");
   try {
     await files.writeFile(stagePath, bytes);
-    const moved = await files.exec(["node", "-e", WRITE_WORKSPACE_HELPER, "--", files.directory, "browser_downloads", file, stagePath, String(MAX_RELAY_BYTES)]);
+    const moved = await files.exec(["node", "-e", WRITE_WORKSPACE_HELPER, "--", files.directory, directory, file, stagePath, String(bytes.length)]);
     if (moved.exitCode !== 0 || !moved.stdout.trim()) throw new RelayError("browser_download_unwritable");
     return { path: moved.stdout.trim(), name: safeName(result.name), mediaType: result.mediaType, size: bytes.length };
   } catch {

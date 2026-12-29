@@ -12,7 +12,7 @@ import "./schedule.css";
 
 const weekdays = (zh: boolean) => zh ? [..."一二三四五六日"].map(day => "周" + day) : ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
 export function scheduleLabel(s: Schedule, zh: boolean) {
-  if (s.type === "once") return (zh ? "仅一次 " : "Once ") + new Date(s.at).toLocaleString(zh ? "zh-CN" : "en");
+  if (s.type === "once") return (zh ? "仅一次 " : "Once ") + new Date(s.at).toLocaleString(zh ? "zh-CN" : "en", { dateStyle: "medium", timeStyle: "short" });
   if (s.type === "interval") return zh ? `每 ${s.minutes} 分钟` : `Every ${s.minutes} min`;
   const at = s.at.replace(/^0/, "");
   if (s.type === "monthly") return zh ? `每月 ${s.day} 日 ${at}` : `Day ${s.day} · ${at}`;

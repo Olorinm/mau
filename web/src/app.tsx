@@ -83,7 +83,7 @@ export function App() {
   }, [t, toast]);
   // The owner's apps, from the deployment's app service when it has one; some of them stand among the destinations.
   const appId = new URLSearchParams(location.search).get("app");
-  const apps = useQuery({ queryKey: ["apps", session?.owner], enabled: !!session && !appId, retry: false, staleTime: 15_000, refetchInterval: 30_000,
+  const apps = useQuery({ queryKey: ["apps", session?.owner], enabled: !!session && !appId, retry: false, staleTime: 15_000,
     queryFn: () => mauApi(session!.token).apps() });
   const appList = apps.data?.configured ? apps.data.data : [];
   const pins = usePinnedApps(appList);

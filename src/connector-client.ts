@@ -54,8 +54,8 @@ export class ConnectorCallerClient {
   }
   async connections(principal: ReadPrincipal) {
     return this.session(principal, async (client, signal) => {
-      const result = await client.listTools({}, { signal });
-      const directory = z.array(z.object({ id: z.string(), kind: z.string(), usage: z.literal("owner_private").optional() })).max(64)
+      const result = await client.listTools({ _meta: { "io.github.olorinm/directory-only": true } }, { signal });
+      const directory = z.array(z.object({ id: z.string(), kind: z.string(), methods: z.array(z.string()).optional(), usage: z.literal("owner_private").optional() })).max(64)
         .parse(result._meta?.["io.github.olorinm/assigned-connections"]);
       return directory.filter(entry => principal.connections.includes(entry.id));
     }, true);

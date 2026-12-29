@@ -8,9 +8,9 @@ Per-partner assignments ([which partners can use a connection](#which-partners-c
 
 Open **Settings → Connectors**. Agent Connectors can manage IMAP mailboxes and custom remote MCP servers alongside configured accounts such as Google OAuth, Feishu, GitHub and Notion. Each managed connection starts with no assignments. Grant access to individual partners, then check the connection's operation policy. Writes default to asking the owner. Revoking an assignment expires pending requests for that partner. Replacing credentials keeps the connection ID, permissions and assignments and expires pending requests. Disconnecting removes the managed account. Revoke unused credentials at the provider as well.
 
-- Choose Gmail (IMAP) with a [Google app password](https://support.google.com/accounts/answer/185833), or NetEase with a client authorization code for 163.com, 126.com or yeah.net. Google OAuth has a separate entry. Presets use TLS on IMAP 993 and SMTP 465.
-- For a custom mailbox supply public IMAP and SMTP hostnames and ports. Ports 143 and 587 respectively require STARTTLS. Other ports require direct TLS. Verification opens INBOX read-only and checks SMTP login without sending a message.
-- For remote MCP supply a public HTTPS endpoint without embedded credentials, query or fragment. Choose OAuth with dynamic registration or a Bearer token. OAuth can use an additional authorization origin and scopes. Add only verified read-only tool names to the exact allowlist. All other tools are treated as writes, regardless of server hints. Review the provider and tool behavior before trusting it with private data.
+- Choose **Mail (IMAP)**. Select Gmail with a [Google app password](https://support.google.com/accounts/answer/185833), NetEase with a client authorization code for 163.com, 126.com or yeah.net, or QQ for qq.com and foxmail.com. Google OAuth has a separate entry. Presets use TLS on IMAP 993 and SMTP 465.
+- For a custom mailbox supply IMAP and SMTP hostnames and ports. Ports 143 and 587 respectively require STARTTLS. Other ports require direct TLS. Verification opens INBOX read-only and checks SMTP login without sending a message.
+- For remote MCP supply an HTTPS endpoint without embedded credentials, query or fragment. Choose OAuth with dynamic registration or a Bearer token. OAuth can use an additional authorization origin and scopes. Add only verified read-only tool names to the exact allowlist. All other tools are treated as writes, regardless of server hints. Review the provider and tool behavior before trusting it with private data.
 
 Local Mau starts a loopback ConnectorService if no operator service is configured. Protect the local key, sealed records in `state/connectors` and backups. Unrestricted processes running under the same OS account can access the key and stored data. Use OS or sandbox isolation for untrusted processes.
 
@@ -303,13 +303,13 @@ Account connection status is distinct from successful business API execution. Th
 
 ## Multiple shell accounts
 
-Use `mau-mail accounts`, `gws accounts` or `lark-cli accounts` in the partner's shell. Put `--account <id|email>` before the first subcommand. A single account is selected automatically. A message reference returned by `search` includes the account and folder identity.
+Use `mau-mail accounts` in the partner's shell. Managed containers install `gws` and `lark-cli` only for the corresponding assigned connections. Local Mau leaves those commands to the owner. Put `--account <id|email>` before the first subcommand. A single account is selected automatically. A message reference returned by `search` includes the account and folder identity.
 
 ```sh
 mau-mail --account "$id" folders
 mau-mail --account "$id" search --folder Projects --unread --limit 10
 mau-mail read "$ref"
-mau-mail download "$ref" "$attachmentId" --out ./new-file
+mau-mail download "$ref" "$attachmentId"
 mau-mail --account "$id" draft --to "$recipient" --subject "$subject" --stdin
 mau-mail --account "$id" send --to "$first" --to "$second" --cc "$copy" --subject "$subject" --stdin
 mau-mail reply "$ref" --cc "$copy" --stdin
@@ -321,9 +321,9 @@ mau-mail move "$ref" --destination Projects
 mau-mail archive "$ref"
 ```
 
-Search returns up to 50 results. Reading uses PEEK and returns up to 32,000 characters and the first 50 attachment descriptors. The MIME message limit is 5 MiB. Download accepts an attachment ID from read, caps decoded data at 512 KiB and requires a new file. Drafts use IMAP APPEND with `\Draft`. Specify `--folder` if the server doesn't identify the drafts folder. Archive uses the server's archive folder or All Mail. Reply uses the original message ID and reference chain when available. Check the mailbox before retrying an uncertain write.
+Search returns up to 50 results. Reading uses PEEK and returns up to 32,000 characters and the first 50 attachment descriptors. MIME parsing uses a 128 MiB safety limit. The download command saves the selected attachment under `mail_downloads/` in the partner workspace and returns its path, name, media type and size. Drafts use IMAP APPEND with `\Draft`. Specify `--folder` if the server doesn't identify the drafts folder. Archive uses the server's archive folder or All Mail. Reply uses the original message ID and reference chain when available. Check the mailbox before retrying an uncertain write.
 
-The native Host adds wrapper commands only to its own process tree and uses its bound loopback port. The partner process still runs with the local user's OS permissions. The connector service holds mailbox credentials. Mau signs the caller requests.
+The embedded service allows private and proxy addresses. Shared services require public servers. Both validate TLS. The native Host adds `mau-mail` only to its own process tree and uses its bound loopback port. The partner process still runs with the local user's OS permissions. The connector service holds mailbox credentials. Mau signs the caller requests.
 
 ## Testing with an unpublished Agent Kit checkout
 

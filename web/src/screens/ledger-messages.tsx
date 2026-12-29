@@ -994,6 +994,13 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     const parts: string[] = [];
     if (bubble.redacted) return "";
     if (bubble.edited) parts.push(zh ? "已编辑" : "edited");
+    if (bubble.steerStatus === "failed" || bubble.steerStatus === "blocked") {
+      const reason = bubble.steerError === "attachment_not_found" ? (zh ? "附件已失效，请重新上传" : "Reattach the missing file")
+        : bubble.steerError === "session_archived" ? (zh ? "会话已归档" : "Conversation archived")
+        : (zh ? "请重新发送" : "Send again");
+      parts.push((zh ? "未送达 · " : "Undelivered · ") + reason);
+    } else if (bubble.steerStatus === "unknown") parts.push(zh ? "正在确认是否送达" : "Checking delivery");
+    else if (bubble.steerStatus === "queued") parts.push(zh ? "已转为新消息" : "Queued as a new message");
     if (bubble.possibleDuplicate) parts.push(zh ? "可能重复执行" : "may be a duplicate run");
     for (const delivery of bubble.deliveries)
       parts.push(`${channelNames[delivery.channel.kind]?.[zh ? 0 : 1] ?? delivery.channel.kind} · ${deliveryNames[delivery.status]?.[zh ? 0 : 1] ?? delivery.status}`);

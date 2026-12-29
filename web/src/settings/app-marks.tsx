@@ -11,14 +11,10 @@ export interface Product {
 export const products: Product[] = [
   { id: "gmail", name: "Gmail", description: "查找邮件、阅读往来，把重要信息带进对话。", descriptionEn: "Find emails and bring important conversations into your work.", group: "work",
     reads: "伙伴可以搜索和阅读你的邮件、草稿和标签。", readsEn: "Partners can search and read your email, drafts and labels." },
-  { id: "gmail-imap", name: "Gmail (IMAP)", description: "使用 Google 应用专用密码收发邮件。", descriptionEn: "Connect with a Google app password.", group: "work",
-    reads: "读取已授权的邮件。", readsEn: "Read authorized messages." },
-  { id: "custom", name: "自定义邮箱", en: "Custom mailbox", description: "使用 IMAP 和 SMTP 连接企业邮箱、QQ 或 iCloud。", descriptionEn: "Connect an IMAP and SMTP mailbox.", group: "work",
+  { id: "mail", name: "邮箱（IMAP）", en: "Mail (IMAP)", description: "连接 Gmail、网易、QQ 或自定义邮箱。", descriptionEn: "Connect Gmail, NetEase, QQ or a custom mailbox.", group: "work",
     reads: "读取已授权的邮件。", readsEn: "Read authorized messages." },
   { id: "remote", name: "远程 MCP", en: "Remote MCP", description: "通过 HTTPS 连接你信任的 MCP 服务。", descriptionEn: "Connect a trusted MCP server over HTTPS.", group: "tools",
     reads: "仅明确指定的工具按只读处理。", readsEn: "Only explicitly listed tools are read-only." },
-  { id: "netease", name: "网易邮箱", en: "NetEase Mail", description: "连接 163、126 和 Yeah 邮箱。", descriptionEn: "Connect your 163, 126 and Yeah mailboxes.", group: "work",
-    reads: "伙伴可以搜索和阅读收件箱中的邮件。", readsEn: "Partners can search and read your inbox." },
   { id: "calendar", name: "Google 日历", en: "Google Calendar", description: "把日程、会议与待办安排在一起。", descriptionEn: "Bring your events and meetings together.", group: "work",
     reads: "伙伴可以查看你的日程和会议。", readsEn: "Partners can view your events and meetings." },
   { id: "feishu", name: "飞书", en: "Feishu", description: "以你的身份读取文档、日历和邮件。", descriptionEn: "Read your docs, calendar and mail as you.", group: "work",
@@ -42,7 +38,7 @@ export const products: Product[] = [
 const has = (account: ConnectorAccount, word: string) => `${account.id} ${account.label}`.toLowerCase().includes(word);
 /** Which product an account belongs to; unknown kinds get their own entry. */
 export function productIdFor(account: ConnectorAccount): string {
-  if (account.kind === "mail") return account.mailbox?.provider === "gmail" ? "gmail-imap" : account.mailbox?.provider ?? "custom";
+  if (account.kind === "mail") return "mail";
   if (account.kind === "remote") return "remote";
   if (account.kind === "feishu") return "feishu";
   if (account.kind === "browser" || has(account, "browser")) return "browser";
@@ -66,11 +62,10 @@ export function AppMark({ id, size = "row" }: { id: string; size?: "row" | "card
 
 function markFor(id: string) {
   switch (id) {
-    case "netease": return <svg viewBox="0 0 32 28" fill="none"><rect x="1" y="3" width="30" height="22" rx="5" fill="#DA3035"/><path d="m4 7 10 8a3 3 0 0 0 4 0L28 7" stroke="white" strokeWidth="2.5" strokeLinecap="round"/></svg>;
-    case "custom": return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round">
+    case "mail": return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round">
       <rect x="2" y="4" width="20" height="16" rx="3" /><path d="m3 6 9 7 9-7" /></svg>;
     case "remote": return <ProductIcon name="globe" />;
-    case "gmail-imap": case "gmail": return <svg viewBox="0 0 32 28" fill="none"><path d="M3 24V8l13 10L29 8v16" stroke="#4285f4" strokeWidth="5" strokeLinejoin="round"/><path d="M3 8V4l13 11L29 4v4" stroke="#ea4335" strokeWidth="5" strokeLinejoin="round"/><path d="M29 9v15" stroke="#34a853" strokeWidth="5"/><path d="M3 9v15" stroke="#c5221f" strokeWidth="5"/><path d="M29 4v6" stroke="#fbbc04" strokeWidth="5"/></svg>;
+    case "gmail": return <svg viewBox="0 0 32 28" fill="none"><path d="M3 24V8l13 10L29 8v16" stroke="#4285f4" strokeWidth="5" strokeLinejoin="round"/><path d="M3 8V4l13 11L29 4v4" stroke="#ea4335" strokeWidth="5" strokeLinejoin="round"/><path d="M29 9v15" stroke="#34a853" strokeWidth="5"/><path d="M3 9v15" stroke="#c5221f" strokeWidth="5"/><path d="M29 4v6" stroke="#fbbc04" strokeWidth="5"/></svg>;
     case "drive": return <svg viewBox="0 0 32 30"><path d="M11 2h10l-10 18H1z" fill="#0f9d58"/><path d="m21 2 10 18H21L11 2z" fill="#f4b400"/><path d="M1 20h30l-5 9H6z" fill="#4285f4"/></svg>;
     case "calendar": return <span className="mau-calendar-mark">31</span>;
     case "docs": case "sheets": case "slides": return <svg viewBox="0 0 28 32" fill="none"><path d="M5 1h12l6 6v23H5z" fill="currentColor"/><path d="M17 1v7h6" fill="white" opacity=".4"/>{id === "sheets" ? <path d="M9 14h10v10H9zm0 5h10m-5-5v10" stroke="white"/> : id === "slides" ? <path d="M8 14h12v9H8z" stroke="white" strokeWidth="2"/> : <path d="M9 15h10M9 19h10M9 23h7" stroke="white" strokeWidth="2"/>}</svg>;

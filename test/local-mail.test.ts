@@ -1,10 +1,12 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { saveWorkspaceFile } from "../src/browser-relay.js";
+import { chmodSync, writeFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, expect as see } from "@playwright/test";
-import { localConnectors } from "../src/local-connectors.js";
+import { localConnectors, startLocalConnectors } from "../src/local-connectors.js";
 import { ConnectorError, mailTransport, mailConnector, remoteConnector, start, type MailTransport } from "@olorinm/agent-connectors";
 import { generateSigningKey } from "@olorinm/agent-connectors/issuer";
 import { privateFile } from "../src/files.js";
@@ -31,11 +33,29 @@ function transport(): MailTransport {
   return {
     ...mailTransport,
     verify: vi.fn(async ({ password }) => { if (password !== code) throw new ConnectorError("mail_auth_failed"); }),
+    download: async () => ({ bytes: Buffer.alloc(6 * 1024 * 1024, 49), name:"report.pdf", mediaType:"application/pdf" }),
     read: vi.fn(async ({ email }) => ({ text: "Body from " + email })),
     search: vi.fn(async ({ email }) => ({ email, messages: [{ id: "123:4" }] })),
     send: vi.fn(async ({ email }) => ({ sentFrom: email })),
   };
 }
+
+it("keeps chat available without replacing lost, exposed or damaged connector keys", async () => {
+  const dir = temporary(), key = join(dir, "connectors.key");
+  writeFileSync(join(dir,"connectors.sqlite"), "");
+  expect(await startLocalConnectors({},alice,dir)).toEqual({ connectorError:"connector_key_missing" });
+  expect(existsSync(key)).toBe(false);
+  writeFileSync(key, "invalid");
+  chmodSync(key, 0o644);
+  expect(await startLocalConnectors({},alice,dir)).toEqual({ connectorError:"connector_key_must_be_private" });
+  chmodSync(key, 0o600);
+  const options = await startLocalConnectors({},alice,dir);
+  expect(options).toEqual({ connectorError:"connector_key_invalid" });
+  const f = await mauFixture(cleanup,options,{ edgeIdentity:undefined });
+  expect((await f.api("/connector-accounts")).data).toMatchObject({ configured:false, reason:"connector_key_invalid" });
+  expect((await f.api("/agents")).status).toBe(200);
+  expect(readFileSync(key, "utf8")).toBe("invalid");
+});
 
 it("enrolls multiple accounts per provider, rejects duplicates, and scopes single-connection changes to the owner and partner", async () => {
   const io = transport(), embedded = await embeddedService(alice, temporary(), io);
@@ -127,6 +147,24 @@ it("uses real signed Agent Kit calls, separate policies and single-use approvals
   expect(await first(call(b,"search_inbox"))).toMatchObject({ status:"failed" });
   expect(io.search).not.toHaveBeenCalled();
   expect(await first(call(a,"search_inbox"))).toMatchObject({ result: {email:mailbox("one", "gmail.com")} });
+  const { result: file } = await second(call(b,"download_attachment",{id:"123:4",attachmentId:"a".repeat(64)})) as {
+    result:{ fileId:string; size:number; name:string; mediaType:string }
+  };
+  expect(file).toMatchObject({ name:"report.pdf", size:6 * 1024 * 1024 });
+  expect(JSON.stringify(file).length).toBeLessThan(512);
+  await expect(local.accounts.claimFile(alice,"first",file.fileId,file.size)).rejects.toThrow();
+  const bytes = await local.accounts.claimFile(alice,"second",file.fileId,file.size);
+  await expect(local.accounts.claimFile(alice,"second",file.fileId,file.size)).rejects.toThrow();
+  if (process.getuid?.() !== 0) {
+    const saved = await saveWorkspaceFile({ directory:temporary(), stageDirectory:temporary(),
+      exec: async argv => {
+        const out = spawnSync(process.execPath,argv.slice(1));
+        return { exitCode:out.status, stdout:out.stdout.toString() };
+      }, readFile: async path => readFileSync(path), writeFile: async (path,data) => writeFileSync(path,data,{flag:"r+"}),
+    },file,bytes,"mail_downloads");
+    expect(saved.path).toContain("mail_downloads/");
+    expect(readFileSync(saved.path).equals(Buffer.alloc(file.size,49))).toBe(true);
+  }
   expect(await second(call(b,"read_message",{id:"123:4"}))).toMatchObject({ result: { text:"Body from " + mailbox("two", "yeah.net") } });
   expect(await first(call(a,"send_message",outbound), undefined, write)).toMatchObject({error:"connector_operation_denied"});
   expect(await second(call(b,"send_message",outbound))).toMatchObject({status:"failed"});
@@ -169,7 +207,7 @@ it("uses real signed Agent Kit calls, separate policies and single-use approvals
 });
 
 const webRoot = fileURLToPath(new URL("../web/dist/", import.meta.url));
-it.skipIf(!existsSync(webRoot + "index.html"))("manages two provider lists and partner switches from real local settings", async () => {
+it.skipIf(!existsSync(webRoot + "index.html"))("manages a unified mailbox list and partner switches from real local settings", async () => {
   const io = transport(), mail = await embeddedService(alice, temporary(), io);
   const f = await mauFixture(cleanup, { embedded:mail, webRoot }, { edgeIdentity: undefined });
   await f.service.create(alice,"second");
@@ -188,10 +226,12 @@ it.skipIf(!existsSync(webRoot + "index.html"))("manages two provider lists and p
   const settings = page.getByRole("dialog", {name:"设置"});
   const button = (name: string) => settings.getByRole("button", { name, exact:true });
   await button("连接器").click();
-  for (const [email,provider,partner] of [[mailbox("one", "gmail.com"),"Gmail (IMAP)","helper"],[mailbox("two", "gmail.com"),"Gmail (IMAP)","second"],[mailbox("three", "163.com"),"网易邮箱","helper"]]) {
+  const provider = "邮箱（IMAP）";
+  for (const [email,partner] of [[mailbox("one", "gmail.com"),"helper"],[mailbox("two", "gmail.com"),"second"],
+    [mailbox("three", "163.com"),"helper"],[mailbox("four", "qq.com"),"helper"]]) {
     await button(provider!).click();
     await button("添加邮箱").click();
-    const form = page.getByRole("dialog",{name:"添加 " + provider!.replace(" (IMAP)","")});
+    const form = page.getByRole("dialog",{name:"添加邮箱"});
     await form.getByLabel("邮箱地址").fill(email!);
     const password = form.locator('input[type="password"]');
     if (email === mailbox("one", "gmail.com")) {
@@ -216,7 +256,7 @@ it.skipIf(!existsSync(webRoot + "index.html"))("manages two provider lists and p
     await see(button(email!)).toBeVisible();
     await button("所有连接器").click();
   }
-  await button("Gmail (IMAP)").click();
+  await button("邮箱（IMAP）").click();
   await button(mailbox("one", "gmail.com")).click();
   await see(settings.getByRole("switch",{name:"second"})).not.toBeChecked();
   await button("断开并移除邮箱").click();
@@ -241,7 +281,14 @@ it.skipIf(!existsSync(webRoot + "index.html"))("uses the same external service f
     trust:{...trust,callerKeys:{keys:[caller.publicJwk]},authorityKeys:{keys:[authority.publicJwk]}},
     connections:preset.map(kind=>({kind,owner:alice,id:kind==="google"?"gmail-oauth":kind,label:kind==="google"?"Gmail":kind})) },
     [...preset.map(kind=>({kind,tools:[],account:{status:ok,connect:ok,disconnect:ok}})),mailConnector(io),
-      remoteConnector("remote",{fetch:async () => new Response(null,{status:503}), redirectUrl:"https://owner.example.test/oauth/callback"})]);
+      remoteConnector("remote",{fetch:async (_url,init) => {
+        if (init?.method !== "POST") return new Response(null,{status:405});
+        const { method, id } = JSON.parse(String(init.body));
+        if (method === "notifications/initialized") return new Response(null,{status:202});
+        const result = method === "initialize" ? { protocolVersion:"2025-03-26", serverInfo:{ name:"fixture",version:"1" }, capabilities:{ tools:{} } }
+          : { tools:[{ name:"lookup",inputSchema:{type:"object"} }] };
+        return Response.json({ jsonrpc:"2.0",id,result });
+      }, redirectUrl:"https://owner.example.test/oauth/callback"})]);
   cleanup.push(()=>service.close());
   const options = {connectorAccounts:{...trust,url:service.url,authorityKeyFile,consentOrigins:["https://auth.example.test"]},
     connectedApps:{...trust,url:service.url,callerKeyFile,browserConnections:[]}};
@@ -272,14 +319,13 @@ it.skipIf(!existsSync(webRoot + "index.html"))("uses the same external service f
     const settings = page.getByRole("dialog",{name:"设置"});
     const button = (name:string) => settings.getByRole("button",{name,exact:true});
     await button("连接器").click();
-    for (const product of ["Gmail","Gmail (IMAP)","远程 MCP","自定义邮箱"]) await see(button(product)).toBeVisible();
+    for (const product of ["Gmail","邮箱（IMAP）","远程 MCP"]) await see(button(product)).toBeVisible();
     await shot("directory");
-    await button("Gmail (IMAP)").click();
+    await button("邮箱（IMAP）").click();
     await see(button(addresses[0]!)).toBeVisible();
-    await button("所有连接器").click();
-    await button("自定义邮箱").click();
+    await see(button(addresses[2]!)).toBeVisible();
     await button("添加邮箱").click();
-    const modal = page.getByRole("dialog",{name:"添加 自定义邮箱"});
+    const modal = page.getByRole("dialog",{name:"添加邮箱"});
     const email = "user-"+theme+"@example.test";
     await modal.getByLabel("邮箱地址").fill(email);
     await modal.getByLabel("IMAP 服务器").fill("imap.example.test");
@@ -297,14 +343,15 @@ it.skipIf(!existsSync(webRoot + "index.html"))("uses the same external service f
     await see(update.getByLabel("SMTP 服务器")).toHaveValue("smtp.example.test");
     await see(update.getByLabel("应用密码")).toHaveValue("");
     await update.getByRole("button",{name:"取消"}).click();
-    await button("自定义邮箱").click();
+    await button("邮箱（IMAP）").click();
     await button("所有连接器").click();
     await button("远程 MCP").click();
     await button("添加服务器").click();
     const remote = page.getByRole("dialog",{name:"添加远程 MCP"});
     await remote.getByLabel("名称").fill("Fixture "+theme);
     await remote.getByLabel("服务地址").fill("https://tools.example.test/mcp");
-    await remote.getByLabel("授权方式").selectOption("bearer");
+    await remote.getByRole("combobox",{name:"授权方式"}).click();
+    await page.getByRole("option",{name:"Bearer Token"}).click();
     await remote.getByLabel("只读工具").fill("lookup, search");
     await shot("remote");
     await remote.locator('input[name="token"]').fill(token);

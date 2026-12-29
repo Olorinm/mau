@@ -177,6 +177,7 @@ export const mauApiReference: ApiRoute[] = [
 
   route("GET", "/apps", "The owner's private and deployment-provided apps."),
   route("GET", "/apps/:id", "Read an owned app page and its version."),
+  route("DELETE", "/apps/:id", "Delete an owned app and all its data. Pass its current version as a query parameter.", undefined, "owner"),
   route("POST", "/apps/:id/call", "Call an app record operation or a declared connector method.", appCall, "owner"),
   route("POST", "/remote-servers", "Add or update an HTTPS MCP server and its read-only allowlist.", apiInput.remoteServer, "owner"),
   route("POST", "/mailboxes", "Verify and save a mailbox or renew its app password for the same address.", apiInput.mailbox, "owner"),

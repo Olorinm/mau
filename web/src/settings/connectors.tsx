@@ -20,7 +20,7 @@ import {
   TextButton,
   useToast,
 } from "@olorinm/agent-ui/app";
-import { mauApi, type AgentSummary, type MailProvider, type ConnectorAccount, type ConnectorPolicy, type PolicyOperation, type PolicySetting, type SiteAccess, type WebAccess } from "../api/client";
+import { mauApi, type AgentSummary, type ConnectorAccount, type ConnectorPolicy, type PolicyOperation, type PolicySetting, type SiteAccess, type WebAccess } from "../api/client";
 import { ApiError, safeExternalUrl } from "../api/http";
 import type { Session } from "../api/session";
 import { errorMessage, failureMessage, useI18n } from "../i18n";
@@ -68,7 +68,7 @@ export function ConnectorsPage({ session, item }: { session: Session; item?: str
     const map = new Map<string, ConnectorAccount[]>();
     if (data.some(a => a.kind === "google" && productIdFor(a) === "gmail" && offered(a))) map.set("gmail",[]);
     if (accounts.data?.managedKinds?.includes("mail")) {
-      for (const id of ["gmail-imap","netease","custom"]) map.set(id,[]);
+      map.set("mail",[]);
     }
     if (accounts.data?.managedKinds?.includes("remote")) map.set("remote",[]);
     for (const account of data.filter(offered)) {
@@ -85,9 +85,9 @@ export function ConnectorsPage({ session, item }: { session: Session; item?: str
   const chosen = item ? productFor(item, data) : undefined;
 
   const managed = (id: string) => id === "remote" ? accounts.data?.managedKinds?.includes("remote")
-    : ["gmail-imap","netease","custom"].includes(id) && accounts.data?.managedKinds?.includes("mail");
+    : id === "mail" && accounts.data?.managedKinds?.includes("mail");
   if (item && managed(item) && chosen)
-    return <ManagedAccounts key={item} session={session} provider={item === "gmail-imap" ? "gmail" : item as MailProvider | "remote"}
+    return <ManagedAccounts key={item} session={session} provider={item === "remote" ? "remote" : "mail"}
       product={chosen} accounts={byProduct.get(item) ?? []} />;
   if (item && chosen && byProduct.has(chosen.id))
     return <ConnectorDetail session={session} product={chosen} accounts={byProduct.get(chosen.id)!} />;
@@ -128,7 +128,13 @@ export function ConnectorsPage({ session, item }: { session: Session; item?: str
     </SettingsSection> : null}
     {accounts.isPending ? <p className="mau-settings-note" role="status">{zh ? "正在读取连接状态…" : "Loading connections…"}</p> : null}
     {accounts.data && !accounts.data.configured ? <SettingsSection>
-      <ListRow muted title={zh ? "连接器服务尚未配置" : "Connectors are not configured"} subtitle={zh ? "配置后，可以在这里连接 Gmail、飞书等应用。" : "Once configured, connect apps such as Gmail here."} />
+      {accounts.data.reason ? <ListRow muted title={zh ? "本地连接器暂时不可用" : "Local connections unavailable"}
+        subtitle={accounts.data.reason === "connector_key_must_be_private"
+          ? zh ? "请将 connectors.key 的访问权限设为仅自己可读写，然后重启。" : "Restrict connectors.key to its owner and restart."
+          : accounts.data.reason.startsWith("connector_key_")
+            ? zh ? "请从备份恢复原有的 connectors.key，然后重启。聊天仍可使用。" : "Restore the original connectors.key and restart. Chat remains available."
+            : zh ? "请检查本地连接器配置。聊天仍可使用。" : "Check your connector settings. Chat remains available."} />
+        : <ListRow muted title={zh ? "连接器服务尚未配置" : "Connectors are not configured"} subtitle={zh ? "配置后，可以在这里连接 Gmail、飞书等应用。" : "Once configured, connect apps such as Gmail here."} />}
     </SettingsSection> : null}
     {tab === "connected" ? visible.length ? <SettingsSection title={zh ? "已连接" : "Connected"}>{visible.map(row)}</SettingsSection> : null
       : groups.map(([group, title]) => {
@@ -416,7 +422,7 @@ function mapOperations(policy: ConnectorPolicy, map: (operation: PolicyOperation
 export function accountStatus(accounts: ConnectorAccount[], zh: boolean) {
   const count = accounts.filter(isConnected).length;
   if (count && accounts.length > 1) return <StatusLine tone={count === accounts.length ? "success" : "warning"}>
-    {zh ? `已连接 ${count} / ${accounts.length} 个邮箱` : `${count} of ${accounts.length} connected`}</StatusLine>;
+    {zh ? `已连接 ${count} / ${accounts.length} 个${accounts[0]?.kind === "remote" ? "服务" : "邮箱"}` : `${count} of ${accounts.length} connected`}</StatusLine>;
   if (count) return <StatusLine tone="success">{zh ? "已连接" : "Connected"}</StatusLine>;
   if (accounts.some((account) => account.state === "expired" || account.state === "needs_attention"))
     return <StatusLine tone="danger">{zh ? "需要重新授权" : "Re-authorize"}</StatusLine>;
@@ -456,7 +462,7 @@ function MailboxGrants({ session, account }: { session: Session; account: Connec
 }
 
 function ManagedAccounts({ session, provider, product, accounts }: {
-  session: Session; provider: MailProvider | "remote"; product: Product; accounts: ConnectorAccount[];
+  session: Session; provider: "mail" | "remote"; product: Product; accounts: ConnectorAccount[];
 }) {
   const client = useQueryClient(), { language } = useI18n(), zh = language === "zh-CN";
   const { toast } = useToast();
@@ -520,6 +526,6 @@ function ManagedAccounts({ session, provider, product, accounts }: {
       <ListRow tone="action" title={remote ? zh ? "添加服务器" : "Add server" : zh ? "添加邮箱" : "Add mailbox"} onClick={() => edit(true)} />
     </SettingsSection>}
     {editing ? remote ? <RemoteForm session={session} account={current} onClose={() => edit(false)} onSaved={saved} />
-      : <MailboxForm session={session} provider={provider} account={current} onClose={() => edit(false)} onSaved={saved} /> : null}
+      : <MailboxForm session={session} account={current} onClose={() => edit(false)} onSaved={saved} /> : null}
   </SettingsPage>;
 }

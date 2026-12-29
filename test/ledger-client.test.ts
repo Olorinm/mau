@@ -1110,3 +1110,14 @@ it("subscribes to the newest 200 chats and pulls overflow after reconnect", asyn
   expect(server.live.subscriptions.size).toBe(200);
   client.disconnect();
 });
+
+it("applies sequenced steering updates to a live message without duplicating it or changing channel delivery", () => {
+  const message: ChatEvent = { chatId, seq:1, eventId:"input", turnId:"running", at:"", generation:1, sender:owner,
+    kind:"message", role:"user", text:"follow-up", steer:true, steerStatus:"sending" };
+  const update: ChatEvent = { chatId, seq:2, eventId:"state", at:"", generation:1, sender:agent, kind:"steer.update",
+    targetEventId:"input", targetTurnId:"next", steerStatus:"queued", steer:false, possibleDuplicate:true };
+  expect(foldEvents([message, update]).items).toMatchObject([{ turnId:"next", steer:false, steerStatus:"queued",
+    possibleDuplicate:true, text:"follow-up", deliveries:[] }]);
+  expect(foldEvents([message, { ...update, steerStatus:"failed", steerError:"attachment_not_found" }]).items)
+    .toMatchObject([{ steerStatus:"failed", steerError:"attachment_not_found" }]);
+});

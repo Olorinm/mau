@@ -6,6 +6,12 @@ copied from it.
 
 ## [Unreleased]
 
+- Queue follow-ups that race with cancellation and show delivery changes in every tab. Quoted messages keep their original reply target.
+- Group IMAP accounts in one settings page. Connect Gmail, NetEase, QQ or custom servers alongside OAuth and remote MCP. Native partners keep the owner's installed commands.
+- Save mail attachments to the partner workspace. Isolate unavailable connections and unreadable memory from chat.
+- Add private app deletion and a lightweight app directory. Keep a paused one-time report until resume.
+- **Breaking change.** The first start retires legacy structured agent rules and their history. See the [migration decision](docs/decisions/0001-plain-reports.md) before upgrading.
+
 ## [0.1.0-alpha.94] - 2026-12-29
 
 - Keep each part of a reply visible when a background task finishes or another tool starts. Direct chats and groups restore the same messages after a refresh.

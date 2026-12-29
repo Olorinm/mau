@@ -95,7 +95,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   environments?: () => Promise<Environments>;
   /** The owner's apps, from the deployment's app service. Without it the console is told there is none. */
   apps?: AppDirectory;
-} = {}, serving: { embedded?: EmbeddedConnectors; updates?: SelfUpdate; webRoot?: string; restart?: RestartService; desktopProof?(challenge: unknown): { instance: string; proof: string } | undefined } = {}) {
+} = {}, serving: { connectorError?: string; embedded?: EmbeddedConnectors; updates?: SelfUpdate; webRoot?: string; restart?: RestartService; desktopProof?(challenge: unknown): { instance: string; proof: string } | undefined } = {}) {
   const base = dirname(resolve(optionsFile));
   const options = optionsSchema.parse(JSON.parse(readFileSync(optionsFile, "utf8")));
   const { embedded } = serving;
@@ -152,6 +152,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
         partners.forget(agent.owner, agent.id);
         history.forget(agent.owner, agent.id);
         proactive.forgetAgent(agent.id);
+        await miniApps.forgetAgent(agent.owner, agent.id);
         forgetPartnerRecords(businessStore, agent.owner, agent.id);
         modelSettings.forget(agent.id);
         await dependencies.router?.afterDelete?.(agent);
@@ -424,7 +425,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
       const ext = (await router.service.runtime(agentId)).extension;
       if (!ext?.control) return "unsupported";
       const result = await ext.control.steer(sessionId, turnId, { personId: router.service.persons.ensurePerson(owner, owner), idempotencyKey: key, text, attachmentSource });
-      return result.status === "accepted" && result.event.body.delivery === "queued" ? "queued" : result.status;
+      return result.status === "accepted" && result.event.body.steerStatus === "queued" ? "queued" : result.status;
     },
     answerCard: async (owner, agentId, cardId, answer) => {
       router.service.owned(agentId, owner);
@@ -476,8 +477,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   product.use(rateLimit({ windowMs: 60_000, limit: 600, standardHeaders: "draft-8", legacyHeaders: false }));
   // What the owner writes in a thread is as long as a message in a partner's conversation may be, and a thread opened on a message carries that message.
   product.use(/^\/agents\/[^/]+\/sessions(\/[^/]+\/(?:messages|turns\/[^/]+\/(?:steer|cancel)|events\/[^/]+\/redact|cards\/[^/]+\/answer))?$/, express.json({ limit: "64kb" }));
-  product.use("/agents/:id/workspace",express.json({limit:"2mb"}));
-  product.use("/apps/:id/call", express.json({ limit: "128kb" }));
+  product.use(["/agents/:id/workspace", "/apps/:id/call"], express.json({ limit: "2mb" }));
   product.use(express.json({ limit: "16kb" }));
   product.use((_req, res, next) => { res.set("Cache-Control", "no-store"); next(); });
   product.get("/info", (req, res) => res.json(edgeIdentity ? { login: "edge", logoutUrl: "/cdn-cgi/access/logout" } : {
@@ -654,23 +654,25 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     res.json({ configured: directory.configured || local.length > 0, data: [...local, ...directory.data] });
   });
   product.get("/apps/:id", (req, res) => res.json(miniApps.view(res.locals.owner, String(req.params.id))));
+  product.delete("/apps/:id", async (req, res) => {
+    const version = z.coerce.number().int().positive().parse(req.query.version);
+    res.json(await miniApps.remove(res.locals.owner, String(req.params.id), version));
+  });
   product.post("/apps/:id/call", async (req, res) => res.json(await miniApps.call(res.locals.owner, String(req.params.id), req.body)));
   product.get("/connector-accounts", async (_req, res) => {
     const result = await connectorAccounts.list(res.locals.owner);
-    res.json({ ...result, data: result.data.map(account => {
+    res.json({ ...result, ...(serving.connectorError && { reason: serving.connectorError }), data: result.data.map(account => {
       const assignedAgents = connectedApps.assigned(res.locals.owner, account.id)
         .filter(id => router.service.agents(res.locals.owner).some(agent => agent.id === id));
       return { ...account, ...(assignedAgents.length ? { assignedAgents } : {}) };
     }) });
   });
-  product.post("/mailboxes", rateLimit({ windowMs: 60_000, limit: 10, skipSuccessfulRequests: true,
-    message: { error: "rate_limited" }, standardHeaders: "draft-8", legacyHeaders: false }), async (req, res) => {
+  product.post("/mailboxes", async (req, res) => {
     const owner = tokenOwner(res);
     const { replace, ...input } = apiInput.mailbox.parse(req.body);
     res.json(await connectorAccounts.enroll(owner, "mail", input, replace));
   });
-  product.post("/remote-servers", rateLimit({ windowMs: 60_000, limit: 10, skipSuccessfulRequests: true,
-    message: { error: "rate_limited" }, standardHeaders: "draft-8", legacyHeaders: false }), async (req, res) => {
+  product.post("/remote-servers", async (req, res) => {
     const { replace, ...input } = apiInput.remoteServer.parse(req.body);
     res.json(await connectorAccounts.enroll(tokenOwner(res), "remote", input, replace));
   });
@@ -699,7 +701,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     // Connect may name operations whose missing scopes to add; every other action takes no input.
     const input = action === "connect" ? connectInputSchema.parse(req.body ?? {}) : (apiInput.empty.parse(req.body), {});
     const id = String(req.params.id);
-    const owner = tokenOwner(res);
+    const owner = res.locals.owner as string;
     const result = await connectorAccounts.action(owner, id, action, input);
     if (result.removed) {
       for (const agent of connectedApps.assigned(owner, id))

@@ -111,6 +111,7 @@ it("serves a local Mau to the bearer of the token only: product routes, Router's
 function localCheckout() {
   const root = temporary(), bin = join(root, "bin"), home = join(root, "home");
   execFileSync(process.execPath, [join(repository, "node_modules/typescript/bin/tsc"), "-p", join(repository, "tsconfig.json"), "--outDir", join(root, "dist"), "--declaration", "false", "--sourceMap", "false"], { stdio: "pipe" });
+  symlinkSync(join(repository, "src/connector-cli.cjs"), join(root, "dist/connector-cli.cjs"));
   symlinkSync(join(repository, "src/default-agents.md"), join(root, "dist/default-agents.md"));
   for (const path of ["node_modules", "examples", "components.json", ".packages", "package.json"]) symlinkSync(join(repository, path), join(root, path));
   mkdirSync(bin); mkdirSync(join(home, ".codex"), { recursive: true });
@@ -282,6 +283,9 @@ it("runs regular native partners without Docker, preserves their workspace, and 
     expect(created.json).toMatchObject({ kind: "managed", kernel: "codex", environment: { state: "ready" } });
     const reply = await c.run(["chat", "send", "desk", "hello"]);
     expect(reply.json).toMatchObject({ state: "completed", replies: [expect.objectContaining({ text: expect.stringContaining("hello") })] });
+    const { globSync } = await import("node:fs");
+    const bins = globSync("**/host-state/relay-bin-*/*", { cwd: c.root, exclude: ["node_modules/**", ".packages/**", "examples/**"] });
+    expect(bins.map(path => path.split("/").at(-1))).toEqual(["mau-mail"]);
     // Exercise the actual native Host, including its refusal to follow links on reads and writes.
     const headers = { authorization: "Bearer " + readFileSync(join(service.ready.dir, "token"), "utf8").trim(), "content-type": "application/json" };
     const { chatId, turnId } = reply.json;
@@ -530,6 +534,8 @@ it("synchronizes existing native Hosts before provider access without replacing 
   for (const dir of dirs) {
     const content = readFileSync(join(dir, "host.json"), "utf8");
     expect(read(dir)).not.toHaveProperty("interactionTimeoutMs");
+    expect(read(dir).relayCommands).toEqual([{ name:"mau-mail", client:expect.stringMatching(/connector-cli\.cjs$/) }]);
+    expect(read(dir).sessionRelayTools).toContain("connected_apps");
     expect(read(dir)).toMatchObject({ stateDirectory:"host-state", workspaceFiles:true,
       runtimes: [{ ...runtime, cwd: dir, env:{ A:"new", B:"private" }, permissionModes:["ask"],
         allowedSettings:{ effort:{ values:["high"] } } }, {id:"custom", command:"custom"}, {id:"pi", cwd:dir}] });

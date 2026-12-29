@@ -9,6 +9,7 @@ import { browserToolName } from "./connected-apps.js";
 
 /** Trusted approval presenter: the authority key stays in Mau; Router only renders the card. */
 export interface ApprovalPort {
+  claimFile?(owner:string, agentId:string, fileId:string, size:number): Promise<Buffer>;
   operation(id: string): Promise<OperationView | undefined>;
   approve(owner: string, id: string, digest: string): Promise<{ outcome?: Record<string, unknown>; refused?: string }>;
   deny(id: string, reason?: "system"): Promise<{ refused?: string }>;

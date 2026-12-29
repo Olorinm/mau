@@ -2,7 +2,7 @@
 // Test unpublished Agent Kit archives in a disposable copy. Do not change a release pin or an installed tree.
 // From a clean Mau branch run node scripts/test-kit-branch.mjs ../agent-kit
 import { execFileSync } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -11,11 +11,17 @@ import { components, integrity, readPin, root } from "./kit.mjs";
 if (process.argv.length !== 3) throw new Error("Provide the Agent Kit checkout path");
 const kit = resolve(process.argv[2]);
 const temp = await mkdtemp(join(tmpdir(), "mau-kit-test-"));
+// Only the private disposable tree and its npm children use the package build mask.
+process.umask(0o022);
 const run = (cwd, cmd, args) => execFileSync(cmd, args, { cwd, stdio: "inherit" });
 const install = ["ci", "--ignore-scripts", "--no-fund", "--no-audit"];
 const copyTracked = async (source, target) => {
-  const paths = execFileSync("git", ["ls-files", "-z"], { cwd: source, encoding: "utf8" }).split("\0");
-  for (const path of paths) if (path) await cp(join(source, path), join(target, path));
+  const paths = execFileSync("git", ["ls-files", "--stage", "-z"], { cwd: source, encoding: "utf8" }).split("\0");
+  for (const entry of paths) if (entry) {
+    const path = entry.slice(entry.indexOf("\t") + 1);
+    await cp(join(source, path), join(target, path));
+    if (entry.startsWith("100")) await chmod(join(target, path), entry.startsWith("100755") ? 0o755 : 0o644);
+  }
 };
 try {
   const checkout = join(temp, "mau"), archives = join(checkout, ".packages");

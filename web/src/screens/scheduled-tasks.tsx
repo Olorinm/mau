@@ -21,7 +21,7 @@ export function PartnerSchedules({ session, agentId }: { session: Session; agent
   </SettingsSection>;
 }
 
-type Filter = "all" | "active" | "paused";
+type Filter = "all" | "active" | "paused" | "completed";
 
 export function ScheduledTasks({ session, onOpen }: {
   session: Session; onOpen(agentId: string, threadId?: string): void;
@@ -41,10 +41,11 @@ export function ScheduledTasks({ session, onOpen }: {
   const keyword = search.trim().toLowerCase();
   const matches = all.filter(r => !keyword || [r.name, nameOf(r), scheduleLabel(r.schedule, zh), statusLabel(r, zh),
     r.execution.type === "direct" ? r.execution.message : r.goal].some(value => value.toLowerCase().includes(keyword)));
-  const labels = { all: zh ? "全部" : "All", active: zh ? "已开启" : "Active", paused: zh ? "已暂停" : "Paused" };
+  const labels = { all: zh ? "全部" : "All", active: zh ? "已开启" : "Active", paused: zh ? "已暂停" : "Paused", completed: zh ? "已完成" : "Completed" };
   const groups = [
-    { key: "active", rows: matches.filter(r => r.status !== "paused"), empty: zh ? "暂无已开启的任务" : "No active tasks" },
+    { key: "active", rows: matches.filter(r => r.status !== "paused" && r.status !== "completed"), empty: zh ? "暂无已开启的任务" : "No active tasks" },
     { key: "paused", rows: matches.filter(r => r.status === "paused"), empty: zh ? "暂无已暂停的任务" : "No paused tasks" },
+    { key: "completed", rows: matches.filter(r => r.status === "completed"), empty: zh ? "暂无已完成的任务" : "No completed tasks" },
   ] as const;
   const add = <Button variant="primary" className="mau-tasks-create" disabled={!initial} onClick={() => create(true)}>
     <Plus size={16} />{zh ? "新建" : "New"}</Button>;
@@ -66,7 +67,7 @@ export function ScheduledTasks({ session, onOpen }: {
     </div>;
     return groups.map(({ key, rows, empty }) => {
       if (filter !== "all" && filter !== key) return null;
-      if (filter === "all" && key === "paused" && !rows.length) return null;
+      if (filter === "all" && key !== "active" && !rows.length) return null;
       return <section key={key} className="mau-tasks-section" aria-label={labels[key]}>
         <h2>{filter === "all" ? <button type="button" onClick={() => setFilter(key)}>
           {labels[key]}<ChevronRight size={15} /></button> : labels[key]}</h2>
@@ -95,7 +96,7 @@ export function ScheduledTasks({ session, onOpen }: {
           </div>}
         </header>
         {all.length > 0 && <nav className="mau-tasks-tabs" aria-label={zh ? "任务筛选" : "Task filter"}>
-          {(["all", "active", "paused"] as const).map(key => <button type="button" key={key}
+          {(["all", "active", "paused", "completed"] as const).map(key => <button type="button" key={key}
             aria-pressed={filter === key} onClick={() => setFilter(key)}>{labels[key]}</button>)}
         </nav>}
         {renderTasks()}
@@ -129,10 +130,10 @@ function TaskItem({ session, rule, partner, onEdit }: {
     <MotionMenu open={open} onOpenChange={setOpen} side="bottom" align="end" size="compact" ariaLabel={zh ? "任务操作" : "Task actions"}
       trigger={<button type="button" className="mau-task-more-btn" disabled={action.isPending}
         aria-label={zh ? "更多操作" : "More actions"}><Ellipsis size={17} /></button>}>
-      <MotionMenuItem onClick={() => action.mutate({ kind: "state", rule })}>
-        {active ? zh ? "暂停" : "Pause" : zh ? "恢复" : "Resume"}</MotionMenuItem>
-      <MotionMenuItem disabled={!active || !!rule.activeRun} onClick={() => action.mutate({ kind: "run", rule })}>
-        {zh ? "立即运行" : "Run now"}</MotionMenuItem>
+      {rule.status !== "completed" && <MotionMenuItem onClick={() => action.mutate({ kind: "state", rule })}>
+        {active ? zh ? "暂停" : "Pause" : zh ? "恢复" : "Resume"}</MotionMenuItem>}
+      {rule.status !== "completed" && <MotionMenuItem disabled={!active || !!rule.activeRun} onClick={() => action.mutate({ kind: "run", rule })}>
+        {zh ? "立即运行" : "Run now"}</MotionMenuItem>}
       <MotionMenuItem danger disabled={!!rule.activeRun} onClick={() => void action.remove(rule)}>{zh ? "删除" : "Delete"}</MotionMenuItem>
     </MotionMenu>
     {action.failure}

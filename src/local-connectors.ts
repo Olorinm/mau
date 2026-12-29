@@ -18,13 +18,15 @@ export async function localConnectors(settings: { connectorAccounts?: unknown; c
     privateFile(key, randomBytes(32));
   }
   if (statSync(key).mode & 0o077) throw new Error("connector_key_must_be_private");
+  const secret = readFileSync(key);
+  if (secret.length !== 32) throw new Error("connector_key_invalid");
   const [caller, authority] = await Promise.all([generateSigningKey("caller"),generateSigningKey("authority")]);
   const trust = { issuer: "mau-local", audience: "agent-connectors" };
   const remote: { redirectUrl?: string; fetch?: typeof globalThis.fetch } = { ...(fetch && { fetch }) };
   const listener = await start({ listen: { host:"127.0.0.1", port:0 }, stateDirectory:directory,
-    managedOwner: owner, encryption: { provider:"development-file", key:readFileSync(key) }, connections: [],
+    managedOwner: owner, encryption: { provider:"development-file", key:secret }, connections: [],
     trust: { ...trust, callerKeys: { keys:[caller.publicJwk] }, authorityKeys: { keys:[authority.publicJwk] } } },
-    [mailConnector(transport), remoteConnector("remote",remote)]);
+    [mailConnector(transport,true), remoteConnector("remote",Object.assign(remote,{ personalNetwork:true }))]);
   remote.redirectUrl = listener.url + "/oauth/callback";
   const callerKeyFile = join(directory,"caller.jwk"), authorityKeyFile = join(directory,"authority.jwk");
   const clearSigningFiles = () => { for (const file of [callerKeyFile,authorityKeyFile]) rmSync(file,{ force:true }); };
@@ -35,4 +37,18 @@ export async function localConnectors(settings: { connectorAccounts?: unknown; c
     return { accounts:{ ...trust, url:listener.url, authorityKeyFile, consentOrigins:[] },
       apps:{ ...trust, url:listener.url, callerKeyFile, browserConnections:[] }, clearSigningFiles, close };
   } catch (error) { await close(); throw error; }
+}
+
+/** Never replace a damaged key or open an existing database with a new one. */
+export async function startLocalConnectors(...args: Parameters<typeof localConnectors>) {
+  try {
+    const embedded = await localConnectors(...args);
+    return embedded ? { embedded } : {};
+  } catch (error) {
+    const code = error instanceof Error ? error.message : "";
+    const connectorError = ["connector_key_missing", "connector_key_must_be_private", "connector_key_invalid"].includes(code)
+      ? code : "connector_start_failed";
+    console.warn("Local connections unavailable", connectorError);
+    return { connectorError };
+  }
 }

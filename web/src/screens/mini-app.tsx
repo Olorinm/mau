@@ -12,6 +12,8 @@ const path = (id: string) => "/_mau/v1/apps/" + encodeURIComponent(id);
 
 export function MiniAppScreen({ session, id, zh }: Props) {
   const [epoch, refresh] = useState(0);
+  const [confirm, setConfirm] = useState(false);
+  const [failed, setFailed] = useState(false);
   const version = useQuery({ queryKey: ["apps", session.owner], queryFn: () =>
     request<{ data: Array<{ id: string; revision?: number; version?: number }> }>("/_mau/v1/apps", { token: session.token }),
     refetchInterval: 5000, retry: false });
@@ -20,9 +22,21 @@ export function MiniAppScreen({ session, id, zh }: Props) {
     queryFn: () => request<Page>(path(id), { token: session.token }), enabled: !!current, retry: false });
   if (!page.data || !current) return <main role="status">{page.isError || version.isError || version.data && !current
     ? zh ? "应用不可用" : "App unavailable" : "…"}</main>;
-  return <main style={{ height: "100dvh", display: "flex", flexDirection: "column" }}>
-    <header style={{ display: "flex", gap: 16, alignItems: "center", padding: "8px 16px" }}>
-      <strong style={{ flex: 1 }}>{page.data.name}</strong>
+  const remove = async () => {
+    try {
+      await request(path(id) + "?version=" + page.data!.version, { method: "DELETE", token: session.token });
+      location.replace("/");
+    } catch { setFailed(true); setConfirm(false); }
+  };
+  return <main className="mini-app">
+    <header>
+      <strong>{page.data.name}</strong>
+      {confirm ? <>
+        <span role="alert">{zh ? "永久删除应用及全部数据？" : "Permanently delete this app and all data?"}</span>
+        <Button variant="ghost" onClick={() => setConfirm(false)}>{zh ? "取消" : "Cancel"}</Button>
+        <Button onClick={() => void remove()}>{zh ? "确认删除" : "Delete permanently"}</Button>
+      </> : <Button variant="ghost" onClick={() => { setFailed(false); setConfirm(true); }}>{zh ? "删除" : "Delete"}</Button>}
+      {failed && <span role="alert">{zh ? "删除失败，请刷新后重试" : "Refresh and retry deletion"}</span>}
       <Button variant="ghost" onClick={() => { void version.refetch(); refresh(n => n + 1); }}>
         <RotateCw size={16} />{zh ? "刷新" : "Refresh"}
       </Button>
@@ -86,6 +100,5 @@ function AppFrame({ page, token, revision }: { page: Page; token: string; revisi
     if (initialized.current) frame.current?.contentWindow?.postMessage({ jsonrpc: "2.0", method: "notifications/resources/updated",
       params: { uri: "mau://apps/" + page.id + "/records", _meta: { revision } } }, "*");
   }, [revision, page.id]);
-  return <iframe title={page.name} sandbox="allow-scripts" referrerPolicy="no-referrer" ref={frame}
-    style={{ border: 0, width: "100%", flex: 1 }} />;
+  return <iframe title={page.name} sandbox="allow-scripts" referrerPolicy="no-referrer" ref={frame} />;
 }

@@ -184,3 +184,19 @@ it("refreshes complete screened memory only when stale, cleared or compacted, an
   await start("seven");
   expect(f.requests[6].context.currentMemory).toContain("(empty)");
 });
+
+it("continues a frozen session when live memory is unreadable and recovers the next edit", async () => {
+  const f = fixture();
+  await f.host.connect();
+  const start = (requestKey:string) => f.host.start({ sessionId:"owner-main", runtimeId:"native", instructions:"Role",
+    input:"Hello", requestKey, admission:ownerAdmission });
+  f.memory.mutate(owner, agentId, { action:"add", content:"Frozen." });
+  await f.finish((await start("first")).id);
+  writeFileSync(f.path, Buffer.from([0xff,0xfe]));
+  await f.finish((await start("corrupt")).id);
+  expect(f.requests[1].instructions).toBe(f.requests[0].instructions);
+  expect(f.requests[1].context?.currentMemory).toBeUndefined();
+  writeFileSync(f.path,"Repaired.");
+  await start("fixed");
+  expect(f.requests[2].context.currentMemory).toContain("Repaired.");
+});

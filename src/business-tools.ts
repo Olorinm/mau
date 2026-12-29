@@ -9,7 +9,7 @@ import { CloudflareReadClient, cloudflareReadSchema } from "@olorinm/agent-conne
 import { DurableStore } from "./store.js";
 import { ConnectedApps, connectedAppDefinition, connectedAppInput, browserToolName, type ConnectedAppReader } from "./connected-apps.js";
 import { APPROVAL_PREFIX, closeRunApprovals, ConnectorApprovals, type ApprovalDesk, type ApprovalPort } from "./connector-approvals.js";
-import { IMAGE_ITEMS, RelayError, SITE_CHOICES, agentCatalog, browserTool, finishBrowser, handoffCardInput, prepareBrowser, scrub, siteAnswer, siteCardInput, siteDenied,
+import { IMAGE_ITEMS, RelayError, SITE_CHOICES, agentCatalog, browserTool, saveWorkspaceFile, finishBrowser, handoffCardInput, prepareBrowser, scrub, siteAnswer, siteCardInput, siteDenied,
   siteRequired, siteUnavailableHere, type Handoff, type SandboxFiles } from "./browser-relay.js";
 import { scheduledTool, validAdmission, type RunAdmission, type AdmissionValidator } from "./run-admission.js";
 import { discussionQuestion } from "./partner-text.js";
@@ -186,6 +186,12 @@ class SandboxHost extends HttpAgentHost {
   }
 }
 
+// A transient read failure must leave the last acknowledged revision intact.
+function optionalMemory<T>(read: () => T): T | undefined {
+  try { return read(); }
+  catch { console.warn("Memory unavailable for this turn"); return undefined; }
+}
+
 export class BusinessHost extends SandboxHost {
   private readonly pending = new Map<string, Promise<void>>();
   private readonly siteWork = new Settlements();
@@ -228,7 +234,7 @@ export class BusinessHost extends SandboxHost {
       return proposed;
     };
     const instructionsFor = (added: ReturnType<typeof catalog>) => {
-      const snapshot = admission ? this.partner?.context(admission, input.input, sessionKey) : undefined;
+      const snapshot = admission ? optionalMemory(() => this.partner?.context(admission, input.input, sessionKey)) : undefined;
       const memory = snapshot && typeof snapshot === "object" && "text" in snapshot && typeof snapshot.text === "string" ? snapshot.text : "";
       const duty = this.currentInstructions?.(request.instructions, added) ?? request.instructions;
       return [duty, memory].filter(Boolean).join("\n\n");
@@ -236,8 +242,8 @@ export class BusinessHost extends SandboxHost {
     const prepare = (added: ReturnType<typeof catalog>, told: Record<string, unknown>) => {
       const instructions = instructionsFor(added);
       // Admission is consumed here; native model input cannot grant itself access.
-      const scheduledMemory = admission?.kind === "schedule" ? this.partner?.scheduledContext?.(admission) : undefined;
-      const memory = admission && this.partner?.liveMemory?.(admission, sessionKey);
+      const scheduledMemory = admission?.kind === "schedule" ? optionalMemory(() => this.partner?.scheduledContext?.(admission)) : undefined;
+      const memory = admission && optionalMemory(() => this.partner?.liveMemory?.(admission, sessionKey));
       const last = this.store.get<{ revision?: string; refresh?: boolean }>("business_memory_delivery", sessionKey);
       if (memory && mode !== "compact" && (last?.refresh || (last?.revision ?? memory.frozen) !== memory.revision))
         told = { ...told, currentMemory: memory.text };
@@ -443,7 +449,7 @@ export class BusinessHost extends SandboxHost {
               } else result = await this.partner!.execute(call.name, call.input, admission, call.id, id);
               if (call.name === "memory" && result && typeof result === "object" && "done" in result && result.done) {
                 const turn = this.store.get<{ sessionKey: string }>("business_turn_inputs", grantKey);
-                const own = turn && this.partner?.liveMemory?.(admission, turn.sessionKey);
+                const own = turn && optionalMemory(() => this.partner?.liveMemory?.(admission, turn.sessionKey));
                 if (own) this.store.set("business_memory_writes", grantKey, own.revision);
               }
               delivered = () => this.partner?.delivered?.(call.name, admission, call.id);
@@ -675,6 +681,20 @@ export class BusinessHost extends SandboxHost {
     this.store.set("browser_site_requests", id, { ...record, status: "closed" });
   }
   private async finishApp(call: Pick<HostCall, "runId" | "id">, name: string, outcome: unknown) {
+    if (/^mail_[a-f0-9]+__download_attachment$/.test(name)) {
+      const transfer = z.object({ status:z.literal("completed"), result:z.object({
+        fileId:z.uuid(), name:z.string(), mediaType:z.string(), size:z.number().int().min(0).max(128*1024*1024),
+      }) }).safeParse(outcome);
+      if (!transfer.success) return scrub(outcome);
+      const port = this.apps?.approvals, principal = this.principal;
+      if (!principal || !port?.claimFile || !this.apps?.files) return { status:"failed", error:"mail_workspace_unavailable" };
+      const { fileId, name:fileName, mediaType, size } = transfer.data.result;
+      try {
+        const bytes = await port.claimFile(principal.owner,principal.agentId,fileId,size);
+        const result = await saveWorkspaceFile(await this.apps.files(), { name:fileName, mediaType },bytes,"mail_downloads");
+        return { status:"completed", result };
+      } catch { return { status:"failed", error:"mail_download_failed" }; }
+    }
     const found = browserTool(name, this.apps?.browser() ?? []);
     if (!found) return scrub(outcome);
     try {

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import type { ConnectedApps } from "./connected-apps.js";
 import type { SandboxFiles } from "./browser-relay.js";
@@ -13,6 +14,7 @@ import type { SandboxFiles } from "./browser-relay.js";
  */
 const RELAY_CLIENT = "/opt/agent-host/node_modules/@olorinm/agent-host/dist/service/relay-cli.js";
 const MARKER = "Installed by Mau";
+const connectorClient = () => readFileSync(new URL("./connector-cli.cjs", import.meta.url), "utf8").replace(/^#!.*\n/, "");
 const COMMANDS = ["gws", "lark-cli", "agent-browser", "mau-mail"];
 /** Installed in every environment: it also opens the pages the environment serves, which needs no connection. */
 const ALWAYS = ["agent-browser"];
@@ -133,6 +135,7 @@ function officialGroups(connections: ConnectionSummary[]) {
   for (const connection of connections) {
     if (connection.kind === "feishu") groups.add("lark");
     if (connection.kind === "google") groups.add("gws");
+    if (connection.kind === "mail") groups.add("mail");
   }
   return [...groups].sort();
 }
@@ -187,7 +190,7 @@ for (const command of plan.known) {
   const managed = existing !== undefined && existing.includes(marker);
   if (plan.always.includes(command) || (plan.commands.includes(command) && available)) {
     if (existing !== undefined && !managed) { result.commands.push(command + ":kept-unmanaged"); continue; }
-    const script = plan.clients[command] ?? "#!/bin/sh\\n# " + marker + ": runs " + command + " through the owner's connector in Mau (agent-host-relay).\\nexec node " + JSON.stringify(relay) + " " + command + " \\"$@\\"\\n";
+    const script = plan.clients[command] ?? "#!/usr/bin/env node\\n// " + marker + "\\nprocess.env.AGENT_HOST_RELAY_CLIENT = " + JSON.stringify(relay) + ";\\n" + plan.clients.connector;
     if (existing !== script) writeAtomic(file, script, 0o755);
     result.commands.push(command);
   } else if (managed) { fs.unlinkSync(file); result.removed.push(command); }
@@ -209,10 +212,12 @@ export class AgentSkills {
   async install(holder: string, owner: string, binding: string, files: () => Promise<SandboxFiles>, revision = "") {
     const previous = this.pending.get(binding);
     const installing = (previous ?? Promise.resolve()).catch(() => {}).then(async () => {
-      await this.official(holder, owner, binding, revision, files).catch((error: unknown) => {
+      const groups = await this.official(holder, owner, binding, revision, files).catch((error: unknown) => {
         console.warn(JSON.stringify({ event: "official_skills_install_failed", message: String((error as Error)?.message ?? error) }));
       });
-      return this.run(binding, this.apps.hasService ? COMMANDS : [], files, revision);
+      if (!groups) return;
+      const commands = COMMANDS.filter(command => groups.includes(command === "lark-cli" ? "lark" : command === "mau-mail" ? "mail" : command));
+      return this.run(binding, this.apps.hasService ? commands : [], files, revision);
     });
     this.pending.set(binding, installing);
     try { return await installing; }
@@ -236,18 +241,18 @@ export class AgentSkills {
     const key = `official:${binding}`, selection = JSON.stringify([revision, groups]);
     if (this.synced.get(key) === selection) return groups;
     this.synced.delete(key);
-    const run = await (await files()).exec(["sh", "-c", OFFICIAL_INSTALL, "mau-skills", ...groups]);
+    const run = await (await files()).exec(["sh", "-c", OFFICIAL_INSTALL, "mau-skills", ...groups.filter(group => group !== "mail")]);
     if (run.exitCode !== 0) throw new Error("official_skills_installer_failed");
     // Missing bundles leave no receipt, so a later run retries after provisioning or an upgrade.
     if (run.stdout.trim().split("\n").at(-1) === "installed") {
       this.synced.set(key, selection);
-      return groups;
     }
+    return groups;
   }
   /** Writes the commands into the environment, once per plan. */
   private async run(binding: string, commands: string[], files: () => Promise<SandboxFiles>, revision: string) {
     const payload = JSON.stringify({ commands, binDirectory: "/usr/local/bin", relayClient: RELAY_CLIENT,
-      known: COMMANDS, always: ALWAYS, clients: { "agent-browser": BROWSER_CLIENT } });
+      known: COMMANDS, always: ALWAYS, clients: { "agent-browser": BROWSER_CLIENT, connector: connectorClient() } });
     const digest = createHash("sha256").update(revision).update(payload).digest("hex");
     if (this.synced.get(binding) === digest) return undefined;
     const sandbox = await files(), encoded = Buffer.from(payload, "utf8").toString("base64"), chunks: string[] = [];

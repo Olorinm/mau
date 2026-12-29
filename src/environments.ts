@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { kernelProfile, permissionModes, supportedPermissionModes, type NativePermissionMode } from "./host-permission-profiles.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, realpathSync } from "node:fs";
@@ -166,7 +167,13 @@ function configurePermissionModes(runtime: HostRuntimeEntry) {
   const selected = runtime.permissionModes;
   runtime.permissionModes = supportedPermissionModes(runtime).filter(mode => !selected || selected.includes(mode));
 }
-type NativeHost = { stateDirectory?: string; interactionTimeoutMs?: number; runtimes: HostRuntimeEntry[] };
+type NativeHost = { stateDirectory?: string; interactionTimeoutMs?: number; runtimes: HostRuntimeEntry[];
+  sessionRelayTools?: string[]; relayCommands?: Array<{ name: string; client: string }> };
+/** Keep the local shell's installed commands. Refresh the product client path after upgrades. */
+function nativeRelays(host: NativeHost) {
+  host.sessionRelayTools = [...new Set([...(host.sessionRelayTools ?? []), "connected_apps"])];
+  host.relayCommands = [{ name: "mau-mail", client: fileURLToPath(new URL("./connector-cli.cjs", import.meta.url)) }];
+}
 function mergeNativeHost(current: NativeHost, master: NativeHost): NativeHost {
   const { stateDirectory: _state, runtimes, ...settings } = master;
   const host = { ...current, ...settings, runtimes: current.runtimes.map(runtime => {
@@ -175,6 +182,7 @@ function mergeNativeHost(current: NativeHost, master: NativeHost): NativeHost {
     const { cwd: _cwd, ...fields } = shared;
     return { ...runtime, ...fields, ...(fields.env ? { env: { ...runtime.env, ...fields.env } } : {}) };
   }) };
+  nativeRelays(host);
   delete host.interactionTimeoutMs;
   for (const runtime of host.runtimes) configurePermissionModes(runtime);
   return host;
@@ -1260,10 +1268,8 @@ export class EnvironmentManager {
    * directory works in a workspace of the owner's. Written before the ready file the Host waits for.
    */
   private nativeHostConfig(record: Binding, config: string) {
-    const parsed = JSON.parse(config) as { stateDirectory?: string; runtimes?: Array<{ cwd?: string }>;
-      sessionRelayTools?: string[]; relayCommands?: string[] };
-    parsed.sessionRelayTools = [...new Set([...(parsed.sessionRelayTools ?? []), "connected_apps"])];
-    parsed.relayCommands = ["mau-mail", "gws", "lark-cli"];
+    const parsed = JSON.parse(config) as NativeHost;
+    nativeRelays(parsed);
     parsed.stateDirectory = "host-state";
     for (const runtime of parsed.runtimes ?? []) {
       if (runtime.cwd === undefined || runtime.cwd === ".") runtime.cwd = this.nativeWorkspace(record.operationId);

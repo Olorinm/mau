@@ -88,7 +88,7 @@ export class ConnectorAccounts {
       x: z.string().min(1), d: z.string().min(1) }).parse(JSON.parse(readFileSync(path, "utf8")));
     this.key = { kid: privateJwk.kid, privateJwk };
   }
-  private async request(path: string, mutation = false, options: { body?: unknown; service?: string; method?: "PUT"; status?: (status: number, body: unknown) => unknown } = {}): Promise<unknown> {
+  private async request(path: string, mutation = false, options: { binarySize?:number; body?: unknown; service?: string; method?: "PUT"; status?: (status: number, body: unknown) => unknown } = {}): Promise<unknown> {
     if (!this.options || !this.key || !this.endpoint) throw new RouterError("connector_service_not_configured", 503);
     let dispatched = false;
     try {
@@ -96,7 +96,7 @@ export class ConnectorAccounts {
         audience: this.options.audience, service: options.service ?? "mau-account-management", ttlSeconds: 120 });
       dispatched = true;
       const response = await fetch(this.endpoint + path, { method: options.method ?? (mutation ? "POST" : "GET"), redirect: "error",
-        headers: { Authorization: `Bearer ${token}`, Accept: "application/json", ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}) },
+        headers: { Authorization: `Bearer ${token}`, Accept: options.binarySize === undefined ? "application/json" : "application/octet-stream", ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}) },
         ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}), signal: AbortSignal.timeout(options.body !== undefined ? 150_000 : 65_000) });
       if (!response.ok && options.status && response.status < 500) {
         // Refusals (404/409/403) are definite answers for approvals; the body is only an error code.
@@ -112,10 +112,15 @@ export class ConnectorAccounts {
           const { done, value } = await reader.read();
           if (done) break;
           length += value.length;
-          if (length > 1_000_000) throw new Error("connector_response_too_large");
+          if (length > (options.binarySize ?? 1_000_000)) throw new Error("connector_response_too_large");
           chunks.push(value);
         }
       } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+      if (options.binarySize !== undefined) {
+        if (length !== options.binarySize || response.headers.get("content-type") !== "application/octet-stream")
+          throw new Error("connector_file_invalid");
+        return Buffer.concat(chunks);
+      }
       return JSON.parse(Buffer.concat(chunks).toString("utf8"));
     } catch {
       // A timed-out connect/disconnect can already have invalidated prior tokens or approvals.
@@ -148,6 +153,11 @@ export class ConnectorAccounts {
     if (!operationIdSchema.safeParse(id).success) return { refused: "operation_not_found" };
     const raw = await this.request(`/v1/operations/${id}/${reason === "system" ? "expire" : "deny"}`, true, { service: "mau-approvals", status: (_status, body) => ({ refused: errorCode(body) }) });
     return raw && typeof raw === "object" && "refused" in raw ? raw as { refused: string } : {};
+  }
+  async claimFile(owner:string, agentId:string, fileId:string, size:number) {
+    const bytes = await this.request("/v1/files/claim",true,{ binarySize:size,body:{owner,agentId,fileId} });
+    if (!Buffer.isBuffer(bytes)) throw new Error("connector_file_invalid");
+    return bytes;
   }
   async enroll(owner: string, kind: "mail" | "remote", configuration: unknown, replace?: string) {
     const raw = await this.request("/v1/connections",true,{ body:{ owner, kind, configuration, replace },

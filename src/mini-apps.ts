@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { RouterError, type HostCall } from "@agent-router/server";
 import { z } from "zod";
 import { type ConnectedApps } from "./connected-apps.js";
-import { ConnectorApprovals, type ApprovalDesk, type ApprovalPort } from "./connector-approvals.js";
+import { closeRunApprovals, ConnectorApprovals, type ApprovalDesk, type ApprovalPort } from "./connector-approvals.js";
 import type { DurableStore } from "./store.js";
 
 const id = z.uuid(), version = z.number().int().nonnegative();
@@ -21,16 +21,18 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("guide") }).strict(),
   z.object({ action: z.literal("list") }).strict(),
   z.object({ action: z.literal("get"), id }).strict(),
+  z.object({ action: z.literal("delete"), id, version }).strict(),
   page.extend({ action: z.literal("create") }),
   page.extend({ action: z.literal("update"), id, version }),
   z.object({ action: z.literal("data"), id, record: dataAction }).strict(),
 ]);
 export const appCall = z.object({ version, name: z.string().min(1).max(64), arguments: z.record(z.string(), z.unknown()).default({}) }).strict();
-export const miniAppTool = { name: "apps", description: "Build and update a private HTML app for the owner or work with its versioned records. Read action=guide first. Declare exact assigned connector method names.", inputSchema: z.toJSONSchema(input), timeoutMs: 60_000 };
+export const miniAppTool = { name: "apps", description: "Build, update or delete a private HTML app for the owner or work with its versioned records. Read action=guide first. Declare exact assigned connector method names.", inputSchema: z.toJSONSchema(input), timeoutMs: 60_000 };
 const guide = `# MAU apps
 Call apps with action=create, name, a complete single HTML document and methods (use [] for no connectors).
 Use connected_apps action=tools for exact names. Declare each as {connectionId,name}. Never include secrets.
 Return the app name and URL. For edits use action=get with id, then update with id, version and all three fields.
+To permanently delete an app and all its records when the owner asks, use action=delete with id and version.
 Use inline CSS and JavaScript only. No network, cookies, persistent browser storage or server code.
 Use MCP Apps JSON-RPC 2.0. Send ui/initialize, then ui/notifications/initialized. Example inside an inline script:
 
@@ -63,7 +65,8 @@ on an explicit user action. Check isError and structuredContent.status. Display 
 type App = z.infer<typeof page> & { id: string; owner: string; agentId: string; version: number; revision: number };
 type Row = { appId: string; key: string; value: unknown; version: number };
 type Pending = { appId: string; version: number; name: string; connectionId: string; call: HostCall; outcome?: unknown };
-const summary = ({ id, name, version, revision }: App) => ({ id, name, version, revision, url: "/?app=" + id });
+type Metadata = Pick<App, "id" | "name" | "version" | "revision">;
+const summary = ({ id, name, version, revision }: Metadata) => ({ id, name, version, revision, url: "/?app=" + id });
 const conflict = () => new RouterError("app_version_conflict", 409);
 const denied = () => new RouterError("app_method_not_granted", 403);
 const records = "app_records", apps = "app_pages", calls = "app_calls";
@@ -71,16 +74,51 @@ const records = "app_records", apps = "app_pages", calls = "app_calls";
 export class MiniApps {
   private readonly approvals: ConnectorApprovals;
   constructor(readonly store: DurableStore, private readonly sources: Pick<ConnectedApps, "reader" | "connections">,
-    port: ApprovalPort, private readonly desk: (owner: string, agentId: string) => ApprovalDesk,
+    private readonly port: ApprovalPort, private readonly desk: (owner: string, agentId: string) => ApprovalDesk,
     private readonly owned: (owner: string, agentId: string) => void) {
+    store.transaction(() => {
+      store.db.exec(`CREATE TABLE IF NOT EXISTS app_index(
+        id TEXT PRIMARY KEY, owner TEXT, agentId TEXT, name TEXT, version INTEGER, revision INTEGER);
+        CREATE INDEX IF NOT EXISTS app_owner ON app_index(owner,agentId)`);
+      if (store.insert("migrations", "app_index_v1", true)) store.db.exec(`INSERT INTO app_index
+        SELECT id,json_extract(value,'$.owner'),json_extract(value,'$.agentId'),json_extract(value,'$.name'),
+          json_extract(value,'$.version'),json_extract(value,'$.revision') FROM documents WHERE collection='app_pages'`);
+    });
     this.approvals = new ConnectorApprovals(store, "app", port, async ({ runId }, outcome) => {
       const entry = store.get<Pending>(calls, runId);
       if (entry) store.set(calls, runId, { ...entry, outcome });
     });
   }
   list(owner: string, agentId?: string) {
-    return this.store.entries<App>(apps).map(item => item.value).filter(app => app.owner === owner && (!agentId || app.agentId === agentId))
-      .map(summary);
+    const rows = this.store.db.prepare(`SELECT id,name,version,revision FROM app_index
+      WHERE owner=? AND (? IS NULL OR agentId=?) ORDER BY rowid`).all(owner, agentId ?? null, agentId ?? null);
+    return (rows as Metadata[]).map(summary);
+  }
+  private save(app: App) {
+    this.store.set(apps, app.id, app);
+    this.store.db.prepare(`INSERT INTO app_index VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+      name=excluded.name, version=excluded.version, revision=excluded.revision`)
+      .run(app.id, app.owner, app.agentId, app.name, app.version, app.revision);
+  }
+  async remove(owner: string, appId: string, expected: number, agentId?: string) {
+    const app = this.load(owner, appId, agentId);
+    if (app.version !== expected) throw conflict();
+    await this.erase(app.id, app.owner, app.agentId);
+    return { deleted: true };
+  }
+  async forgetAgent(owner: string, agentId: string) {
+    for (const item of this.list(owner, agentId)) await this.erase(item.id, owner, agentId);
+  }
+  private async erase(appId: string, owner: string, agentId: string) {
+    const tickets = this.store.transaction(() => {
+      const result = this.store.db.prepare("SELECT id FROM documents WHERE collection=? AND json_extract(value,'$.appId')=?").all(calls, appId);
+      this.store.db.prepare("DELETE FROM documents WHERE collection IN (?,?) AND json_extract(value,'$.appId')=?").run(calls, records, appId);
+      this.store.db.prepare("DELETE FROM app_index WHERE id=?").run(appId);
+      this.store.delete(apps, appId);
+      return result;
+    });
+    for (const ticket of tickets) await closeRunApprovals(this.store, this.port, agentId, String(ticket.id),
+      id => this.desk(owner, agentId).withdraw(id), "app");
   }
   private load(owner: string, appId: string, agentId?: string) {
     const app = this.store.get<App>(apps, appId);
@@ -95,6 +133,7 @@ export class MiniApps {
   async execute(owner: string, agentId: string, raw: unknown) {
     const body = input.parse(raw);
     this.owned(owner, agentId);
+    if (body.action === "delete") return this.remove(owner, body.id, body.version, agentId);
     if (body.action === "guide") return { guide };
     if (body.action === "list") return { apps: this.list(owner, agentId) };
     if (body.action === "get" || body.action === "data") {
@@ -116,7 +155,7 @@ export class MiniApps {
       if (body.action === "update" && old?.version !== body.version) throw conflict();
       const app: App = { id: old?.id ?? randomUUID(), owner, agentId, methods, html, name,
         version: (old?.version ?? 0) + 1, revision: (old?.revision ?? 0) + 1 };
-      this.store.set(apps, app.id, app);
+      this.save(app);
       return summary(app);
     });
   }
@@ -139,7 +178,7 @@ export class MiniApps {
       const record = request.action === "put" ? { key: request.key, appId: app.id, version: revision, value: request.value } : null;
       if (record) this.store.set(records, recordId, record);
       else this.store.delete(records, recordId);
-      this.store.set(apps, app.id, { ...current, revision });
+      this.save({ ...current, revision });
       return { record, revision };
     });
   }
@@ -164,6 +203,11 @@ export class MiniApps {
       { connections, operations: [method.name] }, { write: true });
     const approval = z.object({ status: z.literal("approval_required"), operationId: z.string(), expiresAt: z.string().nullable().optional() }).safeParse(outcome);
     if (!approval.success) return outcome;
+    const current = this.store.get<App>(apps, app.id);
+    if (current?.version !== app.version) {
+      await this.port.deny(approval.data.operationId, "system").catch(() => undefined);
+      throw conflict();
+    }
     const ticket = randomUUID(), call: HostCall = { id: ticket, runId: ticket, input: {}, kind: "tool", name: method.name,
       status: "pending", deadlineAt: approval.data.expiresAt ?? new Date(Date.now() + 300_000).toISOString() };
     this.store.set(calls, ticket, { appId, version: app.version, name: method.name, connectionId: method.connectionId, call } satisfies Pending);

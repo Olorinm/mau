@@ -229,6 +229,7 @@ export class ProactiveWork {
     // Retire the old JSON runner exactly once. Keep ordinary reports, fixed reminders
     // and their history. Old consent cards must never activate a different contract.
     store.transaction(() => {
+      // Approved clean break. This deployment has no structured jobs to carry forward.
       if (!store.insert("migrations", "plain_reports_v1", true)) return;
       store.db.exec(`
         DELETE FROM documents WHERE collection IN ('findings','cursors');
@@ -409,7 +410,7 @@ export class ProactiveWork {
     if (status === "active" && !await this.port.authorized(rule)) throw new RouterError("proactive_authorization_required", 409);
     const current = this.rule(owner, id);
     if (current.version !== rule.version) throw new RouterError("proactive_rule_version_conflict", 409);
-    const retry = rule.schedule.type === "once" && rule.status === "authorization_required" && status === "active" && !rule.activeRun;
+    const retry = rule.schedule.type === "once" && current.status !== "active" && status === "active" && !current.activeRun;
     const updated = { ...current, status, ...(retry && { version: rule.version + 1 }), updatedAt: this.clock().toISOString() };
     this.store.set("rules", id, updated);
     await this.supersede(this.proposals(owner).filter(proposal => proposal.ruleId === id));
@@ -798,7 +799,7 @@ export class ProactiveWork {
   private clearActive(trigger: Trigger, complete = false) {
     const { activeRun, ...rule } = this.rule(trigger.rule.owner, trigger.rule.id);
     if (activeRun === trigger.id) this.store.set("rules", rule.id,
-      complete && rule.schedule.type === "once" ? { ...rule, status: "completed" } : rule);
+      complete && rule.status === "active" && rule.schedule.type === "once" ? { ...rule, status: "completed" } : rule);
   }
   private async finish(trigger: Trigger, result: Result) {
     this.store.acquireLease(this.lease, this.clock().getTime());
@@ -806,7 +807,9 @@ export class ProactiveWork {
       const current = this.rule(trigger.rule.owner, trigger.rule.id);
       const live = this.trigger(trigger.id);
       if (["completed", "failed", "cancelled"].includes(live.status)) return;
-      const valid = current.version === trigger.rule.version && current.status === "active" && !live.cancellationRequested;
+      // A paused one-shot may finish in flight. Keep the report queued until resume.
+      const held = current.schedule.type === "once" && current.status === "paused";
+      const valid = current.version === trigger.rule.version && (current.status === "active" || held) && !live.cancellationRequested;
       const authorization = result.reason === "authorization_required";
       if (valid && trigger.precheck && result.decision !== "blocked")
         this.store.set("precheck_checkpoints", current.id, { checkpoint: trigger.precheck.checkpoint, configuration: trigger.precheck.configuration });
@@ -817,7 +820,7 @@ export class ProactiveWork {
       }
       this.store.set("triggers", trigger.id, { ...trigger, status: valid ? "completed" : "cancelled", result, completedAt: this.clock().toISOString() });
       if (!notify || authorization || current.schedule.type !== "once") this.clearActive(trigger, !authorization);
-      if (valid && authorization) this.store.set("rules", current.id, { ...this.rule(current.owner, current.id), status: "authorization_required" });
+      if (valid && authorization && !held) this.store.set("rules", current.id, { ...this.rule(current.owner, current.id), status: "authorization_required" });
     });
   }
 }

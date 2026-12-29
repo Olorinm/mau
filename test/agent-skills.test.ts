@@ -46,20 +46,20 @@ it("installs the relay commands of an environment that has connections, the same
   writeFileSync(join(box.bin, "lark-cli"), "#!/bin/sh\necho the owner's own CLI\n");
   const manager = new skills.AgentSkills(apps, () => connections);
   const install = (m = manager) => m.install("agent", "owner", "binding", async () => box.files);
-  expect(await install()).toMatchObject({ commands: ["gws", "lark-cli:kept-unmanaged", "agent-browser", "mau-mail"], removed: [] });
+  expect(await install()).toMatchObject({ commands: ["gws", "lark-cli:kept-unmanaged", "agent-browser"], removed: [] });
   // The skills are the official ones, from the environment's own installer.
   expect(box.official).toEqual([["agent-browser", "gws", "lark"]]);
   const gws = readFileSync(join(box.bin, "gws"), "utf8");
-  expect(gws).toContain(`exec node ${JSON.stringify(join(box.root, "relay-cli.js"))} gws "$@"`);
+  expect(gws).toContain(JSON.stringify(join(box.root, "relay-cli.js")));
   expect(statSync(join(box.bin, "gws")).mode & 0o777).toBe(0o755);
   expect(readFileSync(join(box.bin, "lark-cli"), "utf8")).toContain("owner's own CLI");
   expect(readFileSync(join(box.bin, "agent-browser"), "utf8")).toBe(skills.BROWSER_CLIENT);
   // An unchanged plan installs nothing again.
   expect(await install()).toBeUndefined();
-  // Assignments change authorization at call time.
+  // Remove unneeded managed wrappers when assignments change.
   assigned = [];
-  expect(await install()).toBeUndefined();
-  expect(existsSync(join(box.bin, "gws"))).toBe(true);
+  expect(await install()).toMatchObject({ removed: ["gws"] });
+  expect(existsSync(join(box.bin, "gws"))).toBe(false);
   expect(readFileSync(join(box.bin, "lark-cli"), "utf8")).toContain("owner's own CLI");
   expect(box.writes()).toBe(0);
 });
@@ -170,7 +170,7 @@ it("leaves the relay commands out while the environment's Agent Host has no rela
   expect(await install()).toMatchObject({ commands: ["agent-browser"], relay: "relay_client_missing" });
   expect(existsSync(join(box.bin, "gws"))).toBe(false);
   writeFileSync(join(box.root, "relay-cli.js"), "");
-  expect(await install()).toMatchObject({ commands: ["gws", "lark-cli", "agent-browser", "mau-mail"] });
+  expect(await install()).toMatchObject({ commands: ["gws", "agent-browser"] });
   expect(await install()).toBeUndefined();
 });
 
@@ -273,12 +273,12 @@ it("the browser client opens pages of the environment in the environment's own b
   } finally { server.close(); }
 });
 
-it("installs the same commands once for a shared employee sandbox independently of account assignment", async () => {
+it("installs only the local browser in an unassigned shared sandbox and caches it per binding", async () => {
   const box = sandbox(true);
   const apps = { hasService: true, environmentAssignments: () => [], reader: () => { throw new Error("no assignment needed for command installation"); } } as unknown as ConnectedApps;
   const manager = new skills.AgentSkills(apps, () => []);
   expect(await manager.install("lead", "binding-owner", "shared", async () => box.files)).toMatchObject({
-    commands: ["gws", "lark-cli", "agent-browser", "mau-mail"],
+    commands: ["agent-browser"],
   });
   expect(await manager.install("employee", "binding-owner", "shared", async () => box.files)).toBeUndefined();
 });

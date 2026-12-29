@@ -89,6 +89,7 @@ export type ChatEventBody =
       redacted?: boolean;
       /** Phase 4: steered into a running turn (rendered inside its run surface). */
       steer?: boolean;
+      steerStatus?: string; steerError?: string;
       /** What started an input that no channel message carried; `delegation` is a partner's message or its results. */
       origin?: "work" | "delegation" | "schedule"; display?: MessageDisplay }
   | { kind: "notice"; code?: string; text: string; level: "info" | "warning" }
@@ -96,6 +97,7 @@ export type ChatEventBody =
   | { kind: "card"; card: Card }
   | { kind: "card.update"; cardId: string; status: CardStatus; answeredBy?: Actor; summary?: string }
   | { kind: "turn"; agentId: string; state: TurnState; phase?: "starting"; inputEventIds: string[]; error?: string }
+  | { kind: "steer.update"; targetEventId: string; targetTurnId?: string; steerStatus: string; steerError?: string; steer?: boolean; possibleDuplicate?: boolean }
   | { kind: "delivery"; targetEventId: string; delivery: DeliveryState }
   | { kind: "edit"; targetEventId: string; text: string }
   | { kind: "redaction"; targetEventId: string }
@@ -1280,6 +1282,7 @@ export interface LedgerBubble {
   level?: "info" | "warning"; card?: Card; idempotencyKey?: string;
   /** Steered into a running turn (phase 4); shown with that turn's run surface. */
   steer?: boolean;
+  steerStatus?: string; steerError?: string;
   /** What started an input that no channel message carried. */
   origin?: "work" | "delegation" | "schedule";
   display?: MessageDisplay;
@@ -1328,7 +1331,7 @@ export function foldEvents(events: readonly ChatEvent[]): LedgerFold {
           ...(event.segments?.length ? { segments: event.segments } : {}), ...(event.replySegment ? { replySegment: event.replySegment } : {}),
           ...(event.html ? { html: event.html } : {}), ...(event.replyTo ? { replyTo: event.replyTo } : {}),
           ...(event.final ? { final: true } : {}), ...(event.possibleDuplicate ? { possibleDuplicate: true } : {}),
-          ...(event.steer ? { steer: true } : {}), ...(event.origin ? { origin: event.origin } : {}),
+          ...(event.steer ? { steer: true } : {}), ...(event.steerStatus && { steerStatus: event.steerStatus }), ...(event.steerError && { steerError: event.steerError }), ...(event.origin ? { origin: event.origin } : {}),
           ...(event.display ? { display: event.display } : {}),
           ...(event.redacted ? { redacted: true, text: "", attachments: [] } : {}) };
         break;
@@ -1392,6 +1395,16 @@ export function foldEvents(events: readonly ChatEvent[]): LedgerFold {
         if (event.removed) senders.delete(event.sender.id); else senders.add(event.sender.id);
         keys.set(event.key, senders);
         reactions.set(event.targetEventId, keys);
+        break;
+      }
+      case "steer.update": {
+        const target = byId.get(event.targetEventId);
+        if (!target) break;
+        target.steerStatus = event.steerStatus;
+        if (event.steerError) target.steerError = event.steerError;
+        if (event.targetTurnId) target.turnId = event.targetTurnId;
+        if (event.steer === false) target.steer = false;
+        if (event.possibleDuplicate) target.possibleDuplicate = true;
         break;
       }
       case "delivery": {

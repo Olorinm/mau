@@ -563,3 +563,21 @@ it("delivers a long report from its completed trigger without duplicating it in 
   expect(f.notifications[0]?.text).toBe(summary);
   expect(f.store.entries<any>("notices")[0]?.value.text).toBe("");
 });
+
+it("holds an in-flight one-time report while paused and delivers exactly once on resume", async () => {
+  const f = fixture(), rule = await f.service.save("alice", { ...f.input,
+    schedule: { type: "once", at: "2026-10-29T09:05:00+08:00" } });
+  f.setNow("2026-10-29T01:06:00Z");
+  f.lose();
+  await f.service.tick();
+  await f.service.state("alice", rule.id, "paused");
+  await f.service.tick();
+  expect(f.service.rule("alice", rule.id).status).toBe("paused");
+  expect(f.notifications).toHaveLength(0);
+  await f.service.state("alice", rule.id, "active");
+  await f.service.tick();
+  await f.service.tick();
+  expect(f.service.rule("alice", rule.id).status).toBe("completed");
+  expect(f.submitted).toHaveLength(1);
+  expect(f.notifications).toMatchObject([{ text:"Report 1" }]);
+});

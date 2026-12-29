@@ -154,7 +154,7 @@ export interface MemoryMutation {
 export type MemoryOperation = { action: "add"; content: string } | { action: "remove"; old_text: string } | { action: "replace"; old_text: string; content: string };
 /** An app the owner can open: `url` and `icon` are https addresses or paths of this origin. */
 export interface AppSummary { id: string; name: string; url: string; icon?: string }
-export type MailProvider = "gmail" | "netease" | "custom";
+export type MailProvider = "gmail" | "netease" | "qq" | "custom";
 type MailServer = { host: string; port: number };
 type Mailbox = { provider: MailProvider; email: string; imap?: MailServer; smtp?: MailServer };
 export type RemoteServer = { endpoint: string; auth: "bearer" | "oauth"; authorizationOrigin?: string; readOnlyTools: string[]; scopes?: string[] };
@@ -256,7 +256,7 @@ export function mauApi(token: string) {
       request<{ id: string }>(mau + "/mailboxes", { token, body, timeoutMs: 75_000, replay: false }),
     connectorGrant: (agentId: string, connection: string, enabled: boolean) =>
       request<{ connections: string[] }>(mau + agent(agentId) + "/connectors/" + encodeURIComponent(connection), { token, method: "PUT", body: { enabled } }),
-    connectorAccounts: () => request<{ configured: boolean; managedKinds?: ("mail" | "remote")[]; data: ConnectorAccount[] }>(mau + "/connector-accounts", { token, timeoutMs: 95_000 }),
+    connectorAccounts: () => request<{ configured: boolean; reason?: string; managedKinds?: ("mail" | "remote")[]; data: ConnectorAccount[] }>(mau + "/connector-accounts", { token, timeoutMs: 95_000 }),
     /** Unified 飞书 entry: give the Agent's Feishu chat app to the owner's Feishu connection (no second app or QR). */
     feishuApplication: (id: string, agentId: string) => request<ConnectorAccountState>(mau + "/connector-accounts/" + encodeURIComponent(id) + "/feishu-application", { token, body: { agentId }, timeoutMs: 150_000 }),
     connectorAccountAction: (id: string, action: "check" | "connect" | "complete" | "disconnect") => request<ConnectorAccountState>(mau + "/connector-accounts/" + encodeURIComponent(id) + "/" + action, { token, body: {}, credentials: "same-origin", timeoutMs: 150_000 }),

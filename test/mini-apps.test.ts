@@ -34,7 +34,15 @@ it("isolates owners, partners and apps and detects stale edits across delete and
   const update = { ...page, action: "update", id: first.id, version: 1, html: "<h1>New</h1>" };
   await apps.execute(alice, id, update);
   await expect(apps.execute(alice, id, update)).rejects.toThrow("app_version_conflict");
-  expect((await write(0)).status).toBe(409);
+  await expect(apps.execute(alice, id, { action:"delete",id:first.id,version:1 })).rejects.toThrow("app_version_conflict");
+  expect((await f.api("/apps/" + first.id + "?version=2",undefined,"bob",undefined,"DELETE")).status).toBe(404);
+  expect((await f.api("/apps/" + first.id + "?version=2",undefined,"alice",undefined,"DELETE")).status).toBe(200);
+  expect(apps.list(alice).map(item => item.id)).toEqual([second.id]);
+  expect(apps.store.entries("app_records")).toHaveLength(0);
+  await apps.forgetAgent(alice,id);
+  expect(apps.list(alice)).toEqual([]);
+  expect(apps.store.entries("app_pages")).toHaveLength(0);
+  expect((await write(0)).status).toBe(404);
 });
 
 it("checks each declared method against current assignments and waits for the existing approval desk", async () => {
