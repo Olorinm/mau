@@ -4,6 +4,10 @@ Notable changes to Mau, newest first. Each version has a GitHub Release with the
 archives. When releasing, add the new section here in the version-bump commit; the Release notes are
 copied from it.
 
+## [0.1.0-alpha.98] - 2026-12-29
+
+- Use Agent Kit 0.11.0-alpha.47 so Linux containers without a zombie reaper treat `<defunct>` native workloads as exited during cleanup and shutdown.
+
 ## [0.1.0-alpha.97] - 2026-12-29
 
 - Use Agent Kit 0.11.0-alpha.46 for event-driven Router/Partners/CompletedTurns/NativeRelay wakes (retaining periodic fallbacks), selective per-partner native updates without streaming delta storms, and detached native Host handoff across managed Mau restarts with verified process identity and clean `SIGHUP`/shutdown isolation.
