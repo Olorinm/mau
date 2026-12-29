@@ -55,8 +55,6 @@ createInterface({ input: process.stdin }).on("line", async line => {
     return complete(threadId, turnId, JSON.stringify({ roster: { partners: roster.partners, kernels: roster.recruit.kernels }, recruited, sent }));
   }
   const input = JSON.parse(params.toolOutput.output);
-  if (params.toolOutput.name === "proactive_work") return complete(threadId, turnId, JSON.stringify({
-    decision: "notify", reason: "fixture-check-completed", summary: "Scheduled fixture report", findings: [], sources: [], approvalProposals: [],
-  }));
+  if (params.toolOutput.name === "proactive_work") return complete(threadId, turnId, "Scheduled fixture report");
   complete(threadId, turnId, `Delegated fixture: ${input.message ?? JSON.stringify(input)}`);
 });
