@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RouterError, ServiceHttp } from "@agent-router/server";
 import { generateSigningKey } from "@olorinm/agent-connectors/issuer";
-import { BusinessHost, type SitePort } from "../src/business-tools.js";
+import { BusinessHost, type PartnerTools, type SitePort } from "../src/business-tools.js";
 import { ConnectorAccounts } from "../src/connector-accounts.js";
 import { DurableStore } from "../src/store.js";
 import { privateFile } from "../src/files.js";
@@ -18,7 +18,7 @@ const ownerAdmission = { kind: "owner" as const, ...principal, reference: "owner
 const scheduleAdmission = { kind: "schedule" as const, ...principal, reference: "rule", toolGrants: { connectedApps: { connections: ["browser"] } } };
 
 /** A browser connection whose owner has new sites ask first, as the connector answers it. */
-function fixture(options: { deadlineMs?: number; sites?: boolean } = {}) {
+function fixture(options: { deadlineMs?: number; sites?: boolean; scheduled?: PartnerTools } = {}) {
   const always = new Set<string>(), grants = new Set<string>(), opened: unknown[] = [], allowed: unknown[][] = [];
   const reader: ConnectedAppReader = async (input) => {
     if (input.action === "tools") return { status: "completed", tools: [] };
@@ -48,8 +48,10 @@ function fixture(options: { deadlineMs?: number; sites?: boolean } = {}) {
       resolved.set(callId, request.body.result); pending = pending.map(c => c.id === callId ? { ...c, status: "completed" } : c); return {};
     }
   }("https://host.fixture", "host-secret");
-  const host = new BusinessHost(http, undefined, store, "agent:binding", reader, principal, undefined, undefined,
-    { connections: () => ["browser"], browser: () => ["browser"], ...(options.sites === false ? {} : { sites }) });
+  const host = new BusinessHost(http, undefined, store, "agent:binding", reader, principal, options.scheduled, undefined,
+    { ...(options.scheduled && { employeeDesk: () => ({ open: async () => {}, choice: async () => "task",
+        status: async () => "approved" as const, withdraw: async () => {} }) }),
+      connections: () => ["browser"], browser: () => ["browser"], ...(options.sites === false ? {} : { sites }) });
   const open = (url: string, id = "call-1", extra: Record<string, unknown> = {}) => {
     pending = [...pending.filter(c => c.id !== id), { id, runId: "run", kind: "tool", name: "connected_apps", status: "pending",
       input: { action: "call", name: "browser__agent_browser_read", arguments: { args: ["open", url], ...extra } }, deadlineAt: new Date(Date.now() + (options.deadlineMs ?? 300_000)).toISOString() }];
@@ -189,4 +191,17 @@ it("the model's catalog does not offer the task field, which only Mau sets", () 
   const inputSchema = { type: "object", properties: { args: { type: "array" }, task: { type: "string" } }, required: ["args"], additionalProperties: false };
   const catalog = agentCatalog({ status: "completed", tools: [{ name: "browser__agent_browser_read", description: "Run agent-browser.", inputSchema }] }, ["browser"]) as { tools: Array<{ inputSchema: unknown }> };
   expect(catalog.tools[0]!.inputSchema).toEqual({ type: "object", properties: { args: { type: "array" } }, required: ["args"], additionalProperties: false });
+});
+
+it("settles a scheduled source call when the owner permits a new site and the browse succeeds", async () => {
+  const sourceCall = vi.fn();
+  const f = fixture({ scheduled: { definitions: [], context: () => ({}), execute: async () => ({}), sourceCall } });
+  await f.start(scheduleAdmission);
+  f.open("https://shop.example/");
+  await f.cards(); await f.cards(); await f.host.settled("run");
+  expect(f.text()).toMatchObject({ status: "completed" });
+  expect(sourceCall.mock.calls).toEqual([
+    [expect.objectContaining({ kind: "schedule" }), "agent:binding:run:call-1"],
+    [expect.objectContaining({ kind: "schedule" }), "agent:binding:run:call-1", expect.objectContaining({ status: "completed" })],
+  ]);
 });

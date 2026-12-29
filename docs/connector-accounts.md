@@ -73,10 +73,15 @@ Mau brings an environment's connectors up to date before a run:
 - **Skills.** The connectors' official skills (`agent-browser`, `lark-*`, `gws-*`) are installed by the environment's
   own installer into each kernel's skill directory, for the groups the environment's connections cover. A kernel lists
   them as it lists any skill of its own. Mau writes no guide of its own, and the `connected_apps` catalog carries none.
-- **Commands.** `gws` and `lark-cli` are installed in `/usr/local/bin` as two-line scripts that run Agent Host's
-  `agent-host-relay`, when the connector service is configured. The
-  Agent types the official CLI's commands; Agent Host relays them through the run's `connected_apps` tool. Credentials
-  stay in ConnectorService, writes keep their approval cards, and scheduled runs stay read-only.
+- **Commands.** In managed environments Mau installs its own clients for `gws`, `lark-cli` and `mau-mail`
+  in `/usr/local/bin` according to assignments. Mau's clients select accounts and translate arguments into
+  `connected_apps` requests using Host's `/v1/relay` and `@olorinm/agent-host/relay-session`. The generic
+  `agent-host-relay <tool>` reads JSON from stdin. Local Mau registers only `mau-mail` and leaves existing
+  Google and Feishu commands in place. Approval checks still apply. The official skill installer and
+  the command clients can be updated independently.
+- **Capacity.** A partner can have 64 assigned connections. The service checks the owner's limit of
+  1,000 connections when enrolling a new managed account. Pending attachment transfers share a
+  256 MiB buffer per service. Redeeming the single-use claim or reaching its two-minute expiry frees the bytes.
 - **Whose shell it is.** Agent Host finds the run a command belongs to. For Codex it is the shell command Codex reports
   as running. For the other kernels it is the native session ID in the shell's environment, which Agent Host accepts
   for the tools its profile lists under `sessionRelayTools`: set it to `["connected_apps"]`, as the example profiles

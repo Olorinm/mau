@@ -9,3 +9,7 @@ On first start `plain_reports_v1` removes agent rules whose stored mode is missi
 This is irreversible in the upgraded database. Other deployments that still have legacy rules should keep a pre-upgrade database snapshot. To roll back, restore the snapshot with the prior version.
 
 A new rule has no implicit 24-run daily budget. An explicit `maxRunsPerDay` still applies. A five-minute interval can run 288 times in a 24-hour day. Pausing a one-time rule holds its pending report until resume.
+
+Running a one-time task manually creates a separate occurrence. Completing or cancelling that occurrence leaves the scheduled instant intact. Only a scheduled occurrence that reaches a terminal outcome without cancellation can complete the rule. A pending delivery still waits for its final receipt.
+
+A failed or unresolved source call holds the precheck checkpoint. The partner may still report what it found, including limitations. A trusted authorization failure blocks the report and requires renewed access.

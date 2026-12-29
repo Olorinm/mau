@@ -204,13 +204,17 @@ export class BusinessHost extends SandboxHost {
     if (apps?.approvals) this.approvals = new ConnectorApprovals(store, scope, apps.approvals, async (record, outcome) => {
       let value: unknown;
       try { value = await this.finishApp({ runId: record.runId, id: record.callId }, record.name, outcome); } catch { value = { status: "failed", error: "browser_relay_failed" }; }
-      const receiptKey = `${this.scope}:${record.runId}:${record.callId}`;
-      const receipt = this.store.get<{ hash: string }>("business_call_receipts", receiptKey);
-      if (receipt) this.store.set("business_call_receipts", receiptKey, { hash: receipt.hash, result: value });
-      const origin = this.store.get<{ admission?: RunAdmission }>("business_runs", `${this.scope}:${record.runId}`)?.admission;
-      if (origin?.kind === "schedule") this.partner?.sourceCall?.(origin, receiptKey, value);
-      await this.deliver(record.runId, record.callId, value, true);
+      await this.resolveAppCall(record, value);
     });
+  }
+  /** Site and operation approvals both complete a previously pending scheduled source call. */
+  private async resolveAppCall(record: { runId: string; callId: string }, value: unknown) {
+    const receiptKey = `${this.scope}:${record.runId}:${record.callId}`;
+    const receipt = this.store.get<{ hash: string }>("business_call_receipts", receiptKey);
+    if (receipt) this.store.set("business_call_receipts", receiptKey, { hash: receipt.hash, result: value });
+    const origin = this.store.get<{ admission?: RunAdmission }>("business_runs", `${this.scope}:${record.runId}`)?.admission;
+    if (origin?.kind === "schedule") this.partner?.sourceCall?.(origin, receiptKey, value);
+    await this.deliver(record.runId, record.callId, value, true);
   }
   override async start(input: Parameters<HostPort["start"]>[0] & { admission?: RunAdmission }) {
     const { admission: supplied, ...request } = input;
@@ -673,11 +677,7 @@ export class BusinessHost extends SandboxHost {
       }
     } catch { value = { status: "failed", error: "connected_app_unavailable" }; }
     // The operation itself is set to ask: its approval card answers the call from here on.
-    if (value !== WAITING) {
-      const receiptKey = `${this.scope}:${record.runId}:${record.callId}`, receipt = this.store.get<{ hash: string }>("business_call_receipts", receiptKey);
-      if (receipt) this.store.set("business_call_receipts", receiptKey, { hash: receipt.hash, result: value });
-      await this.deliver(record.runId, record.callId, value, true);
-    }
+    if (value !== WAITING) await this.resolveAppCall(record, value);
     this.store.set("browser_site_requests", id, { ...record, status: "closed" });
   }
   private async finishApp(call: Pick<HostCall, "runId" | "id">, name: string, outcome: unknown) {

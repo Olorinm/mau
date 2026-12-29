@@ -164,6 +164,7 @@ export function authorizationRequired(response: unknown) {
   return [value?.status, value?.error, value?.code, response instanceof Error && value?.message].some(code => !!code && codes.includes(code));
 }
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const scheduledId = (rule: ProactiveRule, at: string) => digest([rule.id, rule.version, at]);
 const checkpointScope = (rule: ProactiveRule) => digest([rule.agentId, rule.precheck, rule.connections, rule.operations]);
 function localTime(date: Date, timeZone: string) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit",
@@ -516,7 +517,7 @@ export class ProactiveWork {
   }, 1000); this.timer.unref(); } }
   async close() { clearInterval(this.timer); await this.active?.catch(() => {}); this.store.releaseLease(this.lease); }
   tick(): Promise<void> { return this.active ??= this.cycle().finally(() => { this.active = undefined; }); }
-  private enqueue(rule: ProactiveRule, scheduledAt: string, id = digest([rule.id, rule.version, scheduledAt])): Trigger {
+  private enqueue(rule: ProactiveRule, scheduledAt: string, id = scheduledId(rule, scheduledAt)): Trigger {
     return this.store.transaction(() => {
       const existing = this.store.get<Trigger>("triggers", id); if (existing) return existing;
       const current = this.rule(rule.owner, rule.id);
@@ -771,7 +772,6 @@ export class ProactiveWork {
     }
     const source = this.store.get<SourceState>("source_state", trigger.id);
     if (source?.failure === "authorization_required") return this.blockedAuthorization({ ...trigger, work });
-    if (source?.failure || source?.pending?.length) return this.finishFailure(trigger, "source_failed", work);
     if (source?.quiet) return this.finish({ ...trigger, work }, { decision: "quiet", reason: "quiet", summary: "" });
     const summary = work.answer.trim();
     if (!summary) return this.finishFailure(trigger, "empty_report", work);
@@ -783,7 +783,7 @@ export class ProactiveWork {
     this.store.transaction(() => {
       this.store.set("triggers", trigger.id, { ...trigger, status: error.startsWith("cancel") ? "cancelled" : "failed", error, work, completedAt: this.clock().toISOString() });
       const notify = !error.startsWith("cancel") && this.failureNotice(trigger, error);
-      if (!(notify && trigger.rule.schedule.type === "once")) this.clearActive(trigger, true);
+      if (!(notify && trigger.rule.schedule.type === "once")) this.clearActive(trigger, !error.startsWith("cancel"));
     });
   }
   private failureNotice(trigger: Trigger, error: string) {
@@ -798,8 +798,11 @@ export class ProactiveWork {
   }
   private clearActive(trigger: Trigger, complete = false) {
     const { activeRun, ...rule } = this.rule(trigger.rule.owner, trigger.rule.id);
-    if (activeRun === trigger.id) this.store.set("rules", rule.id,
-      complete && rule.status === "active" && rule.schedule.type === "once" ? { ...rule, status: "completed" } : rule);
+    if (activeRun !== trigger.id) return;
+    // A manual occurrence has its own request id, even if it started at the exact scheduled instant.
+    const scheduled = trigger.id === scheduledId(trigger.rule, trigger.scheduledAt);
+    const completed = complete && scheduled && !trigger.cancellationRequested && rule.status === "active" && rule.schedule.type === "once";
+    this.store.set("rules", rule.id, completed ? { ...rule, status: "completed" } : rule);
   }
   private async finish(trigger: Trigger, result: Result) {
     this.store.acquireLease(this.lease, this.clock().getTime());
@@ -811,7 +814,9 @@ export class ProactiveWork {
       const held = current.schedule.type === "once" && current.status === "paused";
       const valid = current.version === trigger.rule.version && (current.status === "active" || held) && !live.cancellationRequested;
       const authorization = result.reason === "authorization_required";
-      if (valid && trigger.precheck && result.decision !== "blocked")
+      // A partner can recover and report a partial result. Recheck the same source next time if any call failed or is unresolved.
+      const source = this.store.get<SourceState>("source_state", trigger.id);
+      if (valid && trigger.precheck && result.decision !== "blocked" && !source?.failure && !source?.pending?.length)
         this.store.set("precheck_checkpoints", current.id, { checkpoint: trigger.precheck.checkpoint, configuration: trigger.precheck.configuration });
       const notify = valid && current.notifications !== "none" && result.decision !== "quiet" && result.summary.trim();
       if (notify) {
@@ -819,7 +824,7 @@ export class ProactiveWork {
         this.store.insert("notices", id, { id, ruleId: current.id, runId: trigger.id, text: "", authorization, status: "queued" } satisfies Notice);
       }
       this.store.set("triggers", trigger.id, { ...trigger, status: valid ? "completed" : "cancelled", result, completedAt: this.clock().toISOString() });
-      if (!notify || authorization || current.schedule.type !== "once") this.clearActive(trigger, !authorization);
+      if (!notify || authorization || current.schedule.type !== "once") this.clearActive(live, valid && !authorization);
       if (valid && authorization && !held) this.store.set("rules", current.id, { ...this.rule(current.owner, current.id), status: "authorization_required" });
     });
   }

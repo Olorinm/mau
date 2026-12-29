@@ -212,10 +212,14 @@ export class AgentSkills {
   async install(holder: string, owner: string, binding: string, files: () => Promise<SandboxFiles>, revision = "") {
     const previous = this.pending.get(binding);
     const installing = (previous ?? Promise.resolve()).catch(() => {}).then(async () => {
-      const groups = await this.official(holder, owner, binding, revision, files).catch((error: unknown) => {
+      const groups = await this.groups(holder, owner, binding).catch(() => {
+        console.warn(JSON.stringify({ event: "connector_groups_unavailable" }));
+      });
+      // Preserve the last known plan if the directory is unavailable.
+      if (!groups) return;
+      await this.official(groups, binding, revision, files).catch((error: unknown) => {
         console.warn(JSON.stringify({ event: "official_skills_install_failed", message: String((error as Error)?.message ?? error) }));
       });
-      if (!groups) return;
       const commands = COMMANDS.filter(command => groups.includes(command === "lark-cli" ? "lark" : command === "mau-mail" ? "mail" : command));
       return this.run(binding, this.apps.hasService ? commands : [], files, revision);
     });
@@ -232,14 +236,17 @@ export class AgentSkills {
     this.remoteGroups.set(binding, { assignments: signature, at: Date.now(), groups });
     return groups;
   }
-  private async official(holder: string, owner: string, binding: string, revision: string, files: () => Promise<SandboxFiles>) {
+  private async groups(holder: string, owner: string, binding: string) {
     const assignments = this.apps.environmentAssignments(holder, owner);
     const ids = new Set(assignments.flatMap(assignment => assignment.connections));
     let groups = ["agent-browser"];
     if (ids.size) groups = this.connections ? officialGroups(this.connections(owner).filter(connection => ids.has(connection.id)))
       : await this.externalGroups(owner, binding, assignments, ids);
+    return groups;
+  }
+  private async official(groups: string[], binding: string, revision: string, files: () => Promise<SandboxFiles>) {
     const key = `official:${binding}`, selection = JSON.stringify([revision, groups]);
-    if (this.synced.get(key) === selection) return groups;
+    if (this.synced.get(key) === selection) return;
     this.synced.delete(key);
     const run = await (await files()).exec(["sh", "-c", OFFICIAL_INSTALL, "mau-skills", ...groups.filter(group => group !== "mail")]);
     if (run.exitCode !== 0) throw new Error("official_skills_installer_failed");
@@ -247,7 +254,6 @@ export class AgentSkills {
     if (run.stdout.trim().split("\n").at(-1) === "installed") {
       this.synced.set(key, selection);
     }
-    return groups;
   }
   /** Writes the commands into the environment, once per plan. */
   private async run(binding: string, commands: string[], files: () => Promise<SandboxFiles>, revision: string) {

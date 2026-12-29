@@ -581,3 +581,47 @@ it("holds an in-flight one-time report while paused and delivers exactly once on
   expect(f.submitted).toHaveLength(1);
   expect(f.notifications).toMatchObject([{ text:"Report 1" }]);
 });
+
+it.each([
+  ["invalid arguments followed by a corrected call", "invalid_arguments", "read"],
+  ["gws read refused then write approved", "write_required", "gws_write"],
+  ["agent-browser read refused then write approved", "write_required", "agent_browser_write"],
+  ["a browser failure followed by successful navigation", "browser_command_failed", "agent_browser_read"],
+  ["an unresolved call", "pending", "read"],
+])("delivers a report but holds its source checkpoint after %s", async (_case, error, operation) => {
+  const f = fixture();
+  const rule = await f.service.save("alice", { ...f.input, precheck: { connectionId: "gmail", tool: "messages.list", arguments: {} } });
+  f.port.check = async () => ({ changed: true, checkpoint: "new" });
+  const submit = f.port.submit;
+  f.port.submit = async (task, input) => {
+    f.service.sourceCall(input.eventId, "first");
+    if (error !== "pending") f.service.sourceCall(input.eventId, "first", { status: "failed", error });
+    f.service.sourceCall(input.eventId, operation!);
+    f.service.sourceCall(input.eventId, operation!, { status: "completed" });
+    return submit(task, input);
+  };
+  await f.service.runNow("alice", rule.id, "recovered");
+  await f.service.tick(); await f.service.tick();
+  expect(f.notifications).toMatchObject([{ text: "Report 1" }]);
+  expect(f.service.runs("alice", rule.id)[0]).toMatchObject({ status: "completed", result: { decision: "notify" } });
+  expect(f.store.get("precheck_checkpoints", rule.id)).toBeUndefined();
+});
+
+it.each(["complete", "cancel queued", "cancel running"])("keeps a one-time reservation after a manual run: %s", async action => {
+  const f = fixture(), at = "2026-10-30T01:05:00.000Z";
+  const rule = await f.service.save("alice", { ...f.input, schedule: { type: "once", at } });
+  const first = await f.service.runNow("alice", rule.id, "manual");
+  if (action === "cancel running") {
+    f.lose(); await f.service.tick();
+    f.works.set(first.id, { ...f.works.get(first.id)!, status: "working" });
+  }
+  if (action !== "complete") await f.service.cancel("alice", rule.id);
+  await f.service.tick(); await f.service.tick();
+  expect(f.service.rule("alice", rule.id)).toMatchObject({ status: "active", nextAt: at });
+  expect(f.service.rule("alice", rule.id).activeRun).toBeUndefined();
+  expect(f.notifications).toHaveLength(action === "complete" ? 1 : 0);
+  f.setNow(at); await f.service.tick(); await f.service.tick();
+  expect(f.service.rule("alice", rule.id).status).toBe("completed");
+  expect(f.service.runs("alice", rule.id)).toHaveLength(2);
+  expect(f.notifications).toHaveLength(action === "complete" ? 2 : 1);
+});

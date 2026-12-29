@@ -96,6 +96,8 @@ export class ConnectedApps {
         const directory = await caller!.connections(selected);
         const emails = await this.accountEmails?.(owner);
         const accounts = directory.flatMap(({ id, kind, methods }) => {
+          // Older directories omit methods. Only their Google and Feishu CLI pairs are known.
+          // An explicit empty list from a newer service must stay empty.
           const available = methods ?? (kind === "google" ? ["gws_read","gws_write"] : kind === "feishu" ? ["cli_read","cli_write"] : []);
           if (!available.some(method => !scope?.operations || scope.operations.includes(browserToolName(id, method)))) return [];
           return [{ id, kind, email: emails?.get(id) }];

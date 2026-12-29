@@ -282,3 +282,20 @@ it("installs only the local browser in an unassigned shared sandbox and caches i
   });
   expect(await manager.install("employee", "binding-owner", "shared", async () => box.files)).toBeUndefined();
 });
+
+it("installs and updates all assigned commands when the official installer exits unsuccessfully", async () => {
+  const box = sandbox(true);
+  const accounts = [...connections, { id: "inbox", kind: "mail" }];
+  const apps = { hasService: true, environmentAssignments: () => [{ agentId: "agent", connections: accounts.map(a => a.id) }] } as unknown as ConnectedApps;
+  const manager = new skills.AgentSkills(apps, () => accounts);
+  const files = { ...box.files, exec: async (argv: string[]) =>
+    argv[0] === "sh" ? { exitCode: 1, stdout: "" } : box.files.exec(argv) };
+  const commands = ["gws", "lark-cli", "agent-browser", "mau-mail"];
+  const scripts = () => commands.map(command => readFileSync(join(box.bin, command), "utf8"));
+  const install = (revision: string) => manager.install("agent", "owner", "shared", async () => files, revision);
+  await expect(install("one")).resolves.toMatchObject({ commands });
+  const first = scripts();
+  for (const command of commands) writeFileSync(join(box.bin, command), readFileSync(join(box.bin, command), "utf8") + "\n// obsolete\n");
+  await expect(install("two")).resolves.toMatchObject({ commands });
+  expect(scripts()).toEqual(first);
+});
