@@ -213,7 +213,7 @@ it.skipIf(!built)("filters and searches task groups across themes and screen siz
   const tasks = page.locator(".mau-tasks-surface"), tabs = tasks.getByRole("navigation");
   const search = tasks.getByRole("searchbox"), cards = tasks.locator(".mau-task-card-trigger");
   await see(cards).toHaveCount(3);
-  await see(tabs.getByRole("button")).toHaveText(["全部", "已开启", "已暂停"]);
+  await see(tabs.getByRole("button")).toHaveText(["全部", "已开启", "已暂停", "已完成"]);
   await see(tasks.locator(".mau-task-dot")).toHaveCount(2);
   for (const theme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: theme });
@@ -240,6 +240,35 @@ it.skipIf(!built)("filters and searches task groups across themes and screen siz
   await see(tasks).toContainText("没有找到");
   await tasks.getByRole("button", { name: "清空搜索" }).click();
   await see(cards).toHaveCount(3);
+  expect(errors).toEqual([]);
+}, 35000);
+
+it.skipIf(!built)("separates completed reminders and shows both date and time in the one-time editor", async () => {
+  const { f, page, agentId, errors } = await setup();
+  const targetSessionId = (await f.service.runtime(agentId)).extension!.sessions!.openOwnerConversation().sessionId;
+  const saved = await f.api("/proactive", { agentId, targetSessionId, name:"会前提醒", status:"active",
+    timeZone:"Asia/Shanghai", schedule:{type:"once", at:"2030-07-15T09:15:00+08:00"}, execution:{type:"direct", message:"开会"} });
+  expect(saved.status).toBe(201);
+  await page.route("**/_mau/v1/proactive", async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.data[0].status = "completed";
+    await route.fulfill({ response, json:body });
+  });
+  await page.goto(f.base);
+  await page.locator('.app-switch-item[data-id="schedules"]').click();
+  const tasks = page.locator(".mau-tasks-surface");
+  await see(tasks.locator('[aria-label="已完成"] .mau-task-card-trigger')).toContainText("会前提醒");
+  await see(tasks.locator('[aria-label="已开启"] .mau-task-card-trigger')).toHaveCount(0);
+  await see(tasks.locator(".mau-task-card-trigger")).not.toContainText(/\d+:\d+:\d+/);
+  await tasks.getByRole("button",{name:"新建",exact:true}).click();
+  await page.getByRole("button",{name:"一次",exact:true}).click();
+  const picker = page.locator('input[type="datetime-local"]');
+  for (const width of [1280,390]) {
+    await page.setViewportSize({ width,height:844 });
+    await see(picker).toBeVisible();
+    expect(await picker.evaluate(el => el.clientWidth >= 230 && el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
   expect(errors).toEqual([]);
 }, 35000);
 
