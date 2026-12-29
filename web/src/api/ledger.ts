@@ -220,9 +220,9 @@ export function ledgerApi(token: string, base = ledgerBase) {
       const path = chat(chatId);
       return request<CancelResponse>(path + "/turns/" + encodeURIComponent(turnId) + "/cancel", { token, body: {} });
     },
-    steer: (chatId: string, turnId: string, text: string, idempotencyKey = newIdempotencyKey()) => {
+    steer: (chatId: string, turnId: string, text: string, idempotencyKey = newIdempotencyKey(), attachments?: string[]) => {
       const path = chat(chatId);
-      return request<SteerResponse>(path + "/turns/" + encodeURIComponent(turnId) + "/steer", { token, body: { idempotencyKey, text } });
+      return request<SteerResponse>(path + "/turns/" + encodeURIComponent(turnId) + "/steer", { token, body: { idempotencyKey, text, attachments } });
     },
     answerCard: (chatId: string, cardId: string, answer: AnswerRequest) => {
       if (!keyPattern.test(answer.idempotencyKey)) throw new ApiError("invalid_idempotency_key", 0);
@@ -514,6 +514,7 @@ export function browserSocketUrl(ticket: string, location: Pick<Location, "proto
 // ---- State machine ----
 export type ConnectionState = "idle" | "connecting" | "open" | "reconnecting" | "closed";
 export interface PendingSend {
+  steerTurnId?: string;
   idempotencyKey: string; chatId: string; text: string; attachments: AttachmentRef[];
   mentions?: { agentIds: string[]; all?: boolean }; replySegmentId?: string; replyTo?: string;
   state: "sending" | "accepted" | "failed" | "rejected"; error?: string; createdAt: number;
@@ -857,9 +858,9 @@ export class LedgerClient {
   }
 
   // -- commands --
-  async send(chatId: string, input: { text: string; attachments?: AttachmentRef[]; mentions?: { agentIds: string[]; all?: boolean }; replySegmentId?: string; replyTo?: string }) {
+  async send(chatId: string, input: { steerTurnId?: string; text: string; attachments?: AttachmentRef[]; mentions?: { agentIds: string[]; all?: boolean }; replySegmentId?: string; replyTo?: string }) {
     const key = (this.options.idempotencyKey ?? newIdempotencyKey)();
-    const item: PendingSend = { idempotencyKey: key, chatId, text: input.text, attachments: input.attachments ?? [], state: "sending", createdAt: this.clock.now(), attempts: 0,
+    const item: PendingSend = { ...(input.steerTurnId && !input.replyTo && !input.replySegmentId && { steerTurnId: input.steerTurnId }), idempotencyKey: key, chatId, text: input.text, attachments: input.attachments ?? [], state: "sending", createdAt: this.clock.now(), attempts: 0,
       ...(input.mentions ? { mentions: input.mentions } : {}), ...(input.replySegmentId ? { replySegmentId: input.replySegmentId } : {}), ...(input.replyTo ? { replyTo: input.replyTo } : {}) };
     this.pending.set(key, item);
     this.notify();
@@ -883,10 +884,16 @@ export class LedgerClient {
     const item = this.pending.get(idempotencyKey);
     if (item) delete item.retryAt;
   }
+  private async transmitSteer(item: PendingSend): Promise<SendResponse> {
+    const reply = await this.command("steer")(item.chatId, item.steerTurnId!, item.text, item.idempotencyKey,
+      item.attachments.length ? item.attachments.map(ref => ref.attachmentId) : undefined);
+    if (reply.status !== "accepted") throw new ApiError("steer_" + reply.status, 409);
+    return { status: "accepted", event: reply.event, addressed: [] };
+  }
   private async transmit(item: PendingSend): Promise<SendResponse | undefined> {
     item.state = "sending"; item.attempts++; delete item.error; delete item.retryAt; this.notify();
     try {
-      const response = await this.api.send(item.chatId, {
+      const response = item.steerTurnId ? await this.transmitSteer(item) : await this.api.send(item.chatId, {
         idempotencyKey: item.idempotencyKey, text: item.text,
         ...(item.attachments.length ? { attachments: item.attachments.map((ref) => ref.attachmentId) } : {}),
         ...(item.mentions ? { mentions: item.mentions } : {}), ...(item.replySegmentId ? { replySegmentId: item.replySegmentId } : {}), ...(item.replyTo ? { replyTo: item.replyTo } : {}),

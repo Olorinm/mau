@@ -31,6 +31,7 @@ export function validAdmission(value: unknown, agentId: string, owner: string, v
 export function scheduledTool(admission: RunAdmission, name: string) {
   if (admission.kind !== "schedule") return true;
   const grants = admission.toolGrants;
+  if (name === "proactive_work") return true;
   return name === "partners" ? !!grants?.allowPartners && grants.allowPartners.length > 0
     : name === "session_search" && grants?.allowSessionSearch === true;
 }

@@ -34,7 +34,14 @@ export function usePinnedApps(apps: readonly AppSummary[]) {
 export type PinnedApps = ReturnType<typeof usePinnedApps>;
 
 /** An app opens beside the console, in a tab of its own. */
-export const openApp = (app: AppSummary) => { window.open(app.url, "_blank", "noopener"); };
+export const openApp = (app: AppSummary) => {
+  // Only a private, same-origin console tab may inherit the local session. No token in a URL.
+  if (/^[0-9a-f-]{36}$/.test(app.id) && app.url === "/?app=" + app.id) {
+    const tab = window.open("about:blank", "_blank");
+    if (tab) { tab.opener = null; tab.location.replace(app.url); }
+    else location.assign(app.url);
+  } else window.open(app.url, "_blank", "noopener");
+};
 
 // Names that differ by one character get colours far apart.
 const hue = (text: string) => { let sum = 0; for (const char of text) sum = (sum * 31 + char.codePointAt(0)!) % 9973; return Math.round(sum * 137.508) % 360; };

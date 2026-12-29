@@ -2,7 +2,17 @@
 
 Mau's **Connectors** page (设置 → 连接器) composes the public Agent Connectors account-management API. It supports listing the current owner's configured accounts, starting provider consent, checking authorization, and disconnecting. The existing business read tools and communication channel controls remain available independently.
 
-Per-partner assignments ([which partners can use a connection](#which-partners-can-use-a-connection)) also expose a stable `connected_apps` read tool through Host's native tool protocol. The page shows assigned Agents before consent. Assignment alone does not authorize a provider account; provider consent and matching owner/Agent/connection assignment are both required. Writes and proactive execution are not enabled by this integration. An OAuth check is not proof that every product API works.
+Per-partner assignments ([which partners can use a connection](#which-partners-can-use-a-connection)) also expose a stable `connected_apps` read tool through Host's native tool protocol. The page shows assigned Agents before consent. Assignment alone does not authorize a provider account; provider consent and matching owner/Agent/connection assignment are both required. Writes require a write-capable admission and follow the operation policy. An OAuth check is not proof that every product API works.
+
+## Local mailboxes
+
+When neither `connectorAccounts` nor `connectedApps` is configured, `mau local` starts a single-owner mail service on loopback. The console offers **Settings → Connectors → Gmail / NetEase Mail → Add mailbox**. Each mailbox needs its own [Google app password](https://support.google.com/accounts/answer/185833) or [NetEase client authorization code](https://help.mail.126.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2a5feb28b66796d3b). Supported domains are gmail.com, googlemail.com, 163.com, 126.com and yeah.net. Google accounts that cannot issue app passwords need a separately configured OAuth deployment. Explicit connector deployments keep their existing catalog.
+
+The owner can enroll or renew a mailbox in the console. Mau checks TLS IMAP (993, read-only INBOX) and SMTP (465, authentication only) before saving. The limit is 64 mailboxes. The per-mailbox tool prefix stays stable across renewals. Search returns up to 50 messages at a time. Reading returns plain text up to 32,000 characters plus attachment metadata, with a 5 MiB message limit. Sending supports one recipient and plain text. A lost delivery response is uncertain and should be checked before retrying.
+
+A new mailbox has no grants. Switches in the mailbox page grant or revoke one managed partner at a time. The same assignments are visible to `mau connector list` and editable via `mau connector assign ID NAME` and `unassign`. Mailboxes use `owner_private`. Search and read default to allow, send defaults to ask. Operation settings apply to everyone assigned that mailbox. Revoking a partner expires its pending requests for that mailbox. Updating credentials preserves the address, grants and policy while expiring pending requests. Disconnect removes the local connection and assignments. Revoke the app password at the provider as well if it is no longer needed.
+
+The local service seals records under a private file key in `state/local-mail`. Protect this directory and its backups. Native processes with unrestricted filesystem access under the same OS user can read the local state and key. Connector permissions govern calls through Mau. Use separate OS or sandbox boundaries for untrusted processes.
 
 ## Operator configuration
 
@@ -37,7 +47,7 @@ Add the following optional block to Mau's private options file (all values are e
 - The browser starts consent with the owner's Access sign-in, like every other console request; it sends no bearer token. It saves only the scoped browser-binding cookie and its existing Mau session; OAuth credentials remain in the connector service.
 - Start with explicit read-only provider scopes for the first live check. Do not inherit a provider's broad defaults without reviewing them. Existing Muse, ChatGPT or Codex authorizations are not transferable to Mau.
 
-Without this block the API reports `configured: false`; the UI shows setup is required and has no fake consent button. No KMS, provider application or account authorization is provisioned by adding the frontend.
+On hosted deployments without this block the API reports `configured: false`; the UI shows setup is required and has no fake consent button. No KMS, provider application or account authorization is provisioned by adding the frontend.
 
 ### Google application setup
 
@@ -287,4 +297,10 @@ grantable (`POST …/connect` with `{ "operations": [...] }`). In scheduled work
 refused. A server without the policy API shows what it enforces, read-only. Messaging channels live in 设置 → 消息渠道,
 which reuses Router's channel setup flow; deleted environments are omitted without modifying their records.
 
-Gmail's first release displays read access, unavailable write actions and disabled background sync as status rows. These are not editable permission switches. Unconfigured applications are marked Coming soon and have no authorization button. Account connection status is distinct from successful business API execution. The catalog does not synthesize connected accounts, email addresses or background permissions.
+Account connection status is distinct from successful business API execution. The catalog does not synthesize connected accounts, email addresses or background permissions.
+
+## Multiple shell accounts
+
+Use `mau-mail accounts`, `gws accounts` or `lark-cli accounts` in the partner's shell. Put `--account <id|email>` before the first subcommand. A single account is selected automatically. For local mail use `mau-mail --account <id> search --unread`, `mau-mail read <ref>`, `mau-mail reply <ref> --stdin` or `mau-mail --account <id> send --to <recipient> --subject <subject> --stdin`. A reference from search includes the mailbox ID. Send and reply both use the account's normal approval settings.
+
+The native Host adds wrapper commands only to its own process tree and uses its bound loopback port. The partner process still runs with the local user's OS permissions. Mail credentials and the signing key stay with Mau.

@@ -13,7 +13,7 @@ import type { SandboxFiles } from "./browser-relay.js";
  */
 const RELAY_CLIENT = "/opt/agent-host/node_modules/@olorinm/agent-host/dist/service/relay-cli.js";
 const MARKER = "Installed by Mau";
-const COMMANDS = ["gws", "lark-cli", "agent-browser"];
+const COMMANDS = ["gws", "lark-cli", "agent-browser", "mau-mail"];
 /** Installed in every environment: it also opens the pages the environment serves, which needs no connection. */
 const ALWAYS = ["agent-browser"];
 

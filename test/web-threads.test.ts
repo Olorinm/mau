@@ -1730,7 +1730,7 @@ it.skipIf(!built)("unifies failed-attachment blocking, thread stop/withdraw, sla
   expect(errors).toEqual([]);
 }, 60_000);
 
-it.skipIf(!built)("steers text, keeps uncertain delivery out of drafts, restores refusals and queues behind B", async () => {
+it.skipIf(!built)("retries a steer with the same key, preserves the new draft and queues behind B", async () => {
   const f = await partnersFixture(cleanup, { webRoot }), end = f.hold(), agent = f.agent.id;
   const thread = await f.mau.partners.open("@alice:example.test", agent, "第一轮", "first");
   const a = await f.turnOf(agent);
@@ -1745,40 +1745,25 @@ it.skipIf(!built)("steers text, keeps uncertain delivery out of drafts, restores
   await see.poll(() => f.steers).toEqual([{ runId: a.runId, input: "这条补充给当前任务" }]);
   await see(panel.locator("article.from-user").last()).toContainText("这条补充给当前任务");
   const route = "**/chats/obs*/turns/*/steer";
-  const warning = page.getByText("补充是否送达尚未确认，请先核对话题", { exact: true });
-  for (const [error, next] of [["steer_outcome_unknown", ""], ["steer_failed", "新草稿"]] as const) {
-    const pending = page.waitForRequest(route);
-    const release = Promise.withResolvers<void>();
-    await page.route(route, async request => {
-      await release.promise;
-      await request.fulfill({ status: 503, json: { error } });
-    }, { times: 1 });
-    await send("回执未知的补充");
-    await pending;
-    if (next) await input.fill(next);
-    release.resolve();
-    await see(warning).toBeVisible();
-    await see(input).toHaveValue(next);
-    await see(panel.getByText("排队中", { exact: true })).toHaveCount(0);
-    await page.locator('.toast[data-kind="error"] .toast-close').click();
-    await see(warning).toHaveCount(0);
-  }
-  let calls = 0;
+  const keys: string[] = [];
   await page.route(route, async request => {
-    ++calls;
-    await request.fulfill({ status: 409, json: { error: "steer_busy" } });
+    keys.push(request.request().postDataJSON().idempotencyKey);
+    if (keys.length === 1) return request.fulfill({ status: 503, json: { error: "request_timeout" } });
+    await request.continue();
   });
-  const original = "  不要自动重发  ";
-  await send(original);
-  await see.poll(() => calls).toBe(1);
-  await see(input).toHaveValue(original);
-  await page.locator('.toast[data-kind="error"] .toast-close').click();
+  await send("回执未知的补充");
+  await see.poll(() => keys.length).toBe(1);
+  await input.fill("新草稿");
+  await see.poll(() => f.steers.length).toBe(2);
+  expect(keys).toEqual([expect.any(String), keys[0]]);
+  await see(input).toHaveValue("新草稿");
+  await see(panel.locator("article.from-user").filter({ hasText: "回执未知的补充" })).toHaveCount(1);
   await page.unroute(route);
   await f.reply(agent, thread.id, "第二轮", "b");
   await see(panel.getByText("排队中", { exact: true })).toBeVisible();
   await send("第三轮");
   await see(panel.getByText("排队中", { exact: true })).toHaveCount(2);
-  expect(f.steers).toHaveLength(1);
+  expect(f.steers).toHaveLength(2);
   await panel.getByRole("button", { name: "停止运行", exact: true }).click();
   const b = await f.turnOf(agent, 1);
   expect(b.text).toBe("第二轮");

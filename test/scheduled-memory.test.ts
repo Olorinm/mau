@@ -32,6 +32,8 @@ function fixture() {
         byRequest.set(key, { request: JSON.stringify(body), run });
         if (lose) { lose = false; throw new Error("response_lost"); } return run;
       }
+      const known = [...byRequest.values()].find(item => path === "/v1/runs/" + item.run.id);
+      if (known) return known.run;
       if (path.endsWith("/calls")) return { calls };
       if (path.endsWith("/result")) { results.push(options.body.result); return {}; }
       throw new Error(`unexpected_request:${path}`);
@@ -46,7 +48,12 @@ function fixture() {
   };
   const current = reopen();
   const path = join(directory, createHash("sha256").update(JSON.stringify([owner, agentId])).digest("hex"), "MEMORY.md");
-  return { ...current, reopen, requests, results, path, lose: () => { lose = true; }, setCalls: (input: any[]) => { calls = input; } };
+  return { ...current, reopen, requests, results, path,
+    finish: async (id: string, compacted = false) => {
+      const entry = [...byRequest.values()].find(v => v.run.id === id)!;
+      Object.assign(entry.run, { status: "completed", compacted });
+      await current.host.get(id);
+    }, lose: () => { lose = true; }, setCalls: (input: any[]) => { calls = input; } };
 }
 const request = (event: string, sessionId = "schedule-session") => ({
   sessionId, runtimeId: "native", instructions: "Stable role", input: "", requestKey: `request-${event}`, admission: schedule(event),
@@ -62,7 +69,7 @@ it("puts fresh screened memory in the native scheduled tool output without chang
   const definitions = JSON.stringify(f.partner.definitions), before = readFileSync(f.path);
   await f.host.connect(); await f.host.start(request("first"));
   const body = f.requests[0], output = JSON.parse(body.toolOutput.output), memory = view(body);
-  expect(body.input).toBe(""); expect(body.instructions).toBe("Stable role"); expect(body.tools).toBeUndefined();
+  expect(body.input).toBe(""); expect(body.instructions).toBe("Stable role"); expect(body.tools).toEqual(f.partner.definitions);
   expect(body.toolOutput).toMatchObject({ namespace: "mau", name: "proactive_work", retain: false });
   expect(output).toMatchObject({ source: { kind: "schedule", reference: "first" }, message: "Check today's relevant mail." });
   expect(memory).toMatchObject({ mode: "read_only", usage: { used: 25, limit: 4000 }, blocked: 0, overCapacity: false });
@@ -92,7 +99,7 @@ it("keeps an owner conversation's frozen memory but supplies current read-only p
   const original = f.requests[0]; f.memory.mutate(owner, agentId, { action: "replace", old_text: "Original preference.", content: "Current preference." });
   const scheduled = await f.host.start(request("next", "owner-main")), body = f.requests[1];
   expect(body.instructions).toBe(original.instructions); expect(body.instructions).toContain("Original preference.");
-  expect(body.tools).toBeUndefined(); expect(view(body).text).toContain("Current preference.");
+  expect(body.tools).toEqual(f.partner.definitions); expect(view(body).text).toContain("Current preference.");
   const execute = vi.spyOn(f.partner, "execute");
   f.setCalls([{ id: "write-attempt", runId: scheduled.id, kind: "tool", name: "memory", status: "pending",
     deadlineAt: new Date(Date.now() + 60_000).toISOString(), input: { action: "add", content: "Scheduled mutation" } }]);
@@ -144,4 +151,36 @@ it("uses complete per-turn context for text turns and excludes disabled or misma
   const disabled = new NativePartnerTools(owner, agentId, noPartners, f.memory, {} as ProactiveWork, false);
   expect(disabled.scheduledContext(schedule("disabled"))).toBeUndefined();
   await expect(f.host.start({ ...request("foreign"), admission: { ...schedule("foreign"), owner: "bob" } })).rejects.toThrow("business_run_admission_invalid");
+});
+
+it("refreshes complete screened memory only when stale, cleared or compacted, and never echoes a writer", async () => {
+  const f = fixture();
+  await f.host.connect();
+  const start = (event: string, mode?: "compact") => f.host.start({ sessionId: "owner-main", runtimeId: "native", instructions: "Role",
+    input: "Hello", requestKey: event, admission: ownerAdmission, ...(mode && { mode }) });
+  f.memory.mutate(owner, agentId, { action: "add", content: "Initial." });
+  await f.finish((await start("one")).id);
+  const frozen = f.requests[0].instructions;
+  f.memory.mutate(owner, agentId, { action: "add", content: "Another session." });
+  const second = await start("two");
+  expect(f.requests[1].instructions).toBe(frozen);
+  expect(f.requests[1].context.currentMemory).toContain("Initial.");
+  expect(f.requests[1].context.currentMemory).toContain("Another session.");
+  f.setCalls([{ id: "write", runId: second.id, kind: "tool", name: "memory", status: "pending", deadlineAt: null,
+    input: { action: "add", content: "Written here." } }]);
+  await f.host.calls(second.id);
+  expect(f.memory.read(owner, agentId).entries).toContain("Written here.");
+  expect((await start("two")).id).toBe(second.id);
+  f.requests.pop(); // Identical retry after the memory write.
+  await f.finish(second.id);
+  await f.finish((await start("three")).id, true);
+  expect(f.requests[2].context?.currentMemory).toBeUndefined();
+  await f.finish((await start("four")).id);
+  expect(f.requests[3].context.currentMemory).toContain("Written here.");
+  await f.finish((await start("five", "compact")).id);
+  await f.finish((await start("six")).id);
+  expect(f.requests[5].context.currentMemory).toContain("Written here.");
+  writeFileSync(f.path, "");
+  await start("seven");
+  expect(f.requests[6].context.currentMemory).toContain("(empty)");
 });

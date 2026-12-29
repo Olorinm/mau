@@ -92,7 +92,7 @@ it("a Codex partner recruits a Claude partner into its environment; the message 
   expect(work.body.toolOutput).toBeUndefined();
   expect(work.body.input).toBe(JSON.stringify({ from: { partner: "helper" }, ...incoming(record) }));
   expect(work.body.settings).toEqual({ model: "claude-small" });
-  expect(work.body.tools.map((tool: { name: string }) => tool.name)).toEqual(["partners", "threads", "memory", "session_search", "proactive_work"]);
+  expect(work.body.tools.map((tool: { name: string }) => tool.name)).toEqual(["partners", "threads", "memory", "session_search", "proactive_work", "apps"]);
   expect(work.body.instructions).toContain("Name: writer\nDuty: Writes the weekly letter"); expect(work.body.instructions).not.toContain("<MEMORY.md>");
   expect(f.store(store => store.get<{ inputRole: string }>("business_turn_inputs", `${writer.id}:${operationId}:${work.runId}`))).toMatchObject({ inputRole: "tool" });
   // The result returns to the recruiter on its own kernel. What the partner's turn was submitted with stays on the message record.

@@ -28,7 +28,7 @@ for (const engine of [chromium, webkit]) {
       const { f, agentId, page, errors } = await setup(engine);
       const targetSessionId = (await f.service.runtime(agentId)).extension!.sessions!.openOwnerConversation().sessionId;
       expect((await f.api("/proactive", { agentId, targetSessionId, name: "月报", goal: "汇总本月进展",
-        mode: "conversational", timeZone: "Asia/Shanghai", schedule: { type: "monthly", day: 1, at: "09:00" } })).status).toBe(201);
+        timeZone: "Asia/Shanghai", schedule: { type: "monthly", day: 1, at: "09:00" } })).status).toBe(201);
       await page.goto(f.base);
       await page.locator('.app-switch-item[data-id="schedules"]').click();
       const editor = page.locator(".mau-schedule-editor");
@@ -93,7 +93,7 @@ for (const engine of [chromium, webkit]) {
 it.skipIf(!built)("manages schedules across the task page, partner profile, conversation and thread", async () => {
   const { f, agentId, page, errors, partner } = await setup();
   f.respond(async () => "今天没有异常。");
-  const other = await f.api("/proactive", { agentId, name: "Wrong target", goal: "Report", mode: "conversational",
+  const other = await f.api("/proactive", { agentId, name: "Wrong target", goal: "Report",
     targetSessionId: "not-an-owner-session", timeZone: "Asia/Shanghai", schedule: { type: "daily", at: "09:00" } });
   expect(other).toMatchObject({ status: 403, data: { error: "invalid_schedule_target" } });
   expect(f.mau.proactive.list(alice)).toEqual([]);
@@ -126,7 +126,7 @@ it.skipIf(!built)("manages schedules across the task page, partner profile, conv
   await button(editor, "保存").click();
   await see(card).toContainText("今日晨报");
   const target = (await f.service.runtime(agentId)).extension!.sessions!.openOwnerConversation().sessionId;
-  expect(f.mau.proactive.list(alice)).toMatchObject([{ agentId, targetSessionId: target, status: "active", mode: "conversational" }]);
+  expect(f.mau.proactive.list(alice)).toMatchObject([{ agentId, targetSessionId: target, status: "active" }]);
   await more.click();
   await see(page.getByRole("menuitem")).toHaveText(["暂停", "立即运行", "删除"]);
   await menuItem("暂停").click();
@@ -205,7 +205,7 @@ it.skipIf(!built)("filters and searches task groups across themes and screen siz
     { name: "检查订单", execution: { type: "direct", message: "核对未发货清单" }, status: "active" },
     { name: "每周总结", goal: "总结本周工作", status: "paused", schedule: { type: "weekly", weekday: 5, at: "17:00" } },
   ]) {
-    expect((await f.api("/proactive", { agentId, targetSessionId, mode: "conversational", timeZone: "Asia/Shanghai",
+    expect((await f.api("/proactive", { agentId, targetSessionId, timeZone: "Asia/Shanghai",
       schedule: { type: "daily", at: "09:00" }, ...input })).status).toBe(201);
   }
   await page.goto(f.base);

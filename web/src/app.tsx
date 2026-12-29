@@ -11,6 +11,7 @@ import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, PartnerAvatar, PartnerAvatarAppearanceProvider, useCompactLayout, useToast } from "@olorinm/agent-ui/app";
 import { useAvatarAppearance } from "./avatar";
 import { mauApi } from "./api/client";
+import { MiniAppScreen } from "./screens/mini-app";
 import { AppLauncher, AppMark, maxPinned, openApp, usePinnedApps } from "./screens/apps";
 import {
   bootSession,
@@ -81,7 +82,8 @@ export function App() {
     else if (oauth === "cancelled") toast({ kind: "info", title: t("connectors.oauthCancelled") });
   }, [t, toast]);
   // The owner's apps, from the deployment's app service when it has one; some of them stand among the destinations.
-  const apps = useQuery({ queryKey: ["apps", session?.owner], enabled: !!session, retry: false, staleTime: 60_000,
+  const appId = new URLSearchParams(location.search).get("app");
+  const apps = useQuery({ queryKey: ["apps", session?.owner], enabled: !!session && !appId, retry: false, staleTime: 15_000, refetchInterval: 30_000,
     queryFn: () => mauApi(session!.token).apps() });
   const appList = apps.data?.configured ? apps.data.data : [];
   const pins = usePinnedApps(appList);
@@ -127,6 +129,7 @@ export function App() {
     );
   if (!session) return null;
   const zh = language === "zh-CN";
+  if (appId) return <MiniAppScreen session={session} id={appId} zh={zh} />;
   const labels: Partial<Record<FrontendLabelKey, string>> = {
     back: "返回",
     loading: "加载中…",

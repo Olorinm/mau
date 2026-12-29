@@ -2,7 +2,10 @@
 import { loadServiceConfig } from "@agent-router/server";
 import { createMau, startFailure } from "./app.js";
 import { SelfUpdate } from "./cli/self-update.js";
-import { localLogin } from "./local-login.js";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { LocalMail } from "./local-mail.js";
+import { localOwner, localLogin } from "./local-login.js";
 import { demandServer } from "./cloud-demand.js";
 import { probeService, webBuild } from "./cli/restart-probe.js";
 
@@ -29,8 +32,12 @@ const restart = nativeRoot && (detached || process.platform === "darwin") && sup
     } else process.kill(supervisor, "SIGTERM");
   },
 } : undefined;
-const mau = createMau({ ...config, stateDir: process.env.MAU_STATE ?? "state/mau" }, optionsFile, authenticate ? { router: { authenticate } } : {},
-  { ...(updates ? { updates } : {}), ...(restart ? { restart } : {}), ...(process.env.MAU_WEB_ROOT ? { webRoot: process.env.MAU_WEB_ROOT } : {}), ...(authenticate ? { desktopProof: authenticate.desktopProof } : {}) });
+const stateDir = process.env.MAU_STATE ?? "state/mau";
+const settings = JSON.parse(readFileSync(optionsFile, "utf8"));
+const localMail = authenticate && !settings.connectorAccounts && !settings.connectedApps
+  ? await LocalMail.start(localOwner(config.serverName), join(stateDir, "local-mail")) : undefined;
+const mau = createMau({ ...config, stateDir }, optionsFile, authenticate ? { router: { authenticate } } : {},
+  { ...(localMail ? { localMail } : {}), ...(updates ? { updates } : {}), ...(restart ? { restart } : {}), ...(process.env.MAU_WEB_ROOT ? { webRoot: process.env.MAU_WEB_ROOT } : {}), ...(authenticate ? { desktopProof: authenticate.desktopProof } : {}) });
 const server = mau.app.listen(port, host);
 mau.attach(server);
 const control = process.env.MAU_DEMAND_TOKEN && !authenticate

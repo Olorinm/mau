@@ -252,7 +252,7 @@ export interface PartnersPort {
   agents(owner: string): Array<{ id: string; name: string; status: string }>;
   create(owner: string, name: string): Promise<{ id: string; name: string }>;
   sessions(owner: string, agentId: string): Promise<WorkSessions>;
-  steerThread?(owner: string, agentId: string, sessionId: string, turnId: string, text: string, key: string): Promise<"accepted" | "unsupported" | "busy" | "not-applied">;
+  steerThread?(owner: string, agentId: string, sessionId: string, turnId: string, text: string, key: string, attachmentSource?: string): Promise<"accepted" | "queued" | "unsupported" | "busy" | "not-applied">;
   conversations(agentId: string): Promise<Conversations | undefined>;
   threadLedger(owner: string, agentId: string): Conversations["ledger"] | undefined;
   threadActivity?(owner: string, agentId: string, id: string): boolean;
@@ -1059,12 +1059,12 @@ export class Partners {
     };
     remember("unconfirmed");
     // Kernel steering safety is enforced by Host capability negotiation (`_meta.steering.supported`), never hardcoded here.
-    if (!attachmentSource && running && turns.length === 1 && this.port.steerThread) {
+    if (running && this.port.steerThread) {
       try {
-        const outcome = await this.port.steerThread(owner, agentId, session, running.turnId, text, key);
-        if (outcome === "accepted") {
+        const outcome = await this.port.steerThread(owner, agentId, session, running.turnId, text, key, attachmentSource);
+        if (outcome === "accepted" || outcome === "queued") {
           this.sessions.said(session, text);
-          return remember("steered");
+          return remember(outcome === "queued" ? "queued" : "steered");
         }
       } catch (error) {
         if (error instanceof OutboundBlockedError) {

@@ -3,7 +3,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { readFileSync, statSync } from "node:fs";
 import { z } from "zod";
 import { signCallerToken } from "@olorinm/agent-connectors/issuer";
-import type { ReadPrincipal } from "@olorinm/agent-connectors/read-client";
+import { listConnectorTools, type ReadPrincipal } from "@olorinm/agent-connectors/read-client";
 
 /** Owner-admitted caller. Writes still return approval_required; only the owner's grant executes them.
  * MCP results repeat the outcome as text and structuredContent, so a 10 MB download is ~27 MB on the wire. */
@@ -62,8 +62,7 @@ export class ConnectorCallerClient {
   }
   async tools(principal: ReadPrincipal) {
     return this.session(principal, async (client, signal) => {
-      const result = await client.listTools({}, { signal });
-      if (result.nextCursor || result.tools.length > 300) throw new Error("connector_tool_catalog_invalid");
+      const result = await listConnectorTools(client, signal);
       return result.tools.filter(tool => tool.name !== "operation_status")
         .map(({ name, description, inputSchema, annotations }) => ({ name, description: description ?? "", inputSchema,
           risk: annotations?.readOnlyHint === true ? "read" as const : "write" as const }));

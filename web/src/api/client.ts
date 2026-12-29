@@ -96,16 +96,16 @@ export interface SessionUsage extends UsageSummary {
 export type LiveRound = import("./ledger").DiscussionRound & { members: (PartnerRef & { messageId: string })[] };
 export interface ThreadLink { agentId: string; sessionId: string; chatId: string; title?: string }
 export interface ThreadHit { id: string; agentId: string; title: string; archived?: boolean; hidden?: boolean }
-export type Schedule = { type: "interval"; minutes: number } | { type: "daily"; at: string }
+export type Schedule = { type: "once"; at: string } | { type: "interval"; minutes: number } | { type: "daily"; at: string }
   | { type: "weekly"; weekday: number; at: string } | { type: "monthly"; day: number; at: string };
-export type ScheduleSummary = { ruleId: string; status: "active" | "paused" | "authorization_required"; schedule: Schedule };
+export type ScheduleSummary = { ruleId: string; status: "active" | "paused" | "authorization_required" | "completed"; schedule: Schedule };
 export interface RuleInput {
   agentId: string; targetSessionId: string; name: string; goal: string; timeZone: string; schedule: Schedule;
   status: ScheduleSummary["status"]; notifications: "changes" | "always" | "none";
   session: { type: "rule" | "fresh" } | { type: "conversation"; sessionId: string; idleOnly: boolean };
   execution: { type: "agent" } | { type: "direct"; message: string };
   allowSessionSearch?: boolean; allowPartners?: "auto" | false | string[];
-  mode?: "structured" | "conversational";
+  maxRunsPerDay?: number;
 }
 export interface Rule extends RuleInput {
   id: string; version: number; owner: string; nextAt: string; activeRun?: string; createdAt: string; updatedAt: string;
@@ -154,6 +154,7 @@ export interface MemoryMutation {
 export type MemoryOperation = { action: "add"; content: string } | { action: "remove"; old_text: string } | { action: "replace"; old_text: string; content: string };
 /** An app the owner can open: `url` and `icon` are https addresses or paths of this origin. */
 export interface AppSummary { id: string; name: string; url: string; icon?: string }
+export type MailProvider = "gmail" | "netease";
 export interface ConnectorAccountState {
   state: "connected" | "authorization_required" | "authorization_pending" | "expired" | "disconnected" | "needs_setup" | "needs_attention";
   verification: "oauth" | "provider" | "none";
@@ -244,7 +245,11 @@ export function mauApi(token: string) {
     account: () => request<{ owner: string }>(mau + "/account", { token }),
     /** The owner's apps. `configured` is false while the deployment has no app service. */
     apps: () => request<{ configured: boolean; data: AppSummary[] }>(mau + "/apps", { token }),
-    connectorAccounts: () => request<{ configured: boolean; data: ConnectorAccount[] }>(mau + "/connector-accounts", { token, timeoutMs: 95_000 }),
+    bindMailbox: (body: { provider: MailProvider; email: string; password: string; replace?: string }) =>
+      request<{ id: string }>(mau + "/mailboxes", { token, body, timeoutMs: 75_000, replay: false }),
+    connectorGrant: (agentId: string, connection: string, enabled: boolean) =>
+      request<{ connections: string[] }>(mau + agent(agentId) + "/connectors/" + encodeURIComponent(connection), { token, method: "PUT", body: { enabled } }),
+    connectorAccounts: () => request<{ configured: boolean; localMail?: boolean; data: ConnectorAccount[] }>(mau + "/connector-accounts", { token, timeoutMs: 95_000 }),
     /** Unified 飞书 entry: give the Agent's Feishu chat app to the owner's Feishu connection (no second app or QR). */
     feishuApplication: (id: string, agentId: string) => request<ConnectorAccountState>(mau + "/connector-accounts/" + encodeURIComponent(id) + "/feishu-application", { token, body: { agentId }, timeoutMs: 150_000 }),
     connectorAccountAction: (id: string, action: "check" | "connect" | "complete" | "disconnect") => request<ConnectorAccountState>(mau + "/connector-accounts/" + encodeURIComponent(id) + "/" + action, { token, body: {}, credentials: "same-origin", timeoutMs: 150_000 }),

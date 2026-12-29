@@ -1,3 +1,5 @@
+import { miniAppTool, type MiniApps } from "./mini-apps.js";
+import { RouterError } from "@agent-router/server";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { PartnerTools } from "./business-tools.js";
@@ -18,12 +20,12 @@ export class NativePartnerTools implements PartnerTools {
   readonly definitions;
   constructor(private readonly owner: string, private readonly agentId: string, private readonly partners: Partners,
     private readonly facts: PartnerContext, private readonly proactive: ProactiveWork, private readonly enabled: boolean,
-    private readonly options: { history?: Pick<SessionHistory, "read" | "places" | "mentions"> & Partial<Pick<SessionHistory, "inventory">> } = {}) {
+    private readonly options: { miniApps?: MiniApps; history?: Pick<SessionHistory, "read" | "places" | "mentions"> & Partial<Pick<SessionHistory, "inventory">> } = {}) {
     this.definitions = enabled ? [
       ...collaborationTools,
-      { name: "memory", description: "Edit your private MEMORY.md (4000 characters). Replace stale entries and remove obsolete ones. Read for current contents. Saved changes appear in new sessions.", inputSchema: memoryToolSchema, timeoutMs: 10_000 },
+      { name: "memory", description: "Edit your private MEMORY.md (4000 characters). Replace stale entries and remove obsolete ones. Read for current contents. Other sessions receive changes on their next turn.", inputSchema: memoryToolSchema, timeoutMs: 10_000 },
       { name: "session_search", description: SESSION_SEARCH_DESCRIPTION, inputSchema: z.toJSONSchema(sessionQuery), timeoutMs: 10_000 },
-      proactiveTool,
+      proactiveTool, ...(options.miniApps ? [miniAppTool] : []),
     ] : [];
   }
   private mine(admission: RunAdmission) { return this.enabled && admission.owner === this.owner && admission.agentId === this.agentId; }
@@ -33,7 +35,17 @@ export class NativePartnerTools implements PartnerTools {
     const snapshot = this.facts.snapshot(this.owner, this.agentId, sessionKey);
     return snapshot.usage.used ? snapshot : undefined;
   }
+  liveMemory(admission: RunAdmission, sessionKey: string) {
+    if (!this.mine(admission) || admission.kind === "schedule") return;
+    const frozen = this.facts.snapshot(this.owner, this.agentId, sessionKey);
+    const { revision, text } = this.facts.liveContext(this.owner, this.agentId);
+    return { frozen: frozen.revision, revision, text };
+  }
   scheduleId(admission: RunAdmission) { return admission.kind === "schedule" ? this.partners.scheduleId(admission) : undefined; }
+  sourceCall(admission: RunAdmission, key: string, result?: unknown) {
+    const id = this.scheduleId(admission);
+    if (id) this.proactive.sourceCall(id, key, result);
+  }
   scheduledContext(admission: RunAdmission) {
     if (!this.mine(admission) || admission.kind !== "schedule") return undefined;
     return this.facts.scheduledContext(this.owner, this.agentId);
@@ -55,6 +67,11 @@ export class NativePartnerTools implements PartnerTools {
   observe(run: { id: string; status: string }) { if (this.enabled) this.partners.observe(this.agentId, run); }
   async execute(name: string, raw: unknown, admission: RunAdmission, callId: string, _runId?: string): Promise<unknown> {
     if (!this.mine(admission) || !scheduledTool(admission, name)) throw new Error("partner_tool_not_authorized");
+    if (name === "apps") {
+      if (admission.kind !== "owner" || !this.options.miniApps) throw new Error("partner_tool_not_authorized");
+      try { return await this.options.miniApps.execute(this.owner, this.agentId, raw); }
+      catch (error) { return { isError: true, error: error instanceof RouterError ? error.message : "app_request_failed" }; }
+    }
     if (name === "threads") return this.partners.executeThread(admission, raw);
     if (name === "partners") {
       return this.partners.execute(admission, raw, callId, _runId);
@@ -63,12 +80,12 @@ export class NativePartnerTools implements PartnerTools {
       if (admission.kind === "schedule") throw new Error("partner_tool_not_authorized");
       try {
         const input = memoryInput.parse(raw);
-        if (input.action === "read") return this.facts.read(this.owner, this.agentId);
+        if (input.action === "read") return this.facts.readScreened(this.owner, this.agentId);
         return this.facts.mutate(this.owner, this.agentId, input, { origin: admission.kind,
           source: this.partners.memorySource(admission) });
       } catch (error) {
         if (error instanceof MemoryError) {
-          let live: unknown; try { live = this.facts.read(this.owner, this.agentId).entries; } catch { /* Preserve the original fail-closed error. */ }
+          let live: unknown; try { live = this.facts.readScreened(this.owner, this.agentId).entries; } catch { /* Preserve the original fail-closed error. */ }
           return { isError: true, error: error.message, ...error.details, ...(live ? { entries: live } : {}) };
         }
         if (error instanceof z.ZodError) return { isError: true, error: "memory_invalid_input", issues: error.issues };
@@ -126,7 +143,15 @@ export class NativePartnerTools implements PartnerTools {
         ...(known.get(place.session)?.archived && { archived: true }), ...(known.get(place.session)?.hidden && { hidden: true }) })) };
     }
     if (name !== "proactive_work") throw new Error("partner_tool_unknown");
+    if (admission.kind === "schedule" && !z.object({ action: z.literal("quiet") }).strict().safeParse(raw).success)
+      throw new Error("partner_tool_not_authorized");
     const input = proactiveInput.parse(raw);
+    if (input.action === "quiet") {
+      const id = this.scheduleId(admission);
+      if (!id || Object.keys(input).length !== 1) throw new Error("scheduled_run_required");
+      return this.proactive.quiet(admission, id);
+    }
+    if (admission.kind === "schedule") throw new Error("partner_tool_not_authorized");
     if (admission.kind !== "owner" && !["list", "runs"].includes(input.action)) throw new Error("proactive_owner_admission_required");
     if (input.action === "list") {
       const waiting = this.proactive.proposals(this.owner, this.agentId).map(awaitingOwner);
@@ -136,12 +161,12 @@ export class NativePartnerTools implements PartnerTools {
     const proposed = (result: ProactiveRule | RuleProposal) => "kind" in result ? awaitingOwner(result) : result;
     if (input.action === "create") {
       if (!input.rule) throw new Error("rule_required");
-      if (!input.rule.schedule && !input.rule.preset) return { status: "time_required",
+      if (!input.rule.schedule) return { status: "time_required",
         instruction: "Ask for the missing timing once with the native question card. Create after the owner answers." };
-      const rule = { ...input.rule, mode: input.rule.mode ?? (input.rule.preset || input.rule.precheck ? "structured" : "conversational") };
+      const rule = { ...input.rule };
       if (input.rule.status === "active") {
         const targetSessionId = await this.partners.ownerTarget(admission);
-        const session = rule.session ?? (rule.mode === "conversational" && targetSessionId.startsWith("ps-")
+        const session = rule.session ?? (targetSessionId.startsWith("ps-")
           ? { type: "conversation", sessionId: targetSessionId, idleOnly: true } : undefined);
         return this.proactive.save(this.owner, { ...rule, agentId: this.agentId, targetSessionId, session });
       }

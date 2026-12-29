@@ -42,7 +42,9 @@ export interface PartnerAuthority {
 export interface PartnerTools {
   definitions: NonNullable<Parameters<HostPort["start"]>[0]["tools"]>;
   context(admission: RunAdmission, input: string, sessionKey?: string): unknown;
+  sourceCall?(admission: RunAdmission, key: string, result?: unknown): void;
   scheduleId?(admission: RunAdmission): string | undefined;
+  liveMemory?(admission: RunAdmission, sessionKey: string): { frozen: string; revision: string; text: string } | undefined;
   scheduledContext?(admission: RunAdmission): ScheduledMemoryContext | undefined;
   /**
    * Roster changes and session continuation. `tools` names the session's original product tools.
@@ -199,6 +201,8 @@ export class BusinessHost extends SandboxHost {
       const receiptKey = `${this.scope}:${record.runId}:${record.callId}`;
       const receipt = this.store.get<{ hash: string }>("business_call_receipts", receiptKey);
       if (receipt) this.store.set("business_call_receipts", receiptKey, { hash: receipt.hash, result: value });
+      const origin = this.store.get<{ admission?: RunAdmission }>("business_runs", `${this.scope}:${record.runId}`)?.admission;
+      if (origin?.kind === "schedule") this.partner?.sourceCall?.(origin, receiptKey, value);
       await this.deliver(record.runId, record.callId, value, true);
     });
   }
@@ -213,19 +217,14 @@ export class BusinessHost extends SandboxHost {
     const sessionKey = `${this.scope}:${input.sessionId}`;
     const partnerTurn = admission && this.partner?.authority?.(admission);
     const catalog = () => {
-      // A partner's message opens the same session an owner's message would: the whole catalog. Calls stay bound to the run's grants.
       const granted = (kind: "feishu" | "connectedApps") => admission &&
-        (admission.kind === "owner" && !admission.toolGrants || Boolean(partnerTurn) || Boolean(admission.toolGrants?.[kind]));
-      const proposed = [...(granted("feishu") && this.bot ? [feishuDefinition] : []),
-        // The employee's first session can predate an assignment. Register its stable tool and resolve access on each call.
+        (admission.kind === "schedule" || admission.kind === "owner" && !admission.toolGrants || Boolean(partnerTurn) || Boolean(admission.toolGrants?.[kind]));
+      // A partner's message opens the same session an owner's message would: the whole catalog. Calls stay bound to the run's grants.
+      const proposed = [
+        ...(granted("feishu") && this.bot ? [feishuDefinition] : []),
         ...(granted("connectedApps") && this.appReader ? [connectedAppDefinition] : []),
-        ...(admission ? (this.partner?.definitions ?? []).filter(tool => scheduledTool(admission, tool.name)).map(tool => {
-          if (admission.kind !== "schedule" || tool.name !== "partners") return tool;
-          const schema = tool.inputSchema as { properties: Record<string, unknown> };
-          const { roster, message, discuss } = schema.properties;
-          return { ...tool, description: "Consult permitted colleagues. Choose roster, message or discuss. End the turn after sending.",
-            inputSchema: { ...schema, properties: { roster, message, discuss } } };
-        }) : [])];
+        ...(admission ? this.partner?.definitions ?? [] : []),
+      ];
       return proposed;
     };
     const instructionsFor = (added: ReturnType<typeof catalog>) => {
@@ -238,6 +237,10 @@ export class BusinessHost extends SandboxHost {
       const instructions = instructionsFor(added);
       // Admission is consumed here; native model input cannot grant itself access.
       const scheduledMemory = admission?.kind === "schedule" ? this.partner?.scheduledContext?.(admission) : undefined;
+      const memory = admission && this.partner?.liveMemory?.(admission, sessionKey);
+      const last = this.store.get<{ revision?: string; refresh?: boolean }>("business_memory_delivery", sessionKey);
+      if (memory && mode !== "compact" && (last?.refresh || (last?.revision ?? memory.frozen) !== memory.revision))
+        told = { ...told, currentMemory: memory.text };
       let toolOutput = request.toolOutput;
       if (scheduledMemory && toolOutput) {
         let original = toolOutput.output;
@@ -256,7 +259,7 @@ export class BusinessHost extends SandboxHost {
         instructions, ...(added.length ? { tools: [...(request.tools ?? []), ...added] } : {}),
         ...(toolOutput ? { toolOutput } : {}),
         ...(Object.keys(extra).length ? { context: { ...base, ...extra } } : {}) };
-      return { hash, request: forwarded, sessionKey, added,
+      return { hash, request: forwarded, sessionKey, added, memoryRevision: memory?.revision ?? scheduledMemory?.revision,
         ...(admission ? { admission } : {}) };
     };
     let selected = requestId ? this.store.get<ReturnType<typeof prepare>>("business_run_requests", requestId) : undefined;
@@ -275,7 +278,7 @@ export class BusinessHost extends SandboxHost {
     const run = await this.submit(request.files?.length ? { ...selected.request, files: request.files } : selected.request);
     this.saveGrant(run.id, selected.admission);
     // Only an owner's turn has a human's input. Delivered input is a tool output, or text for a runtime that takes no tool output.
-    this.store.set("business_turn_inputs", `${this.scope}:${run.id}`, { sessionKey, sessionId: input.sessionId,
+    this.store.set("business_turn_inputs", `${this.scope}:${run.id}`, { sessionKey, memoryRevision: selected.memoryRevision, mode, sessionId: input.sessionId,
       input: input.toolOutput ? JSON.stringify(input.toolOutput) : input.input, inputRole: delivered(selected.admission, input.toolOutput) ? "tool" : "user" });
     await this.observed(run);
     return run;
@@ -283,11 +286,11 @@ export class BusinessHost extends SandboxHost {
   override async findRun(runtimeId: string, requestKey: string) {
     const run = await super.findRun(runtimeId, requestKey);
     if (run) {
-      const pending = this.store.get<{ request: { sessionId: string; input: string; instructions: string; toolOutput?: unknown }; sessionKey: string; added: unknown; admission?: RunAdmission }>(
+      const pending = this.store.get<{ memoryRevision?: string; request: { mode?: string; sessionId: string; input: string; instructions: string; toolOutput?: unknown }; sessionKey: string; added: unknown; admission?: RunAdmission }>(
         "business_run_requests", `${this.scope}:${runtimeId}:${requestKey}`);
       if (pending) {
         if (run.runtimeId !== runtimeId || run.sessionId !== pending.request.sessionId) throw new RouterError("business_run_scope_mismatch", 409);
-        this.store.set("business_turn_inputs", `${this.scope}:${run.id}`, { sessionKey: pending.sessionKey, sessionId: pending.request.sessionId,
+        this.store.set("business_turn_inputs", `${this.scope}:${run.id}`, { memoryRevision: pending.memoryRevision, mode: pending.request.mode, sessionKey: pending.sessionKey, sessionId: pending.request.sessionId,
           input: pending.request.toolOutput ? JSON.stringify(pending.request.toolOutput) : pending.request.input, inputRole: delivered(pending.admission, pending.request.toolOutput) ? "tool" : "user" });
         this.saveGrant(run.id, pending.admission);
         await this.observed(run);
@@ -324,14 +327,27 @@ export class BusinessHost extends SandboxHost {
     this.observeCompleted(run);
   }
   private observeCompleted(run: Awaited<ReturnType<HostPort["get"]>>) {
-    if (!this.completed || run.status === "running") return;
+    if (run.status === "running") return;
     const key = `${this.scope}:${run.id}`;
     const grant = this.store.get<{ admission?: RunAdmission }>("business_runs", key);
-    const turn = this.store.get<{ sessionKey: string; sessionId: string; input: string; inputRole?: "user" | "tool" }>("business_turn_inputs", key);
+    const turn = this.store.get<{ memoryRevision?: string; mode?: string; sessionKey: string; sessionId: string; input: string; inputRole?: "user" | "tool" }>("business_turn_inputs", key);
     if (!grant?.admission || !turn || this.store.get("business_turn_observed", key)) return;
+    // A retry reuses the journaled snapshot. Only acknowledge a delivered turn, once.
+    const { memoryRevision, mode, ...observed } = turn;
+    // Rediscovering a run restores its original inputs. The writer's later revision belongs to the run.
+    const revision = this.store.get<string>("business_memory_writes", key) ?? memoryRevision;
+    if (!this.store.get("business_memory_observed", key)) this.store.transaction(() => {
+      if ((run as { compacted?: boolean }).compacted || (mode === "compact" && run.status === "completed"))
+        this.store.set("business_memory_delivery", turn.sessionKey, { refresh: true });
+      else if (revision && run.status === "completed" && !run.outcome?.outcomeUnknown)
+        this.store.set("business_memory_delivery", turn.sessionKey, { revision });
+      this.store.delete("business_memory_writes", key);
+      this.store.set("business_memory_observed", key, true);
+    });
+    if (!this.completed) return;
     // The observer only enqueues local work; no model or remote calls on the foreground path.
     try {
-      this.completed({ ...turn, outcome:run.outcome?.outcomeUnknown?"unknown":run.status, admission: grant.admission, runId: run.id, answer: run.answer,
+      this.completed({ ...observed, outcome:run.outcome?.outcomeUnknown?"unknown":run.status, admission: grant.admission, runId: run.id, answer: run.answer,
         ...(typeof run.createdAt === "string" && { createdAt: Date.parse(run.createdAt) }),
         ...(typeof run.finishedAt === "string" && { finishedAt: Date.parse(run.finishedAt) }) });
       this.store.set("business_turn_observed", key, true);
@@ -406,10 +422,12 @@ export class BusinessHost extends SandboxHost {
             if (call.deadlineAt !== null && !(Date.parse(call.deadlineAt) > Date.now())) throw new Error("business_tool_not_authorized");
             const scheduleKey = this.partner?.scheduleId?.(admission);
             const count = scheduleKey ? this.store.get<number>("schedule_calls", scheduleKey) ?? 0 : grant.count;
-            if (admission.maxToolCalls !== undefined && count >= admission.maxToolCalls) throw new Error("business_tool_budget_exhausted");
+            const quiet = admission.kind === "schedule" && call.name === "proactive_work" &&
+              z.object({ action: z.literal("quiet") }).strict().safeParse(call.input).success;
+            if (!quiet && admission.maxToolCalls !== undefined && count >= admission.maxToolCalls) throw new Error("business_tool_budget_exhausted");
             this.store.transaction(() => {
-              if (scheduleKey) this.store.set("schedule_calls", scheduleKey, count + 1);
-              else if (admission.maxToolCalls !== undefined) this.store.set("business_runs", grantKey, { ...grant, count: count + 1 });
+              if (!quiet && scheduleKey) this.store.set("schedule_calls", scheduleKey, count + 1);
+              else if (!quiet && admission.maxToolCalls !== undefined) this.store.set("business_runs", grantKey, { ...grant, count: count + 1 });
               this.store.set("business_call_receipts", receiptKey, { hash });
             });
             if (productTool) {
@@ -423,11 +441,23 @@ export class BusinessHost extends SandboxHost {
                 result = text ? { text: text.slice(textOffset, end), ...(end < text.length && { nextOffset: end }) }
                   : { isError: true, error: "result_not_found" };
               } else result = await this.partner!.execute(call.name, call.input, admission, call.id, id);
+              if (call.name === "memory" && result && typeof result === "object" && "done" in result && result.done) {
+                const turn = this.store.get<{ sessionKey: string }>("business_turn_inputs", grantKey);
+                const own = turn && this.partner?.liveMemory?.(admission, turn.sessionKey);
+                if (own) this.store.set("business_memory_writes", grantKey, own.revision);
+              }
               delivered = () => this.partner?.delivered?.(call.name, admission, call.id);
             } else if (call.name === connectedAppDefinition.name) {
               const parsed = connectedAppInput.safeParse(call.input);
               if (!this.appReader || !parsed.success) throw new Error("business_tool_not_authorized");
-              result = await this.connectedApp(parsed.data, admission, call);
+              const tracked = admission.kind === "schedule" && parsed.data.action === "call";
+              if (tracked) this.partner?.sourceCall?.(admission, receiptKey);
+              try { result = await this.connectedApp(parsed.data, admission, call); }
+              catch (error) {
+                if (tracked) this.partner?.sourceCall?.(admission, receiptKey, error);
+                throw error;
+              }
+              if (tracked && result !== WAITING) this.partner?.sourceCall?.(admission, receiptKey, result);
             } else {
               const parsed = feishuInput.safeParse(call.input);
               if (!this.bot || !parsed.success) throw new Error("invalid_business_arguments");
@@ -518,6 +548,7 @@ export class BusinessHost extends SandboxHost {
     const read = (value: z.infer<typeof connectedAppInput>) => options ? this.appReader!(value, scope, options)
       : scope ? this.appReader!(value, scope) : this.appReader!(value);
     const unavailable = blocked.map(connection => ({ connection, reason: OWNER_PRIVATE_ONLY }));
+    if (input.action === "accounts") return read(input);
     if (input.action === "tools") {
       const catalog = blocked.length && !connections.length ? { status: "completed", tools: [] } : agentCatalog(await read(input), browser);
       if (!catalog || typeof catalog !== "object" || Array.isArray(catalog)) return catalog;

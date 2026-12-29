@@ -164,7 +164,7 @@ it("runs the owner's turn at the computer as text only, without Mau's Host, and 
   f.respond(() => "Hello.");
   await f.say(f.agent.id, "Hi");
   const own = await f.turnOf(f.agent.id);
-  expect(own.body.tools.map((tool: { name: string }) => tool.name)).toEqual(["channel", "partners", "threads", "memory", "session_search", "proactive_work"]);
+  expect(own.body.tools.map((tool: { name: string }) => tool.name)).toEqual(["channel", "partners", "threads", "memory", "session_search", "proactive_work", "apps"]);
   expect(own.body.instructions).toContain("Work carefully.");
 }, 60_000);
 

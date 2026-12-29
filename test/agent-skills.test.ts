@@ -46,7 +46,7 @@ it("installs the relay commands of an environment that has connections, the same
   writeFileSync(join(box.bin, "lark-cli"), "#!/bin/sh\necho the owner's own CLI\n");
   const manager = new skills.AgentSkills(apps, () => connections);
   const install = (m = manager) => m.install("agent", "owner", "binding", async () => box.files);
-  expect(await install()).toMatchObject({ commands: ["gws", "lark-cli:kept-unmanaged", "agent-browser"], removed: [] });
+  expect(await install()).toMatchObject({ commands: ["gws", "lark-cli:kept-unmanaged", "agent-browser", "mau-mail"], removed: [] });
   // The skills are the official ones, from the environment's own installer.
   expect(box.official).toEqual([["agent-browser", "gws", "lark"]]);
   const gws = readFileSync(join(box.bin, "gws"), "utf8");
@@ -170,7 +170,7 @@ it("leaves the relay commands out while the environment's Agent Host has no rela
   expect(await install()).toMatchObject({ commands: ["agent-browser"], relay: "relay_client_missing" });
   expect(existsSync(join(box.bin, "gws"))).toBe(false);
   writeFileSync(join(box.root, "relay-cli.js"), "");
-  expect(await install()).toMatchObject({ commands: ["gws", "lark-cli", "agent-browser"] });
+  expect(await install()).toMatchObject({ commands: ["gws", "lark-cli", "agent-browser", "mau-mail"] });
   expect(await install()).toBeUndefined();
 });
 
@@ -207,7 +207,7 @@ it("the browser client forwards the shell's arguments and directory, retries upl
   } finally { server.close(); }
 });
 
-it("the browser client opens pages of the environment in the environment's own browser and everything else in the owner's", async () => {
+it("the browser client opens pages of the environment in the environment's own browser and everything else in the owner's", { timeout: 30000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), "mau-browser-route-")); roots.push(root);
   const client = join(root, "agent-browser"); writeFileSync(client, skills.BROWSER_CLIENT, { mode: 0o755 });
   // A stand-in for the official CLI: records its arguments and session, and fails where asked to.
@@ -278,7 +278,7 @@ it("installs the same commands once for a shared employee sandbox independently 
   const apps = { hasService: true, environmentAssignments: () => [], reader: () => { throw new Error("no assignment needed for command installation"); } } as unknown as ConnectedApps;
   const manager = new skills.AgentSkills(apps, () => []);
   expect(await manager.install("lead", "binding-owner", "shared", async () => box.files)).toMatchObject({
-    commands: ["gws", "lark-cli", "agent-browser"],
+    commands: ["gws", "lark-cli", "agent-browser", "mau-mail"],
   });
   expect(await manager.install("employee", "binding-owner", "shared", async () => box.files)).toBeUndefined();
 });

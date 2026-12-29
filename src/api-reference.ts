@@ -6,6 +6,8 @@ import { guideAction } from "./onboarding.js";
 import { z } from "zod";
 import { agentProfileName, routerApiReference, routerRouteScope } from "@agent-router/server";
 import { connectInputSchema, policySettingsSchema, siteAccessInputSchema } from "./connector-accounts.js";
+import { mailboxInput } from "./mail-transport.js";
+import { appCall } from "./mini-apps.js";
 import { connectorAssignmentInput } from "./connected-apps.js";
 import { dutySchema, permissionModeSchema } from "./environments.js";
 import { modelSelectionInput } from "./model-settings.js";
@@ -40,6 +42,8 @@ export const apiInput = {
   historyImport: z.object({ sessionId: z.string().min(1).max(160), cursor: z.string().max(10000).optional() }).strict(),
   skillState: z.object({ path: z.string().min(1).max(4096), enabled: z.boolean() }).strict(),
   sessionMemoryMode: z.object({ mode: z.enum(["enabled", "disabled"]) }).strict(),
+  mailbox: mailboxInput.extend({ replace: z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/).optional() }),
+  connectorGrant: z.strictObject({ enabled: z.boolean() }),
   feishuApplication: z.object({ agentId: z.uuid() }).strict(),
   /** What the owner writes in a session of a partner. The same `key` always submits the same turn. */
   sessionArchive: z.object({ archived: z.boolean() }).strict(),
@@ -126,6 +130,7 @@ export const mauApiReference: ApiRoute[] = [
   route("GET", agent + "/model-settings", "The models, reasoning levels and speeds available to the partner, and the owner's selection."),
   route("PUT", agent + "/model-settings", "Select the partner's model, effort or speed for subsequent turns in all its conversations.", modelSelectionInput, "manage"),
   route("GET", agent + "/connectors", "The connector connections the partner can use, and the partner it inherits them from when it has none of its own."),
+  route("PUT", agent + "/connectors/:connection", "Grant or revoke this one connection without changing the partner's other connections.", apiInput.connectorGrant, "manage"),
   route("PUT", agent + "/connectors", "Replace the partner's own connector connections; an empty list removes its own assignment.", connectorAssignmentInput, "manage"),
   route("GET", "/partners", "The owner's partners as they work together, dismissed ones included: status, model, who recruited them and what waits at them."),
   route("GET", "/partners/messages", "Messages between the owner's partners, newest first; query agentId and limit."),
@@ -169,7 +174,10 @@ export const mauApiReference: ApiRoute[] = [
   route("GET", agent + "/work-sessions/:sessionId/memory", "The kernel's memory setting of one work session."),
   route("POST", agent + "/work-sessions/:sessionId/memory", "Enable or disable the kernel's memory for one work session.", apiInput.sessionMemoryMode, "manage"),
 
-  route("GET", "/apps", "The owner's apps from the deployment's app service, and whether it has one."),
+  route("GET", "/apps", "The owner's private and deployment-provided apps."),
+  route("GET", "/apps/:id", "Read an owned app page and its version."),
+  route("POST", "/apps/:id/call", "Call an app record operation or a declared connector method.", appCall, "owner"),
+  route("POST", "/mailboxes", "Verify and save a local mailbox or renew its app password for the same address.", apiInput.mailbox, "owner"),
   route("GET", "/connector-accounts", "The owner's connector connections with their authorization state and the partners that can use each."),
   route("POST", account + "/feishu-application", "Give the app of a partner's Feishu chat channel to the owner's Feishu connection.", apiInput.feishuApplication, "manage"),
   route("GET", account + "/policy", "The connection's operations with the owner's setting for each: allow, ask or deny."),

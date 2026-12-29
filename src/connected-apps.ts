@@ -11,7 +11,7 @@ export const connectedAppsSchema = readClientSchema.extend({
 }).strict().optional();
 /** What the owner sets for one partner: the connections it can use. An empty list removes the partner's own assignment. */
 export const connectorAssignmentInput = z.object({ connections: z.array(connectionId).max(64) }).strict();
-export const connectedAppInput = z.object({ action: z.enum(["tools", "call"]), name: z.string().max(64).optional(),
+export const connectedAppInput = z.object({ action: z.enum(["tools", "accounts", "call"]), name: z.string().max(64).optional(),
   arguments: z.record(z.string(), z.unknown()).optional() }).strict();
 export const connectedAppDefinition = { name: "connected_apps", timeoutMs: null,
   description: "Use the connections assigned to this partner. List tools with action=tools, then call one with its name and arguments. The connector applies the owner's allow, ask or deny setting before execution. Requests for approval wait for the owner's decision.",
@@ -43,6 +43,7 @@ export class ConnectedApps {
     // Without an approval presenter (authority key), write-capable tokens are never minted.
     this.caller = new ConnectorCallerClient({ ...endpoint, callerKeyFile: resolve(base, config.callerKeyFile) });
   }
+  accountEmails?: (owner: string) => Promise<Map<string,string>>;
   get hasService() { return !!this.client; }
   get writable() { return !!this.caller && this.writesEnabled; }
   async directory(agentId: string, owner: string) {
@@ -91,6 +92,17 @@ export class ConnectedApps {
       const selected = scope ? { ...principal, connections: principal.connections.filter(id => scope.connections.includes(id)) } : principal;
       if (!selected.connections.length) return { status: "failed", error: "connected_app_not_granted" };
       const write = this.writesEnabled && options?.write === true && caller;
+      if (input.action === "accounts") {
+        const directory = await caller!.connections(selected);
+        const emails = await this.accountEmails?.(owner);
+        const accounts = directory.flatMap(({ id, kind }) => {
+          const methods = kind === "google" ? ["gws_read", "gws_write"] : kind === "feishu" ? ["cli_read", "cli_write"]
+            : kind === "gmail" || kind === "netease" ? ["search_inbox", "read_message", "send_message"] : [];
+          if (!methods.some(method => !scope?.operations || scope.operations.includes(browserToolName(id, method)))) return [];
+          return [{ id, kind, email: emails?.get(id) }];
+        });
+        return { status: "completed", accounts };
+      }
       if (input.action === "tools") {
         const tools = write ? await caller.tools(selected) : await client.tools(selected);
         return { status: "completed", tools: scope?.operations ? tools.filter(t => scope.operations!.includes(t.name)) : tools };

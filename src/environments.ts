@@ -1260,7 +1260,10 @@ export class EnvironmentManager {
    * directory works in a workspace of the owner's. Written before the ready file the Host waits for.
    */
   private nativeHostConfig(record: Binding, config: string) {
-    const parsed = JSON.parse(config) as { stateDirectory?: string; runtimes?: Array<{ cwd?: string }> };
+    const parsed = JSON.parse(config) as { stateDirectory?: string; runtimes?: Array<{ cwd?: string }>;
+      sessionRelayTools?: string[]; relayCommands?: string[] };
+    parsed.sessionRelayTools = [...new Set([...(parsed.sessionRelayTools ?? []), "connected_apps"])];
+    parsed.relayCommands = ["mau-mail", "gws", "lark-cli"];
     parsed.stateDirectory = "host-state";
     for (const runtime of parsed.runtimes ?? []) {
       if (runtime.cwd === undefined || runtime.cwd === ".") runtime.cwd = this.nativeWorkspace(record.operationId);

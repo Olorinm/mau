@@ -1055,7 +1055,7 @@ it.skipIf(!built)(
     ).toHaveCount(0);
     // The console may frame Cloudflare's live view (a browser handoff) and nothing else, and cannot be framed itself.
     const policy = (await page.request.get(f.base)).headers()["content-security-policy"] ?? "";
-    expect(policy).toContain("frame-src https://live.browser.run;");
+    expect(policy).toContain("frame-src 'self' https://live.browser.run;");
     expect(policy).toContain("frame-ancestors 'none'");
     expect(policy).toContain("default-src 'self'");
     // The console can be installed to a home screen: its manifest names it, opens it standalone and has icons that exist.

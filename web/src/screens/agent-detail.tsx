@@ -539,7 +539,9 @@ export function AgentDetail(props: {
               : usable.length ? usable.map((account) => {
                 const product = productFor(productIdFor(account), usable);
                 return <ListRow key={account.id} icon={<AppMark id={productIdFor(account)} />}
-                  title={product ? (zh ? product.name : product.en ?? product.name) : account.label} trailing={accountStatus(account)} />;
+                  title={product ? (zh ? product.name : product.en ?? product.name) : account.label}
+                  subtitle={account.account?.email ?? (account.kind === "gmail" || account.kind === "netease" ? account.label : undefined)}
+                  trailing={accountStatus(account)} />;
               })
               : <ListRow muted title={zh ? "还没有可用的连接器" : "No connectors yet"} />}
           </SettingsSection>

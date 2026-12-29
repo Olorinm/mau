@@ -117,7 +117,7 @@ it("tracks the model-visible tool definitions and memory wording independently o
   expect(JSON.stringify(degraded.tools)).toBe(JSON.stringify(empty.tools));
   // Partner names travel with the turn, outside the stable tool descriptions.
   expect(JSON.stringify(seen)).not.toContain("korea-trip");
-  expect(sha256(JSON.stringify(seen))).toBe("00b2069349fc606b5e706bdcb309d983c5b0dc587514ebd0e6c9b77eb9416eaf");
+  expect(sha256(JSON.stringify(seen))).toBe("137c29a616696c1996eac20abdaf01172a58ea0f92f0e04e0365be777e6fbdf2");
 });
 
 it("keeps what a model is told about partners unchanged: the guide, what follows a call, and what is delivered", () => {

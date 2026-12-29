@@ -82,7 +82,7 @@ it("creates an active report in one turn and waits for a scoped colleague before
     status: "active", name: "Weekly review", goal: "Consult Engineering and summarize", targetSessionId: "here",
     schedule: { type: "weekly", weekday: 1, at: "09:00" }, timeZone: "Asia/Shanghai", allowPartners: ["Engineering"],
   } });
-  expect(rule).toMatchObject({ status: "active", mode: "conversational", allowSessionSearch: true });
+  expect(rule).toMatchObject({ status: "active", allowSessionSearch: true });
   end(owner);
   const tasks = f.mau.proactive;
   await tasks.runNow(alice, rule.id, "weekly-once");
@@ -168,3 +168,26 @@ it("keeps all discussion rounds in one scheduled run and stops at four", async (
   expect(tasks.runs(alice, rule.id)[0]?.collaboration?.replies).toHaveLength(8);
   expect(tasks.notices(alice, rule.id)).toMatchObject([{ text: expect.stringContaining("4 轮上限") }]);
 }, 90000);
+
+it("retains the owner catalog for scheduled runs and permits quiet after the tool budget", async () => {
+  const f = await partnersFixture(cleanup), end = f.hold(), id = f.agent.id;
+  await f.say(id, "Check for relevant history changes each day.");
+  const owner = await f.turnOf(id);
+  const rule = await owner.call("proactive_work", { action: "create", rule: {
+    status: "active", name: "Daily", goal: "Check recent activity", timeZone: "UTC", maxToolCalls: 1,
+    schedule: { type: "daily", at: "09:00" }, allowPartners: false, allowSessionSearch: true,
+  } });
+  end(owner);
+  const tasks = f.mau.proactive;
+  await tasks.runNow(alice, rule.id, "check");
+  await tasks.tick();
+  const started = await f.turnOf(id, 1);
+  const product = (turn: typeof owner) => turn.body.tools.filter((item: { name: string }) => item.name !== "channel");
+  expect(product(started)).toEqual(product(owner));
+  expect(await started.call("session_search", { action: "list" })).toHaveProperty("sessions");
+  expect(await started.call("proactive_work", { action: "quiet" })).toMatchObject({ status: "quiet" });
+  end(started, "");
+  await f.until(async () => { await tasks.tick(); return !tasks.rule(alice, rule.id).activeRun; }, "quiet");
+  expect(tasks.runs(alice, rule.id)[0]?.result?.decision).toBe("quiet");
+  expect(tasks.notices(alice, rule.id)).toEqual([]);
+}, 60000);

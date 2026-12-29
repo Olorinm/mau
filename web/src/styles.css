@@ -1822,3 +1822,11 @@ button.mau-chat-title:enabled:hover {
 
 /* A failed action in one line: what went wrong, then Retry and Dismiss where they apply. */
 .mau-inline-error { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+
+/* The mailbox form is inside the same settings dialog in both color schemes. */
+.mau-mail-form { display: grid; gap: 14px; min-width: 0; text-align: start; }
+.mau-mail-form label { display: grid; gap: 6px; min-width: 0; font-weight: var(--fw-medium); font-size: var(--fs-note); }
+.mau-mail-form input { width: 100%; min-width: 0; padding: 10px 12px; font: inherit; color: var(--c-text); background: var(--c-bg); border: 1px solid var(--c-border); border-radius: 10px; }
+.mau-mail-form input:read-only { color: var(--c-text-secondary); }
+.mau-mail-form a { white-space: nowrap; color: var(--c-text); text-decoration: underline; text-underline-offset: 3px; }
+.mau-mail-form p { margin: 0; }

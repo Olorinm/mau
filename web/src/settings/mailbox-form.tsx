@@ -1,0 +1,76 @@
+import { useRef, useState } from "react";
+import { Modal, ModalActions } from "@olorinm/agent-ui/app";
+import { mauApi, type ConnectorAccount, type MailProvider } from "../api/client";
+import { ApiError } from "../api/http";
+import type { Session } from "../api/session";
+import { useI18n } from "../i18n";
+import { AppMark } from "./app-marks";
+
+function mailError(error: unknown, zh: boolean) {
+  switch (error instanceof ApiError ? error.code : "") {
+    case "invalid_request": case "mail_domain_invalid": case "mail_address_mismatch":
+      return zh ? "请检查邮箱地址和所选服务商。" : "Check the address and selected provider.";
+    case "mail_code_invalid": case "mail_auth_failed":
+      return zh ? "请检查 16 位应用专用密码或授权码，并确认已开启 IMAP 和 SMTP。" : "Check your 16-character app password and enable IMAP and SMTP.";
+    case "mail_imap_unavailable": case "mail_smtp_unavailable":
+      return zh ? "无法连接收件或发件服务器。请检查网络和邮箱协议设置。" : "Cannot connect to the mail servers. Check your network and IMAP/SMTP settings.";
+    case "mail_already_connected":
+      return zh ? "此邮箱已添加。要更换授权码，请打开该邮箱。" : "Already added. Open this mailbox to update its app password.";
+    case "rate_limited": return zh ? "尝试次数过多，请稍等一分钟再试。" : "Too many attempts. Try again in a minute.";
+    case "mail_limit": return zh ? "最多可添加 64 个邮箱。" : "You can add up to 64 mailboxes.";
+    case "mail_busy": return zh ? "有邮件操作正在执行，请稍后重试。" : "A mail operation is running. Try again shortly.";
+    default: return zh ? "无法确认绑定结果，请刷新连接器列表后再试。" : "Could not confirm the result. Refresh the list before trying again.";
+  }
+}
+
+/** Keep the app password out of query/mutation caches, route state and storage. */
+export function MailboxForm({ session, provider, account, onClose, onSaved }: {
+  session: Session; provider: MailProvider; account?: ConnectorAccount | undefined; onClose(): void; onSaved(id: string): Promise<void>;
+}) {
+  const { language } = useI18n(), zh = language === "zh-CN", gmail = provider === "gmail";
+  const form = useRef<HTMLFormElement>(null);
+  const [pending, setPending] = useState(false), [error, setError] = useState("");
+  const name = gmail ? "Gmail" : zh ? "网易邮箱" : "NetEase Mail";
+  const code = gmail ? zh ? "Google 应用专用密码" : "Google app password" : zh ? "客户端授权码" : "Client authorization code";
+  const save = async () => {
+    if (!form.current || pending || !form.current.reportValidity()) return;
+    const data = new FormData(form.current);
+    const password = form.current.elements.namedItem("password") as HTMLInputElement;
+    password.value = "";
+    setPending(true);
+    setError("");
+    try {
+      const { id } = await mauApi(session.token).bindMailbox({ provider, email: String(data.get("email")).trim(),
+        password: String(data.get("password")), ...(account ? { replace: account.id } : {}) });
+      await onSaved(id);
+    } catch (failure) { setError(mailError(failure, zh)); }
+    finally { setPending(false); }
+  };
+  return <Modal open onOpenChange={open => { if (!open && !pending) onClose(); }} closeLabel={zh ? "关闭" : "Close"}
+    title={account ? zh ? "更新邮箱授权" : "Update authorization" : zh ? `添加 ${name}` : `Add ${name}`}
+    icon={<AppMark id={provider} size="card" />}
+    description={account ? zh ? "保留当前伙伴分配和权限，未处理的审批将失效。" : "Keep assignments and permissions. Pending approvals will expire."
+      : zh ? "验证收发权限，不会发送测试邮件。添加后由你分配伙伴。" : "Verify access without sending mail. Assign partners after connecting."}
+    actions={<ModalActions pending={pending} confirmLabel={pending ? zh ? "验证中…" : "Verifying…" : zh ? "验证并保存" : "Verify and save"}
+      cancelLabel={zh ? "取消" : "Cancel"} onCancel={() => { if (!pending) onClose(); }} onConfirm={() => void save()} />}>
+    <form ref={form} className="mau-mail-form" method="post" autoComplete="off" onSubmit={event => { event.preventDefault(); void save(); }}>
+      <label>{zh ? "邮箱地址" : "Email address"}
+        <input type="email" autoCapitalize="none" spellCheck={false} name="email" required maxLength={200}
+          placeholder={"name@" + (gmail ? "gmail.com" : "163.com")} defaultValue={account?.label} readOnly={!!account || pending} />
+      </label>
+      <label>{code}
+        <input type="password" name="password" autoComplete="new-password" required maxLength={128} readOnly={pending}
+          placeholder={zh ? gmail ? "16 位应用专用密码" : "16 位授权码" : "16 characters"} />
+      </label>
+      <p className="mau-settings-note">{gmail
+        ? zh ? "开启 Google 两步验证后生成应用专用密码。仅支持 gmail.com 和 googlemail.com。" : "Enable Google 2-Step Verification to generate an app password. Supports gmail.com and googlemail.com."
+        : zh ? "支持 163、126 和 Yeah。开启 IMAP/SMTP 后新增授权密码。" : "For 163, 126 and Yeah, enable IMAP/SMTP and create an authorization code in mail settings."}
+        {" "}<a href={gmail ? "https://myaccount.google.com/apppasswords" : "https://email.163.com/"} target="_blank" rel="noopener noreferrer">
+          {zh ? "前往设置" : "Open settings"} ↗</a>
+      </p>
+      <p className="mau-settings-note">{zh ? "请勿输入邮箱登录密码。授权凭据在本机加密保存。" : "Do not use your sign-in password. Credentials are encrypted on this computer."}</p>
+      {error ? <p role="alert" className="mau-error">{error}</p> : null}
+      <button type="submit" hidden disabled={pending} />
+    </form>
+  </Modal>;
+}

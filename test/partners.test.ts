@@ -65,7 +65,7 @@ it("recruits a partner for the owner's topic, hands it the request and brings it
   await f.say(f.agent.id, "Plan a Korea trip for me");
   const hub = await f.turnOf(f.agent.id);
   expect(hub.body.context).toBeUndefined();
-  expect(hub.body.tools.map((tool: { name: string }) => tool.name)).toEqual(["channel", "partners", "threads", "memory", "session_search", "proactive_work"]);
+  expect(hub.body.tools.map((tool: { name: string }) => tool.name)).toEqual(["channel", "partners", "threads", "memory", "session_search", "proactive_work", "apps"]);
   const trip = await f.until(() => f.partner("korea-trip"), "recruit");
   const work = await f.turnOf(trip.id);
   // The roster is who the partners are and what waits. Recruit/configure choices come when options=true.
@@ -91,7 +91,7 @@ it("recruits a partner for the owner's topic, hands it the request and brings it
     message: "The owner wants a five-day Korea trip in spring. Draft an itinerary and say what you still need." });
   // Opened by a partner's message, the session has the product's tools and the memory snapshot an owner's message would
   // give it. It has no channel to write on: its answer goes back to the sender.
-  expect(work.body.tools.map((tool: { name: string }) => tool.name)).toEqual(["partners", "threads", "memory", "session_search", "proactive_work"]);
+  expect(work.body.tools.map((tool: { name: string }) => tool.name)).toEqual(["partners", "threads", "memory", "session_search", "proactive_work", "apps"]);
   expect(work.body.instructions).toContain("Name: korea-trip\nDuty: " + duty); expect(work.body.instructions).not.toContain("<MEMORY.md>");
   expect(work.told.partners).toBeUndefined();
   // The result returns as a turn of the sender in the conversation the owner asked in, and its answer goes to the owner there.

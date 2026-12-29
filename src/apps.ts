@@ -9,8 +9,7 @@ export interface AppSummary {
 }
 
 /**
- * Where the owner's apps come from. Mau has no app service of its own: a deployment that has one gives it here
- * (`createMau`'s dependencies), and `GET /_mau/v1/apps` answers from it.
+ * Optional directory of deployment-provided apps, listed alongside the owner's local apps.
  */
 export interface AppDirectory {
   list(owner: string): AppSummary[] | Promise<AppSummary[]>;

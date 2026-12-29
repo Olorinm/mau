@@ -4,13 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { telemetryCounts } from "../src/scheduled-telemetry.js";
 import { DurableStore } from "../src/store.js";
-import { ProactiveWork, nextOccurrence, inQuietHours, heartbeatPreset, proactiveRuleInput, type ProactivePort, type WorkSnapshot } from "../src/proactive.js";
+import { ProactiveWork, nextOccurrence, inQuietHours, proactiveRuleInput, type ProactivePort, type WorkSnapshot } from "../src/proactive.js";
 import { RouterError } from "@agent-router/server";
 const stores: DurableStore[] = [];
 afterEach(() => { stores.splice(0).forEach(s => s.close()); });
-const result = (version = "1", decision = "notify") => ({ decision, reason: "changed", summary: `Report ${version}`,
-  findings: [{ sourceId: "gmail", entityId: "message", version, occurredAt: "2026-10-29T01:00:00Z", evidence: "message id" }],
-  sources: [{ sourceId: "gmail", status: "checked", proposedCursor: version }], approvalProposals: [] });
+const result = (version = "1") => `Report ${version}`;
 function fixture() {
   const store = new DurableStore(":memory:", "proactive"); stores.push(store);
   let now = new Date("2026-10-29T01:00:00Z"), authorized = true, answer: unknown = result(), loseSubmit = false;
@@ -21,13 +19,12 @@ function fixture() {
     async authorized() { return authorized; },
     async submit(_rule, input) {
       submitted.push(input);
-      const work = { eventId: input.eventId, taskId: "task", sessionId: input.sessionId, status: "completed", answer: JSON.stringify(answer) };
+      const work = { eventId: input.eventId, taskId: "task", sessionId: input.sessionId, status: "completed", answer: String(answer) };
       works.set(input.eventId, work);
       if (loseSubmit) { loseSubmit = false; throw new Error("connection_lost"); }
       return work;
     },
     async lookup(_rule, id) { return works.get(id) ?? null; },
-    async validateCursor() { return true; }, // This fixture simulates a trusted source receipt.
     async deliver(_rule, input) { notifications.push(input); const receipt = { status: "sent" }; deliveries.set(input.eventId, receipt); return receipt; },
     async delivery(_rule, id) { return deliveries.get(id) ?? null; },
     async cancel(_rule, id) { const work = works.get(id); if (work) works.set(id, { ...work, status: "cancelled" }); },
@@ -49,7 +46,7 @@ function fixture() {
   };
 }
 
-it("persists a trigger before dispatch, queries a lost submission, and atomically advances cursor plus notification", async () => {
+it("persists a trigger before dispatch, queries a lost submission, and atomically records a report plus notification", async () => {
   const f = fixture(), rule = await f.service.save("alice", f.input);
   const trigger = await f.service.runNow("alice", rule.id, "request-1");
   f.lose(); await f.service.tick();
@@ -59,7 +56,7 @@ it("persists a trigger before dispatch, queries a lost submission, and atomicall
   const reopened = new ProactiveWork(f.store, f.port, f.clock);
   await reopened.tick();
   expect(f.submitted).toHaveLength(1); expect(f.notifications).toHaveLength(1);
-  expect(f.store.get("cursors", `${rule.id}:gmail`)).toEqual({ sourceId: "gmail", cursor: "1" });
+  expect(f.notifications[0].text).toBe("Report 1");
   expect(reopened.notices("alice", rule.id)[0]!.status).toBe("sent");
   expect((await reopened.runNow("alice", rule.id, "request-1")).id).toBe(trigger.id);
   await reopened.tick(); expect(f.notifications).toHaveLength(1);
@@ -82,23 +79,38 @@ it("coalesces missed intervals, prevents overlapping runs, enforces daily budget
   expect(f.service.rule("alice", rule.id).activeRun).toBe(first.id);
 });
 
-it("deduplicates findings and refuses foreign sources, regressing cursors or malformed output without partial commits", async () => {
+it("passes only delivered recent reports and requires explicit quiet even on identical text", async () => {
   const f = fixture(), rule = await f.service.save("alice", f.input);
-  await f.service.runNow("alice", rule.id, "one"); await f.service.tick();
-  await f.service.runNow("alice", rule.id, "duplicate"); await f.service.tick();
-  expect(f.notifications).toHaveLength(1);
-  f.setAnswer({ ...result("2"), sources: [{ sourceId: "foreign", status: "checked", proposedCursor: "200" }] });
-  await f.service.runNow("alice", rule.id, "foreign"); await f.service.tick();
-  expect(f.service.runs("alice", rule.id)[0]!.status).toBe("failed");
-  expect(f.store.get("cursors", `${rule.id}:foreign`)).toBeUndefined();
-  f.setAnswer(result("0")); await f.service.runNow("alice", rule.id, "regression"); await f.service.tick();
-  expect(f.store.get("cursors", `${rule.id}:gmail`)).toMatchObject({ cursor: "1" });
-  expect(f.notifications).toHaveLength(2); // One successful finding and one deduplicated failure notice.
-  expect(f.notifications.some(n => n.text === "Report 2" || n.text === "Report 0")).toBe(false);
+  for (const key of ["one", "two", "three"]) {
+    await f.service.runNow("alice", rule.id, key);
+    await f.service.tick();
+  }
+  expect(f.notifications).toHaveLength(3);
+  expect(f.submitted[1].context.recentReports).toMatchObject([{ report: "Report 1" }]);
+  const submit = f.port.submit;
+  f.port.submit = async (task, input) => {
+    expect(f.service.quiet(input.admission, input.eventId)).toEqual({ status: "quiet" });
+    return submit(task, input);
+  };
+  f.setAnswer("");
+  await f.service.runNow("alice", rule.id, "quiet");
+  await f.service.tick();
+  expect(f.notifications).toHaveLength(3);
+  expect(f.service.runs("alice", rule.id)[0]?.result?.decision).toBe("quiet");
+});
+
+it("deduplicates consecutive empty reports but warns again after recovery", async () => {
+  const f = fixture(), rule = await f.service.save("alice", f.input);
+  for (const [index, text] of ["", "  ", "recovered", ""].entries()) {
+    f.setAnswer(text);
+    await f.service.runNow("alice", rule.id, String(index));
+    await f.service.tick();
+  }
+  expect(f.notifications.map(n => n.text)).toEqual([expect.stringContaining("empty_report"), "recovered", expect.stringContaining("empty_report")]);
 });
 
 it("pauses before dispatch, gates pending notification during quiet hours, and sends authorization needs once", async () => {
-  const f = fixture(), rule = await f.service.save("alice", { ...f.input, quietHours: { start: "09:00", end: "10:00" } });
+  const f = fixture(), rule = await f.service.save("alice", { ...f.input, schedule: { type: "daily", at: "08:00" }, quietHours: { start: "09:00", end: "10:00" } });
   const queued = await f.service.runNow("alice", rule.id, "first");
   await f.service.state("alice", rule.id, "paused"); await f.service.tick();
   expect(f.submitted).toHaveLength(0);
@@ -134,27 +146,25 @@ it("unknown executions are queried without replay and expired running work is ca
   expect(f.notifications).toHaveLength(0); expect(f.submitted).toHaveLength(1);
 });
 
-it("failed sources cannot advance cursors and notification none also suppresses authorization notices", async () => {
+it("does not allow quiet to mask an authorization error in a trusted receipt", async () => {
   const f = fixture(), rule = await f.service.save("alice", { ...f.input, notifications: "none" });
-  f.setAnswer({ ...result(), sources: [{ sourceId: "gmail", status: "failed", proposedCursor: "200" }] });
-  await f.service.runNow("alice", rule.id, "failed-source"); await f.service.tick();
-  expect(f.store.get("cursors", `${rule.id}:gmail`)).toBeUndefined(); expect(f.notifications).toHaveLength(0);
-  f.setAuthorized(false); await f.service.runNow("alice", rule.id, "expired-auth"); await f.service.tick();
-  expect(f.service.rule("alice", rule.id).status).toBe("authorization_required"); expect(f.notifications).toHaveLength(0);
+  const submit = f.port.submit;
+  f.port.submit = async (task, input) => {
+    f.service.sourceCall(input.eventId, "read", { status: "failed", error: "mail_auth_failed" });
+    expect(f.service.quiet(input.admission, input.eventId)).toMatchObject({ error: "authorization_required" });
+    return submit(task, input);
+  };
+  await f.service.runNow("alice", rule.id, "auth"); await f.service.tick();
+  expect(f.service.rule("alice", rule.id).status).toBe("authorization_required");
+  expect(f.notifications).toHaveLength(0);
 });
 
-it("holds unverified cursor proposals and records the missing or rejected source proof", async () => {
-  const f = fixture(), rule = await f.service.save("alice", f.input);
-  delete f.port.validateCursor;
-  f.setAnswer(result("99999999999999999999999999"));
-  await f.service.runNow("alice", rule.id, "unverified"); await f.service.tick();
-  expect(f.store.get("cursors", `${rule.id}:gmail`)).toBeUndefined();
-  expect(f.service.runs("alice", rule.id)[0]!.cursorUpdates).toEqual([{ sourceId: "gmail", cursor: "99999999999999999999999999", status: "unverified" }]);
-  f.port.validateCursor = async (_rule, source, cursor) => source === "gmail" && cursor === "2";
-  f.setAnswer(result("100")); await f.service.runNow("alice", rule.id, "forged"); await f.service.tick();
-  expect(f.store.get("cursors", `${rule.id}:gmail`)).toBeUndefined();
-  f.setAnswer(result("2")); await f.service.runNow("alice", rule.id, "verified"); await f.service.tick();
-  expect(f.store.get("cursors", `${rule.id}:gmail`)).toEqual({ sourceId: "gmail", cursor: "2" });
+it("never charges an unsuccessful authorization precheck", async () => {
+  const f = fixture(), rule = await f.service.save("alice", { ...f.input, precheck: { connectionId: "gmail", tool: "read" } });
+  f.port.check = async () => { throw new Error("authorization_required"); };
+  await f.service.runNow("alice", rule.id, "check"); await f.service.tick();
+  expect(f.service.overview("alice")[0]).toMatchObject({ used: 0, status: "authorization_required" });
+  expect(f.notifications).toHaveLength(1);
 });
 
 it("cancels queued work locally and cancels an in-flight submission without creating a replacement", async () => {
@@ -217,19 +227,43 @@ it("stores the current rule schema, rejects removed kind fields and reuses the r
   expect(f.submitted[0].input).toContain("saved task. Goal:");
 });
 
-it("applies an explicit heartbeat preset at both API and parsed tool entry points while honoring overrides", async () => {
-  const f = fixture(), { schedule: _schedule, ...base } = f.input;
-  const request = { ...base, preset: "heartbeat" as const };
-  expect(heartbeatPreset(request)).toMatchObject({ schedule: { type: "interval", minutes: 30 },
-    session: { type: "conversation", sessionId: "owner-main", idleOnly: true }, notifications: "changes" });
-  const apiRule = await f.service.save("alice", request);
-  expect(apiRule).toMatchObject({ preset: "heartbeat", schedule: { type: "interval", minutes: 30 },
-    session: { type: "conversation", sessionId: "owner-main", idleOnly: true }, notifications: "changes" });
-  const toolRule = await f.service.save("alice", proactiveRuleInput.parse(request));
-  expect(toolRule.schedule).toEqual(apiRule.schedule); expect(toolRule.session).toEqual(apiRule.session);
-  const overridden = await f.service.save("alice", { ...request, schedule: { type: "daily", at: "10:00" }, session: { type: "fresh" }, notifications: "none" });
-  expect(overridden).toMatchObject({ schedule: { type: "daily", at: "10:00" }, session: { type: "fresh" }, notifications: "none" });
-  await expect(f.service.save("alice", base)).rejects.toThrow("task_schedule_required");
+it("rejects obsolete inputs and retires their checkpoints on first migration", async () => {
+  const f = fixture();
+  for (const obsolete of [{ preset: "heartbeat" }, { mode: "structured" }, { mode: "conversational" }])
+    expect(proactiveRuleInput.safeParse({ ...f.input, ...obsolete }).success).toBe(false);
+  const rule = await f.service.save("alice", f.input);
+  f.store.set("rules", rule.id, { ...rule, mode: "structured" });
+  f.store.set("precheck_checkpoints", rule.id, { checkpoint: "obsolete" });
+  f.store.delete("migrations", "plain_reports_v1");
+  const migrated = new ProactiveWork(f.store, f.port);
+  expect(migrated.list("alice")).toEqual([]);
+  expect(f.store.get("precheck_checkpoints", rule.id)).toBeUndefined();
+});
+
+it("keeps a one-time direct reminder active through quiet hours and restart until the receipt", async () => {
+  const f = fixture(), rule = await f.service.save("alice", { ...f.input, execution: { type: "direct", message: "Reminder" },
+    schedule: { type: "once", at: "2026-10-29T09:05:00+08:00" }, quietHours: { start: "09:00", end: "10:00" } });
+  f.setNow("2026-10-29T01:06:00Z"); await f.service.tick();
+  expect(f.service.rule("alice", rule.id).status).toBe("active");
+  expect(f.notifications).toEqual([]);
+  await f.service.close();
+  const next = new ProactiveWork(f.store, f.port, f.clock);
+  f.setNow("2026-10-29T02:00:00Z"); await next.tick(); await next.tick();
+  expect(f.notifications).toMatchObject([{ text: "Reminder" }]);
+  expect(next.rule("alice", rule.id).status).toBe("completed");
+  expect(next.runs("alice", rule.id)).toHaveLength(1);
+  expect(f.submitted).toHaveLength(0);
+});
+
+it.each(["failed", "uncertain"] as const)("releases a one-time reminder on a %s final receipt without replay", async status => {
+  const f = fixture(), rule = await f.service.save("alice", { ...f.input, execution: { type: "direct", message: "Reminder" },
+    schedule: { type: "once", at: "2026-10-29T09:05:00+08:00" } });
+  let attempts = 0;
+  f.port.deliver = async () => { attempts++; return { status }; };
+  f.setNow("2026-10-29T01:06:00Z"); await f.service.tick(); await f.service.tick();
+  expect(attempts).toBe(1);
+  expect(f.service.rule("alice", rule.id).activeRun).toBeUndefined();
+  expect(f.service.notices("alice", rule.id)).toMatchObject([{ status }]);
 });
 
 it("delivers fixed messages without contacting Agent execution and preserves trigger identity, budgets and cancellation", async () => {
@@ -246,6 +280,7 @@ it("delivers fixed messages without contacting Agent execution and preserves tri
   await f.service.tick(); expect(f.notifications).toHaveLength(1);
   await f.service.runNow("alice", rule.id, "direct-2"); await f.service.cancel("alice", rule.id); await f.service.tick();
   expect(f.service.runs("alice", rule.id)[0]!.status).toBe("cancelled"); expect(f.notifications).toHaveLength(1);
+  await f.service.runNow("alice", rule.id, "third"); await f.service.tick();
   await expect(f.service.runNow("alice", rule.id, "over-budget")).rejects.toThrow("proactive_daily_budget_exhausted");
   expect(f.submitted).toHaveLength(0);
 });
@@ -279,13 +314,18 @@ it("uses trusted precheck snapshots to skip unchanged Agent work and advances ch
   const f = fixture(), checks: Array<{ eventId: string; previous?: string }> = [];
   f.port.check = async (_rule, input) => { checks.push(input); return { changed: input.previous !== "snapshot-1", checkpoint: "snapshot-1" }; };
   const rule = await f.service.save("alice", { ...f.input, precheck: { connectionId: "gmail", tool: "messages.list", arguments: { limit: 5 } } });
-  f.setAnswer({ ...result(), sources: [{ sourceId: "gmail", status: "failed" }] });
+  const submit = f.port.submit;
+  f.port.submit = async (task, input) => {
+    f.service.sourceCall(input.eventId, "read", { status: "failed", error: "network_error" });
+    return submit(task, input);
+  };
   await f.service.runNow("alice", rule.id, "source-failed"); await f.service.tick();
   expect(f.store.get("precheck_checkpoints", rule.id)).toBeUndefined();
-  f.setAnswer(result()); await f.service.runNow("alice", rule.id, "success"); await f.service.tick();
+  f.port.submit = submit; await f.service.runNow("alice", rule.id, "success"); await f.service.tick();
   expect(checks[1]!.previous).toBeUndefined();
   expect(f.store.get("precheck_checkpoints", rule.id)).toMatchObject({ checkpoint: "snapshot-1" });
   await f.service.runNow("alice", rule.id, "unchanged"); await f.service.tick();
+  expect(f.service.overview("alice")[0]?.used).toBe(2);
   expect(checks[2]!.previous).toBe("snapshot-1"); expect(f.submitted).toHaveLength(2);
   expect(f.service.runs("alice", rule.id)[0]).toMatchObject({ status: "completed", result: { decision: "quiet", reason: "precheck_unchanged" } });
   expect(f.submitted[1].context.precheck).toMatchObject({ connectionId: "gmail", tool: "messages.list", checkpoint: "snapshot-1" });
@@ -460,7 +500,7 @@ it("lets the owner's own save take effect at once and withdraws what the Agent p
 
 it("edits a daily cap without resetting consumption or overwriting a concurrent edit", async () => {
   const f = fixture(), rule = await f.service.save("alice", f.input);
-  expect(rule.maxRunsPerDay).toBe(24);
+  expect(rule.maxRunsPerDay).toBeUndefined();
   await f.service.runNow("alice", rule.id, "once");
   await f.service.tick();
   for (const n of [0, 289, 2.4]) await expect(f.service.limit("alice", rule.id, rule.version, n)).rejects.toThrow("invalid_request");
@@ -493,7 +533,7 @@ it("passes only local telemetry event counts, skipping links and partial rows", 
 });
 
 it("recovers a pending partner return after restart and publishes only the resumed answer", async () => {
-  const f = fixture(), rule = await f.service.save("alice", { ...f.input, mode: "conversational" });
+  const f = fixture(), rule = await f.service.save("alice", f.input);
   const run = await f.service.runNow("alice", rule.id, "pending");
   const details = { rounds: 1, limited: false, replies: [{ name: "Review", round: 1, summary: "Consider the risks" }] };
   f.port.collaboration = () => ({ waiting: true, failed: false, details });
@@ -515,7 +555,7 @@ it("recovers a pending partner return after restart and publishes only the resum
 it("delivers a long report from its completed trigger without duplicating it in the delivery queue", async () => {
   const f = fixture(), rule = await f.service.save("alice", f.input);
   const summary = "报告".repeat(60_000);
-  f.setAnswer({ ...result(), summary });
+  f.setAnswer(summary);
   await f.service.runNow("alice", rule.id, "long-report");
   await f.service.tick();
   expect(f.service.runs("alice", rule.id)[0]?.status).toBe("completed");

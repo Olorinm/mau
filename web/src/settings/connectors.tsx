@@ -16,13 +16,15 @@ import {
   SettingsPage,
   SettingsSection,
   StatusLine,
+  Switch,
   TextButton,
   useToast,
 } from "@olorinm/agent-ui/app";
-import { mauApi, type AgentSummary, type ConnectorAccount, type ConnectorPolicy, type PolicyOperation, type PolicySetting, type SiteAccess, type WebAccess } from "../api/client";
+import { mauApi, type AgentSummary, type MailProvider, type ConnectorAccount, type ConnectorPolicy, type PolicyOperation, type PolicySetting, type SiteAccess, type WebAccess } from "../api/client";
 import { ApiError, safeExternalUrl } from "../api/http";
 import type { Session } from "../api/session";
 import { errorMessage, failureMessage, useI18n } from "../i18n";
+import { MailboxForm } from "./mailbox-form";
 import { LinkCode } from "../screens/link-code";
 import { AppMark, productFor, productIdFor, type Product, type ProductGroup } from "./app-marks";
 import { openSettings, rememberSettingsReturn } from "./route";
@@ -63,12 +65,16 @@ export function ConnectorsPage({ session, item }: { session: Session; item?: str
   const data = accounts.data?.data ?? [];
   const byProduct = useMemo(() => {
     const map = new Map<string, ConnectorAccount[]>();
+    if (accounts.data?.localMail) {
+      map.set("gmail", []);
+      map.set("netease", []);
+    }
     for (const account of data.filter(offered)) {
       const id = productIdFor(account);
       map.set(id, [...(map.get(id) ?? []), account]);
     }
     return map;
-  }, [data]);
+  }, [data, accounts.data?.localMail]);
   const list = [...byProduct.keys()].map((id) => productFor(id, data)).filter((product): product is Product => !!product);
   const name = (product: Product) => zh ? product.name : product.en ?? product.name;
   const connected = (product: Product) => (byProduct.get(product.id) ?? []).some(isConnected);
@@ -76,6 +82,8 @@ export function ConnectorsPage({ session, item }: { session: Session; item?: str
   const open = (product: Product) => openSettings({ section: "connectors", item: product.id });
   const chosen = item ? productFor(item, data) : undefined;
 
+  if (accounts.data?.localMail && (item === "gmail" || item === "netease") && chosen)
+    return <Mailboxes key={item} session={session} provider={item} product={chosen} accounts={byProduct.get(item) ?? []} />;
   if (item && chosen && byProduct.has(chosen.id))
     return <ConnectorDetail session={session} product={chosen} accounts={byProduct.get(chosen.id)!} />;
   if (item && accounts.isPending)
@@ -83,10 +91,12 @@ export function ConnectorsPage({ session, item }: { session: Session; item?: str
       <p className="mau-settings-note" role="status">{zh ? "正在读取连接状态…" : "Loading connections…"}</p>
     </SettingsPage>;
 
-  const matches = (product: Product) => `${product.name} ${product.en ?? ""} ${product.id}`.toLowerCase().includes(query.trim().toLowerCase());
+  const matches = (product: Product) => `${product.name} ${product.en ?? ""} ${product.id} ${product.description} ${(byProduct.get(product.id) ?? []).map(a => a.account?.email ?? a.label).join(" ")}`.toLowerCase().includes(query.trim().toLowerCase());
   const visible = list.filter((product) => matches(product) && (tab === "available" || connected(product) || expired(product)));
   const action = (product: Product) => {
     const accountsFor = byProduct.get(product.id) ?? [];
+    if (accounts.data?.localMail) return <TextButton onClick={() => open(product)}>
+      {accountsFor.length ? zh ? "管理" : "Manage" : zh ? "添加" : "Add"}</TextButton>;
     if (connected(product)) return <TextButton onClick={() => open(product)}>{zh ? "查看" : "View"}</TextButton>;
     const target = accountsFor.find((account) => !isConnected(account));
     // Feishu needs its chat app and a QR authorization; its page walks through both.
@@ -96,7 +106,7 @@ export function ConnectorsPage({ session, item }: { session: Session; item?: str
       {expired(product) ? zh ? "重新授权" : "Re-authorize" : zh ? "连接" : "Connect"}</TextButton>;
   };
   const row = (product: Product) => <ListRow key={product.id} icon={<AppMark id={product.id} />} title={name(product)}
-    subtitle={accountStatus(byProduct.get(product.id) ?? [], zh)} onClick={() => open(product)} ariaLabel={name(product)} trailing={action(product)} />;
+    subtitle={accounts.data?.localMail && !byProduct.get(product.id)?.length ? zh ? product.description : product.descriptionEn : accountStatus(byProduct.get(product.id) ?? [], zh)} onClick={() => open(product)} ariaLabel={name(product)} trailing={action(product)} />;
   const groups: Array<[ProductGroup, string]> = [["work", zh ? "日常工作" : "Everyday work"], ["knowledge", zh ? "文件与知识" : "Files and knowledge"], ["tools", zh ? "工具" : "Tools"]];
   const expiredAccounts = data.filter((account) => account.state === "expired");
   return <SettingsPage title={zh ? "连接器" : "Connectors"}>
@@ -399,7 +409,10 @@ function mapOperations(policy: ConnectorPolicy, map: (operation: PolicyOperation
 /** Feishu personal access for one Agent, shown next to its chat connection in 消息渠道. */
 /** Row status under an app's name: green connected, red when it needs re-authorization, grey otherwise. */
 export function accountStatus(accounts: ConnectorAccount[], zh: boolean) {
-  if (accounts.some(isConnected)) return <StatusLine tone="success">{zh ? "已连接" : "Connected"}</StatusLine>;
+  const count = accounts.filter(isConnected).length;
+  if (count && accounts.length > 1) return <StatusLine tone={count === accounts.length ? "success" : "warning"}>
+    {zh ? `已连接 ${count} / ${accounts.length} 个邮箱` : `${count} of ${accounts.length} connected`}</StatusLine>;
+  if (count) return <StatusLine tone="success">{zh ? "已连接" : "Connected"}</StatusLine>;
   if (accounts.some((account) => account.state === "expired" || account.state === "needs_attention"))
     return <StatusLine tone="danger">{zh ? "需要重新授权" : "Re-authorize"}</StatusLine>;
   if (accounts.some((account) => account.state === "authorization_pending")) return <StatusLine tone="warning">{zh ? "等待授权" : "Waiting"}</StatusLine>;
@@ -414,4 +427,87 @@ export function feishuPersonalState(account: ConnectorAccount | undefined, zh: b
     case "authorization_pending": return zh ? "个人权限等待确认" : "Personal access waiting for confirmation";
     default: return zh ? "个人权限未授权" : "Personal access not authorized";
   }
+}
+
+function MailboxGrants({ session, account }: { session: Session; account: ConnectorAccount }) {
+  const { language } = useI18n(), zh = language === "zh-CN";
+  const agents = useAgents(session), client = useQueryClient();
+  const partners = agents.data?.filter(a => a.kind !== "external" && (!a.dismissed || account.assignedAgents?.includes(a.agent.id))) ?? [];
+  const grant = useMutation({
+    mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) => mauApi(session.token).connectorGrant(id, account.id, enabled),
+    onSettled: () => client.invalidateQueries({ queryKey: ["connector-accounts", session.owner] }),
+  });
+  return <SettingsSection title={zh ? "分配给伙伴" : "Assign partners"}
+    note={account.usage === "owner_private" ? zh ? "仅在你的私聊和授权的定时任务中可用。调整分配立即生效。" : "For your private chats and authorized schedules only. Changes apply immediately." : undefined}>
+    {partners.map(({ agent, dismissed }) => <ListRow key={agent.id} title={agent.name}
+      icon={<PartnerAvatar seed={agent.id} fallbackName={agent.name} size={32} />}
+      subtitle={dismissed ? zh ? "已解散" : "Dismissed" : undefined}
+      trailing={<Switch checked={!!account.assignedAgents?.includes(agent.id)} aria-label={agent.name} disabled={grant.isPending}
+        onCheckedChange={enabled => grant.mutate({ id: agent.id, enabled })} />} />)}
+    {!partners.length ? <ListRow muted title={agents.isPending ? "…" : agents.isError ? zh ? "无法获取伙伴列表" : "Could not load partners"
+      : zh ? "还没有可分配的伙伴" : "No managed partners available"} /> : null}
+    {grant.isError ? <ListRow tone="danger" title={zh ? "无法确认分配结果，请刷新后再试。" : "Check the current assignment before retrying."} /> : null}
+  </SettingsSection>;
+}
+
+function Mailboxes({ session, provider, product, accounts }: {
+  session: Session; provider: MailProvider; product: Product; accounts: ConnectorAccount[];
+}) {
+  const client = useQueryClient(), { language } = useI18n(), zh = language === "zh-CN";
+  const { toast } = useToast();
+  const agents = useAgents(session);
+  const [selected, select] = useState<string>(), [editing, edit] = useState(false), [confirm, setConfirm] = useState(false);
+  const current = accounts.find(a => a.id === selected);
+  const name = zh ? product.name : product.en ?? product.name;
+  const refresh = () => client.invalidateQueries({ queryKey: ["connector-accounts", session.owner] });
+  const disconnect = useMutation({
+    mutationFn: (id: string) => mauApi(session.token).connectorAccountAction(id, "disconnect"),
+    onSuccess: async () => { setConfirm(false); select(undefined); await refresh(); },
+    onError: async error => {
+      setConfirm(false);
+      toast({ kind: "error", title: error instanceof ApiError && error.code === "mail_busy"
+        ? zh ? "有邮件操作正在执行，请稍后重试。" : "Mail operation in progress. Try again later."
+        : zh ? "无法确认断开结果，请检查邮箱列表。" : "Check the mailbox list to confirm disconnection." });
+      await refresh();
+    },
+  });
+  const saved = async (id: string) => {
+    await refresh();
+    edit(false);
+    select(id);
+    toast({ kind: "success", title: zh ? "邮箱已验证" : "Mailbox verified" });
+  };
+  const summary = (account: ConnectorAccount) => {
+    const assigned = agents.data?.filter(a => account.assignedAgents?.includes(a.agent.id)).map(a => a.agent.name);
+    return !isConnected(account) ? accountStatus([account], zh) : assigned?.length ? assigned.join(" · ")
+      : account.assignedAgents?.length ? "…" : zh ? "暂未分配伙伴" : "No partner assigned";
+  };
+  return <SettingsPage onBack={() => current ? select(undefined) : openSettings({ section: "connectors" })}
+    backLabel={current ? name : zh ? "所有连接器" : "All connectors"}
+    hero={<DetailHero icon={<AppMark id={provider} size="card" />} title={name}
+      subtitle={zh ? "每个邮箱可分别设置伙伴和操作权限。" : "Assign partners and permissions separately for each mailbox."} />}>
+    {current ? <>
+      <SettingsSection>
+        <ListRow title={current.label} subtitle={accountStatus([current], zh)} icon={<InitialAvatar name={current.label} />}
+          trailing={<TextButton onClick={() => edit(true)}>{zh ? "更新授权" : "Update authorization"}</TextButton>} />
+      </SettingsSection>
+      <MailboxGrants session={session} account={current} />
+      <PolicySections key={current.id} session={session} account={current} product={product} />
+      <SettingsSection>
+        <ListRow tone="danger" title={zh ? "断开并移除邮箱" : "Disconnect and remove mailbox"} onClick={() => setConfirm(true)} />
+      </SettingsSection>
+      <Modal open={confirm} onOpenChange={setConfirm} closeLabel={zh ? "关闭" : "Close"}
+        title={zh ? "移除此邮箱？" : "Remove this mailbox?"}
+        description={zh ? `移除 ${current.label} 的本机凭据和伙伴分配，未处理的审批将失效。邮箱中的邮件会保留。`
+          : `Remove local credentials and partner assignments for ${current.label}. Pending approvals expire. Messages stay in the mailbox.`}
+        actions={<ModalActions danger confirmLabel={zh ? "移除" : "Remove"} cancelLabel={zh ? "取消" : "Cancel"} pending={disconnect.isPending}
+          onConfirm={() => disconnect.mutate(current.id)} onCancel={() => setConfirm(false)} />} />
+    </> : <SettingsSection title={zh ? "邮箱账号" : "Mailboxes"}>
+      {accounts.map(account => <ListRow key={account.id} title={account.label} ariaLabel={account.label} subtitle={summary(account)}
+        icon={<InitialAvatar name={account.label} />} onClick={() => select(account.id)}
+        trailing={<TextButton onClick={() => select(account.id)}>{zh ? "管理" : "Manage"}</TextButton>} />)}
+      <ListRow tone="action" title={zh ? "添加邮箱" : "Add mailbox"} onClick={() => edit(true)} />
+    </SettingsSection>}
+    {editing ? <MailboxForm session={session} provider={provider} account={current} onClose={() => edit(false)} onSaved={saved} /> : null}
+  </SettingsPage>;
 }

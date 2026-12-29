@@ -11,6 +11,8 @@ export interface Product {
 export const products: Product[] = [
   { id: "gmail", name: "Gmail", description: "查找邮件、阅读往来，把重要信息带进对话。", descriptionEn: "Find emails and bring important conversations into your work.", group: "work",
     reads: "伙伴可以搜索和阅读你的邮件、草稿和标签。", readsEn: "Partners can search and read your email, drafts and labels." },
+  { id: "netease", name: "网易邮箱", en: "NetEase Mail", description: "连接 163、126 和 Yeah 邮箱。", descriptionEn: "Connect your 163, 126 and Yeah mailboxes.", group: "work",
+    reads: "伙伴可以搜索和阅读收件箱中的邮件。", readsEn: "Partners can search and read your inbox." },
   { id: "calendar", name: "Google 日历", en: "Google Calendar", description: "把日程、会议与待办安排在一起。", descriptionEn: "Bring your events and meetings together.", group: "work",
     reads: "伙伴可以查看你的日程和会议。", readsEn: "Partners can view your events and meetings." },
   { id: "feishu", name: "飞书", en: "Feishu", description: "以你的身份读取文档、日历和邮件。", descriptionEn: "Read your docs, calendar and mail as you.", group: "work",
@@ -34,6 +36,7 @@ export const products: Product[] = [
 const has = (account: ConnectorAccount, word: string) => `${account.id} ${account.label}`.toLowerCase().includes(word);
 /** Which product an account belongs to; unknown kinds get their own entry. */
 export function productIdFor(account: ConnectorAccount): string {
+  if (account.kind === "netease" || account.kind === "gmail") return account.kind;
   if (account.kind === "feishu") return "feishu";
   if (account.kind === "browser" || has(account, "browser")) return "browser";
   if (account.kind === "github" || has(account, "github")) return "github";
@@ -56,6 +59,7 @@ export function AppMark({ id, size = "row" }: { id: string; size?: "row" | "card
 
 function markFor(id: string) {
   switch (id) {
+    case "netease": return <svg viewBox="0 0 32 28" fill="none"><rect x="1" y="3" width="30" height="22" rx="5" fill="#DA3035"/><path d="m4 7 10 8a3 3 0 0 0 4 0L28 7" stroke="white" strokeWidth="2.5" strokeLinecap="round"/></svg>;
     case "gmail": return <svg viewBox="0 0 32 28" fill="none"><path d="M3 24V8l13 10L29 8v16" stroke="#4285f4" strokeWidth="5" strokeLinejoin="round"/><path d="M3 8V4l13 11L29 4v4" stroke="#ea4335" strokeWidth="5" strokeLinejoin="round"/><path d="M29 9v15" stroke="#34a853" strokeWidth="5"/><path d="M3 9v15" stroke="#c5221f" strokeWidth="5"/><path d="M29 4v6" stroke="#fbbc04" strokeWidth="5"/></svg>;
     case "drive": return <svg viewBox="0 0 32 30"><path d="M11 2h10l-10 18H1z" fill="#0f9d58"/><path d="m21 2 10 18H21L11 2z" fill="#f4b400"/><path d="M1 20h30l-5 9H6z" fill="#4285f4"/></svg>;
     case "calendar": return <span className="mau-calendar-mark">31</span>;

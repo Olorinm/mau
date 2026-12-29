@@ -18,8 +18,7 @@ export function webConsole(root: string): express.RequestHandler {
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",
-    // The only framed page is Cloudflare Browser Run's live view, shown when an Agent hands its browser to the owner.
-    "frame-src https://live.browser.run",
+    "frame-src 'self' https://live.browser.run",
     "frame-ancestors 'none'",
   ].join("; ");
   const headers = (res: express.Response) => res.set({
@@ -35,6 +34,23 @@ export function webConsole(root: string): express.RequestHandler {
     },
   });
   return (req, res, next) => {
+    // This shell is static. Only the signed-in console obtains a page and posts it to its own frame.
+    if (req.path === "/_mau/app-frame" && req.method === "GET") {
+      headers(res);
+      res.set("Cache-Control", "no-store");
+      res.set("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'");
+      res.type("html").send(`<!doctype html><meta charset="utf-8"><script>
+        addEventListener("message", function mount(e) {
+          if (e.source !== parent || parent === window || e.origin !== location.origin || typeof e.data?.html !== "string") return;
+          removeEventListener("message", mount);
+          document.open();
+          document.write(e.data.html);
+          document.close();
+        });
+        parent.postMessage({type:"mau-frame-ready"},"*");
+      </script>`);
+      return;
+    }
     if (req.path.startsWith("/_") || /^\/health(?:\/|$)/i.test(req.path)) return next();
     assets(req, res, () => {
       if (req.method !== "GET" && req.method !== "HEAD") return next();

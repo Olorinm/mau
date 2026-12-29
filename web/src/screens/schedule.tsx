@@ -12,6 +12,7 @@ import "./schedule.css";
 
 const weekdays = (zh: boolean) => zh ? [..."一二三四五六日"].map(day => "周" + day) : ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
 export function scheduleLabel(s: Schedule, zh: boolean) {
+  if (s.type === "once") return (zh ? "仅一次 " : "Once ") + new Date(s.at).toLocaleString(zh ? "zh-CN" : "en");
   if (s.type === "interval") return zh ? `每 ${s.minutes} 分钟` : `Every ${s.minutes} min`;
   const at = s.at.replace(/^0/, "");
   if (s.type === "monthly") return zh ? `每月 ${s.day} 日 ${at}` : `Day ${s.day} · ${at}`;
@@ -19,6 +20,7 @@ export function scheduleLabel(s: Schedule, zh: boolean) {
   return (zh ? "每天 " : "Daily ") + at;
 }
 export const statusLabel = (rule: Rule, zh: boolean) => rule.status === "paused" ? zh ? "已暂停" : "Paused"
+  : rule.status === "completed" ? zh ? "已完成" : "Completed"
   : rule.status === "authorization_required" ? zh ? "需要重新授权" : "Reconnect"
   : rule.activeRun ? zh ? "运行中" : "Running" : zh ? "已开启" : "Active";
 
@@ -134,7 +136,7 @@ export function Editor({ rule, session, close, initialAgent, onOpen }: {
   const [draft, set] = useState<RuleInput>(() => rule ? editable(rule) : {
     name: "", goal: "", agentId: initialAgent ?? "", targetSessionId: "",
     schedule: { type: "daily", at: "09:00" }, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    execution: { type: "agent" }, mode: "conversational", session: { type: "rule" }, status: "active",
+    execution: { type: "agent" }, session: { type: "rule" }, status: "active",
     notifications: "always", allowPartners: false, allowSessionSearch: false,
   });
   const [more, menu] = useState(false);
@@ -158,7 +160,7 @@ export function Editor({ rule, session, close, initialAgent, onOpen }: {
   const action = useRuleAction(session, close);
   const repeat = zh ? "重复" : "Repeat", time = zh ? "时间" : "Time";
   const notifications = zh ? "通知" : "Notify", discuss = zh ? "可以找谁讨论" : "Consult";
-  const options = [{ value: "daily", label: zh ? "每天" : "Daily" }, { value: "weekly", label: zh ? "每周" : "Weekly" },
+  const options = [{ value: "once", label: zh ? "一次" : "Once" }, { value: "daily", label: zh ? "每天" : "Daily" }, { value: "weekly", label: zh ? "每周" : "Weekly" },
     { value: "monthly", label: zh ? "每月" : "Monthly" }];
   const locked = action.isPending;
   return <Modal open onOpenChange={v => { if (!v) close(); }} title={rule ? zh ? "定时任务" : "Scheduled task" : zh ? "新建定时任务" : "New scheduled task"}
@@ -169,12 +171,12 @@ export function Editor({ rule, session, close, initialAgent, onOpen }: {
         <MotionMenuItem danger disabled={!!rule.activeRun} onClick={() => void action.remove(rule)}>{zh ? "删除" : "Delete"}</MotionMenuItem>
       </MotionMenu>}
       <span style={{ flex: 1 }} />
-      {rule ? <Button disabled={locked} onClick={() => action.mutate({ kind: "state", rule })}>{active ? zh ? "暂停" : "Pause" : zh ? "恢复" : "Resume"}</Button>
+      {rule && rule.status !== "completed" ? <Button disabled={locked} onClick={() => action.mutate({ kind: "state", rule })}>{active ? zh ? "暂停" : "Pause" : zh ? "恢复" : "Resume"}</Button>
         : <Button variant="ghost" disabled={locked} onClick={() => close()}>{zh ? "取消" : "Cancel"}</Button>}
       <Button variant="primary" disabled={locked || !targetSessionId || !!rule?.activeRun || !draft.name.trim() || !goal.trim() || rule?.status === "authorization_required" ||
-        (s.type === "interval" ? !Number.isInteger(s.minutes) || s.minutes < 5 || s.minutes > 10080 : !s.at)}
+        (s.type === "interval" ? !Number.isInteger(s.minutes) || s.minutes < 5 || s.minutes > 10080 : !s.at || s.type === "once" && !(Date.parse(s.at) > Date.now()))}
         onClick={() => targetSessionId && action.mutate({ kind: "save", rule: original,
-          input: { ...draft, targetSessionId, status: rule?.status ?? draft.status } })}>
+          input: { ...draft, targetSessionId, status: rule?.status === "completed" ? "active" : rule?.status ?? draft.status } })}>
         {rule ? zh ? "保存" : "Save" : zh ? "创建并启用" : "Create and enable"}</Button>
     </>}>
     {rule && <div className="mau-editor-meta-bar">
@@ -191,13 +193,17 @@ export function Editor({ rule, session, close, initialAgent, onOpen }: {
       {targets.isError && <p role="alert">{zh ? "无法加载伙伴对话" : "Could not load conversations"}</p>}
     </>}
     <label>{zh ? "名称" : "Name"}<input className="agent-field" maxLength={100} value={draft.name} onChange={e => set({ ...draft, name: e.target.value })} /></label>
-    <label>{zh ? "要做什么" : "Instructions"}<textarea className="agent-field" maxLength={12000} value={goal}
+    <SegmentedControl label={zh ? "执行方式" : "Execution"} value={execution.type}
+      options={[{ value: "agent", label: zh ? "交给伙伴" : "Run partner" }, { value: "direct", label: zh ? "直接提醒" : "Fixed reminder" }]}
+      onChange={type => set({ ...draft, goal, execution: type === "direct" ? { type, message: goal } : { type: "agent" } })} />
+    <label>{execution.type === "direct" ? zh ? "提醒内容" : "Reminder" : zh ? "要做什么" : "Instructions"}<textarea className="agent-field" maxLength={12000} value={goal}
       onChange={e => set(execution.type === "direct" ? { ...draft, execution: { ...execution, message: e.target.value } } : { ...draft, goal: e.target.value })} /></label>
     <div>{repeat}
       <SegmentedControl label={repeat} value={s.type} options={[...options, { value: "interval", label: zh ? "间隔" : "Interval" }]}
         onChange={type => {
           if (type === s.type) return;
-          const at = s.type === "interval" ? "09:00" : s.at;
+          if (type === "once") return change({ type, at: new Date(Math.floor(Date.now() / 60000 + 60) * 60000).toISOString() });
+          const at = s.type === "interval" || s.type === "once" ? "09:00" : s.at;
           change(type === "interval" ? { type, minutes: 60 } : type === "weekly" ? { type, at, weekday: 1 } : type === "monthly" ? { type, at, day: 1 } : { type: "daily", at });
         }} />
     </div>
@@ -208,8 +214,11 @@ export function Editor({ rule, session, close, initialAgent, onOpen }: {
         onChange={v => change({ ...s, day: Number(v) })} />}
       {s.type === "interval" ? <input className="agent-field" type="number" aria-label={zh ? "分钟" : "Minutes"} min={5} max={10080} value={s.minutes}
         onChange={e => change({ ...s, minutes: Number(e.target.value) })} /> :
+        s.type === "once" ? <input className="agent-field" type="datetime-local" aria-label={time}
+          value={s.at ? new Date(Date.parse(s.at) - new Date(s.at).getTimezoneOffset() * 60000).toISOString().slice(0,16) : ""}
+          onChange={e => change({ type: "once", at: e.target.value ? new Date(e.target.value).toISOString() : "" })} /> :
         <input className="agent-field" type="time" aria-label={time} value={s.at} onChange={e => change({ ...s, at: e.target.value })} />}
-      <small>{draft.timeZone}</small>
+      <small>{s.type === "once" ? Intl.DateTimeFormat().resolvedOptions().timeZone : draft.timeZone}</small>
     </div>
     <Disclosure className="mau-schedule-advanced" summary={t("schedule.advanced")}>
       {!rule && targets.data && <div className="mau-rule-line">{zh ? "归属对话" : "Conversation"}

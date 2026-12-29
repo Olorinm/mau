@@ -3,7 +3,7 @@ import { recording, ms, record, screen, navigating, feature, message as sent, pa
 import { rosterLoad, rosterOpen, streamScroll } from "../interaction-diagnostics";
 import { backgroundRead } from "../api/read-retry";
 import { composeTimeline, liveDiscussions } from "./ledger-timeline";
-import { recovery, sendingBlocked, unconfirmedSteer } from "../api/recovery";
+import { recovery, sendingBlocked } from "../api/recovery";
 import { ThreadSubtitle } from "./thread-subtitle";
 import { ConnectionNotice } from "./connection-notice";
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type DragEvent } from "react";
@@ -184,7 +184,7 @@ function requestText(t: Translate, card: Card, zh: boolean): string[] {
     const list = (items: readonly string[]) => items.join(t("list.separator")) || t("card.schedule.none");
     return [t(`card.schedule.title.${schedule.kind}`), [
       t("card.schedule.name", { name: schedule.name }),
-      schedule.schedule.type === "weekly" || schedule.schedule.type === "monthly" ? scheduleLabel(schedule.schedule, zh) + " · " + schedule.timeZone : schedule.schedule.type === "daily" ? t("card.schedule.daily", { at: schedule.schedule.at, timeZone: schedule.timeZone })
+      schedule.schedule.type === "once" ? scheduleLabel(schedule.schedule, zh) : schedule.schedule.type === "weekly" || schedule.schedule.type === "monthly" ? scheduleLabel(schedule.schedule, zh) + " · " + schedule.timeZone : schedule.schedule.type === "daily" ? t("card.schedule.daily", { at: schedule.schedule.at, timeZone: schedule.timeZone })
         : t("card.schedule.interval", { minutes: String(schedule.schedule.minutes), timeZone: schedule.timeZone }),
       t(schedule.execution === "direct" ? "card.schedule.message" : "card.schedule.instruction", { text: schedule.instruction }),
       schedule.operations ? t("card.schedule.operations", { connections: list(schedule.connections), operations: list(schedule.operations) })
@@ -468,7 +468,6 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     return !owner || owner === session.owner;
   });
   const [drafts, setDrafts] = useState<Record<string, string>>(() => restoreComposer ? reloadDrafts() : {});
-  const inFlightSteers = useRef(new Map<string, string>());
   const pastes = usePastes(zh);
   const latestDrafts = useRef(() => drafts);
   latestDrafts.current = () => pastes.snapshot(drafts);
@@ -482,8 +481,6 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     client.restoreAfterReload(session.owner);
     const save = () => {
       const snapshot = { ...latestDrafts.current() };
-      for (const [chat, text] of inFlightSteers.current)
-        snapshot[chat] = snapshot[chat] ? text + "\n" + snapshot[chat] : text;
       sessionStorage.setItem("mau.reloadOwner", session.owner);
       saveReloadDrafts(snapshot);
       saveReloadReplyKeys(Object.fromEntries(replyKeys.current));
@@ -601,7 +598,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     if (!initialAgentId) requested.current = undefined;
   }, [initialAgentId, agents.data]);
 
-  const pendingSends = client.hasPendingSends || inFlightSteers.current.size > 0;
+  const pendingSends = client.hasPendingSends;
   useEffect(() => blockBuildReload(pastes.pending || pendingSends || uploads.hasDrafts || Object.values(drafts).some((value) => !!value.trim())), [pastes.pending, pendingSends, drafts, uploads.hasDrafts]);
 
   const [uploadError, setUploadError] = useState<unknown>();
@@ -1597,7 +1594,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     focusRestored.current = undefined;
     document.querySelector<HTMLTextAreaElement>(".room-composer textarea")?.focus();
   }, [activeCanSend, target?.sessionId]);
-  // While a DM or thread reply runs, the send button stops it and pure text attempts safe steer (falling back to queue if unsupported).
+  // A steer is a normal durable send with a preferred running turn. Router decides delivery.
   const activeTurns = activeCanSend && (isThread || current?.kind === "dm") && activeFold
     ? [...activeFold.turns.values()].filter(turn => !terminalTurn.includes(turn.state)).sort((a, b) => a.seq - b.seq) : [];
   const executing = activeTurns.find(turn => turn.state === "running" || turn.state === "waiting");
@@ -1687,51 +1684,21 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         void queries.invalidateQueries({ queryKey: ["partner-sessions", session.owner, target.agentId] });
       }
     };
-    const asMessage = () => void client.send(chatId, { text, ...(activeChat.kind === "group" ? { mentions: room.mentions(text) } : {}) })
-      .then((res) => { if (!isThread) room.record(res); afterSend(); }, () => undefined);
-    // Only steer while a turn is genuinely running/waiting (starting turns queue cleanly in order).
     const quote = quoted?.chatId === chatId ? quoted : undefined;
-    if (!quote && steerableTurn && !newTurn && !ready.length && !inFlightSteers.current.has(chatId)) {
-      sent(text.length, 0, true);
-      inFlightSteers.current.set(chatId, text);
-      clearDraft(chatId);
-      void client.steer(chatId, steerableTurn.turnId, text.trim()).then(
-        ({ status }) => {
-          inFlightSteers.current.delete(chatId);
-          if (status !== "accepted") asMessage();
-          else afterSend();
-        },
-        (err) => {
-          inFlightSteers.current.delete(chatId);
-          if (err instanceof ApiError && unconfirmedSteer(err.code)) {
-            // Keep a newer draft intact. Resending the original would use a fresh key.
-            toast({ kind: "error", title: zh ? "补充是否送达尚未确认，请先核对话题" : "Delivery is unconfirmed. Check the thread before sending again." });
-            return;
-          }
-          if (err instanceof ApiError && [400, 409].includes(err.status)
-              && ["turn_not_running", "steering_unsupported", "native_steering_unsupported"].includes(err.code)) asMessage();
-          else {
-            setDrafts(values => ({ ...values, [chatId]: values[chatId] ? text + "\n" + values[chatId] : text }));
-            toast({ kind: "error", title: failureMessage(t, err) });
-          }
-        },
-      );
-      return;
-    }
-    if (!isThread && guide?.stage === "welcome" && currentAgent === guide.leaderId) {
+    const steerTurnId = newTurn || quote ? undefined : steerableTurn?.turnId;
+    if (!steerTurnId && !isThread && guide?.stage === "welcome" && currentAgent === guide.leaderId) {
       if (delegateDraft.current === chatId && text.trim() && !text.startsWith("/")) {
         try { await action("delegate", text); }
         catch (error) { guideFailed(error); return; }
       } else finishGuide();
       delegateDraft.current = undefined;
     }
-    // Router / Mau stores the message (one key per intent, reused on retry).
-    sent(text.length, ready.length, false);
+    sent(text.length, ready.length, !!steerTurnId);
     const attachments = uploads.take(chatId);
     clearDraft(chatId);
     const mentions = !isThread && activeChat.kind === "group" ? room.mentions(text) : undefined;
     if (quote) setQuoted(undefined);
-    void client.send(chatId, { text, attachments, ...(quote ? { replyTo: quote.eventId, replySegmentId: quote.id } : {}),
+    void client.send(chatId, { text, attachments, ...(steerTurnId && { steerTurnId }), ...(quote ? { replyTo: quote.eventId, replySegmentId: quote.id } : {}),
       ...(mentions ? { mentions: quote && !mentions.all && !mentions.agentIds.length ? { agentIds: [quote.agentId] } : mentions } : {}) })
       .then((res) => { if (!isThread) room.record(res); afterSend(); }, () => undefined);
   };

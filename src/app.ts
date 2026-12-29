@@ -17,6 +17,7 @@ import { apiInput, apiReference, apiRoot, requestScope } from "./api-reference.j
 import { BusinessTools, feishuBotReadersSchema } from "./business-tools.js";
 import { DurableStore } from "./store.js";
 import { ConnectorAccounts, connectInputSchema, connectorAccountsSchema, policySettingsSchema, siteAccessInputSchema } from "./connector-accounts.js";
+import { MiniApps } from "./mini-apps.js";
 import { listApps, type AppDirectory } from "./apps.js";
 import { ConnectorRuntime } from "./connector-runtime.js";
 import { ConnectedApps, connectedAppsSchema, connectorAssignmentInput } from "./connected-apps.js";
@@ -29,6 +30,7 @@ import { ProactiveWork, type ProactiveRule, confirmationCard, confirmationEvent,
 import { NativePartnerTools } from "./native-work.js";
 import { Partners, PartnerError, environmentPresence } from "./partners.js";
 import { homedir } from "node:os";
+import type { LocalMail } from "./local-mail.js";
 import { localOwner } from "./local-login.js";
 import { enrich } from "./usage-metadata.js";
 import { InvalidUsageRange, UsageStore, type Measurement } from "./usage.js";
@@ -93,9 +95,16 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   environments?: () => Promise<Environments>;
   /** The owner's apps, from the deployment's app service. Without it the console is told there is none. */
   apps?: AppDirectory;
-} = {}, serving: { updates?: SelfUpdate; webRoot?: string; restart?: RestartService; desktopProof?(challenge: unknown): { instance: string; proof: string } | undefined } = {}) {
+} = {}, serving: { localMail?: LocalMail; updates?: SelfUpdate; webRoot?: string; restart?: RestartService; desktopProof?(challenge: unknown): { instance: string; proof: string } | undefined } = {}) {
   const base = dirname(resolve(optionsFile));
   const options = optionsSchema.parse(JSON.parse(readFileSync(optionsFile, "utf8")));
+  const mail = serving.localMail;
+  if (mail) {
+    if (options.connectorAccounts || options.connectedApps || config.edgeIdentity || options.edgeIdentity || !dependencies.router?.authenticate)
+      throw new Error("local_mail_requires_local_login");
+    options.connectorAccounts = mail.accounts;
+    options.connectedApps = mail.apps;
+  }
   let environments: EnvironmentManager;
   const businessStore = new DurableStore(join(config.stateDir, "business-tools.sqlite"), config.serverName);
   const guards = readGuards(base, businessStore);
@@ -104,6 +113,11 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     { sharedFrom: agentId => environments.sharedFrom(agentId), sharedBy: agentId => environments.sharedBy(agentId) });
   const business = new BusinessTools(options.feishuBotReaders, base, businessStore, connectedApps);
   const connectorAccounts = new ConnectorAccounts(options.connectorAccounts, base);
+  mail?.clearSigningFiles();
+  if (connectorAccounts.configured) connectedApps.accountEmails = async owner => {
+    const accounts = await connectorAccounts.list(owner);
+    return new Map(accounts.data.flatMap(a => a.account?.email ? [[a.id, a.account.email] as const] : []));
+  };
   if (connectorAccounts.configured) { business.setApprovals(connectorAccounts); business.setSites(connectorAccounts); }
   const connectorRuntime = options.connectorAccounts?.runtimeConfigFile ? new ConnectorRuntime(
     resolve(base, options.connectorAccounts.runtimeConfigFile), options.connectorAccounts.url, new URL(config.publicUrl).origin, businessStore) : undefined;
@@ -205,6 +219,11 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     }));
   });
   const assertOwned = (owner: string, agentId: string) => { router.service.owned(agentId, owner); };
+  const appsStore = new DurableStore(join(config.stateDir, "apps.sqlite"), config.serverName);
+  const miniApps = new MiniApps(appsStore, connectedApps, connectorAccounts,
+    (owner, agentId) => ownerDesk(() => sessions(owner, environments.sharedFrom(agentId) ?? agentId), card => ({
+      title: "应用请求批准", text: [card.summary, card.connection, JSON.stringify(card.arguments)].join("\n"),
+    })), assertOwned);
   const modelSettings = new ModelSettings(businessStore, sessions, (agentId, kernel) => environments.modelMenu(agentId, kernel));
   /** What a kernel of the environment an Agent runs in offers, whether or not a partner runs on it yet. */
   const kernelModels = (agentId: string, kernel: string) =>
@@ -239,7 +258,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
       const work = await sessions(rule.owner, rule.agentId);
       if (ownerThread(rule.owner, rule.agentId, rule.targetSessionId)) {
         if (rule.notify.channel !== "web") throw new RouterError("thread_requires_web", 400);
-      } else if (rule.mode === "conversational" && rule.notify.channel === "web") {
+      } else if (rule.notify.channel === "web") {
         // The owner's first action can be creating a schedule. Web delivery writes only to the
         // owner's ledger, even before a first message exists to establish a channel reply route.
         if (rule.targetSessionId !== work.openOwnerConversation().sessionId) throw new RouterError("invalid_schedule_target", 403);
@@ -275,8 +294,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     lookup: async (rule, id) => (await sessions(rule.owner, rule.agentId)).lookup(id),
     deliver: async (rule, input) => {
       const { collaboration, ...notice } = input;
-      if (rule.notify?.channel === "web" && (rule.mode === "conversational" || collaboration || rule.session.type === "fresh" ||
-          ownerThread(rule.owner, rule.agentId, rule.targetSessionId))) {
+      if (rule.notify?.channel === "web") {
         const target = rule.session.type === "fresh" ? "ps-" + input.eventId.slice(0, 32) : input.targetSessionId;
         if (rule.session.type === "fresh" && !partners.sessions.get(target))
           partners.sessions.open({ id: target, owner: rule.owner, agentId: rule.agentId, title: rule.name, startedBy: { ...OWNER_STARTED } });
@@ -402,11 +420,12 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
       return modelSettings.defaultModel(agentId) ?? (kernel !== undefined && kernel !== environments.kernel(holder)
         ? modelSettings.kernelDefaultModel(holder, kernel) : modelSettings.defaultModel(holder));
     },
-    steerThread: async (owner, agentId, sessionId, turnId, text, key) => {
+    steerThread: async (owner, agentId, sessionId, turnId, text, key, attachmentSource) => {
       router.service.owned(agentId, owner);
       const ext = (await router.service.runtime(agentId)).extension;
       if (!ext?.control) return "unsupported";
-      return (await ext.control.steer(sessionId, turnId, { personId: router.service.persons.ensurePerson(owner, owner), idempotencyKey: key, text })).status;
+      const result = await ext.control.steer(sessionId, turnId, { personId: router.service.persons.ensurePerson(owner, owner), idempotencyKey: key, text, attachmentSource });
+      return result.status === "accepted" && result.event.body.delivery === "queued" ? "queued" : result.status;
     },
     answerCard: async (owner, agentId, cardId, answer) => {
       router.service.owned(agentId, owner);
@@ -440,7 +459,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     return !!id && proactive.allows(admission, id);
   });
   business.setPartnerTools((agentId, owner) => new NativePartnerTools(owner, agentId, partners,
-    facts, proactive, options.nativeWork.partnerTools, { history }));
+    facts, proactive, options.nativeWork.partnerTools, { history, miniApps }));
   business.onCompleted(turn => {
     if(!turn.outcome || turn.outcome==="completed")partners.turnCompleted(turn.admission);
     completedTurns.enqueue(turn);
@@ -459,6 +478,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   // What the owner writes in a thread is as long as a message in a partner's conversation may be, and a thread opened on a message carries that message.
   product.use(/^\/agents\/[^/]+\/sessions(\/[^/]+\/(?:messages|turns\/[^/]+\/(?:steer|cancel)|events\/[^/]+\/redact|cards\/[^/]+\/answer))?$/, express.json({ limit: "64kb" }));
   product.use("/agents/:id/workspace",express.json({limit:"2mb"}));
+  product.use("/apps/:id/call", express.json({ limit: "128kb" }));
   product.use(express.json({ limit: "16kb" }));
   product.use((_req, res, next) => { res.set("Cache-Control", "no-store"); next(); });
   product.get("/info", (req, res) => res.json(edgeIdentity ? { login: "edge", logoutUrl: "/cdn-cgi/access/logout" } : {
@@ -629,14 +649,27 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     const { mode } = apiInput.sessionMemoryMode.parse(req.body);
     res.json(await (await sessions(res.locals.owner, String(req.params.id))).memoryMode(String(req.params.sessionId), mode));
   });
-  product.get("/apps", async (_req, res) => res.json(await listApps(dependencies.apps, res.locals.owner)));
+  product.get("/apps", async (_req, res) => {
+    const directory = await listApps(dependencies.apps, res.locals.owner);
+    const local = miniApps.list(res.locals.owner);
+    res.json({ configured: directory.configured || local.length > 0, data: [...local, ...directory.data] });
+  });
+  product.get("/apps/:id", (req, res) => res.json(miniApps.view(res.locals.owner, String(req.params.id))));
+  product.post("/apps/:id/call", async (req, res) => res.json(await miniApps.call(res.locals.owner, String(req.params.id), req.body)));
   product.get("/connector-accounts", async (_req, res) => {
     const result = await connectorAccounts.list(res.locals.owner);
-    res.json({ ...result, data: result.data.map(account => {
+    res.json({ ...result, ...(mail ? { localMail: true } : {}), data: result.data.map(account => {
       const assignedAgents = connectedApps.assigned(res.locals.owner, account.id)
         .filter(id => router.service.agents(res.locals.owner).some(agent => agent.id === id));
       return { ...account, ...(assignedAgents.length ? { assignedAgents } : {}) };
     }) });
+  });
+  product.post("/mailboxes", rateLimit({ windowMs: 60_000, limit: 10, skipSuccessfulRequests: true,
+    message: { error: "rate_limited" }, standardHeaders: "draft-8", legacyHeaders: false }), async (req, res) => {
+    const owner = tokenOwner(res);
+    if (!mail) throw new RouterError("local_mail_unavailable", 409);
+    const { replace, ...input } = apiInput.mailbox.parse(req.body);
+    res.json(await mail.bind(owner, input, replace));
   });
   // Unified 飞书 entry, step 2: hand the app of the Agent's Feishu chat channel to the owner's Feishu connection.
   product.post("/connector-accounts/:id/feishu-application", async (req, res) => {
@@ -662,7 +695,16 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     const action = z.enum(["check", "connect", "complete", "disconnect"]).parse(req.params.action);
     // Connect may name operations whose missing scopes to add; every other action takes no input.
     const input = action === "connect" ? connectInputSchema.parse(req.body ?? {}) : (apiInput.empty.parse(req.body), {});
-    const result = await connectorAccounts.action(res.locals.owner, String(req.params.id), action, input);
+    const id = String(req.params.id);
+    if (mail && action === "disconnect") {
+      const owner = tokenOwner(res);
+      mail.remove(owner, id);
+      for (const agent of connectedApps.assigned(owner, id))
+        connectedApps.assign(owner, agent, connectedApps.connections(agent, owner).filter(item => item !== id));
+      res.json({ state: "disconnected", verification: "none", scopes: [] });
+      return;
+    }
+    const result = await connectorAccounts.action(res.locals.owner, id, action, input);
     if (result.authorizationUrl) connectorRuntime?.bind(result.authorizationUrl, res);
     res.json(result);
   });
@@ -930,11 +972,33 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     const owner = res.locals.owner as string;
     res.json(connectors(owner, router.service.owned(String(req.params.id), owner).id));
   });
+  function setAssignments(owner: string, id: string, connections: string[]) {
+    if (connections.length > 64) throw new RouterError("connector_limit", 409);
+    if (mail) {
+      if (connections.some(connection => !mail.has(owner, connection))) throw new RouterError("connector_not_found", 400);
+      for (const previous of connectedApps.connections(id, owner))
+        if (!connections.includes(previous)) mail.revoke(previous, id);
+    }
+    connectedApps.assign(owner, id, connections);
+  }
+  // One switch changes one grant. Resolve the current assignment after any service I/O.
+  product.put("/agents/:id/connectors/:connection", async (req, res) => {
+    const { enabled } = apiInput.connectorGrant.parse(req.body);
+    const owner = res.locals.owner as string, connection = String(req.params.connection);
+    const known = await connectorAccounts.list(owner);
+    if (!known.data.some(item => item.id === connection)) throw new RouterError("connector_not_found", 400);
+    const id = router.service.owned(String(req.params.id), owner).id;
+    const next = new Set(connectedApps.connections(id, owner));
+    if (enabled) next.add(connection);
+    else next.delete(connection);
+    setAssignments(owner, id, [...next]);
+    res.json(connectors(owner, id));
+  });
   product.put("/agents/:id/connectors", async (req, res) => {
     const { connections } = connectorAssignmentInput.parse(req.body), owner = res.locals.owner as string;
     const id = router.service.owned(String(req.params.id), owner).id, known = (await connectorAccounts.list(owner)).data.map(account => account.id);
     if (connections.some(connection => !known.includes(connection))) throw new RouterError("connector_not_found", 400);
-    connectedApps.assign(owner, id, connections);
+    setAssignments(owner, id, connections);
     res.json(connectors(owner, id));
   });
   product.get("/agents/:id/environment", (req, res) => res.json(environments.summary(res.locals.owner, String(req.params.id)) ?? { state: "unconfigured", busy: false }));
@@ -979,7 +1043,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
         ...(error instanceof MemoryError ? { details: error.details } : {}) });
   });
   const sshServers = new Set<() => void>();
-  return { app, router, environments, proactive, facts, partners, completedTurns, restart, start: async () => { await connectorRuntime?.start(); await router.start();
+  return { app, router, environments, proactive, miniApps, facts, partners, completedTurns, restart, start: async () => { await connectorRuntime?.start(); await router.start();
     for (const {id, value} of businessStore.entries<KernelCleanup>(kernelChanges)) await finishSwitch(id, value);
     proactive.start(); completedTurns.start();
     stopUpdates = serving.updates?.start(() => preferences(businessStore, localOwner(config.serverName))["updates.auto"], signal=>usage.prices.refresh(signal));
@@ -989,7 +1053,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     attach: (server: Server) => { sshServers.add(attachSsh(server, async req => (await authenticateRequest(req)).ownerId,
       (owner, agentId, keyId) => environments.connectSsh(owner, agentId, keyId),
       (req, socket, head) => router.upgrade(req, socket, head))); },
-    close: async () => { stopUpdates?.(); restart?.close(); for (const close of sshServers) close(); await proactive.close(); await partners.close(); await completedTurns.close(); await usage.close(); await nativeRelay.close(); await environments.close(); externals.close(); await router.close(); await connectorRuntime?.close(); proactiveStore.close(); businessStore.close(); } };
+    close: async () => { stopUpdates?.(); restart?.close(); for (const close of sshServers) close(); await proactive.close(); await partners.close(); await completedTurns.close(); await usage.close(); await nativeRelay.close(); await environments.close(); externals.close(); await router.close(); await connectorRuntime?.close(); await mail?.close(); proactiveStore.close(); appsStore.close(); businessStore.close(); } };
 }
 
 function assertThreadText(text: string) {
