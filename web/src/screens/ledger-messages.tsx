@@ -1174,6 +1174,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         : item.kind === "member" ? room.memberText(item.eventId) ?? item.text
         : item.card?.source === "product" ? requestText(t, item.card, zh).join("\n\n") : item.text;
       const details = describe(item), channel = badge(item), addressed = item.redacted ? "" : room.addressedLine(item.eventId);
+      // The owner’s bubbles hide the author and subtitle. Keep delivery changes visible below the message.
+      const deliveryStatus = item.role === "user" && (item.steerStatus || item.possibleDuplicate) ? details : "";
       const withdrawal = redactions.get(item.eventId);
       const requester = item.card?.display?.partnerApproval?.partner;
       return {
@@ -1181,7 +1183,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         ...(item.redacted ? {} : { copyText: text }),
         ...(item.replySegment && !item.redacted ? { reply: { text: item.replySegment.text } } : {}),
         ...(requester ? partnerAuthor(requester) : { title: item.sender.name, avatar: actorAvatar(item) }),
-        ...(channel || details ? { subtitle: <>{channel}{channel && details ? " " : null}{details}</> } : {}),
+        ...(!deliveryStatus && (channel || details) ? { subtitle: <>{channel}{channel && details ? " " : null}{details}</> } : {}),
         content: item.kind === "card" && item.card ? <LedgerCardView client={client} api={api} chatId={current.chatId} card={item.card} answer={answers.get(item.card.cardId)} />
           : item.redacted ? <p className="mau-muted mau-redacted">{item.sender.type === "person" ? (zh ? "消息已撤回" : "Message withdrawn") : (zh ? "消息已删除" : "Message deleted")}</p>
           : text ? <ChatMarkdown markdown={text} /> : undefined,
@@ -1196,6 +1198,10 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         })(),
         // A state keeps the line visible; a stateless status is a hover-only timestamp.
         ...(addressed && !withdrawal ? { state: "addressed", status: <span className="mau-addressed">{addressed}</span> } : {}),
+        ...(deliveryStatus && !withdrawal ? {
+          state: item.steerStatus === "failed" || item.steerStatus === "blocked" ? "failed" : item.steerStatus === "unknown" ? "pending" : "note",
+          status: deliveryStatus,
+        } : {}),
         ...(withdrawal ? {
           state: withdrawal.state === "sending" ? "pending" : "failed",
           status: withdrawal.state === "sending" ? (zh ? "撤回中…" : "Withdrawing…") : errorMessage(t, withdrawal.error ?? "request_failed"),

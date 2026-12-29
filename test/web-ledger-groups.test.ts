@@ -147,6 +147,13 @@ it.skipIf(!built)("creates a Router group, sends resolved mentions, shows addres
   const sent = calls.find((call) => call.path.endsWith("/messages"))!;
   expect(sent.body).toMatchObject({ text: "@helper 看一下", mentions: { agentIds: [helper.id], all: false } });
 
+  // A delivery update must be visible on the owner's message even though it has no author line.
+  const followUp = append({ kind: "message", role: "user", text: "补充材料", steer: true, steerStatus: "sending" }, owner);
+  push("chat.event", followUp);
+  await see(page.getByText("补充材料")).toBeVisible();
+  push("chat.event", append({ kind: "steer.update", targetEventId: followUp.eventId, steerStatus: "failed", steerError: "attachment_not_found" }));
+  await see(page.getByText("未送达 · 附件已失效，请重新上传")).toBeVisible();
+
   // Several agents stream into the room at once, each under its own name.
   push("chat.stream", { chatId, turnId: "t_h", agentId: helper.id, state: "delta", text: "helper 正在写", afterSeq: events.length });
   push("chat.stream", { chatId, turnId: "t_w", agentId: writer.id, state: "delta", text: "writer 正在写", afterSeq: events.length });
