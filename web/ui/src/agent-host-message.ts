@@ -1,6 +1,6 @@
 import type { QuestionPage } from "./pending-card.js";
 import { formFields, questionPages } from "./elicitation.js";
-import { timeline, mergeBackground } from "./process-plan";
+import { timeline } from "./process-plan";
 import type { HostEvent, HostInteraction } from "./agent-host.js";
 import type { JsonValue, MessagePart, ToolPart } from "./message-parts.js";
 
@@ -12,8 +12,8 @@ const json = (value: unknown) => value as JsonValue | undefined;
 /** The service adapter translates Host events into display records. UI components
  * consume these records without knowing the Host, transport, or native event stream.
  * Native inputs/results are retained; native call IDs are never replaced by tool names.
- * Parts keep event order: text spoken between tool calls stays in the process as
- * commentary, and only the final answer becomes answer text (OpenGrove room order).
+ * Only provider-labelled commentary belongs to the process. Visible root items
+ * keep their first position, even when another tool starts between two deltas.
  */
 /** Codex dynamic tool results: text items, with JSON text read as the value it encodes. */
 function contentItems(value: unknown): unknown {
@@ -42,7 +42,7 @@ export function projectHostMessage(events: readonly HostEvent[], options: { acti
   const calls = new Map<string, ToolPart>();
   const hostCalls = new Set<string>();
   const bridgeCalls = new Map<string, string>();
-  let reasoning = "", reasoningTail = "", anonymous = 0, segment = 0, pending = "", rootThread = root;
+  let reasoning = "", reasoningTail = "", anonymous = 0, legacy = "", rootThread = root;
   // Deltas are live-only; a completed reasoning item replaces the fragments streamed for it.
   const showReasoning = () => {
     const value = [reasoning, reasoningTail].filter(Boolean).join("\n\n");
@@ -56,17 +56,23 @@ export function projectHostMessage(events: readonly HostEvent[], options: { acti
     return event.type === "native.notification" && item.type === "agentMessage";
   });
   const commentary = (key: string, value: string) => parts.set(key, { id: key, type: "note", tone: "diagnostic",
-    text: value, data: { kind: "agent_message", phase: "commentary", source: key.startsWith("commentary:text-") ? "inferred" : "native" } });
-  // Text streamed before a tool call is the agent narrating its work, not the answer.
-  const flushPending = () => {
-    if (!pending.trim()) { pending = ""; return; }
-    commentary(`commentary:text-${segment++}`, pending); pending = "";
-  };
+    text: value, data: { kind: "agent_message", phase: "commentary", source: "native" } });
+  let snapshot: Array<{ id: string; text: string }> | undefined;
+  const acpComments = new Set<string>();
   const projected = new Set(events.filter(x=>x.type==="native.tool").map(x=>text(record(x).callId)));
   for (const event of events) {
     const row = event as unknown as Record<string, unknown>;
-    if (!nativeMessages && event.type === "assistant.delta") pending += event.text ?? "";
-    if (!nativeMessages && event.type === "model.response" && segment === 0) pending = event.text ?? pending;
+    if (!nativeMessages && event.type === "assistant.delta") {
+      const id = text(row.itemId);
+      if (id) {
+        const key = "answer:" + id, previous = parts.get(key);
+        parts.set(key, { id: key, type: "text", text: (previous?.type === "text" ? previous.text : "") + (event.text ?? "") });
+      } else legacy += event.text ?? "";
+    }
+    if (event.type === "model.response") {
+      legacy = event.text ?? legacy;
+      if (Array.isArray(row.segments)) snapshot = row.segments;
+    }
     if (event.type === "reasoning.delta") {
       reasoningTail = "redacted";
       showReasoning();
@@ -77,6 +83,16 @@ export function projectHostMessage(events: readonly HostEvent[], options: { acti
       rootThread ||= thread;
       // Subagent threads are summarized by their parent's activity rows.
       if (thread && thread !== rootThread) continue;
+      const update = record(params.update), messageId = text(update.messageId);
+      if (update.sessionUpdate === "agent_message_chunk" && messageId && !record(update._meta)["opencode/child-session"]
+          && notification.method !== "opencode/session/child_update") {
+        const label = update.phase ?? record(update._meta).phase;
+        if (label === "commentary") acpComments.add(messageId);
+        if (acpComments.has(messageId)) {
+          const key = "commentary:" + messageId, previous = parts.get(key);
+          commentary(key, (previous?.type === "note" ? previous.text : "") + text(record(update.content).text));
+        }
+      }
       const id = text(item.id) || text(params.itemId);
       if (notification.method === "item/completed" && item.type === "reasoning") {
         const lines = (value: unknown) => Array.isArray(value) ? value.map(text).filter(Boolean).join("\n\n") : "";
@@ -95,7 +111,7 @@ export function projectHostMessage(events: readonly HostEvent[], options: { acti
       if (id && (delta || complete)) {
         const key = phase === "commentary" ? `commentary:${id}` : `answer:${id}`, previous = parts.get(key);
         const value = delta ? (previous && previous.type !== "tool" && "text" in previous ? previous.text : "") + text(params.delta) : text(item.text);
-        if (phase === "commentary") commentary(key, value);
+        if (phase === "commentary") { parts.delete("answer:" + id); commentary(key, value); }
         else if (value) parts.set(key, { id: key, type: "text", text: value });
       }
       if (id && notification.method === "item/commandExecution/outputDelta") {
@@ -124,7 +140,6 @@ export function projectHostMessage(events: readonly HostEvent[], options: { acti
     const native = record(row.native);
     const callId = text(row.callId) || text(native.id) || text(native.toolCallId) || text(native.tool_use_id);
     const key = callId || `anonymous:${anonymous++}`;
-    if (!calls.has(key) || row.phase==="started" || native.sessionUpdate==="tool_call_update") flushPending();
     if (plans.has(key)) continue;
     const previous = calls.get(key);
     const finished = row.phase === "finished" || event.type === "tool.finished";
@@ -217,16 +232,17 @@ export function projectHostMessage(events: readonly HostEvent[], options: { acti
   if (!options.active) for (const part of parts.values()) {
     if (part.type === "tool" && part.status === "running") part.status = "interrupted";
   }
-  mergeBackground(parts);
-  const answered = [...parts.values()].some(part => part.type === "text");
-  // A running Codex turn has no answer until its final_answer item; the aggregated text
-  // would repeat commentary. Finished runs may still fall back to the stored answer.
-  let finalAnswer = answered || (nativeMessages && options.active) ? "" : options.answer ?? pending;
-  if(!nativeMessages && segment) {
-    const prefix = [...parts.values()].filter(p=>p.type==="note" && p.id.startsWith("commentary:text-")).map(p=>"text" in p?p.text:"").join("");
-    if (prefix && finalAnswer === prefix + pending && (pending.trim() || options.active)) finalAnswer=pending;
+  if (snapshot) {
+    for (const part of parts.values()) if (part.type === "text") parts.delete(part.id);
+    for (const item of snapshot) if (item.text.trim()) {
+      const id = "answer:" + item.id;
+      parts.set(id, { id, type: "text", text: item.text });
+    }
+  } else if (![...parts.values()].some(part => part.type === "text") && !(nativeMessages && options.active)) {
+    // Old runs have one stored answer. Never infer phases from their tools.
+    const answer = options.answer ?? legacy;
+    if (answer) parts.set("answer", { id: "answer", type: "text", text: answer });
   }
-  if (finalAnswer) parts.set("answer", { id: "answer", type: "text", text: finalAnswer });
   return [...parts.values()];
 }
 

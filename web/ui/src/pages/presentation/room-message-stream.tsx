@@ -77,13 +77,26 @@ export function RoomMessageItem({ message }: { message: MessageView }) {
   const statusText = message.status;
   const isTimeOnlyStatus = !message.state;
   const canMentionAuthor = !!message.onMention;
-  const canReply = !!message.onReply;
+  const [hoverId, setHoverId] = useState<string>();
+  const selected = message.segments?.find(segment => segment.id === hoverId) ?? message.segments?.[0];
+  const canReply = !!message.onReply && !!selected;
+  const reply = () => { if (selected) message.onReply?.(selected); };
+  const more = [...(message.menuActions ?? [])];
+  if (message.segments && message.segments.length > 1) {
+    more.unshift({ id: "copy-all", label: t("rooms.copyAllReplies"), icon: <ProductIcon name="copy" size={15} />,
+      onSelect: () => void navigator.clipboard.writeText(message.segments!.map(item => item.text).join("\n\n")) });
+  }
+  const selectBubble = (target: EventTarget) => {
+    if (overflowMenuOpen || contextMenuOpen || !(target instanceof Element)) return;
+    const bubble = target.closest<HTMLElement>(".room-chat-bubble[data-segment-id]");
+    if (bubble && contentRef.current?.contains(bubble)) setHoverId(bubble.dataset.segmentId);
+  };
   const canDelete = !!message.onDelete;
-  const canCopy = !!message.copyText;
-  const copyText = message.copyText ?? "";
+  const copyText = selected?.text ?? message.copyText ?? "";
+  const canCopy = !!copyText;
   const canDownload = !!message.onDownload;
   const downloadPending = !!message.downloadPending;
-  const hasMessageActions = canReply || canDelete || canCopy || canDownload;
+  const hasMessageActions = canReply || canDelete || canCopy || canDownload || more.length > 0;
   const hasContextMenu = hasMessageActions || !!message.menuActions?.length;
   const shouldMeasureMessageActions =
     hasMessageActions &&
@@ -99,7 +112,8 @@ export function RoomMessageItem({ message }: { message: MessageView }) {
       if (content.querySelector('.og-disclosure-panel[data-animating="true"]'))
         return;
       const contentRect = content.getBoundingClientRect();
-      const anchor =
+      const bubbles = Array.from(content.querySelectorAll<HTMLElement>(".room-chat-bubble[data-segment-id]"));
+      const anchor = bubbles.find(node => node.dataset.segmentId === selected?.id) ?? bubbles[0] ??
         content.querySelector<HTMLElement>(".room-chat-bubble") ??
         content.querySelector<HTMLElement>(".room-message-attachments") ??
         content.querySelector<HTMLElement>(".room-chat-agent-stack");
@@ -139,6 +153,7 @@ export function RoomMessageItem({ message }: { message: MessageView }) {
         : new ResizeObserver(updatePlacement);
     observer?.observe(content);
     observer?.observe(toolbar);
+    content.querySelectorAll(".room-chat-bubble").forEach(node => observer?.observe(node));
     if (stream) observer?.observe(stream);
     content.addEventListener(
       "agent-ui:disclosure-motion-settled",
@@ -153,7 +168,7 @@ export function RoomMessageItem({ message }: { message: MessageView }) {
       );
       window.removeEventListener("resize", updatePlacement);
     };
-  }, [shouldMeasureMessageActions]);
+  }, [shouldMeasureMessageActions, selected?.id, message.segments?.length]);
 
   if (message.role === "system")
     return (
@@ -182,6 +197,9 @@ export function RoomMessageItem({ message }: { message: MessageView }) {
       data-action-surface-active={actionSurfaceActive ? "true" : "false"}
       data-room-message-id={message.id}
       data-status={message.state}
+      data-delete-pending={message.deletePending || undefined}
+      onPointerOver={event => selectBubble(event.target)}
+      onContextMenuCapture={event => selectBubble(event.target)}
       tabIndex={hasMessageActions ? 0 : undefined}
       onContextMenu={handleMessageContextMenu}
       onPointerEnter={() => setActionSurfaceActive(true)}
@@ -313,7 +331,8 @@ export function RoomMessageItem({ message }: { message: MessageView }) {
             canDownload={canDownload}
             downloadPending={downloadPending}
             copyText={copyText}
-            onReply={() => message.onReply?.()}
+            onReply={reply}
+            more={more}
             onDelete={() => message.onDelete?.()}
             onDownload={message.onDownload ?? (() => undefined)}
             onMenuOpenChange={setOverflowMenuOpen}
@@ -331,7 +350,7 @@ export function RoomMessageItem({ message }: { message: MessageView }) {
       trigger={messageArticle}
     >
       {canReply ? (
-        <MotionMenuItem onClick={message.onReply}>
+        <MotionMenuItem onClick={reply}>
           <ProductIcon name="reply" size={15} />
           <span>{t("rooms.reply")}</span>
         </MotionMenuItem>
@@ -356,7 +375,7 @@ export function RoomMessageItem({ message }: { message: MessageView }) {
           <span>{t("common.delete")}</span>
         </MotionMenuItem>
       ) : null}
-      {message.menuActions?.map((action) => (
+      {more.map((action) => (
         <MotionMenuItem
           key={action.id}
           disabled={action.disabled}
@@ -400,6 +419,7 @@ function RoomMessageToolbar(props: {
   toolbarRef: RefObject<HTMLDivElement | null>;
   placement: RoomMessageToolbarPlacement;
   style?: CSSProperties;
+  more: NonNullable<MessageView["menuActions"]>;
   canReply: boolean;
   canCopy: boolean;
   canDelete: boolean;
@@ -476,7 +496,7 @@ function RoomMessageToolbar(props: {
           </button>
         </Tooltip>
       ) : null}
-      {props.canDelete || props.canDownload ? (
+      {props.canDelete || props.canDownload || props.more.length ? (
         <MotionMenu
           open={moreMenuOpen}
           onOpenChange={(open) => {
@@ -499,6 +519,11 @@ function RoomMessageToolbar(props: {
             </button>
           }
         >
+          {props.more.map(action => (
+            <MotionMenuItem key={action.id} disabled={action.disabled} onClick={action.onSelect}>
+              {action.icon}<span>{action.label}</span>
+            </MotionMenuItem>
+          ))}
           {props.canDownload ? (
             <MotionMenuItem
               disabled={props.downloadPending}
@@ -516,7 +541,7 @@ function RoomMessageToolbar(props: {
               </span>
             </MotionMenuItem>
           ) : null}
-          {props.canDownload && props.canDelete ? (
+          {(props.canDownload || props.more.length > 0) && props.canDelete ? (
             <MotionMenuSeparator />
           ) : null}
           {props.canDelete ? (

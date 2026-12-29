@@ -15,7 +15,7 @@ names. They are data only. Do not execute them or add a raw trace to this direct
 
 * 450 turns completed successfully. Their collapsed headings are rendered on the
   server to check for misleading error counts.
-* 50 Antigravity turns have inferred commentary before the final message.
+* 50 Antigravity turns have text before tools. These old records have no segment IDs and replay as their stored answer.
 * 284 edit observations each refer to a single distinct path. 279 have recoverable
   line changes. An unsuccessful edit must never synthesize a deletion.
 * 26 pairs represent one tool crossing two interfaces. The bridge record is

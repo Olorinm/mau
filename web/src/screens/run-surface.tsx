@@ -1,7 +1,8 @@
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueries, useQueryClient } from "@tanstack/react-query";
 import { AgentInteraction, answerForm, processTimeline, projectHostMessage, projectHostInteraction, placeHostInteraction, type HostInteractionAnswer } from "@olorinm/agent-ui/agent-host";
 import { SharedChatProvider, useInteractionDock, RunMessage, type ChatResourceAction, type ChatResourceRef, type PartnerLinkResolver, type RunIncoming } from "@olorinm/agent-ui/pages";
+import type { AnswerSegment } from "../api/ledger";
 import type { ToolPart } from "@olorinm/agent-ui";
 import { Button, useOptionalToast } from "@olorinm/agent-ui/app";
 import { normalizeFileMarkdownLinks, normalizePartFileLinks, openChatResource } from "./resource-open";
@@ -78,6 +79,18 @@ export interface TaskLike {
   runs: ReadonlyArray<{ claimId: string; runId: string | null; phase: string; error?: string | null; toolCount?: number; summary?: {durationMs?:number;plan?:{done:number;total:number};rejected?:boolean;externalFailed?:boolean} }>;
 }
 
+function turnSummary(runs: TaskLike["runs"]) {
+  if (runs.length < 2) return runs[0]?.summary;
+  const plans = runs.flatMap(run => run.summary?.plan ?? []);
+  return {
+    ...(runs.every(run => run.summary?.durationMs != null)
+      ? { durationMs: runs.reduce((n, run) => n + run.summary!.durationMs!, 0) } : {}),
+    ...(plans.length ? { plan: plans.reduce((a, b) => ({ done: a.done + b.done, total: a.total + b.total })) } : {}),
+    toolCount: runs.reduce((n, run) => n + (run.toolCount ?? 0), 0),
+    rejected: runs.some(run => run.summary?.rejected),
+  };
+}
+
 function useElapsed(since: number | undefined, delay: number) {
   const [elapsed, setElapsed] = useState<number>();
   useEffect(() => {
@@ -100,7 +113,7 @@ function progressError(error: unknown, zh: boolean) {
   return zh ? "暂时无法读取执行详情" : "Execution details unavailable";
 }
 
-function RunSurface({ task, run, token, agentId, fallback, controls, partnerLink, incoming, waiting, steps }: { task: TaskLike; run?: TaskLike["runs"][number] | undefined; waiting?: string | undefined; token: string; agentId: string; fallback: string; controls?: RunControls | undefined;
+function RunSurface({ task, run, token, agentId, fallback, segments, controls, partnerLink, incoming, waiting, steps }: { task: TaskLike; run?: TaskLike["runs"][number] | undefined; waiting?: string | undefined; token: string; agentId: string; fallback: string; segments?: AnswerSegment[] | undefined; controls?: RunControls | undefined;
   partnerLink?: PartnerLinkResolver | undefined; incoming?: RunIncoming[] | undefined; steps?: ToolPart[] | undefined }) {
   const { t, language } = useI18n(), zh = language === "zh-CN";
   const toastContext = useOptionalToast();
@@ -138,6 +151,20 @@ function RunSurface({ task, run, token, agentId, fallback, controls, partnerLink
     staleTime: terminal ? Infinity : 0,
     refetchInterval: ({state: {data, error, fetchStatus}}) =>
       fetchStatus === "idle" ? poll.interval(error, data, terminal) : false });
+  // A retry may allocate another claim for the same turn. Only the current claim
+  // drives live controls. Earlier calls belong to the same, lazily opened history.
+  const earlier = task.runs.slice(0, -1).filter(item => item.runId);
+  const history = useQueries({ queries: earlier.map(item => ({
+    queryKey: ["run", token, agentId, item.claimId, item.runId],
+    enabled: opened,
+    staleTime: Infinity, retry: false,
+    queryFn: async ({ signal, queryKey }) => {
+      const reader = new RunPoll(api, item.claimId, item.runId);
+      let previous = queries.getQueryData<RunSnapshot>(queryKey);
+      do { previous = await reader.read(previous, signal); } while (previous.more);
+      return previous;
+    },
+  })) });
   const stopping = useStopping(controls?.cancelRequestedAt);
   const cancel = useMutation({ mutationFn: () => controls?.cancel ? controls.cancel() : api.cancel(task.id),
     onSuccess: () => queries.invalidateQueries({ queryKey: ["run-tasks", token, agentId] }) });
@@ -180,9 +207,12 @@ function RunSurface({ task, run, token, agentId, fallback, controls, partnerLink
   // A sleeping partner is woken only by an explicit expansion.
   const sleeping = !delegated && !data && terminal && query.error instanceof ApiError && query.error.code === "environment_not_ready";
   // Until a finished run's process arrives, hold its place with the same collapsed row.
-  const placeholder = canRead && !data && terminal;
-  const plan = useMemo(()=>processTimeline(data?.view.events??[]).steps,[data?.view.events]);
-  const saved=run?.summary;
+  const placeholder = (canRead && !data && terminal) || (earlier.length > 0 && !history.some(q => q.data));
+  const currentPlan = useMemo(()=>processTimeline(data?.view.events??[]).steps,[data?.view.events]);
+  const plan = earlier.length ? [...history.flatMap((q, i) => processTimeline(q.data?.view.events ?? []).steps.map(step => ({
+    ...step, stepId: earlier[i]!.claimId + ":" + step.stepId,
+  }))), ...currentPlan] : currentPlan;
+  const saved = turnSummary(task.runs);
   const duration = saved?.durationMs ?? (data ? Date.parse(String(data.detail.run.finishedAt))-Date.parse(String(data.detail.run.createdAt)):NaN);
   const delegatedSince = !terminal && task.delegatedAt ? Date.parse(task.delegatedAt) : undefined;
   const [now, tick] = useState(Date.now);
@@ -239,7 +269,15 @@ function RunSurface({ task, run, token, agentId, fallback, controls, partnerLink
   const projected = data ? normalizePartFileLinks(projectHostMessage(data.view.events, {active, answer: answer ?? "", detailsLabel: t("run.detailsLabel"),
     describeError: (code, tool) => errorSentence(t, code) ?? (/(^|\.)partners$/.test(tool) ? errorMessage(t, code) : undefined)})) : [];
   // Replace partial native text with the delivered message while retaining the process rows.
-  const parts = staleRun && fallback ? projected.filter(part => part.type !== "text") : projected;
+  const delivered = segments?.length && (terminal || !data || !projected.some(p => p.type === "text"));
+  const parts = delivered || (staleRun && fallback) ? projected.filter(part => part.type !== "text") : projected;
+  if (delivered) parts.push(...segmentParts(segments));
+  if (earlier.length) parts.unshift(...history.flatMap((q, i) => {
+    const prefix = earlier[i]!.claimId + ":";
+    return projectHostMessage(q.data?.view.events ?? []).filter(part => part.type !== "text").map(part => ({
+      ...part, id: prefix + part.id, ...(part.type === "tool" && part.callId ? { callId: prefix + part.callId } : {}),
+    }));
+  }));
   for (const step of steps ?? []) placeHostInteraction(parts, step);
   const unprojected: typeof interactions = [];
   for (const {call, request} of delegated ? [] : interactions) {
@@ -300,7 +338,7 @@ function RunSurface({ task, run, token, agentId, fallback, controls, partnerLink
     {diagnostics.callFailures.map(server => <p key={"call:" + server} role="alert">
       {[zh ? "MCP 工具调用失败" : "MCP tool call failed", server].filter(Boolean).join(" · ")}
     </p>)}
-    {data?.truncated ? <p className="mau-muted">{zh ? "部分执行过程未能保留。" : "Part of the execution process was not retained."}</p> : null}
+    {data?.truncated || history.some(q => q.error || q.data?.truncated) ? <p className="mau-muted">{zh ? "部分执行过程未能保留。" : "Part of the execution process was not retained."}</p> : null}
 
   </section>;
 }
@@ -309,7 +347,10 @@ function RunSurface({ task, run, token, agentId, fallback, controls, partnerLink
  * Queued or starting: the same "working" line a running reply shows, in the same place. `waiting` says what a turn
  * that cannot start yet waits for: the computer of a partner that runs on one.
  */
-export function WorkingSurface({ fallback = "", waiting, controls }: { fallback?: string; waiting?: string | undefined; controls?: RunControls | undefined }) {
+function segmentParts(segments: AnswerSegment[] = []) {
+  return segments.filter(s => s.text.trim()).map(s => ({ type: "text" as const, id: "answer:" + s.id, text: normalizeFileMarkdownLinks(s.text) }));
+}
+export function WorkingSurface({ fallback = "", segments, waiting, controls }: { fallback?: string; segments?: AnswerSegment[] | undefined; waiting?: string | undefined; controls?: RunControls | undefined }) {
   const { language } = useI18n(), zh = language === "zh-CN";
   const toastContext = useOptionalToast();
   const [canceling, setCanceling] = useState(false);
@@ -322,7 +363,7 @@ export function WorkingSurface({ fallback = "", waiting, controls }: { fallback?
       void controls.cancel!().catch(() => undefined).finally(() => setCanceling(false));
     },
   } : undefined;
-  return <RunMessage id="working" parts={[]} fallbackText={normalizeFileMarkdownLinks(fallback)} status="running"
+  return <RunMessage id="working" parts={segmentParts(segments)} fallbackText={normalizeFileMarkdownLinks(fallback)} status="running"
     agentPresentation={waiting ? { state: "listening", label: waiting } : { state: "working", label: zh ? "正在执行" : "Running" }}
     {...(cancelControl ? { cancel: cancelControl } : {})}
     onOpenResource={(resource, action) => openChatResource(resource, action, {
@@ -332,7 +373,7 @@ export function WorkingSurface({ fallback = "", waiting, controls }: { fallback?
     onResolveApproval={() => undefined} onResolveQuestion={() => undefined} />;
 }
 
-export function TaskSurface({ task, token, agentId, fallback, controls, partnerLink, waiting, incoming, steps }: { task: TaskLike; token: string; agentId: string; fallback: string; controls?: RunControls | undefined;
+export function TaskSurface({ task, token, agentId, fallback, segments, controls, partnerLink, waiting, incoming, steps }: { task: TaskLike; token: string; agentId: string; fallback: string; segments?: AnswerSegment[] | undefined; controls?: RunControls | undefined;
   waiting?: string | undefined;
   /** What opens a partner that an activity row of the run names. */
   partnerLink?: PartnerLinkResolver | undefined;
@@ -340,11 +381,6 @@ export function TaskSurface({ task, token, agentId, fallback, controls, partnerL
   incoming?: RunIncoming[] | undefined;
   /** Decisions taken in the conversation about this turn (partner and connector approvals): steps of its last run. */
   steps?: ToolPart[] | undefined }) {
-  // The first run owns the incoming message, even before its claim or execution history
-  // arrives. Keep its component mounted so both the process and the message stay open.
-  const runs = task.runs.length ? task.runs : [undefined];
-  return <>{runs.map((run, index) => <RunSurface key={index === 0 ? task.id : run?.claimId}
-    task={task} run={run} token={token} agentId={agentId} fallback={index === runs.length - 1 ? fallback : ""} waiting={waiting}
-    controls={controls} partnerLink={partnerLink} incoming={index === 0 ? incoming : undefined}
-    steps={index === runs.length - 1 ? steps : undefined} />)}</>;
+  return <RunSurface task={task} run={task.runs.at(-1)} token={token} agentId={agentId} segments={segments}
+    fallback={fallback} waiting={waiting} controls={controls} partnerLink={partnerLink} incoming={incoming} steps={steps} />;
 }

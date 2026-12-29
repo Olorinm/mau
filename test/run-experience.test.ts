@@ -68,8 +68,8 @@ async function fakeLedger(page: Page, agentId: string, turnOf: (turnId: string) 
       append({ kind: "turn", turnId, agentId, state, inputEventIds: [question.eventId] }, { type: "system", id: "router", name: "Router" });
     },
     /** A reply of the partner: inside a turn, or on its own (`turnId` undefined). */
-    reply(turnId: string | undefined, text: string, final = true) {
-      append({ kind: "message", role: "assistant", text, ...(turnId ? { turnId, ...(final ? { final: true } : {}) } : {}) }, agent);
+    reply(turnId: string | undefined, text: string, final = true, segments?: { id: string; text: string }[]) {
+      append({ kind: "message", role: "assistant", text, ...(segments ? { segments } : {}), ...(turnId ? { turnId, ...(final ? { final: true } : {}) } : {}) }, agent);
     },
     /** A turn's state change. */
     turn(turnId: string, state: string) {
@@ -1338,3 +1338,76 @@ it.skipIf(!existsSync(webRoot + "index.html"))("docks AGY elicitation once, send
   finish(turn);
   expect(errors).toEqual([]);
 }, 60_000);
+
+it.skipIf(!existsSync(webRoot + "index.html"))("restores segmented replies from the ledger and acts on the hovered segment only", async () => {
+  const f = await mauFixture(cleanup, { webRoot });
+  await f.api(f.path, { profileId: "cloud" }); await f.settled();
+  const browser = await chromium.launch({ headless: true });
+  cleanup.push(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1200, height: 900 }, locale: "zh-CN", extraHTTPHeaders: f.edgeHeaders() });
+  await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", {
+    value: { writeText: async (text: string) => { document.documentElement.dataset.copied = text; } },
+  }));
+  const ledger = await fakeLedger(page, f.agent.id, () => ({ state: "completed", runs: [
+    { claimId: "prior", runId: "prior", phase: "finished", summary: { durationMs: 34000, plan: { done: 1, total: 1 } } },
+    { claimId: "report", runId: "run", phase: "finished", summary: { durationMs: 50000, plan: { done: 2, total: 2 } } },
+  ] }));
+  const segments = [{ id: "report", text: "|结果|数量|\n|---|---|\n|通过|120|" }, { id: "note", text: "这是尾注" }];
+  const text = segments.map(s => s.text).join("\n\n");
+  ledger.ask("details", "实测", "completed"); ledger.reply("details", text, true, segments);
+  let reads = 0;
+  await page.route("**/communication/runs/**", route => {
+    reads++;
+    const url = new URL(route.request().url()), claim = url.pathname.split("/runs/")[1]!.split("/")[0]!;
+    const runId = claim === "prior" ? "prior" : "run";
+    if (!url.pathname.endsWith("/events")) return route.fulfill({ json: { claimId: claim, runId, calls: [],
+      run: { id: runId, sessionId: "s", runtimeId: "agy", status: "completed", answer: "旧轮询快照" } } });
+    // Native tool ids may be reused after a retry.
+    const events = [{ type: "tool.started", runId, callId: "same", tool: claim === "prior" ? "read_file" : "search", input: {} },
+      { type: "tool.finished", runId, callId: "same", tool: claim === "prior" ? "read_file" : "search", result: { success: true } }];
+    const cursor = Number(url.searchParams.get("after") ?? 0);
+    return route.fulfill({ json: { events: events.slice(cursor).map((event, i) => ({ sequence: i + cursor + 1, event })),
+      cursor: 2, hasMore: false, historyTruncated: false, liveGap: false } });
+  });
+  await signIn(page, f.base);
+  const article = page.locator('[data-room-message-id="turn:details"]');
+  const bubbles = article.locator(".room-chat-bubble"), bar = article.locator(".room-message-toolbar");
+  await see(bubbles).toHaveCount(2);
+  await page.reload();
+  await see(bubbles.first().locator("table")).toContainText("120");
+  await see(article.locator(".og-disclosure--room-run")).toHaveCount(1);
+  await see(article.locator(".og-disclosure-summary")).toContainText("3/3");
+  await see(article.locator(".og-disclosure-summary")).toContainText("1 分 24 秒");
+  await see(article.locator(".og-disclosure-summary")).not.toContainText("✓");
+  expect(reads).toBe(0);
+  const toggle = article.locator(".og-disclosure-toggle").first();
+  await toggle.click();
+  await see(article).toContainText("已探索 1 个文件 · 已搜索 1 次");
+  await see(article).not.toContainText("旧轮询快照");
+  await see(article.locator(".og-disclosure--room-run")).toHaveCount(1);
+  await see(bubbles).toHaveCount(2);
+  await toggle.click();
+  expect(await bubbles.evaluateAll(nodes => nodes[1]!.getBoundingClientRect().top - nodes[0]!.getBoundingClientRect().bottom)).toBe(8);
+  for (const [i, part] of segments.entries()) {
+    await bubbles.nth(i).hover();
+    await see(bar).toBeVisible();
+    await see.poll(async () => Math.abs((await bar.boundingBox())!.y - (await bubbles.nth(i).boundingBox())!.y)).toBeLessThan(2);
+    await bar.getByRole("button", { name: /复制/ }).click();
+    await see(page.locator("html")).toHaveAttribute("data-copied", part.text);
+  }
+  await bar.getByRole("button", { name: "更多操作" }).click();
+  await page.getByText("复制全部回复", {exact:true}).click();
+  await see(page.locator("html")).toHaveAttribute("data-copied", text);
+  await bubbles.last().hover(); await bar.getByRole("button", {name:"更多操作"}).click();
+  await page.getByText("删除", {exact:true}).click();
+  await see(article.locator('[data-segment-id]')).toHaveCount(2);
+  await see(article).toHaveAttribute("data-delete-pending", "true");
+  await page.getByRole("dialog").getByText("取消").click();
+  await bubbles.last().hover(); await bar.getByRole("button", {name:"回复"}).click();
+  await see(page.locator(".room-composer")).toContainText("这是尾注");
+  await see(page.locator(".room-composer")).not.toContainText("120");
+  const post = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/messages"));
+  const box = page.getByRole("textbox", {name:"发送消息…"});
+  await box.fill("补充说明"); await box.press("Enter");
+  expect((await post).postDataJSON()).toMatchObject({ replyTo: "ev_3", replySegmentId: "note", text: "补充说明" });
+}, 30000);

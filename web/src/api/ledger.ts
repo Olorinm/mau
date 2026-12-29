@@ -83,7 +83,7 @@ export interface Card {
 export type TurnState = "queued" | "running" | "waiting" | "completed" | "failed" | "canceled" | "unknown";
 export type ChatEventBody =
   | { kind: "message"; role: "user" | "assistant"; text: string; html?: string; attachments?: AttachmentRef[]; quotedAttachments?: AttachmentRef[];
-      mentions?: { agentIds: string[]; all: boolean }; replyTo?: string; final?: boolean; possibleDuplicate?: boolean;
+      mentions?: { agentIds: string[]; all: boolean }; replyTo?: string; replySegment?: AnswerSegment; segments?: AnswerSegment[]; final?: boolean; possibleDuplicate?: boolean;
       deliveries?: DeliveryState[];
       /** Router phase 3: the stored target of a redaction (empty text), also when the `redaction` event is not loaded. */
       redacted?: boolean;
@@ -113,7 +113,8 @@ export interface ChatSummary {
   lastEvent: { eventId: string; at: string; preview: string; sender: Actor } | null;
   activeTurns: number; pendingCards: number; updatedAt: string;
 }
-export interface Inflight { turnId: string; agentId: string; text: string; updatedAt: string; afterSeq: number }
+export interface AnswerSegment { id: string; text: string; phase?: "final_answer" }
+export interface Inflight { segments?: AnswerSegment[]; turnId: string; agentId: string; text: string; updatedAt: string; afterSeq: number }
 export interface EventPage {
   chatId: string; generation: number; lastSeq: number;
   mode: "page" | "delta" | "reset";
@@ -125,7 +126,7 @@ export interface EventPage {
 }
 export interface SendRequest {
   idempotencyKey: string; text: string; attachments?: string[];
-  mentions?: { agentIds: string[]; all?: boolean }; replyTo?: string;
+  mentions?: { agentIds: string[]; all?: boolean }; replySegmentId?: string; replyTo?: string;
 }
 export interface SendResponse {
   status: "accepted" | "duplicate"; event: ChatEvent;
@@ -200,10 +201,10 @@ export function ledgerApi(token: string, base = ledgerBase) {
       if (!keyPattern.test(body.idempotencyKey)) throw new ApiError("invalid_idempotency_key", 0);
       return request<SendResponse>(chat(chatId) + "/messages", { token, body, replay: true });
     },
-    redact: (chatId: string, eventId: string, idempotencyKey: string) => {
+    redact: (chatId: string, eventId: string, idempotencyKey: string, deleteReply = false) => {
       if (!keyPattern.test(idempotencyKey)) throw new ApiError("invalid_idempotency_key", 0);
       const path = chat(chatId);
-      return request<RedactResponse>(path + "/events/" + encodeURIComponent(eventId) + "/redact", { token, body: { idempotencyKey } });
+      return request<RedactResponse>(path + "/events/" + encodeURIComponent(eventId) + "/redact", { token, body: { idempotencyKey, ...(deleteReply ? { deleteReply } : {}) } });
     },
     /** "新对话": 409 `session_busy` while a turn runs, unless `cancelActive` (ADR 0005 16.3). */
     reset: (chatId: string, idempotencyKey: string, cancelActive = false) =>
@@ -514,7 +515,7 @@ export function browserSocketUrl(ticket: string, location: Pick<Location, "proto
 export type ConnectionState = "idle" | "connecting" | "open" | "reconnecting" | "closed";
 export interface PendingSend {
   idempotencyKey: string; chatId: string; text: string; attachments: AttachmentRef[];
-  mentions?: { agentIds: string[]; all?: boolean }; replyTo?: string;
+  mentions?: { agentIds: string[]; all?: boolean }; replySegmentId?: string; replyTo?: string;
   state: "sending" | "accepted" | "failed" | "rejected"; error?: string; createdAt: number;
   /** Transmissions so far; network failures are retried automatically with the same key. */
   attempts: number;
@@ -856,10 +857,10 @@ export class LedgerClient {
   }
 
   // -- commands --
-  async send(chatId: string, input: { text: string; attachments?: AttachmentRef[]; mentions?: { agentIds: string[]; all?: boolean }; replyTo?: string }) {
+  async send(chatId: string, input: { text: string; attachments?: AttachmentRef[]; mentions?: { agentIds: string[]; all?: boolean }; replySegmentId?: string; replyTo?: string }) {
     const key = (this.options.idempotencyKey ?? newIdempotencyKey)();
     const item: PendingSend = { idempotencyKey: key, chatId, text: input.text, attachments: input.attachments ?? [], state: "sending", createdAt: this.clock.now(), attempts: 0,
-      ...(input.mentions ? { mentions: input.mentions } : {}), ...(input.replyTo ? { replyTo: input.replyTo } : {}) };
+      ...(input.mentions ? { mentions: input.mentions } : {}), ...(input.replySegmentId ? { replySegmentId: input.replySegmentId } : {}), ...(input.replyTo ? { replyTo: input.replyTo } : {}) };
     this.pending.set(key, item);
     this.notify();
     return this.transmit(item);
@@ -888,7 +889,7 @@ export class LedgerClient {
       const response = await this.api.send(item.chatId, {
         idempotencyKey: item.idempotencyKey, text: item.text,
         ...(item.attachments.length ? { attachments: item.attachments.map((ref) => ref.attachmentId) } : {}),
-        ...(item.mentions ? { mentions: item.mentions } : {}), ...(item.replyTo ? { replyTo: item.replyTo } : {}),
+        ...(item.mentions ? { mentions: item.mentions } : {}), ...(item.replySegmentId ? { replySegmentId: item.replySegmentId } : {}), ...(item.replyTo ? { replyTo: item.replyTo } : {}),
       });
       // Shown as sent until the event is in order (socket or catch-up), whichever comes first.
       if (this.pending.has(item.idempotencyKey)) item.state = "accepted";
@@ -916,7 +917,7 @@ export class LedgerClient {
    * Redact (撤回) an own message. One key per target, so a retry after a network failure reuses it.
    * The target disappears when the stored `redaction` event is in order (response or socket).
    */
-  async redact(chatId: string, eventId: string) {
+  async redact(chatId: string, eventId: string, deleteReply = false) {
     const id = chatId + "\n" + eventId;
     const item = this.redactions.get(id) ?? { chatId, eventId, idempotencyKey: (this.options.idempotencyKey ?? newIdempotencyKey)(), state: "sending" as const };
     if (this.redactions.get(id)?.state === "sending") return undefined;
@@ -924,7 +925,7 @@ export class LedgerClient {
     this.redactions.set(id, item);
     this.notify();
     try {
-      const response = await this.api.redact(chatId, eventId, item.idempotencyKey);
+      const response = await this.api.redact(chatId, eventId, item.idempotencyKey, deleteReply);
       this.redactions.delete(id);
       this.ingest(response.event);
       this.notify();
@@ -1216,10 +1217,10 @@ export class LedgerClient {
         if (this.ingest(data as unknown as ChatEvent)) this.notify();
         return;
       case "chat.stream": {
-        const stream = data as { chatId: string; turnId: string; agentId: string; text: string; afterSeq: number };
+        const stream = data as { chatId: string; segments?: AnswerSegment[]; turnId: string; agentId: string; text: string; afterSeq: number };
         const state = this.states.get(stream.chatId);
         if (!state?.loaded) return;
-        state.inflight.set(stream.turnId, { turnId: stream.turnId, agentId: stream.agentId, text: stream.text,
+        state.inflight.set(stream.turnId, { turnId: stream.turnId, agentId: stream.agentId, text: stream.text, ...(stream.segments ? { segments: stream.segments } : {}),
           afterSeq: stream.afterSeq, updatedAt: new Date(this.clock.now()).toISOString() });
         this.notify();
         return;
@@ -1265,7 +1266,7 @@ export interface LedgerBubble {
   eventId: string; seq: number; at: string; sender: Actor; channel?: ChannelTag; turnId?: string;
   kind: "message" | "notice" | "action" | "card" | "window" | "member";
   role: "user" | "assistant" | "system"; text: string; html?: string;
-  attachments: AttachmentRef[]; quotedAttachments?: AttachmentRef[]; replyTo?: string; final?: boolean; possibleDuplicate?: boolean; edited?: boolean;
+  attachments: AttachmentRef[]; quotedAttachments?: AttachmentRef[]; replyTo?: string; replySegment?: AnswerSegment; segments?: AnswerSegment[]; final?: boolean; possibleDuplicate?: boolean; edited?: boolean;
   /** Redacted (撤回): the bubble stays as a placeholder; text, html and attachments are cleared. */
   redacted?: boolean;
   reactions: Array<{ key: string; senders: string[] }>; deliveries: DeliveryState[];
@@ -1317,6 +1318,7 @@ export function foldEvents(events: readonly ChatEvent[]): LedgerFold {
       case "message":
         bubble = { ...base, kind: "message", role: event.role, text: event.text, attachments: event.attachments ?? [], deliveries: [...(event.deliveries ?? [])],
           ...(event.quotedAttachments && !event.redacted ? { quotedAttachments: event.quotedAttachments } : {}),
+          ...(event.segments?.length ? { segments: event.segments } : {}), ...(event.replySegment ? { replySegment: event.replySegment } : {}),
           ...(event.html ? { html: event.html } : {}), ...(event.replyTo ? { replyTo: event.replyTo } : {}),
           ...(event.final ? { final: true } : {}), ...(event.possibleDuplicate ? { possibleDuplicate: true } : {}),
           ...(event.steer ? { steer: true } : {}), ...(event.origin ? { origin: event.origin } : {}),
@@ -1373,7 +1375,7 @@ export function foldEvents(events: readonly ChatEvent[]): LedgerFold {
         if (target?.turnId && !target.steer) {
           for (const card of cards.values()) if (card.turnId === target.turnId && card.source === "router") card.canRetry = false;
         }
-        if (target) { delete target.display; target.redacted = true; target.text = ""; target.attachments = []; delete target.quotedAttachments; target.reactions = []; delete target.html; delete target.edited; }
+        if (target) { delete target.display; delete target.segments; delete target.replySegment; target.redacted = true; target.text = ""; target.attachments = []; delete target.quotedAttachments; target.reactions = []; delete target.html; delete target.edited; }
         break;
       }
       case "reaction": {

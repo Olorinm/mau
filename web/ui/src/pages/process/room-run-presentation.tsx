@@ -41,6 +41,7 @@ const { activityItemStatus, questionPromptLabel } = model;
 const { processGroupsToActivityEntries, processGroupsHaveRunningActivity, isNativeAgentCommentaryNote, isConnectorProcessNote } = run;
 const { AssistantProcessBlock, PendingApproval, PendingQuestion, QuestionSummary, questionPages, renderActivitySummary } = presentation;
 function RoomTextBubble(props: {
+  segmentId?: string;
   text: string;
   isUser: boolean;
   replyPreview?: RoomReplyPreview;
@@ -52,7 +53,7 @@ function RoomTextBubble(props: {
   const { t } = useI18n();
   if (!props.text.trim() && !props.replyPreview) return null;
   return (
-    <div className="room-chat-bubble" ref={props.measureRef}>
+    <div className="room-chat-bubble" data-segment-id={props.segmentId} ref={props.measureRef}>
       {props.isUser && props.replyPreview ? (
         <blockquote
           className="room-chat-reply-quote"
@@ -240,14 +241,7 @@ function RoomAgentMessageBody(props: {
       : t("activity.waitingConfirmLabel", { label: model.approvalLabel(first.part) }),
     open: activate ? () => activate(first.key) : undefined,
   } : undefined;
-  // Text shown as a reply that turned out to precede a step stays in its bubble until there is newer text.
-  const latest = props.status === "running" && !shouldRenderFallbackText && !props.answerGroups.some(group => group.type === "text" || group.type === "note")
-    ? props.processGroups.findLast((group): group is Extract<AssistantPartGroup, { type: "note" }> => group.type === "note" &&
-      isNativeAgentCommentaryNote(group.part)) : undefined;
-  const interim = (latest?.part.data as { source?: string } | undefined)?.source === "inferred" ? latest : undefined;
-  const visibleProcessGroups = props.processGroups.filter((group) =>
-    group !== interim && roomPartGroupHasDisplay(group, processActivityEntries),
-  );
+  const visibleProcessGroups = props.processGroups.filter(group => roomPartGroupHasDisplay(group, processActivityEntries));
   const hasProcess = !!(visibleProcessGroups.length || props.incoming?.length || props.placeholder || props.plan?.length);
   const agentStackRef = useRef<HTMLDivElement | null>(null);
   const bubbleMeasureRef = useRef<HTMLDivElement | null>(null);
@@ -295,7 +289,7 @@ function RoomAgentMessageBody(props: {
       {pendingGroups.map(group => group.type === "approval"
         ? <PendingApproval key={group.key} queueKey={group.key} part={group.part} onResolveApproval={props.onResolveApproval} />
         : <PendingQuestion key={group.key} queueKey={group.key} part={group.part} onResolveQuestion={props.onResolveQuestion} />)}
-      {props.status==="running" && !!props.plan?.length && <Plan steps={props.plan} live={!props.progressNotice?.stopped} status={props.status} />}
+      {props.status === "running" && !!props.plan?.length && <Plan steps={props.plan} live={!props.progressNotice?.stopped} status={props.status} />}
       {hasProcess ? (
         <RoomRunDetailsBlock
           incoming={props.incoming}
@@ -316,10 +310,25 @@ function RoomAgentMessageBody(props: {
           live={props.status === "running"}
         />
       ) : null}
+      {/* One place for "working": the process row above the reply says what is being done. Only a run that has
+          shown no process yet keeps its own line. */}
+      {props.status === "running" && !hasProcess ? (
+        <div className="room-chat-thinking-row">
+          <RoomRunLeadingControl stopped={props.progressNotice?.stopped} presentation={props.agentPresentation} cancel={props.cancel} />
+          <div
+            className={props.agentPresentation ? "room-chat-thinking room-chat-agent-live" : "room-chat-thinking"}
+            ref={takeMeasureRef()}
+          >
+            {waiting ? <WaitingLine waiting={waiting} /> : props.progressNotice?.label ?? props.agentPresentation?.label ?? <TextShimmer>{t("rooms.thinking")}</TextShimmer>}
+          </div>
+          {props.progressNotice?.action}
+        </div>
+      ) : null}
       {props.answerGroups.map((group) =>
         group.type === "text" ? (
           <RoomTextBubble
             key={group.part.id}
+            segmentId={group.part.id.replace(/^answer:/, "")}
             text={group.part.text}
             isUser={false}
             measureRef={takeMeasureRef()}
@@ -339,8 +348,6 @@ function RoomAgentMessageBody(props: {
           />
         ) : null,
       )}
-      {interim ? <RoomTextBubble key={interim.key} text={interim.part.text} isUser={false} measureRef={takeMeasureRef()}
-        onPreviewImage={props.onPreviewImage} onOpenResource={props.onOpenResource} resourceContext={props.resourceContext} /> : null}
       {shouldRenderFallbackText ? (
         <RoomTextBubble
           text={props.fallbackText}
@@ -350,20 +357,6 @@ function RoomAgentMessageBody(props: {
           onOpenResource={props.onOpenResource}
           resourceContext={props.resourceContext}
         />
-      ) : null}
-      {/* One place for "working": the process row above the reply says what is being done. Only a run that has
-          shown no process yet keeps its own line. */}
-      {props.status === "running" && !hasProcess ? (
-        <div className="room-chat-thinking-row">
-          <RoomRunLeadingControl stopped={props.progressNotice?.stopped} presentation={props.agentPresentation} cancel={props.cancel} />
-          <div
-            className={props.agentPresentation ? "room-chat-thinking room-chat-agent-live" : "room-chat-thinking"}
-            ref={takeMeasureRef()}
-          >
-            {waiting ? <WaitingLine waiting={waiting} /> : props.progressNotice?.label ?? props.agentPresentation?.label ?? <TextShimmer>{t("rooms.thinking")}</TextShimmer>}
-          </div>
-          {props.progressNotice?.action}
-        </div>
       ) : null}
       {props.status !== "running" &&
       (props.statusText || props.retry) &&
@@ -524,7 +517,7 @@ function RoomRunDetailsBlock(props: {
       ...origin,
       settled ? "" : statusLabel,
       props.duration,
-      total ? (settled && done === total ? "✓ " : "") + done + "/" + total + (zh ? " 步" : " steps") : "",
+      total ? done + "/" + total + (zh ? " 步" : " steps") : "",
       asked ? t("activity.questionsAsked", { count: String(asked) }) : "",
       allowed ? t("activity.approvalsAllowed", { count: String(allowed) }) : "",
       rejected ? (zh ? "已拒绝" : "Declined") : "",

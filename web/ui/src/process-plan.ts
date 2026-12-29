@@ -1,5 +1,4 @@
 import type { HostEvent } from "./agent-host";
-import type { ToolPart } from "./message-parts";
 
 type Row = Record<string, unknown>;
 const obj = (x: unknown): Row => (x && typeof x === "object" ? (x as Row) : {});
@@ -96,28 +95,4 @@ export function timeline(events: readonly HostEvent[]) {
     } else apply(input.steps ?? input.todos);
   }
   return { visible, steps, summaries, plans, root };
-}
-
-export function mergeBackground(parts: Map<string, import("./message-parts").MessagePart>) {
-  const jobs = new Map<string, ToolPart>();
-  for (const part of parts.values()) {
-    if (part.type !== "tool" || part.phase !== "result") continue;
-    const input = obj(part.input),
-      result = obj(part.result);
-    const blocks = Array.isArray(part.result) ? part.result : [];
-    const receipt = line(obj(blocks[0]).text ?? part.result);
-    const id =
-      line(input.task_id ?? input.shell_id ?? input.TaskId ?? result.task_id ?? result.backgroundTaskId) ||
-      /(?:background with ID:|task id:?)\s*([\w-]+)/i.exec(receipt)?.[1];
-    if (!id) continue;
-    if (input.run_in_background) jobs.set(id, part);
-    const job = jobs.get(id);
-    if (!job || job === part || !/^(?:TaskOutput|TaskStop|BashOutput|KillShell|Run manage_task)$/.test(part.toolId))
-      continue;
-    job.result = part.result;
-    job.status = part.status;
-    job.error = part.error;
-    parts.delete(part.id);
-    parts.delete(part.callId + ":call");
-  }
 }

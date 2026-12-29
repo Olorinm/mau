@@ -292,7 +292,7 @@
 }
 
 .room-chat-agent-stack > .room-chat-bubble + .room-chat-bubble {
-  margin-top: 6px;
+  margin-top: 8px;
 }
 
 /* The process summary ("已探索 1 个文件") is a plain line above the reply, with room before the bubble. */
@@ -326,6 +326,7 @@
   -webkit-line-clamp: 2;
 }
 
+.room-chat-message[data-delete-pending="true"] .room-chat-bubble,
 .room-chat-message[data-context-menu-open="true"] .room-chat-bubble {
   background: color-mix(in srgb, var(--room-stream-bubble-bg) 82%, var(--c-overlay-highlight) 18%);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-overlay-highlight) 8%, transparent);

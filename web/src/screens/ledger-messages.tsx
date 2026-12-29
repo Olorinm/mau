@@ -293,10 +293,10 @@ function WithdrawIcon() {
 }
 
 /** One ledger turn rendered with the existing run surface, keyed by turnId. */
-function LedgerTurnSurface({ api, chatId, turn, token, fallback, controls, partnerLink, waiting, incoming, delegatedAt, steps, native }: {
+function LedgerTurnSurface({ api, chatId, turn, token, fallback, segments, controls, partnerLink, waiting, incoming, delegatedAt, steps, native }: {
   native: boolean;
   delegatedAt?: string | undefined;
-  api: LedgerApi; chatId: string; turn: LedgerTurn; token: string; fallback: string;
+  api: LedgerApi; chatId: string; turn: LedgerTurn; token: string; fallback: string; segments?: LedgerBubble["segments"];
   /** Approvals the owner decided in the conversation about this turn. */
   steps?: ToolPart[] | undefined;
   /** What another partner sent that this turn answers. */
@@ -318,14 +318,14 @@ function LedgerTurnSurface({ api, chatId, turn, token, fallback, controls, partn
   // Keep a delivered answer in its bubble while details load. Bare text can briefly
   // fit a whole page in the viewport and trigger a spurious request for older messages.
   if (!detail.data && !incoming) {
-    if (!terminal && !detail.error) return <WorkingSurface key={turn.turnId} fallback={fallback} waiting={waiting} controls={controls} />;
+    if (!terminal && !detail.error) return <WorkingSurface key={turn.turnId} fallback={fallback} segments={segments} waiting={waiting} controls={controls} />;
     if (!fallback && !turn.error) return null;
     if (!terminal) return <ChatMarkdown markdown={fallback} />;
   }
   // keepPreviousData can still describe a running turn after its terminal event arrived.
   const status = terminal ? turn.state : detail.data?.state ?? turn.state;
   const task: TaskLike = { id: turn.turnId, native, status, error: turn.error, delegatedAt, runs: detail.data?.runs ?? [], cancelRequested: !!(turn.cancelRequested || turn.stoppedByOwner) };
-  return <TaskSurface key={turn.turnId} task={task} token={token} agentId={turn.agentId} fallback={fallback} controls={controls} partnerLink={partnerLink} waiting={waiting} incoming={incoming} steps={steps} />;
+  return <TaskSurface key={turn.turnId} task={task} token={token} agentId={turn.agentId} fallback={fallback} segments={segments} controls={controls} partnerLink={partnerLink} waiting={waiting} incoming={incoming} steps={steps} />;
 }
 
 async function saveAttachment(api: LedgerApi, ref: AttachmentRef, open = false) {
@@ -493,7 +493,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     globalThis.addEventListener(beforeAccessReloadEvent, save);
     return () => globalThis.removeEventListener(beforeAccessReloadEvent, save);
   }, [client, session.owner, uploads]);
-  const [withdrawing, setWithdrawing] = useState<{ chatId: string; eventId: string }>();
+  const [withdrawing, setWithdrawing] = useState<{ chatId: string; eventId: string; deleteReply?: boolean }>();
+  const [quoted, setQuoted] = useState<{ chatId: string; eventId: string; agentId: string; name: string; id: string; text: string }>();
   // Phase 4 control: "新对话" asks to stop a running turn first; purge needs the chat's name typed.
   const [busyReset, setBusyReset] = useState<string>();
   const [purging, setPurging] = useState<{ chatId: string; title: string }>();
@@ -1058,15 +1059,35 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         : partner?.kind === "external" && partner.connection !== "online" ? t(`device.${partner.connection ?? "pairing"}`)
         : genuinelyQueued ? (zh ? "排队中" : "Queued")
         : turn.state === "queued" ? (zh ? "启动中" : "Starting") : undefined;
-      const answer = finals.get(turn.turnId);
+      const source = answersByTurn.get(turn.turnId);
+      if (source?.redacted) return { id: "turn:" + turn.turnId, role: "assistant", title: name,
+        avatar: <PartnerAvatar seed={turn.agentId} fallbackName={name} size={28} animated={false} />,
+        content: <p className="mau-muted mau-redacted">{zh ? "消息已删除" : "Message deleted"}</p> };
+      const segments = source?.segments ?? (!source ? view.inflight.find(item => item.turnId === turn.turnId)?.segments : undefined);
+      const answer = segments?.map(item => item.text).join("\n\n") || finals.get(turn.turnId);
+      const finished = source?.final && terminalTurn.includes(turn.state);
+
       return {
         ...(branch && answer && terminalTurn.includes(turn.state) ? { menuActions: [branchAction(name, answer, answersByTurn.get(turn.turnId))] } : {}),
         id: "turn:" + turn.turnId, role: "assistant", title: name,
         avatar: <PartnerAvatar seed={turn.agentId} fallbackName={name} size={28} animated={false} />,
         attachments: attachmentsOf(answersByTurn.get(turn.turnId)?.attachments ?? []),
-        copyText: finals.get(turn.turnId) ?? "",
+        copyText: answer ?? "",
+        ...(segments?.length ? { segments } : {}),
+        ...(finished && answer ? { onDownload: () => {
+          const url = URL.createObjectURL(new Blob([answer], { type: "text/markdown;charset=utf-8" }));
+          const link = document.createElement("a");
+          link.href = url; link.download = (zh ? "完整回复" : "Reply") + ".md"; link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        } } : {}),
+        ...(writable && finished ? {
+          onReply: (segment) => setQuoted({ chatId, eventId: source.eventId, agentId: turn.agentId, name,
+            id: segment.id, text: Array.from(segment.text).slice(0, 4000).join("") }),
+          onDelete: () => setWithdrawing({ chatId, eventId: source.eventId, deleteReply: true }),
+          deletePending: withdrawing?.eventId === source.eventId,
+        } : {}),
         body: <LedgerTurnSurface api={api} chatId={chatId} turn={turn} token={session.token} native={partner?.environment?.execution === "native"}
-          delegatedAt={delegatedAt} fallback={finals.get(turn.turnId) ?? ""} steps={steps.get(turn.turnId)} controls={controlsFor(turn)} partnerLink={partnerLink} waiting={waiting} incoming={incoming} />,
+          delegatedAt={delegatedAt} segments={segments} fallback={answer ?? ""} steps={steps.get(turn.turnId)} controls={controlsFor(turn)} partnerLink={partnerLink} waiting={waiting} incoming={incoming} />,
       };
     };
   };
@@ -1126,7 +1147,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     const messages: MessageView[] = [];
     let rounds = 0;
     const shown = new Set(fold.items.map((item) => item.eventId));
-    const turnView = turnRenderer(current.chatId, view, fold, !thread && canOpenThread, Boolean(thread?.panel) || (current.kind === "dm" && !current.readOnly));
+    const turnView = turnRenderer(current.chatId, view, fold, !thread && canOpenThread, Boolean(thread?.panel) || (!thread && !current.readOnly));
     const turnsByInput = new Map<string, LedgerTurn[]>();
     const placed = new Set<string>();
     for (const turn of fold.turns.values()) {
@@ -1154,6 +1175,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       return {
         id: item.eventId, role: item.role === "user" ? "user" : "assistant",
         ...(item.redacted ? {} : { copyText: text }),
+        ...(item.replySegment && !item.redacted ? { reply: { text: item.replySegment.text } } : {}),
         ...(requester ? partnerAuthor(requester) : { title: item.sender.name, avatar: actorAvatar(item) }),
         ...(channel || details ? { subtitle: <>{channel}{channel && details ? " " : null}{details}</> } : {}),
         content: item.kind === "card" && item.card ? <LedgerCardView client={client} api={api} chatId={current.chatId} card={item.card} answer={answers.get(item.card.cardId)} />
@@ -1668,7 +1690,8 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     const asMessage = () => void client.send(chatId, { text, ...(activeChat.kind === "group" ? { mentions: room.mentions(text) } : {}) })
       .then((res) => { if (!isThread) room.record(res); afterSend(); }, () => undefined);
     // Only steer while a turn is genuinely running/waiting (starting turns queue cleanly in order).
-    if (steerableTurn && !newTurn && !ready.length && !inFlightSteers.current.has(chatId)) {
+    const quote = quoted?.chatId === chatId ? quoted : undefined;
+    if (!quote && steerableTurn && !newTurn && !ready.length && !inFlightSteers.current.has(chatId)) {
       sent(text.length, 0, true);
       inFlightSteers.current.set(chatId, text);
       clearDraft(chatId);
@@ -1706,7 +1729,10 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     sent(text.length, ready.length, false);
     const attachments = uploads.take(chatId);
     clearDraft(chatId);
-    void client.send(chatId, { text, attachments, ...(!isThread && activeChat.kind === "group" ? { mentions: room.mentions(text) } : {}) })
+    const mentions = !isThread && activeChat.kind === "group" ? room.mentions(text) : undefined;
+    if (quote) setQuoted(undefined);
+    void client.send(chatId, { text, attachments, ...(quote ? { replyTo: quote.eventId, replySegmentId: quote.id } : {}),
+      ...(mentions ? { mentions: quote && !mentions.all && !mentions.agentIds.length ? { agentIds: [quote.agentId] } : mentions } : {}) })
       .then((res) => { if (!isThread) room.record(res); afterSend(); }, () => undefined);
   };
 
@@ -1917,6 +1943,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
               {...(!isThread && activeCanSend && room.hint(drafts[activeChat.chatId] ?? "") ? { trailing: <p role="status" className="mau-mention-hint">{room.hint(drafts[activeChat.chatId] ?? "")}</p> } : {})}
               composer={{
                 sendDisabled,
+                ...(quoted?.chatId === activeChat.chatId ? { reply: { title: quoted.name, text: quoted.text, onCancel: () => setQuoted(undefined) } } : {}),
                 value: drafts[activeChat.chatId] ?? "",
                 onChange: (value) => setDrafts((values) => ({ ...values, [activeChat.chatId]: value })),
                 disabled: !activeCanSend || (!isThread && openNewThread.isPending && openNewThread.variables.draftKey === activeChat.chatId),
@@ -1956,12 +1983,12 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       {withdrawing ? (
         <Dialog open onOpenChange={(value) => { if (!value) setWithdrawing(undefined); }}>
           <DialogContent aria-describedby={undefined}>
-            <DialogTitle>{zh ? "撤回这条消息？" : "Withdraw this message?"}</DialogTitle>
-            <p className="mau-muted">{zh ? "撤回后，对话里只显示“消息已撤回”。" : "The chat will show “Message withdrawn” in its place."}</p>
+            <DialogTitle>{withdrawing.deleteReply ? (zh ? "删除本轮全部回复？" : "Delete all replies in this turn?") : zh ? "撤回这条消息？" : "Withdraw this message?"}</DialogTitle>
+            <p className="mau-muted">{withdrawing.deleteReply ? (zh ? "仅从此对话删除，已发送到其他渠道的消息会保留。" : "Messages sent to other channels will remain.") : zh ? "撤回后，对话里只显示“消息已撤回”。" : "The chat will show “Message withdrawn” in its place."}</p>
             <div className="modal-actions">
               <Button onClick={() => setWithdrawing(undefined)}>{t("common.cancel")}</Button>
               <Button onClick={() => { const target = withdrawing; setWithdrawing(undefined);
-                void client.redact(target.chatId, target.eventId).catch(() => undefined); }}>{zh ? "撤回" : "Withdraw"}</Button>
+                void client.redact(target.chatId, target.eventId, target.deleteReply).catch(setUploadError); }}>{withdrawing.deleteReply ? (zh ? "删除" : "Delete") : zh ? "撤回" : "Withdraw"}</Button>
             </div>
           </DialogContent>
         </Dialog>

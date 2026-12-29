@@ -16,8 +16,7 @@ const surface = createRunModel(model);
 test("458 anonymized runs preserve edit paths, diffs, stage order and readable titles", () => {
   const runs = JSON.parse(gunzipSync(readFileSync(new URL("./fixtures/process-458.json.gz", import.meta.url))));
   assert.equal(runs.length, 458);
-  let redacted = 0,
-    paired = 0,
+  let paired = 0,
     successful = 0;
   let edits = 0,
     diffs = 0,
@@ -28,13 +27,9 @@ test("458 anonymized runs preserve edit paths, diffs, stage order and readable t
   for (const [index, run] of runs.entries()) {
     const parts = projectHostMessage(run.events, { answer: run.answer });
     const { processGroups } = surface.splitAssistantPartsForSurface(parts, String(index));
-    if (run.kernel === "agy" && parts.some((part) => part.type === "note")) {
-      redacted++;
-      const answer = parts
-        .filter((part) => part.type === "text")
-        .map((part) => part.text)
-        .join("");
-      for (const note of parts.filter((part) => part.type === "note")) assert.ok(!answer.includes(note.text));
+    if (run.kernel === "agy") {
+      assert.equal(parts.filter(part => part.type === "text").map(p => p.text).join(""), run.answer);
+      assert.ok(!parts.some(part => part.type === "note" && part.data?.source === "inferred"));
     }
     const bridgeIds = new Set(run.events.filter((e) => e.tool?.startsWith("Run mcp_agent-host_")).map((e) => e.callId));
     paired += bridgeIds.size;
@@ -87,8 +82,8 @@ test("458 anonymized runs preserve edit paths, diffs, stage order and readable t
         assert.equal(kinds.has("edit") || kinds.has("collab"), false);
       }
   }
-  assert.deepEqual({ count, stages, mixed }, { count: 5355, stages: 519, mixed: 266 });
-  assert.deepEqual({ successful, redacted, paired }, { successful: 450, redacted: 50, paired: 26 });
+  assert.deepEqual({ count, stages, mixed }, { count: 5355, stages: 517, mixed: 268 });
+  assert.deepEqual({ successful, paired }, { successful: 450, paired: 26 });
   assert.equal(diffs, 279);
   assert.equal(edits, 284);
   assert.ok(count > 5000 && fallback / count < 0.01);
@@ -167,7 +162,7 @@ test("a finished process uses the same concise summary before and after opening"
   for (const [props, expected] of [
     [{}, "Process"],
     [{ duration: "12s" }, "12s"],
-    [{ duration: "45s", processSummary: { plan: { done: 3, total: 3 } } }, "45s · ✓ 3/3 steps"],
+    [{ duration: "45s", processSummary: { plan: { done: 3, total: 3 } } }, "45s · 3/3 steps"],
     [{ duration: "233s", processSummary: { plan: { done: 1, total: 3 } } }, "233s · 1/3 steps"],
     [{ duration: "18s", processSummary: { rejected: true } }, "18s · Declined"],
     [{ status: "interrupted", statusText: "Cancelled", duration: "10s" }, "Cancelled · 10s"],

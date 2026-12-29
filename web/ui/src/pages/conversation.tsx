@@ -37,7 +37,9 @@ export interface MessageView {
   reply?: { senderName?: string; text: string };
   onAuthorClick?(): void;
   onMention?(): void;
-  onReply?(): void;
+  segments?: readonly { id: string; text: string }[];
+  deletePending?: boolean;
+  onReply?(segment: { id: string; text: string }): void;
   onDelete?(): void;
   onDownload?(): void;
   downloadPending?: boolean;

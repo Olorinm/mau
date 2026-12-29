@@ -64,15 +64,22 @@ test("Codex runs keep commentary and subagent activity in the process and one fi
  assert.equal(parts.find(p => p.id === "w:call").status, "complete");
  assert.equal(parts.find(p => p.id === "spawn:call").input.agentPath, "/root/trip_plan");
 });
-test("text streamed before a tool call becomes commentary for kernels without native items", () => {
- const parts = projectHostMessage([
-  {type: "assistant.delta", runId: "run", text: "Let me check."},
-  {type: "tool.started", runId: "run", callId: "a", tool: "search", input: {query: "a"}},
-  {type: "tool.finished", runId: "run", callId: "a", tool: "search", result: {success: true}},
-  {type: "assistant.delta", runId: "run", text: "Found it."},
- ]);
- assert.equal(parts[0].type, "note"); assert.equal(parts[0].text, "Let me check."); assert.equal(parts[0].data.phase, "commentary");
- assert.equal(parts.at(-1).type, "text"); assert.equal(parts.at(-1).text, "Found it.");
+test("a report remains visible through starts, late updates, progress and the final snapshot", () => {
+ const delta = (itemId, text) => ({type:"assistant.delta", runId:"run", itemId, text});
+ const report = "|项目|实测|\n|---|---|\n" + "|样例|通过|\n".repeat(250);
+ const segments = [{id:"report",text:report}, {id:"progress",text:"还有一项"}, {id:"final",text:"已完成"}];
+ const events = [native("bg","started",{}),delta("report", report.slice(0,100)),native("check","started",{}),delta("report",report.slice(100))];
+ const shown = () => projectHostMessage(events,{active:true}).filter(p=>p.type==="text").map(p=>p.text);
+ assert.deepEqual(shown(),[report]);
+ events.push(delta("progress","还有一项"),native("bg","finished",{sessionUpdate:"tool_call_update"}),delta("final","已完成"));
+ assert.deepEqual(shown(),segments.map(s=>s.text));
+ events.push({type:"model.response", runId:"run", segments, text:segments.map(s=>s.text).join("\n\n")});
+ assert.deepEqual(shown(),segments.map(s=>s.text));
+ assert.equal(projectHostMessage(events).filter(p=>p.type==="note").length,0);
+});
+test("unidentified legacy replies keep their stored answer", () => {
+ const parts = projectHostMessage([{type:"assistant.delta",text:"Checking"},native("t","started",{})],{answer:"Original answer"});
+ assert.equal(parts.at(-1).text,"Original answer");
 });
 test("reasoning content is redacted during streaming and after completion", () => {
  const note = (method, params) => ({type: "native.notification", runId: "run", notification: {method, params: {threadId: "t", ...params}}});
@@ -96,4 +103,15 @@ test("Codex dynamic tool results come from contentItems, with JSON text read as 
  const text = projectHostMessage([{type: "native.tool", runId: "run", callId: "x", tool: "t", phase: "finished",
   native: {...item, id: "x", contentItems: [{type: "inputText", text: "ok"}, {type: "inputImage", imageUrl: "u"}]}}]);
  assert.deepEqual(text.find(p => p.id === "x:result").result, ["ok", {type: "inputImage", imageUrl: "u"}]);
+});
+
+test("keeps background start and later progress calls independently inspectable", () => {
+ const parts = projectHostMessage([
+   { type: "tool.started", callId: "first", tool: "Bash", input: { run_in_background: true, task_id: "job" } },
+   { type: "tool.finished", callId: "first", tool: "Bash", result: { success: true, output: "started" } },
+   { type: "assistant.delta", itemId: "report", text: "report" },
+   { type: "tool.started", callId: "poll", tool: "TaskOutput", input: { task_id: "job" } },
+   { type: "tool.finished", callId: "poll", tool: "TaskOutput", result: { success: true, output: "done" } }
+ ]);
+ assert.deepEqual(parts.filter(p => p.phase === "result").map(p => [p.callId, p.result.output]), [["first", "started"], ["poll", "done"]]);
 });

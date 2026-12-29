@@ -89,7 +89,7 @@ for (const engine of [chromium, webkit]) {
       await f.say(id, "核对字幕和画面。\n".repeat(40));
       const turn = await f.turnOf(id), runId = turn.runId, { events } = f.runs.get(runId)!;
       const tool = (callId: string) => ({ runId, type: "tool.started", callId, tool: "search", input: {} });
-      events.push(tool("first"), { runId, type: "assistant.delta", text });
+      events.push(tool("first"), { runId, type: "assistant.delta", itemId: "report", text });
       const { page, errors } = await browser(f, engine);
       await openChat(page, f, id);
       const stream = page.locator(".room-message-stream");
@@ -110,12 +110,15 @@ for (const engine of [chromium, webkit]) {
       await see(stream.getByText(text, { exact: true })).toHaveCount(1);
       await toggle.evaluate(el => (el as HTMLElement).click());
       const next = text.replace("核对", "确认");
-      events.push({ runId, type: "assistant.delta", text: next });
-      await see(reply).toHaveText(next);
-      await expect.poll(top).toBeCloseTo(before, 0);
+      events.push({ runId, type: "assistant.delta", itemId: "progress", text: next });
+      await see(reply).toHaveText([text, next]);
+      await see(toggle).toHaveCount(1);
+      await expect.poll(() => stream.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBe(0);
+      expect(await reply.evaluateAll(nodes => nodes[1]!.getBoundingClientRect().top - nodes[0]!.getBoundingClientRect().bottom)).toBe(8);
       await toggle.evaluate(el => (el as HTMLElement).click());
       await see(stream.getByText(text, { exact: true })).toHaveCount(1);
-      end(turn, next);
+      await see(stream.getByText(next, { exact: true })).toHaveCount(1);
+      end(turn, [text, next].join("\n\n"));
       expect(errors).toEqual([]);
     }, 30_000);
   }

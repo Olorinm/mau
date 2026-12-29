@@ -6,6 +6,12 @@ copied from it.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.94] - 2026-12-29
+
+- Keep each part of a reply visible when a background task finishes or another tool starts. Direct chats and groups restore the same messages after a refresh.
+- Follow the whole turn in one expandable activity row above the reply. In a group, stop the selected partner without interrupting others.
+- Copy or quote a single message, or use the menu to copy, download, start a thread from or delete the entire reply. Deleting a reply leaves previously sent external messages in place.
+- Use Agent Kit 0.11.0-alpha.43 for message boundaries and separate delivery to external channels.
 - Reading a completed partner report in a conversation or parent thread marks the linked replies read across tabs. Later replies and requests awaiting a decision keep their indicators.
 
 ## [0.1.0-alpha.93] - 2026-12-17
