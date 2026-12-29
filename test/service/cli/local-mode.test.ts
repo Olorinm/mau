@@ -309,7 +309,16 @@ it.skipIf(process.platform !== "darwin" && process.platform !== "linux")("hands 
     expect(res.status).toBeLessThan(300);
     return res.json();
   };
-  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const alive = (pid: number) => {
+    try { process.kill(pid, 0); } catch { return false; }
+    if (process.platform === "linux") {
+      try {
+        const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+        if (stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) === "Z") return false;
+      } catch { return false; }
+    }
+    return true;
+  };
   const wait = { timeout: 15_000 };
   const restart = async () => {
     const pid = supervisor();
