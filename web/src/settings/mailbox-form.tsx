@@ -43,6 +43,7 @@ export function MailboxForm({ session, account, onClose, onSaved }: {
   const form = useRef<HTMLFormElement>(null);
   const [pending, setPending] = useState(false), [error, setError] = useState("");
   const custom = provider === "custom";
+  const showServers = custom && (choice === "custom" || !!domain);
   const code = custom ? zh ? "应用密码" : "App password" : gmail ? zh ? "Google 应用专用密码" : "Google app password" : zh ? "客户端授权码" : "Client authorization code";
   const save = async () => {
     if (!form.current || pending || !form.current.reportValidity()) return;
@@ -75,7 +76,7 @@ export function MailboxForm({ session, account, onClose, onSaved }: {
       <div className="mau-mail-choice"><span>{zh ? "服务商" : "Provider"}</span>
         <SelectMenu label={zh ? "服务商" : "Provider"} value={choice} options={[...options]} onChange={value => { if (!pending) choose(value); }} />
       </div>
-      {custom ? (["imap","smtp"] as const).map(protocol => <div className="mau-mail-server" key={protocol}>
+      {showServers ? (["imap","smtp"] as const).map(protocol => <div className="mau-mail-server" key={protocol}>
         <label>{protocol.toUpperCase()} {zh ? "服务器" : "host"}<input className="agent-field" name={protocol} required readOnly={pending} autoCapitalize="none" spellCheck={false}
           defaultValue={account?.mailbox?.[protocol]?.host} placeholder={protocol+".example.com"} /></label>
         <label>{zh ? "端口" : "Port"}<input className="agent-field" type="number" name={protocol + "Port"} min="1" max="65535" required readOnly={pending}
@@ -85,7 +86,7 @@ export function MailboxForm({ session, account, onClose, onSaved }: {
         <input className="agent-field" type="password" name="password" autoComplete="new-password" required maxLength={custom ? 512 : 128} readOnly={pending}
           placeholder={custom ? "" : zh ? gmail ? "16 位应用专用密码" : "16 位授权码" : "16 characters"} />
       </label>
-      {custom ? <p className="mau-settings-note">{zh ? "IMAP 143 和 SMTP 587 强制使用 STARTTLS，其他端口使用直接 TLS。" : "IMAP 143 and SMTP 587 require STARTTLS. Other ports use implicit TLS."}</p> :
+      {custom && !showServers ? null : custom ? <p className="mau-settings-note">{zh ? "IMAP 143 和 SMTP 587 强制使用 STARTTLS，其他端口使用直接 TLS。" : "IMAP 143 and SMTP 587 require STARTTLS. Other ports use implicit TLS."}</p> :
       <p className="mau-settings-note">{gmail
         ? zh ? "开启 Google 两步验证后生成应用专用密码。仅支持 gmail.com 和 googlemail.com。" : "Enable Google 2-Step Verification to generate an app password. Supports gmail.com and googlemail.com."
         : qq ? zh ? "在 QQ 邮箱设置中开启 IMAP/SMTP 并生成授权码。" : "Enable IMAP/SMTP and generate an authorization code in QQ Mail settings."

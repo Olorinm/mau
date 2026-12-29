@@ -16,7 +16,7 @@ export function PartnerSchedules({ session, agentId }: { session: Session; agent
   if (!rules?.length) return null;
   return <SettingsSection title={zh ? "定时任务" : "Scheduled tasks"} className="mau-profile-tasks">
     {rules.map(rule => <ListRow key={rule.id} title={rule.name} icon={<AlarmClock size={17} />}
-      subtitle={scheduleLabel(rule.schedule, zh) + " · " + statusLabel(rule, zh)} onClick={() => setEditing(rule.id)} />)}
+      subtitle={scheduleLabel(rule.schedule, zh, rule.timeZone) + " · " + statusLabel(rule, zh)} onClick={() => setEditing(rule.id)} />)}
     {current && <Editor session={session} rule={current} close={() => setEditing(undefined)} />}
   </SettingsSection>;
 }
@@ -39,7 +39,7 @@ export function ScheduledTasks({ session, onOpen }: {
   const all = rules.data?.data ?? [];
   const current = all.find(r => r.id === editing);
   const keyword = search.trim().toLowerCase();
-  const matches = all.filter(r => !keyword || [r.name, nameOf(r), scheduleLabel(r.schedule, zh), statusLabel(r, zh),
+  const matches = all.filter(r => !keyword || [r.name, nameOf(r), scheduleLabel(r.schedule, zh, r.timeZone), statusLabel(r, zh),
     r.execution.type === "direct" ? r.execution.message : r.goal].some(value => value.toLowerCase().includes(keyword)));
   const labels = { all: zh ? "全部" : "All", active: zh ? "已开启" : "Active", paused: zh ? "已暂停" : "Paused", completed: zh ? "已完成" : "Completed" };
   const groups = [
@@ -124,7 +124,7 @@ function TaskItem({ session, rule, partner, onEdit }: {
         {active && <span className="mau-task-dot" aria-hidden="true" />}
       </span>
       <span className="mau-task-meta"><strong>{rule.name}</strong>
-        <small>{[partner, scheduleLabel(rule.schedule, zh), statusLabel(rule, zh)].join(" · ")}</small>
+        <small>{[partner, scheduleLabel(rule.schedule, zh, rule.timeZone), statusLabel(rule, zh)].join(" · ")}</small>
       </span>
     </button>
     <MotionMenu open={open} onOpenChange={setOpen} side="bottom" align="end" size="compact" ariaLabel={zh ? "任务操作" : "Task actions"}

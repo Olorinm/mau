@@ -421,8 +421,12 @@ function mapOperations(policy: ConnectorPolicy, map: (operation: PolicyOperation
 /** Row status under an app's name: green connected, red when it needs re-authorization, grey otherwise. */
 export function accountStatus(accounts: ConnectorAccount[], zh: boolean) {
   const count = accounts.filter(isConnected).length;
-  if (count && accounts.length > 1) return <StatusLine tone={count === accounts.length ? "success" : "warning"}>
-    {zh ? `已连接 ${count} / ${accounts.length} 个${accounts[0]?.kind === "remote" ? "服务" : "邮箱"}` : `${count} of ${accounts.length} connected`}</StatusLine>;
+  if (count && accounts.length > 1) {
+    const kind = accounts[0]?.kind;
+    const unit = kind === "mail" ? (zh ? "邮箱" : "mailboxes") : kind === "remote" ? (zh ? "服务" : "services") : (zh ? "账号" : "accounts");
+    return <StatusLine tone={count === accounts.length ? "success" : "warning"}>
+      {zh ? `已连接 ${count} / ${accounts.length} 个${unit}` : `${count} of ${accounts.length} ${unit} connected`}</StatusLine>;
+  }
   if (count) return <StatusLine tone="success">{zh ? "已连接" : "Connected"}</StatusLine>;
   if (accounts.some((account) => account.state === "expired" || account.state === "needs_attention"))
     return <StatusLine tone="danger">{zh ? "需要重新授权" : "Re-authorize"}</StatusLine>;

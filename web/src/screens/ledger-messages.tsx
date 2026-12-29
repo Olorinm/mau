@@ -184,7 +184,7 @@ function requestText(t: Translate, card: Card, zh: boolean): string[] {
     const list = (items: readonly string[]) => items.join(t("list.separator")) || t("card.schedule.none");
     return [t(`card.schedule.title.${schedule.kind}`), [
       t("card.schedule.name", { name: schedule.name }),
-      schedule.schedule.type === "once" ? scheduleLabel(schedule.schedule, zh) : schedule.schedule.type === "weekly" || schedule.schedule.type === "monthly" ? scheduleLabel(schedule.schedule, zh) + " · " + schedule.timeZone : schedule.schedule.type === "daily" ? t("card.schedule.daily", { at: schedule.schedule.at, timeZone: schedule.timeZone })
+      schedule.schedule.type === "once" ? scheduleLabel(schedule.schedule, zh, schedule.timeZone) : schedule.schedule.type === "weekly" || schedule.schedule.type === "monthly" ? scheduleLabel(schedule.schedule, zh, schedule.timeZone) + " · " + schedule.timeZone : schedule.schedule.type === "daily" ? t("card.schedule.daily", { at: schedule.schedule.at, timeZone: schedule.timeZone })
         : t("card.schedule.interval", { minutes: String(schedule.schedule.minutes), timeZone: schedule.timeZone }),
       t(schedule.execution === "direct" ? "card.schedule.message" : "card.schedule.instruction", { text: schedule.instruction }),
       schedule.operations ? t("card.schedule.operations", { connections: list(schedule.connections), operations: list(schedule.operations) })

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Button } from "@olorinm/agent-ui/app";
-import { RotateCw } from "lucide-react";
+import { Button, useConfirm } from "@olorinm/agent-ui/app";
 import { ApiError, request } from "../api/http";
 import type { Session } from "../api/session";
 
@@ -11,8 +10,8 @@ type Props = { session: Session; id: string; zh: boolean };
 const path = (id: string) => "/_mau/v1/apps/" + encodeURIComponent(id);
 
 export function MiniAppScreen({ session, id, zh }: Props) {
-  const [epoch, refresh] = useState(0);
-  const [confirm, setConfirm] = useState(false);
+  const confirm = useConfirm();
+  const [deleting, setDeleting] = useState(false);
   const [failed, setFailed] = useState(false);
   const version = useQuery({ queryKey: ["apps", session.owner], queryFn: () =>
     request<{ data: Array<{ id: string; revision?: number; version?: number }> }>("/_mau/v1/apps", { token: session.token }),
@@ -23,25 +22,25 @@ export function MiniAppScreen({ session, id, zh }: Props) {
   if (!page.data || !current) return <main role="status">{page.isError || version.isError || version.data && !current
     ? zh ? "应用不可用" : "App unavailable" : "…"}</main>;
   const remove = async () => {
+    if (deleting || await confirm({
+      title: zh ? "删除应用？" : "Delete app?",
+      body: zh ? `“${page.data!.name}”及其全部数据将永久删除。` : `“${page.data!.name}” and all its data will be permanently deleted.`,
+      danger: true, confirmLabel: zh ? "删除" : "Delete",
+    }) !== "primary") return;
+    setDeleting(true);
+    setFailed(false);
     try {
       await request(path(id) + "?version=" + page.data!.version, { method: "DELETE", token: session.token });
       location.replace("/");
-    } catch { setFailed(true); setConfirm(false); }
+    } catch { setFailed(true); setDeleting(false); }
   };
   return <main className="mini-app">
     <header>
       <strong>{page.data.name}</strong>
-      {confirm ? <>
-        <span role="alert">{zh ? "永久删除应用及全部数据？" : "Permanently delete this app and all data?"}</span>
-        <Button variant="ghost" onClick={() => setConfirm(false)}>{zh ? "取消" : "Cancel"}</Button>
-        <Button onClick={() => void remove()}>{zh ? "确认删除" : "Delete permanently"}</Button>
-      </> : <Button variant="ghost" onClick={() => { setFailed(false); setConfirm(true); }}>{zh ? "删除" : "Delete"}</Button>}
-      {failed && <span role="alert">{zh ? "删除失败，请刷新后重试" : "Refresh and retry deletion"}</span>}
-      <Button variant="ghost" onClick={() => { void version.refetch(); refresh(n => n + 1); }}>
-        <RotateCw size={16} />{zh ? "刷新" : "Refresh"}
-      </Button>
+      {failed && <span role="alert">{zh ? "删除失败，请重试" : "Could not delete the app. Try again."}</span>}
+      <Button variant="ghost" disabled={deleting} onClick={() => void remove()}>{zh ? "删除" : "Delete"}</Button>
     </header>
-    <AppFrame key={page.data.version + "-" + epoch} page={page.data} revision={current.revision ?? page.data.revision} token={session.token} />
+    <AppFrame key={page.data.version} page={page.data} revision={current.revision ?? page.data.revision} token={session.token} />
   </main>;
 }
 
@@ -57,6 +56,13 @@ function AppFrame({ page, token, revision }: { page: Page; token: string; revisi
     const reply = (value: object) => {
       if (!signal.aborted) target.contentWindow?.postMessage({ jsonrpc: "2.0", ...value }, "*");
     };
+    const theme = () => document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+    let lastTheme = theme();
+    const updateTheme = () => {
+      if (!initialized.current || lastTheme === theme()) return;
+      lastTheme = theme();
+      reply({ method: "ui/notifications/host-context-changed", params: { theme: lastTheme } });
+    };
     const receive = async (event: MessageEvent) => {
       if (event.source !== target.contentWindow || event.origin !== "null" || !event.data || typeof event.data !== "object") return;
       const { id, method, params, jsonrpc } = event.data;
@@ -66,12 +72,13 @@ function AppFrame({ page, token, revision }: { page: Page; token: string; revisi
         return;
       }
       if (!mounted || jsonrpc !== "2.0") return;
-      if (ready && method === "ui/notifications/initialized") { initialized.current = true; return; }
+      if (ready && method === "ui/notifications/initialized") { initialized.current = true; updateTheme(); return; }
       if ((typeof id !== "number" && typeof id !== "string") || inflight.has(id)) return;
       if (method === "ui/initialize" && !ready) {
         ready = true;
+        lastTheme = theme();
         return reply({ id, result: { protocolVersion: "2026-01-26", hostInfo: { name: "Mau", version: "1" },
-          hostCapabilities: { serverTools: {} }, hostContext: { displayMode: "fullscreen", theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light" } } });
+          hostCapabilities: { serverTools: {} }, hostContext: { displayMode: "fullscreen", theme: lastTheme } } });
       }
       if (!initialized.current || method !== "tools/call" || typeof params?.name !== "string" ||
           params.name === "approval_status" || inflight.size >= 12)
@@ -93,8 +100,14 @@ function AppFrame({ page, token, revision }: { page: Page; token: string; revisi
       } finally { inflight.delete(id); }
     };
     window.addEventListener("message", receive);
+    window.addEventListener("mau:layout", updateTheme);
     target.src = "/_mau/app-frame";
-    return () => { initialized.current = false; controller.abort(); window.removeEventListener("message", receive); };
+    return () => {
+      initialized.current = false;
+      controller.abort();
+      window.removeEventListener("message", receive);
+      window.removeEventListener("mau:layout", updateTheme);
+    };
   }, [page.id, page.version, page.html, token]);
   useEffect(() => {
     if (initialized.current) frame.current?.contentWindow?.postMessage({ jsonrpc: "2.0", method: "notifications/resources/updated",

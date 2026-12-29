@@ -29,7 +29,18 @@ export function applyTheme() {
 export function watchSystemTheme() {
   const media = matchMedia("(prefers-color-scheme: dark)");
   media.addEventListener("change", applyTheme);
-  return () => media.removeEventListener("change", applyTheme);
+  // Private apps open in a separate window and share the console preference.
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== storageKey && event.key !== null) return;
+    current = event.newValue === "light" || event.newValue === "dark" ? event.newValue : "system";
+    for (const listener of listeners) listener();
+    applyTheme();
+  };
+  window.addEventListener("storage", onStorage);
+  return () => {
+    media.removeEventListener("change", applyTheme);
+    window.removeEventListener("storage", onStorage);
+  };
 }
 
 export function useThemePreference() {

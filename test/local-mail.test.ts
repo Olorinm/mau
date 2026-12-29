@@ -326,6 +326,10 @@ it.skipIf(!existsSync(webRoot + "index.html"))("uses the same external service f
     await see(button(addresses[2]!)).toBeVisible();
     await button("添加邮箱").click();
     const modal = page.getByRole("dialog",{name:"添加邮箱"});
+    await see(modal.getByLabel("IMAP 服务器")).toHaveCount(0);
+    await see(modal.locator(".mau-app-mark-mail")).toHaveCSS("color", "rgb(50, 106, 207)");
+    await modal.getByLabel("邮箱地址").fill("person@qq.com");
+    await see(modal.getByLabel("SMTP 服务器")).toHaveCount(0);
     const email = "user-"+theme+"@example.test";
     await modal.getByLabel("邮箱地址").fill(email);
     await modal.getByLabel("IMAP 服务器").fill("imap.example.test");

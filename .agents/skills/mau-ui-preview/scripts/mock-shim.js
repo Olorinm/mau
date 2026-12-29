@@ -67,7 +67,12 @@
       if (!orig) return;
       try {
         window.history[fn] = function () {
-          try { return orig.apply(this, arguments); } catch (_) { return undefined; }
+          try { return orig.apply(this, arguments); } catch (_) {
+            // Opaque srcdoc cannot replace the pathname. Keep the settings hash navigable.
+            var target = arguments[2];
+            if (typeof target === "string" && target.includes("#/settings")) location.hash = target.slice(target.indexOf("#/settings"));
+            else if (typeof target === "string" && location.hash.startsWith("#/settings")) location.hash = "";
+          }
         };
       } catch (_) {}
     });
@@ -86,6 +91,10 @@
   state.partners = state.partners || [];
   state.apps = state.apps || [];
   state.connectorAccounts = state.connectorAccounts || [];
+  state.managedKinds = state.managedKinds || ["mail", "remote"];
+  state.connectorPolicies = state.connectorPolicies || {};
+  state.appPages = state.appPages || {};
+  state.appRecords = state.appRecords || {};
   state.environmentProfiles = state.environmentProfiles || [
     { id: "local", label: "本机环境", kernel: "claude", kernels: ["claude", "codex"] }
   ];
@@ -240,8 +249,86 @@
     if (p === "/_mau/v1/info") return jsonRes({ login: "edge", logoutUrl: "/logout" });
     if (p === "/_mau/v1/account") return jsonRes(state.account);
     if (p === "/_mau/v1/options") return jsonRes({ environments: state.environmentProfiles });
-    if (p === "/_mau/v1/apps") return jsonRes({ configured: true, data: state.apps });
-    if (p === "/_mau/v1/connector-accounts") return jsonRes({ configured: true, data: state.connectorAccounts });
+    if (p === "/_mau/v1/apps") return jsonRes({ configured: true, data: state.apps.map(function (app) {
+      var page = state.appPages[app.id] || app;
+      return { id: app.id, name: app.name, url: app.url || "/?app=" + app.id, icon: app.icon,
+        version: page.version || 1, revision: page.revision || 1 };
+    }) });
+    var route = p.match(/^\/_mau\/v1\/apps\/([^/]+)(\/call)?$/);
+    if (route) {
+      var appId = decodeURIComponent(route[1]);
+      var app = state.apps.find(function (item) { return item.id === appId; });
+      if (!app) return jsonRes({ error: "app_not_found" }, 404);
+      var page = state.appPages[appId] || app;
+      if (method === "DELETE") {
+        if (Number(url.searchParams.get("version")) !== (page.version || 1)) return jsonRes({ error: "app_version_conflict" }, 409);
+        state.apps.splice(state.apps.indexOf(app), 1);
+        delete state.appPages[appId]; delete state.appRecords[appId];
+        return jsonRes({}, 204);
+      }
+      if (!route[2]) return jsonRes({ id: appId, name: app.name, version: page.version || 1, revision: page.revision || 1,
+        html: page.html || "<!doctype html><title>Preview</title>" });
+      var records = state.appRecords[appId] || (state.appRecords[appId] = []);
+      var args = body.arguments || {};
+      var index = records.findIndex(function (r) { return r.key === args.key; });
+      if (body.name === "data_list") return jsonRes({ data: records });
+      if (body.name === "data_get") return jsonRes(records[index] || { error: "not_found", isError: true });
+      if (body.name !== "data_put" && body.name !== "data_delete") return jsonRes({ error: "preview_only", isError: true });
+      var version = records[index] ? records[index].version : 0;
+      if (args.version !== version) return jsonRes({ error: "version_conflict", isError: true });
+      if (index >= 0) records.splice(index, 1);
+      var record = { key: args.key, value: args.value, version: version + 1 };
+      if (body.name === "data_put") records.push(record);
+      page.revision = (page.revision || 1) + 1;
+      return jsonRes(record);
+    }
+    if (p === "/_mau/v1/connector-accounts") return jsonRes({ configured: !state.connectorError, reason: state.connectorError,
+      managedKinds: state.managedKinds, data: state.connectorAccounts });
+    if (p === "/_mau/v1/mailboxes" || p === "/_mau/v1/remote-servers") {
+      // Use an allowlist so passwords and bearer tokens never enter the fixture or response.
+      var mail = p.endsWith("/mailboxes");
+      var previous = state.connectorAccounts.find(function (a) { return a.id === body.replace; });
+      var entry = { id: body.replace || "preview-" + crypto.randomUUID(), kind: mail ? "mail" : "remote",
+        managed: true, state: "connected", verification: "provider", scopes: [], label: mail ? body.email : body.label,
+        assignedAgents: previous ? previous.assignedAgents : [] };
+      if (mail) entry.mailbox = { email: body.email, provider: body.provider, imap: body.imap, smtp: body.smtp };
+      else entry.remote = { endpoint: body.endpoint, auth: body.auth, readOnlyTools: body.readOnlyTools || [],
+        authorizationOrigin: body.authorizationOrigin, scopes: body.scopes };
+      if (previous) state.connectorAccounts.splice(state.connectorAccounts.indexOf(previous), 1, entry);
+      else state.connectorAccounts.push(entry);
+      return jsonRes({ id: entry.id });
+    }
+    var grant = p.match(/^\/_mau\/v1\/agents\/([^/]+)\/connectors\/([^/]+)$/);
+    var action = p.match(/^\/_mau\/v1\/connector-accounts\/([^/]+)\/(check|connect|complete|disconnect|policy|policy\/reset|access)$/);
+    if (grant || action) {
+      var accountId = decodeURIComponent(grant ? grant[2] : action[1]);
+      var account = state.connectorAccounts.find(function (item) { return item.id === accountId; });
+      if (!account) return jsonRes({ error: "connection_not_found" }, 404);
+      if (grant) {
+        var agentId = decodeURIComponent(grant[1]);
+        var assigned = new Set(account.assignedAgents || []);
+        if (body.enabled) assigned.add(agentId); else assigned.delete(agentId);
+        account.assignedAgents = Array.from(assigned);
+        return jsonRes({ connections: state.connectorAccounts.filter(function (a) {
+          return (a.assignedAgents || []).includes(agentId);
+        }).map(function (a) { return a.id; }) });
+      }
+      if (action[2].startsWith("policy")) {
+        var policy = state.connectorPolicies[accountId] || (state.connectorPolicies[accountId] = { groups: [] });
+        var operations = policy.groups.flatMap(function (g) { return g.operations; }).concat(policy.background || []);
+        operations.forEach(function (op) {
+          if (action[2] === "policy/reset") op.setting = op.default;
+          else if (method === "PUT" && body.settings && body.settings[op.id]) op.setting = body.settings[op.id];
+        });
+        return jsonRes(policy);
+      }
+      if (action[2] === "access") return jsonRes(account.access || { webAccess: "ask", sites: [] });
+      if (action[2] === "disconnect") {
+        account.state = "disconnected";
+        if (account.managed) state.connectorAccounts.splice(state.connectorAccounts.indexOf(account), 1);
+      } else if (action[2] !== "check") account.state = "connected";
+      return jsonRes(account);
+    }
     if (p === "/_mau/v1/partners") return jsonRes({ data: state.partners });
     if (p === "/_mau/v1/preferences") {
       if (method === "PATCH" && body && body.changes && typeof body.changes === "object") {
@@ -716,6 +803,7 @@
     try { ls.setItem("mau.theme", resolved); } catch (_) {}
     document.documentElement.dataset.theme = resolved;
     document.documentElement.dataset.resolvedTheme = resolved;
+    window.dispatchEvent(new Event("mau:layout"));
     document.documentElement.style.colorScheme = resolved;
     var scopes = document.querySelectorAll("[data-theme], [data-resolved-theme], .af-scope");
     for (var i = 0; i < scopes.length; i++) {

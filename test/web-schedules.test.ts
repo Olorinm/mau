@@ -10,11 +10,11 @@ const built = existsSync(webRoot + "index.html");
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
 
-async function setup(engine = chromium) {
+async function setup(engine = chromium, timezoneId?: string) {
   const f = await partnersFixture(cleanup, { webRoot });
   const browser = await engine.launch({ headless: true });
   cleanup.push(() => browser.close());
-  const page = await browser.newPage({ locale: "zh-CN", reducedMotion: "reduce", viewport: { width: 1280, height: 860 }, extraHTTPHeaders: f.edgeHeaders() });
+  const page = await browser.newPage({ locale: "zh-CN", ...(timezoneId && { timezoneId }), reducedMotion: "reduce", viewport: { width: 1280, height: 860 }, extraHTTPHeaders: f.edgeHeaders() });
   const errors: string[] = [];
   page.on("pageerror", e => errors.push(e.message));
   page.setDefaultTimeout(8000);
@@ -303,3 +303,34 @@ it.skipIf(!built)("aligns roster alarms, dots, running marks and hover controls 
   }
   expect(errors).toEqual([]);
 }, 35000);
+
+it.skipIf(!built)("displays and saves a one-time task in its own zone when the browser uses another", async () => {
+  const { f, agentId, page, errors } = await setup(chromium, "America/Los_Angeles");
+  const targetSessionId = (await f.service.runtime(agentId)).extension!.sessions!.openOwnerConversation().sessionId;
+  const saved = await f.api("/proactive", { agentId, targetSessionId, name: "早会", timeZone: "Asia/Shanghai",
+    schedule: { type: "once", at: "2030-07-15T01:15:00Z" }, execution: { type: "direct", message: "开会" } });
+  expect(saved.status).toBe(201);
+  await page.goto(f.base);
+  await page.locator('.app-switch-item[data-id="schedules"]').click();
+  const card = page.locator(".mau-task-card-trigger").filter({ hasText: "早会" });
+  await see(card).toContainText("09:15");
+  await card.click();
+  const editor = page.locator(".mau-schedule-editor");
+  await see(editor.getByText("Asia/Shanghai", { exact: true })).toBeVisible();
+  const field = editor.locator('input[type="datetime-local"]');
+  await see(field).toHaveValue("2030-07-15T09:15");
+  await field.fill("2030-07-15T10:20");
+  const update = page.waitForRequest(request => request.method() === "PUT" && request.url().includes("/proactive/"));
+  await editor.getByRole("button", { name: "保存", exact: true }).click();
+  expect((await update).postDataJSON().rule.schedule.at).toBe("2030-07-15T02:20:00.000Z");
+  await see(card).toContainText("10:20");
+  expect(errors).toEqual([]);
+}, 35000);
+
+it("rejects missing wall times, chooses the earlier overlap and preserves fractional offsets", async () => {
+  const { scheduledInstant, localMinute } = await import("../web/src/screens/schedule-time.js");
+  expect(scheduledInstant("2030-03-10T02:30", "America/New_York")).toBe("");
+  expect(scheduledInstant("2030-11-03T01:30", "America/New_York")).toBe("2030-11-03T05:30:00.000Z");
+  expect(scheduledInstant("2030-07-15T09:15", "Asia/Kathmandu")).toBe("2030-07-15T03:30:00.000Z");
+  expect(localMinute(Date.parse("2030-07-15T03:30:00Z"), "Asia/Kathmandu")).toBe("2030-07-15T09:15");
+});

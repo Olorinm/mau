@@ -233,7 +233,7 @@ body {
 .mau-app-mark-slides { color: #e7a716; }
 .mau-app-mark-weixin { color: #24a565; }
 .mau-app-mark-telegram { color: #248ac5; }
-.mau-app-mark-browser, .mau-app-mark-custom { color: #326acf; }
+.mau-app-mark-browser, .mau-app-mark-mail { color: #326acf; }
 .mau-app-mark-remote { color: #18785c; }
 .mau-app-mark-github, .mau-app-mark-notion { color: #17181b; }
 .mau-letter-mark { font: 700 19px Georgia, serif; }
@@ -1838,4 +1838,6 @@ button.mau-chat-title:enabled:hover {
 .mini-app { height: 100dvh; display: flex; flex-direction: column; }
 .mini-app > header { display: flex; gap: 12px; align-items: center; padding: 8px 16px; flex-wrap: wrap; }
 .mini-app > header strong { flex: 1; overflow-wrap: anywhere; }
+[data-theme="dark"] .mini-app > iframe { color-scheme: dark; }
+[data-theme="light"] .mini-app > iframe { color-scheme: light; }
 .mini-app > iframe { border: 0; width: 100%; min-height: 0; flex: 1; }

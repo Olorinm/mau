@@ -8,11 +8,12 @@ import { mauApi, type Collaboration, type Rule, type RuleInput, type Schedule, t
 import type { Session } from "../api/session";
 import { ApiError } from "../api/http";
 import { useI18n } from "../i18n";
+import { localMinute, scheduledInstant } from "./schedule-time";
 import "./schedule.css";
 
 const weekdays = (zh: boolean) => zh ? [..."一二三四五六日"].map(day => "周" + day) : ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
-export function scheduleLabel(s: Schedule, zh: boolean) {
-  if (s.type === "once") return (zh ? "仅一次 " : "Once ") + new Date(s.at).toLocaleString(zh ? "zh-CN" : "en", { dateStyle: "medium", timeStyle: "short" });
+export function scheduleLabel(s: Schedule, zh: boolean, timeZone: string) {
+  if (s.type === "once") return (zh ? "仅一次 " : "Once ") + new Date(s.at).toLocaleString(zh ? "zh-CN" : "en", { dateStyle: "medium", timeStyle: "short", timeZone });
   if (s.type === "interval") return zh ? `每 ${s.minutes} 分钟` : `Every ${s.minutes} min`;
   const at = s.at.replace(/^0/, "");
   if (s.type === "monthly") return zh ? `每月 ${s.day} 日 ${at}` : `Day ${s.day} · ${at}`;
@@ -87,7 +88,7 @@ export function ScheduleCard({ id, session }: { id: string; session: Session }) 
     : rule.activeRun || latest?.execution === "running" ? (zh ? "运行中" : "Running") : (zh ? "已创建" : "Created");
   return <div className="mau-schedule-card">
     <AlarmClock size={17} />
-    <div><strong>{rule.name}</strong><span>{state} · {scheduleLabel(rule.schedule, zh)}</span></div>
+    <div><strong>{rule.name}</strong><span>{state} · {scheduleLabel(rule.schedule, zh, rule.timeZone)}</span></div>
     <Button size="sm" onClick={() => edit(true)}>{zh ? "打开" : "Open"}</Button>
     {editing && <Editor rule={rule} session={session} close={() => edit(false)} />}
   </div>;
@@ -120,6 +121,22 @@ function RunSummary({ rule, session }: { rule: Rule; session: Session }) {
     </div>
     {summary && <p className="mau-editor-run-summary">{summary}</p>}
   </div>;
+}
+
+function OnceTime({ at, zone, label, change, zh }: {
+  at: string; zone: string; label: string; change(at: string): void; zh: boolean;
+}) {
+  const [invalid, setInvalid] = useState(false);
+  return <>
+    <input className="agent-field" type="datetime-local" aria-label={label} aria-invalid={invalid}
+      defaultValue={at ? localMinute(Date.parse(at), zone) : ""}
+      onChange={event => {
+        const value = event.target.value, instant = scheduledInstant(value, zone);
+        setInvalid(!!value && !instant);
+        change(instant);
+      }} />
+    {invalid && <small role="alert">{zh ? "该时区没有这个时间，请换一个时间。" : "This time does not exist in this time zone."}</small>}
+  </>;
 }
 
 function editable({ id, version, owner, createdAt, updatedAt, nextAt, activeRun, ...input }: Rule): RuleInput {
@@ -214,11 +231,10 @@ export function Editor({ rule, session, close, initialAgent, onOpen }: {
         onChange={v => change({ ...s, day: Number(v) })} />}
       {s.type === "interval" ? <input className="agent-field" type="number" aria-label={zh ? "分钟" : "Minutes"} min={5} max={10080} value={s.minutes}
         onChange={e => change({ ...s, minutes: Number(e.target.value) })} /> :
-        s.type === "once" ? <input className="agent-field" type="datetime-local" aria-label={time}
-          value={s.at ? new Date(Date.parse(s.at) - new Date(s.at).getTimezoneOffset() * 60000).toISOString().slice(0,16) : ""}
-          onChange={e => change({ type: "once", at: e.target.value ? new Date(e.target.value).toISOString() : "" })} /> :
+        s.type === "once" ? <OnceTime at={s.at} zone={draft.timeZone} label={time} zh={zh}
+          change={at => change({ type: "once", at })} /> :
         <input className="agent-field" type="time" aria-label={time} value={s.at} onChange={e => change({ ...s, at: e.target.value })} />}
-      <small>{s.type === "once" ? Intl.DateTimeFormat().resolvedOptions().timeZone : draft.timeZone}</small>
+      <small>{draft.timeZone}</small>
     </div>
     <Disclosure className="mau-schedule-advanced" summary={t("schedule.advanced")}>
       {!rule && targets.data && <div className="mau-rule-line">{zh ? "归属对话" : "Conversation"}
