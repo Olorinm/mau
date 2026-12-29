@@ -230,6 +230,10 @@ it(
 it("opens settings as a deep-linkable modal with messaging channels and connectors", async () => {
   const f = await mauFixture(cleanup, {webRoot});
   const {page, errors} = await browser(f);
+  // Reload after account discovery and the requests it triggers. WebKit reports an
+  // interrupted response as a page error even for this same-origin navigation.
+  await see(page.getByRole("button", { name: "我", exact: true })).toBeVisible();
+  await page.waitForLoadState("networkidle");
   await page.reload();
   // One 设置 entry replaces 连接器 / 扩展 / 设置 in the main navigation.
   for (const name of ["连接器", "扩展"]) await see(page.getByRole("button", {name, exact:true})).toHaveCount(0);

@@ -1,6 +1,6 @@
 import { repository, localCheckout, freePort } from "../../fixtures/local-checkout.js";
 import { expect, it } from "vitest";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, globSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 it("runs regular native partners without Docker, preserves their workspace, and routes turns and approvals through Host", async () => {
@@ -21,7 +21,6 @@ it("runs regular native partners without Docker, preserves their workspace, and 
     expect(created.json).toMatchObject({ kind: "managed", kernel: "codex", environment: { state: "ready" } });
     const reply = await c.run(["chat", "send", "desk", "hello"]);
     expect(reply.json).toMatchObject({ state: "completed", replies: [expect.objectContaining({ text: expect.stringContaining("hello") })] });
-    const { globSync } = await import("node:fs");
     const bins = globSync("**/host-state/relay-bin-*/*", { cwd: c.root, exclude: ["node_modules/**", ".packages/**", "examples/**"] });
     expect(bins.map(path => path.split("/").at(-1))).toEqual(["mau-mail"]);
     // Exercise the actual native Host, including its refusal to follow links on reads and writes.
@@ -50,7 +49,9 @@ it("runs regular native partners without Docker, preserves their workspace, and 
     expect(card).toBeDefined();
     const answered = await c.run(["card", "answer", "desk", card.cardId, card.choices[0].choiceId]);
     expect(answered.json).toMatchObject({ state: "completed" });
-  } finally { await service.stop("SIGTERM"); }
+    expect(globSync("config/native-environments/*/workload.json", { cwd: service.ready.dir })).toHaveLength(1);
+  } finally { expect(await service.stop(process.platform === "win32" ? "SIGTERM" : "SIGHUP")).toBe(0); }
+  expect(globSync("config/native-environments/*/workload.json", { cwd: service.ready.dir })).toHaveLength(0);
   const again = await c.start(args);
   try {
     expect((await c.run(["partner", "check", "desk"])).code).toBe(0);

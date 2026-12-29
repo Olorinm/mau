@@ -530,6 +530,7 @@ it("archives only idle threads of this partner, preserves history across a resta
   await expect(f.mau.partners.archiveThread(alice, "another partner", thread, true)).rejects.toThrow("partner_session_not_found");
   end(turn, "The quiet one.");
   await use(f, id, thread, 1);
+  await published(f, id, thread, "The quiet one.");
   const history = await f.thread(id, thread);
   expect((await f.web().chat(opened.data.chatId)).unread).toBeGreaterThan(0);
   expect(await f.api(archive, { archived: true })).toMatchObject({ status: 200, data: { archived: true } });
@@ -545,6 +546,8 @@ it("archives only idle threads of this partner, preserves history across a resta
   expect((await f.api(path)).data.data[0].archived).toBeFalsy();
   end(next, "Booked.");
   await use(f, id, thread, 2);
+  // Let Router settle the turn before adding a pending card for the sorting check.
+  await published(f, id, thread, "Booked.");
   const ledger = (await f.service.runtime(id)).extension!.communication!.ledger;
   ledger.addCard({ cardId: "approval", kind: "approval", callId: "call", runId: next.runId, claimId: "claim",
     turnId: opened.data.turnId, sessionKey: thread, eventId: opened.data.eventId });

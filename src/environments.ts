@@ -135,7 +135,7 @@ interface Binding {
   updatedAt: string;
   /** Clear the previous operator key selection when the profile removes its last key. */
   managedProfileKeys?: boolean;
-  /** A changed Host bundle has to be loaded by a new process before the binding can serve work. */
+  /** An interrupted configuration write still requires a restart before use. */
   hostRestartPending?: boolean;
   previous?: Binding;
 }
@@ -623,12 +623,19 @@ export class EnvironmentManager {
   sharedBy(agentId: string) {
     return this.sharers(agentId).map((agent) => agent.id);
   }
+  private nativeProvider: EnvironmentProvider | undefined;
+  get supportsHandoff() {
+    return this.options.execution === "native" && typeof this.nativeProvider?.closeWorkloads === "function";
+  }
   private async provider(record: Binding) {
     this.manager ??= this.load ? this.load() : this.importManager();
     try {
-      return (await this.manager).provider(record.provider);
+      const provider = (await this.manager).provider(record.provider);
+      if (record.provider === "native") this.nativeProvider = provider;
+      return provider;
     } catch {
       this.manager = undefined;
+      this.nativeProvider = undefined;
       throw new WorkError("environment_provider_unavailable", 503);
     }
   }
@@ -901,6 +908,7 @@ export class EnvironmentManager {
       this.options.execution === "native" ? { ...options, repairUnhealthyHost: explicit } : options);
     if (info.state !== "running") throw new WorkError("environment_resume_pending", 409);
     if (info.hostUpdatePending) this.registerNativeUpdate(record);
+    else this.pendingHostUpgrades.delete(record.agentId);
   }
   private async ensureHostConfiguration(owner: string, record: Binding, profile: Profile, provider: EnvironmentProvider,
     managed: GatewayCredentials, id: string, stopWorkers: boolean) {
@@ -1685,19 +1693,20 @@ export class EnvironmentManager {
     if (b?.phase !== "ready")
       throw new WorkError("environment_not_ready", 409);
   }
-  private readonly updates = new Set<string>();
+  // Provider adoption rediscovers these on every boot. They never block a resume.
+  private readonly pendingHostUpgrades = new Set<string>();
+  nativeThreadsIdle: (agentId: string) => boolean = () => true;
   private registerNativeUpdate(record: Binding) {
-    if (this.options.execution !== "native" || this.closed || this.updates.has(record.agentId)) return;
+    if (this.options.execution !== "native" || this.closed || this.pendingHostUpgrades.has(record.agentId)) return;
     const current = this.binding(record.agentId);
     if (!current?.ref || current.operationId !== record.operationId || current.ref.id !== record.ref?.id) return;
-    if (!current.hostRestartPending) this.save({ ...current, hostRestartPending: true });
-    this.updates.add(record.agentId);
+    this.pendingHostUpgrades.add(record.agentId);
   }
   /** A worker or an observer may be the first successful adopter after startup failed. */
   private async endpoint(record: Binding, provider: EnvironmentProvider, port: number) {
     const id = record.ref!.id;
     const endpoint = await provider.httpEndpoint(id, port);
-    if (this.options.execution === "native" && !this.updates.has(record.agentId)) {
+    if (this.options.execution === "native" && !this.pendingHostUpgrades.has(record.agentId)) {
       // New native providers include the flag on the endpoint, avoiding another info read on the hot path.
       const pending = "hostUpdatePending" in endpoint ? endpoint.hostUpdatePending : (await provider.info(id)).hostUpdatePending;
       if (pending) this.registerNativeUpdate(record);
@@ -1719,19 +1728,19 @@ export class EnvironmentManager {
     }));
   }
   checkNativeUpdate(agentId?: string) {
-    if (this.closed || !this.updates.size) return;
+    if (this.closed || !this.pendingHostUpgrades.size) return;
     const holder = agentId && (this.sharedBinding(agentId)?.sharedFrom ?? agentId);
-    for (const id of this.updates) {
+    for (const id of this.pendingHostUpgrades) {
       if ((holder && holder !== id) || this.jobs.has(id)) continue;
       const record = this.binding(id);
       if (record?.phase !== "ready" || !record.ref) continue;
       const ref = record.ref;
       this.launch(record, async () => {
         const provider = await this.provider(record);
-        if (!(await provider.info(ref.id)).hostUpdatePending) { this.updates.delete(id); return; }
+        if (!(await provider.info(ref.id)).hostUpdatePending) { this.pendingHostUpgrades.delete(id); return; }
         const agents = [id, ...this.sharedBy(id)];
         const runtimes = await Promise.all(agents.map(agent => this.service.runtime(agent)));
-        const busy = () => runtimes.some(runtime => runtime.work.list().length || runtime.store.runs.active() ||
+        const busy = () => agents.some(agent => !this.nativeThreadsIdle(agent)) || runtimes.some(runtime => runtime.work.list().length || runtime.store.runs.active() ||
           runtime.extension?.communication?.ledger.dueInputs(1).length);
         const idle = async () => (await this.http(id, record.operationId, false, { activity: false })
           .request("/v1/health").catch(() => null))?.activeRuns === 0;
@@ -1743,9 +1752,7 @@ export class EnvironmentManager {
           await provider.pause(ref.id);
           await provider.resume(ref.id, profile.lifetimeSeconds, { repairUnhealthyHost: false });
           await this.ready(record, profile, provider);
-          delete record.hostRestartPending;
-          this.save(record);
-          this.updates.delete(id);
+          this.pendingHostUpgrades.delete(id);
         }, async () => {});
       }, "upkeep");
     }
@@ -1899,6 +1906,7 @@ export class EnvironmentManager {
         if (value.agentId === agentId) this.store.delete("retired_environments", id);
     });
     rmSync(join(this.directory, "agents", agentId), { recursive: true, force: true });
+    this.pendingHostUpgrades.delete(agentId);
     for (const map of [this.activity, this.renewalFailures]) map.delete(agentId);
   }
   async close(mode: "restart" | "stop" = "stop") {

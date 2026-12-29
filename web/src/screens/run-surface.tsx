@@ -25,13 +25,10 @@ function sameNativeAnswer(left: unknown, right: unknown): boolean {
   return Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(key => Object.hasOwn(b, key) && sameNativeAnswer(a[key], b[key]));
 }
 
-/**
- * Optional owner controls of a run surface. The ledger console (ADR 0005 16.7) answers through the card endpoint and
- * cancels and steers through the turn endpoints; without them the run API is used.
- */
+/** Answers always go through the matching ledger card. */
 export interface RunControls {
   canAnswer?(callId: string): boolean;
-  answer?(callId: string, request: HostRequest, answer: InteractionAnswer): Promise<unknown>;
+  answer(callId: string, request: HostRequest, answer: InteractionAnswer): Promise<unknown>;
   cancel?(): Promise<unknown>;
   cancelRequestedAt?: number;
 }
@@ -44,14 +41,11 @@ function useStopping(at?: number) {
   }, [at]);
   return !!at && expired !== at && Date.now() < at + 10_000;
 }
-const sendAnswer = (api: ReturnType<typeof runApi>, controls: RunControls | undefined, claimId: string, callId: string, request: HostRequest, answer: InteractionAnswer) =>
-  controls?.answer ? controls.answer(callId, request, answer) : api.answer(claimId, callId, answerInteraction(request, answer));
-
 const interactionLabels = ["expired", "invalidForm", "details", "schema", "native", "json", "multiple", "unsupportedUrl", "completed",
   "submit", "decline", "cancel", "objectRequired"] as const;
 
-function Interaction({ call, request, claimId, api, onAnswered, controls }: {
-  call: RunDetail["calls"][number]; claimId: string; api: ReturnType<typeof runApi>; request: HostRequest; onAnswered(): Promise<unknown>; controls?: RunControls | undefined;
+function Interaction({ call, request, onAnswered, controls }: {
+  call: RunDetail["calls"][number]; request: HostRequest; onAnswered(): Promise<unknown>; controls: RunControls;
 }) {
   const { t } = useI18n();
   const dock = useInteractionDock("call:" + call.id);
@@ -61,7 +55,7 @@ function Interaction({ call, request, claimId, api, onAnswered, controls }: {
       <AgentInteraction requestId={call.id} request={request}
         labels={labels}
         onReply={async (answer: HostInteractionAnswer) => {
-          try { await sendAnswer(api, controls, claimId, call.id, request, answer as InteractionAnswer); }
+          try { await controls.answer(call.id, request, answer as InteractionAnswer); }
           finally { await onAnswered(); }
         }} />
     </SharedChatProvider>
@@ -112,7 +106,7 @@ function progressError(error: unknown, zh: boolean) {
   return zh ? "暂时无法读取执行详情" : "Execution details unavailable";
 }
 
-function RunSurface({ task, run, token, agentId, fallback, segments, controls, partnerLink, incoming, waiting, steps }: { task: TaskLike; run?: TaskLike["runs"][number] | undefined; waiting?: string | undefined; token: string; agentId: string; fallback: string; segments?: AnswerSegment[] | undefined; controls?: RunControls | undefined;
+function RunSurface({ task, run, token, agentId, fallback, segments, controls, partnerLink, incoming, waiting, steps }: { task: TaskLike; run?: TaskLike["runs"][number] | undefined; waiting?: string | undefined; token: string; agentId: string; fallback: string; segments?: AnswerSegment[] | undefined; controls: RunControls;
   partnerLink?: PartnerLinkResolver | undefined; incoming?: RunIncoming[] | undefined; steps?: ToolPart[] | undefined }) {
   const { t, language } = useI18n(), zh = language === "zh-CN";
   const toastContext = useOptionalToast();
@@ -297,14 +291,14 @@ function RunSurface({ task, run, token, agentId, fallback, segments, controls, p
     if (entry.request.kind === "form" && "answers" in answer) {
       answer = answerForm(entry.request, answer.answers, t("run.checkAnswer"));
     }
-    try { await sendAnswer(api, controls, claimId, id, entry.request, answer); }
+    try { await controls.answer(id, entry.request, answer); }
     catch (error) { throw new Error(cardErrorMessage(t, error instanceof ApiError ? error.code : undefined)); }
     finally { await query.refetch(); }
   };
   return <section className="mau-run" data-density="compact" data-run-id={run?.claimId} aria-label={notice ?? label}>
     {cancel.error && !terminal ? <InlineError message={t("run.stopFailed")} retryLabel={t("run.retryStop")} onRetry={() => cancel.mutate()} /> : null}
     {unprojected.map(({call, request}) =>
-      <Interaction key={call.id} call={call} request={request} claimId={claimId} api={api} onAnswered={() => query.refetch()} controls={controls} />)}
+      <Interaction key={call.id} call={call} request={request} onAnswered={() => query.refetch()} controls={controls} />)}
     <RunMessage plan={plan} processSummary={saved ?? (run?.toolCount ? {toolCount: run.toolCount} : {})} duration={durationLabel} id={claimId} parts={parts} fallbackText={!data || staleRun ? normalizeFileMarkdownLinks(fallback) : ""}
       {...(notice ? {progressNotice: {label: notice, stopped: blocked, action: !stoppingNow && (blocked || manual) ? refresh : null}} : {})}
       onProcessToggle={setOpened}
@@ -357,7 +351,7 @@ export function WorkingSurface({ fallback = "", segments, waiting, controls }: {
     onResolveApproval={() => undefined} onResolveQuestion={() => undefined} />;
 }
 
-export function TaskSurface({ task, token, agentId, fallback, segments, controls, partnerLink, waiting, incoming, steps }: { task: TaskLike; token: string; agentId: string; fallback: string; segments?: AnswerSegment[] | undefined; controls?: RunControls | undefined;
+export function TaskSurface({ task, token, agentId, fallback, segments, controls, partnerLink, waiting, incoming, steps }: { task: TaskLike; token: string; agentId: string; fallback: string; segments?: AnswerSegment[] | undefined; controls: RunControls;
   waiting?: string | undefined;
   /** What opens a partner that an activity row of the run names. */
   partnerLink?: PartnerLinkResolver | undefined;

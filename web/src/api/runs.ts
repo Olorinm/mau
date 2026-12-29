@@ -11,7 +11,6 @@ export function runApi(token: string, agentId: string) {
   return {
     run: (claimId: string, signal?: AbortSignal) => request<RunDetail>(run(claimId), { token, ...(signal ? { signal } : {}) }),
     events: (claimId: string, after: number, signal?: AbortSignal, source?: HistorySource) => request<EventPage>(run(claimId) + "/events?" + new URLSearchParams({ after: String(after), limit: "1000", ...(source ? { source } : {}) }), { token, ...(signal ? { signal } : {}) }),
-    answer: (claimId: string, callId: string, result: unknown) => request(run(claimId) + "/calls/" + encodeURIComponent(callId) + "/result", { token, body: { result } }),
     cancel: (taskId: string) => request(base + "/tasks/" + encodeURIComponent(taskId) + "/cancel", { token, body: {} }),
   };
 }

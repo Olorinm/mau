@@ -920,8 +920,84 @@ it("registers a pending Host upgrade when a later observer adopts after startup 
     .mockImplementation(async (id, port) => ({ ...await endpoint(id, port), hostUpdatePending: true }));
   await env.adoptNative();
   const internal = env as any;
-  expect(internal.updates.has(f.agent.id)).toBe(false);
+  expect(internal.pendingHostUpgrades.has(f.agent.id)).toBe(false);
   await env.http(f.agent.id, operationId, false, { activity: false }).request("/v1/health");
-  expect(internal.updates.has(f.agent.id)).toBe(true);
-  expect(internal.binding(f.agent.id).hostRestartPending).toBe(true);
+  expect(internal.pendingHostUpgrades.has(f.agent.id)).toBe(true);
+  expect(internal.binding(f.agent.id).hostRestartPending).toBeUndefined();
+});
+
+it("closes Router and each product store in order even if one native Host fails to stop", async () => {
+  const f = await fixture(), env = f.mau.environments;
+  const shutdown = cleanup.pop()!;
+  const order: string[] = [];
+  const closeWorkloads = vi.fn(async () => { order.push("hosts"); throw Error("host_stop_failed"); });
+  env.options.execution = "native";
+  const provider: { closeWorkloads?: typeof closeWorkloads } = {};
+  (env as any).manager = Promise.resolve({ provider: () => provider });
+  await (env as any).provider({ provider: "native" });
+  expect(env.supportsHandoff).toBe(false);
+  provider.closeWorkloads = closeWorkloads;
+  expect(env.supportsHandoff).toBe(true);
+  const closeRouter = f.mau.router.close.bind(f.mau.router), closeStore = DurableStore.prototype.close;
+  vi.spyOn(f.mau.router, "close").mockImplementation(async () => { await closeRouter(); order.push("router"); });
+  vi.spyOn(DurableStore.prototype, "close").mockImplementation(function(this: DurableStore) {
+    const path = String(this.db.prepare("PRAGMA database_list").get()?.file);
+    closeStore.call(this);
+    order.push(path.split(/[\\/]/).at(-1)!);
+  });
+  try {
+    await expect(shutdown()).rejects.toThrow("host_stop_failed");
+    expect(closeWorkloads).toHaveBeenCalledWith("stop");
+    expect(order).toEqual(["hosts", "environments.sqlite", "router", "proactive.sqlite", "apps.sqlite", "business-tools.sqlite"]);
+  } finally { vi.restoreAllMocks(); }
+});
+
+async function adoptedHost() {
+  const f = await fixture();
+  await f.api(f.path, { profileId: "cloud" });
+  const { operationId } = await f.settled();
+  const env = f.mau.environments, internal = env as any, previous = env.options.execution;
+  cleanup.push(() => { env.options.execution = previous; vi.restoreAllMocks(); });
+  env.options.execution = "native";
+  const guest = [...f.cloud.values()][0]!, directory = "/home/user/.agent-host-service";
+  const config = guest.files.get(directory + "/host.json")!;
+  vi.spyOn(internal, "nativeHostConfig").mockReturnValue(Buffer.from(config).toString());
+  const info = f.provider.info.bind(f.provider), resume = f.provider.resume.bind(f.provider);
+  let pending = true;
+  vi.spyOn(f.provider, "info").mockImplementation(async id => ({ ...await info(id), directory, hostUpdatePending: pending }));
+  const resumed = vi.spyOn(f.provider, "resume").mockImplementation(async (...args) => ({ ...await resume(...args), hostUpdatePending: pending }));
+  await env.adoptNative();
+  expect(internal.pendingHostUpgrades.has(f.agent.id)).toBe(true);
+  return { f, env, internal, operationId, resumed, updated: () => { pending = false; } };
+}
+
+it("allows explicit repair during a deferred upgrade and leaves an active or unknown native task alone", async () => {
+  const { f, env, internal, resumed } = await adoptedHost();
+  const stop = vi.spyOn(internal, "withStoppedRuntimes").mockRejectedValue(Error("busy"));
+  const idle = vi.spyOn(env, "nativeThreadsIdle").mockReturnValue(false);
+  await f.api(f.path + "/resume", {});
+  expect((await f.settled()).state).toBe("ready");
+  expect(resumed).toHaveBeenCalledTimes(1);
+  expect(resumed.mock.calls[0]?.[2]).toMatchObject({ repairUnhealthyHost: true });
+  env.checkNativeUpdate();
+  await internal.jobs.get(f.agent.id)?.promise;
+  expect(idle).toHaveBeenCalledWith(f.agent.id);
+  expect(stop).not.toHaveBeenCalled();
+  expect(f.pauses).toBe(0);
+  expect(internal.pendingHostUpgrades.has(f.agent.id)).toBe(true);
+  expect((await f.settled()).state).toBe("ready");
+});
+
+it("starts a sleeping Host only once after an update and never enables automatic repair", async () => {
+  const { f, env, internal, operationId, resumed, updated } = await adoptedHost();
+  const record = internal.binding(f.agent.id);
+  await internal.lifecycle(alice, record, "sleep");
+  expect((await f.settled()).state).toBe("sleeping");
+  updated();
+  env.wake(f.agent.id, operationId);
+  expect((await f.settled()).state).toBe("ready");
+  expect(resumed).toHaveBeenCalledTimes(1);
+  expect(resumed.mock.calls[0]?.[2]).toMatchObject({ repairUnhealthyHost: false });
+  expect(f.pauses).toBe(1);
+  expect(internal.pendingHostUpgrades.has(f.agent.id)).toBe(false);
 });

@@ -41,7 +41,10 @@ it("a partner's request for approval is a card in the sender's conversation that
   // A WebKit reload can abort a run read halfway through its response. Let those reads
   // finish before reloading the card history, keeping all page errors observable.
   const reads = new Set<import("@playwright/test").Request>();
-  page.on("request", request => { if (request.url().includes("/communication/runs/")) reads.add(request); });
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (path.includes("/communication/runs/") || path.endsWith("/read")) reads.add(request);
+  });
   page.on("requestfinished", request => reads.delete(request));
   page.on("requestfailed", request => reads.delete(request));
   // The page can be kept from hearing that a card closed, as a tab that is behind would be.
@@ -115,6 +118,7 @@ it("a partner's request for approval is a card in the sender's conversation that
   const fifth = await request("e", "购买旅行保险");
   await fifth.withdraw();
   fifth.settle();
+  await see(dock).toHaveCount(0);
   await expect.poll(() => reads.size).toBe(0);
   await page.reload();
   await see(dock).toHaveCount(0);

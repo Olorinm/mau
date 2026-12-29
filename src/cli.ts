@@ -59,6 +59,7 @@ const controller = new AbortController();
 // Keep forwarding shutdown idempotently until the service has released its stores.
 process.on("SIGINT", () => controller.abort());
 process.on("SIGTERM", () => controller.abort());
+process.on("SIGHUP", () => controller.abort());
 
 async function main(argv: string[]): Promise<void> {
   const pretty = argv[0] === "--pretty";

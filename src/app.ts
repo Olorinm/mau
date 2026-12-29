@@ -153,7 +153,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
         if (event.reason === "binding") completedTurns.binding(event.agentId);
         else if (event.reason === "terminal") completedTurns.wake();
         if (event.reason === "binding" || event.reason === "terminal" || event.reason === "native") nativeRelay.wake(event.agentId);
-        if (event.reason === "terminal") environments.checkNativeUpdate(event.agentId);
+        if (event.reason === "terminal") void nativeRelay.tick().then(() => environments.checkNativeUpdate(event.agentId)).catch(() => {});
         if (event.reason !== "native") partners.wake();
         dependencies.router?.onRuntimeChange?.(event);
       },
@@ -385,8 +385,10 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     sessions,
     publicSession: (owner, agentId, hostSessionId) => completedTurns.publicSession(owner, agentId, hostSessionId),
     touch: agentId => environments.touch(agentId),
+    onIdle: agentId => environments.checkNativeUpdate(agentId),
     record: (owner, agentId, sessionId, source, text) => history.append(owner, agentId, sessionId, source, text),
   });
+  environments.nativeThreadsIdle = agentId => nativeRelay.threadsIdle(agentId);
   completedTurns.onAlias = agentId => nativeRelay.aliasChanged(agentId);
   const routerOf = (agentId: string) => router.service.runtime(agentId).then(r => r.extension, () => undefined);
   /** A partner's duty and kernel: recorded with its environment, or with it and its computer. */
@@ -1072,7 +1074,6 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   });
   const sshServers = new Set<() => void>();
   return { app, router, environments, proactive, miniApps, facts, partners, completedTurns, restart, start: async () => { await connectorRuntime?.start(); await environments.adoptNative(); await router.start();
-    environments.checkNativeUpdate();
     for (const {id, value} of businessStore.entries<KernelCleanup>(kernelChanges)) await finishSwitch(id, value);
     stopMonitoring = guards.monitor();
     const known = new Set(router.service.agents().map(agent => agent.id));
@@ -1082,13 +1083,46 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     }, cleanup.signal).catch(() => console.warn("business_request_cleanup_failed"));
     proactive.start(); completedTurns.start(dependencies.backgroundIntervals?.completedMs);
     stopUpdates = serving.updates?.start(() => preferences(businessStore, localOwner(config.serverName))["updates.auto"], signal=>usage.prices.refresh(signal));
-    nativeRelay.start(dependencies.backgroundIntervals?.nativeMs); if (options.nativeWork.partnerTools) partners.start(dependencies.backgroundIntervals?.partnersMs); },
+    nativeRelay.start(dependencies.backgroundIntervals?.nativeMs);
+    // Restore native activity before the first opportunistic Host upgrade.
+    void nativeRelay.tick().then(() => environments.checkNativeUpdate()).catch(() => {});
+    if (options.nativeWork.partnerTools) partners.start(dependencies.backgroundIntervals?.partnersMs); },
     // One upgrade listener: Router's ledger event socket (`/_agent-router/v1/web/socket`) first, then SSH, which
     // answers 404 for every other path.
     attach: (server: Server) => { sshServers.add(attachSsh(server, async req => (await authenticateRequest(req)).ownerId,
       (owner, agentId, keyId) => environments.connectSsh(owner, agentId, keyId),
       (req, socket, head) => router.upgrade(req, socket, head))); },
-    close: async (mode: "stop" | "restart" = "stop") => { stopMonitoring?.(); cleanup.abort(); await cleaning; stopUpdates?.(); restart?.close(); for (const close of sshServers) close(); await proactive.close(); await partners.close(); await completedTurns.close(); await usage.close(); await nativeRelay.close(); await environments.close(mode); externals.close(); await router.close(); await connectorRuntime?.close(); await embedded?.close(); proactiveStore.close(); appsStore.close(); businessStore.close(); } };
+    close: async (mode: "stop" | "restart" = "stop") => {
+      // Stop producers before their dependencies. Surface errors only after every store has closed.
+      const failures: unknown[] = [];
+      const attempt = async (close: () => unknown) => {
+        try { await close(); } catch (error) { failures.push(error); }
+      };
+      try {
+        await attempt(() => stopMonitoring?.());
+        cleanup.abort();
+        await attempt(() => cleaning);
+        await attempt(() => stopUpdates?.());
+        await attempt(() => restart?.close());
+        for (const close of sshServers) await attempt(close);
+        await attempt(() => proactive.close());
+        await attempt(() => partners.close());
+        await attempt(() => completedTurns.close());
+        await attempt(() => usage.close());
+        await attempt(() => nativeRelay.close());
+        await attempt(() => environments.close(mode));
+      } finally {
+        await attempt(() => externals.close());
+        await attempt(() => router.close());
+        await attempt(() => connectorRuntime?.close());
+        await attempt(() => embedded?.close());
+        await attempt(() => proactiveStore.close());
+        await attempt(() => appsStore.close());
+        await attempt(() => businessStore.close());
+      }
+      if (failures.length === 1) throw failures[0];
+      if (failures.length) throw new AggregateError(failures, "mau_shutdown_failed");
+    } };
 }
 
 function assertThreadText(text: string) {

@@ -179,3 +179,17 @@ it.each([
   expect(state.saved).toEqual({ fastMode: standard });
   expect((await settings.view("alice", "agent")).selection.speed).toBe("standard");
 });
+
+it("reads the selection before dismissal can close the runtime during discovery", async () => {
+  const store = new DurableStore(":memory:", "models"); stores.push(store);
+  let closed = false;
+  const work = {
+    defaultSettings() {
+      if (closed) throw new Error("database is not open");
+      return { model: "small" };
+    },
+    async discover() { closed = true; return codex; },
+  } as unknown as WorkSessions;
+  const settings = new ModelSettings(store, async () => work);
+  expect(await settings.view("alice", "agent")).toMatchObject({ source: "live", selection: { model: "small" } });
+});

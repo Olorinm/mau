@@ -35,9 +35,9 @@ function fixture(options: { keepAliveMs?: number } = {}) {
     validateTarget: (sessionId: string) => { if (sessionId !== "c-main") throw new Error("notification_requires_owner_conversation"); return { sessionId, ownerConversation: true }; },
     getSession: () => ({ sessionId: "c-main", runs }), hasActiveRuns: () => runs.some(r => r.phase !== "finished"), deliver,
   } as unknown as WorkSessions;
-  const touch = vi.fn(), record = vi.fn();
+  const touch = vi.fn(), record = vi.fn(), onIdle = vi.fn();
   const relay = new NativeRelay(store, {
-    partners: () => [partner], host: () => host, sessions: async () => work, touch, record,
+    partners: () => [partner], host: () => host, sessions: async () => work, touch, record, onIdle,
     publicSession: (_owner, _agent, hostSessionId) => state.alias ? ({ "h-main": "c-main", "h-group": "c-group" } as Record<string, string>)[hostSessionId] : undefined,
   }, { clock: () => now, ...options });
   cleanup.push(() => relay.close());
@@ -45,7 +45,7 @@ function fixture(options: { keepAliveMs?: number } = {}) {
     runs.push({ taskId: "task-" + runId, runId, phase: "finished", error: null });
     runEvents.set(runId, [{ type: "native.notification", notification: { method: "turn/started", params: { threadId: "thread-main", turn: { id: turnId } } } }]);
   };
-  return { store, relay, host, push, deliver, touch, record, managed, state, runs, runEvents, advance: (ms: number) => { now += ms; },
+  return { store, relay, host, push, deliver, touch, record, onIdle, managed, state, runs, runEvents, advance: (ms: number) => { now += ms; },
     restart: () => { epoch = "e2"; log.splice(0); } };
 }
 
@@ -100,6 +100,7 @@ it("running native threads keep the environment awake until idle; unready enviro
   await f.relay.tick();
   f.push(status("thread-child", "active"));
   await f.relay.tick();
+  expect(f.relay.threadsIdle("agent")).toBe(false);
   expect(f.touch).toHaveBeenCalledTimes(1);
   f.advance(30_000); await f.relay.tick();
   expect(f.touch).toHaveBeenCalledTimes(2);
@@ -107,6 +108,8 @@ it("running native threads keep the environment awake until idle; unready enviro
   expect(f.touch).toHaveBeenCalledTimes(3);
   f.push(status("thread-child", "idle"));
   await f.relay.tick();
+  expect(f.relay.threadsIdle("agent")).toBe(true);
+  expect(f.onIdle).toHaveBeenCalledExactlyOnceWith("agent");
   f.push(status("thread-child", "active"));
   await f.relay.tick();
   expect(f.touch).toHaveBeenCalledTimes(4);
@@ -116,6 +119,12 @@ it("running native threads keep the environment awake until idle; unready enviro
   await expect(f.relay.tick()).resolves.toBeUndefined();
   // Activity known before the environment stopped answering is not extended by guesswork.
   expect(f.touch.mock.calls.length).toBe(calls);
+  expect(f.relay.threadsIdle("agent")).toBe(false);
+  f.state.ready = true;
+  await f.relay.tick();
+  // Restoring the cursor must also restore active tasks, even without any new events.
+  expect(f.relay.threadsIdle("agent")).toBe(false);
+  expect(f.touch).toHaveBeenCalledTimes(calls + 1);
 });
 
 it("partners sharing one Host runtime each receive only the woken turns of their own conversations, once", async () => {
@@ -171,8 +180,8 @@ it("partners sharing one Host runtime each receive only the woken turns of their
     ["helper-woken", "helper", "delivered"], ["scout-managed", "scout", "managed"], ["scout-woken", "scout", "delivered"]]);
   expect(store.entries("native_relay_pending")).toHaveLength(0);
   // Each partner keeps its own position in the shared stream; reading it again, by either, delivers nothing twice.
-  expect(store.get("native_relay_cursors", "helper")).toEqual({ epoch: "e1", cursor: 6 });
-  expect(store.get("native_relay_cursors", "scout")).toEqual({ epoch: "e1", cursor: 6 });
+  expect(store.get("native_relay_cursors", "helper")).toEqual({ epoch: "e1", cursor: 6, active: ["thread-scout"] });
+  expect(store.get("native_relay_cursors", "scout")).toEqual({ epoch: "e1", cursor: 6, active: ["thread-scout"] });
   store.set("native_relay_cursors", "helper", { epoch: "e1", cursor: 0 });
   store.set("native_relay_cursors", "scout", { epoch: "e1", cursor: 0 });
   await relay.tick(); await relay.tick();
@@ -269,4 +278,34 @@ it("coalesces runtime hints for one partner, never rewrites an unchanged cursor 
   await relay.tick();
   expect(events).toHaveBeenCalledTimes(7);
   expect(write).not.toHaveBeenCalled();
+});
+
+it("bounds unresolved positions per partner and expires them even when the Host is offline", async () => {
+  const f = fixture();
+  f.state.alias = false;
+  f.store.set("native_relay_pending", "legacy", { ...partner, agentId: "other", epoch: "old", sequence: 1 });
+  await f.relay.tick();
+  for (let i = 0; i < 300; i++) f.push({ type: "session.notification", method: "chat", sessionId: "scheduled", threadId: "native",
+    params: { runId: String(i), state: "final", message: { text: "private" } } });
+  await f.relay.tick();
+  const pending = f.store.entries("native_relay_pending");
+  expect(pending).toHaveLength(257);
+  expect(pending[0]?.id).toBe("legacy");
+  expect(pending[1]?.value).toMatchObject({ sequence: 45 });
+  expect(JSON.stringify(pending)).not.toContain("private");
+  f.advance(24 * 60 * 60_000);
+  f.state.ready = false;
+  await f.relay.tick();
+  expect(f.store.entries("native_relay_pending")).toHaveLength(0);
+});
+
+it("distinguishes a disabled native stream from unknown background activity", async () => {
+  const f = fixture();
+  expect(f.relay.threadsIdle("agent")).toBe(false);
+  vi.mocked(f.host.nativeEvents).mockRejectedValueOnce(Error("native_access_not_enabled"));
+  await f.relay.tick();
+  expect(f.relay.threadsIdle("agent")).toBe(true);
+  vi.mocked(f.host.nativeEvents).mockRejectedValueOnce(Error("connection lost"));
+  await f.relay.tick();
+  expect(f.relay.threadsIdle("agent")).toBe(false);
 });

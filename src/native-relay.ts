@@ -19,6 +19,7 @@ interface NativeRelayPort {
   /** Public Router session for a Host session, known after its first completed owner turn. */
   publicSession(owner: string, agentId: string, hostSessionId: string): string | undefined;
   touch(agentId: string): void;
+  onIdle?(agentId: string): void;
   record?(owner: string, agentId: string, sessionId: string, source: string, text: string): void;
 }
 interface NativeRelayOptions { intervalMs?: number; clock?: () => number }
@@ -29,10 +30,12 @@ const page = z.object({
 }).passthrough();
 const turnSchema = z.object({ id: z.string().min(1), status: z.string().optional(),
   items: z.array(z.record(z.string(), z.unknown())).default([]) }).passthrough();
-interface Pending extends NativeRelayPartner { epoch: string; sequence: number; hostSession?: string; threadId?: string }
+// A late alias gets a day to arrive. Scheduled sessions may never acquire one.
+const pendingTTL = 24 * 60 * 60_000, pendingLimit = 256;
+interface Pending extends NativeRelayPartner { queuedAt?: number; epoch: string; sequence: number; hostSession?: string; threadId?: string }
 interface Turn { operationId?: string; agentId: string; owner: string; sessionId: string; threadId: string; turnId: string; text: string;
   status: "queued" | "delivered" | "managed" | "empty" | "failed"; attempts: number }
-interface Live { threads: Map<string, { sessionId: string | null; unresolved?: string; unbound?: boolean; checkedAt: number }>; active: Set<string>; }
+interface Live { caughtUp: boolean; threads: Map<string, { sessionId: string | null; unresolved?: string; unbound?: boolean; checkedAt: number }>; active: Set<string>; }
 
 /**
  * Delivers Codex turns that Router did not start (a root woken by its subagent's result) to the
@@ -43,6 +46,12 @@ export class NativeRelay {
   private closed = false;
   private readonly live = new Map<string, Live>();
   private readonly clock: () => number;
+  private nextPrune = 0;
+  /** Unknown or partially replayed activity is unsafe for an idle upgrade. */
+  threadsIdle(agentId: string) {
+    const live = this.live.get(agentId);
+    return live ? live.caughtUp && !live.active.size : !this.port.partners(agentId).some(p => p.agentId === agentId);
+  }
   constructor(private readonly store: DurableStore, private readonly port: NativeRelayPort, private readonly options: NativeRelayOptions = {}) {
     this.clock = options.clock ?? Date.now;
   }
@@ -60,6 +69,10 @@ export class NativeRelay {
     // Take hints before any await. Changes arriving while polling belong to the next pass.
     const targets = sweep ? undefined : new Set(this.changed);
     this.changed.clear();
+    if (sweep && this.clock() >= this.nextPrune) {
+      this.store.transaction(() => this.prunePending());
+      this.nextPrune = this.clock() + 60 * 60_000;
+    }
     await this.port.beforePoll?.();
     const partners = targets
       ? [...targets].flatMap(id => this.port.partners(id).filter(p => p.agentId === id))
@@ -77,15 +90,24 @@ export class NativeRelay {
   }
   private state(agentId: string) {
     let live = this.live.get(agentId);
-    if (!live) { live = { threads: new Map(), active: new Set() }; this.live.set(agentId, live); }
+    if (!live) { live = { caughtUp: false, threads: new Map(), active: new Set() }; this.live.set(agentId, live); }
     return live;
   }
   private async poll(partner: NativeRelayPartner, retry: boolean) {
     const host = this.port.host(partner), key = partner.agentId;
-    let saved = this.store.get<{ epoch: string; cursor: number }>("native_relay_cursors", key);
+    const previous = this.live.get(key);
+    const wasActive = !!previous?.active.size;
+    if (previous) previous.caughtUp = false;
+    let saved = this.store.get<{ epoch: string; cursor: number; active?: string[] }>("native_relay_cursors", key);
     let current: z.infer<typeof page>;
     try { current = page.parse(await host.nativeEvents(partner.runtimeId, saved?.cursor ?? 0, 200, saved?.epoch)); }
     catch (error) {
+      // Codex profiles without nativeAccess expose no background stream. Router work and
+      // Host health still gate their upgrades. A transport failure remains unknown.
+      if (error instanceof Error && error.message === "native_access_not_enabled") {
+        this.state(key).caughtUp = true;
+        return;
+      }
       // A restarted Host has a new log; never replay it. Begin again from its current end.
       if (/native_event_epoch_changed|invalid_native_event_cursor/.test(String(error instanceof Error ? error.message : error))) {
         this.store.delete("native_relay_cursors", key); this.live.delete(key);
@@ -94,21 +116,40 @@ export class NativeRelay {
     }
     const replaying = !saved || saved.epoch !== current.epoch || Boolean(current.historyTruncated);
     if (replaying) this.live.delete(key);
+    const live = this.state(key);
+    if (!previous && !replaying && saved?.active) live.active = new Set(saved.active);
     if (retry) await this.retryPending(partner, current.epoch);
     for (let pages = 0; ; pages++) {
       const pending: Pending[] = [];
       for (const { event, sequence } of current.events) {
         const unresolved = await this.observe(partner, event, replaying);
-        if (unresolved) pending.push({ ...partner, epoch: current.epoch, sequence, ...unresolved });
+        if (unresolved) pending.push({ ...partner, queuedAt: this.clock(), epoch: current.epoch, sequence, ...unresolved });
       }
       const advanced = current.cursor !== saved?.cursor || current.epoch !== saved?.epoch;
       if (advanced || pending.length) this.store.transaction(() => {
         for (const entry of pending) this.store.insert("native_relay_pending", JSON.stringify([key, entry.operationId, entry.epoch, entry.sequence]), entry);
-        if (advanced) this.store.set("native_relay_cursors", key, { epoch: current.epoch, cursor: current.cursor });
+        if (pending.length) this.prunePending();
+        if (advanced) this.store.set("native_relay_cursors", key, { epoch: current.epoch, cursor: current.cursor,
+          ...(live.active.size && { active: [...live.active] }) });
       });
       saved = { epoch: current.epoch, cursor: current.cursor };
       if (!current.hasMore || pages >= 20 || this.closed) break;
       current = page.parse(await host.nativeEvents(partner.runtimeId, current.cursor, 200, current.epoch));
+    }
+    live.caughtUp = !current.hasMore;
+    if (wasActive && live.caughtUp && !live.active.size) this.port.onIdle?.(key);
+  }
+  private prunePending() {
+    const now = this.clock(), counts = new Map<string, number>();
+    // DurableStore returns insertion order. Bound each partner independently, even if its Host is offline.
+    for (const { id, value } of this.store.entries<Pending>("native_relay_pending").reverse()) {
+      const count = counts.get(value.agentId) ?? 0;
+      if (count >= pendingLimit || (value.queuedAt ?? now) <= now - pendingTTL) {
+        this.store.delete("native_relay_pending", id);
+        continue;
+      }
+      counts.set(value.agentId, count + 1);
+      if (value.queuedAt === undefined) this.store.set("native_relay_pending", id, { ...value, queuedAt: now });
     }
   }
   /** Before ownership is known keep only the log position. Never persist another partner's text. */
@@ -117,7 +158,7 @@ export class NativeRelay {
     for (const { id, value } of this.store.entries<Pending>("native_relay_pending")) {
       if (value.agentId !== agentId) continue;
       const { hostSession, threadId } = value;
-      if (value.owner !== owner || value.operationId !== operationId || value.runtimeId !== runtimeId || value.epoch !== epoch
+      if ((value.queuedAt ?? Infinity) <= this.clock() - pendingTTL || value.owner !== owner || value.operationId !== operationId || value.runtimeId !== runtimeId || value.epoch !== epoch
           || hostSession && !this.unclaimed(partner, hostSession)) {
         this.store.delete("native_relay_pending", id);
         continue;

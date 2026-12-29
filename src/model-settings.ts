@@ -108,7 +108,8 @@ export class ModelSettings {
   async view(owner: string, agentId: string): Promise<ModelSettingsView> {
     const work = await this.sessions(owner, agentId);
     let reading: Reading | undefined, source: ModelSettingsView["source"] = "live";
-    const menu = this.menu(agentId);
+    // A dismissal can close this runtime while Host discovery is in flight.
+    const menu = this.menu(agentId), saved = work.defaultSettings();
     try {
       reading = readModelOptions(await work.discover());
       this.menus.set(menu?.key ?? agentId, { reading, binding: menu?.binding, at: Date.now() });
@@ -116,7 +117,7 @@ export class ModelSettings {
       reading = this.savedMenu(menu?.key ?? agentId, menu?.binding)?.reading;
       source = reading ? "saved" : "none";
     }
-    const key = effortKey(reading), saved = work.defaultSettings(), selection: ModelSettingsView["selection"] = {};
+    const key = effortKey(reading), selection: ModelSettingsView["selection"] = {};
     if (typeof saved.model === "string") selection.model = saved.model;
     if (typeof saved[key] === "string") selection.effort = saved[key];
     const savedSpeed = reading?.speedSetting && saved[reading.speedSetting];

@@ -303,7 +303,7 @@ function LedgerTurnSurface({ api, chatId, turn, token, fallback, segments, contr
   incoming?: RunIncoming[] | undefined;
   /** What a turn that has not started waits for. */
   waiting?: string | undefined;
-  controls?: RunControls | undefined; partnerLink?: PartnerLinkResolver | undefined;
+  controls: RunControls; partnerLink?: PartnerLinkResolver | undefined;
 }) {
   const terminal = terminalTurn.includes(turn.state);
   const detail = useQuery({
@@ -1043,7 +1043,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       [...fold.cards.values()].find(item => item.turnId === turn.turnId && item.callId === callId && item.status === "pending");
     const controlsFor = (turn: LedgerTurn): RunControls => ({
       canAnswer: callId => !!pendingCard(turn, callId),
-      answer: async (callId: string, request: Parameters<NonNullable<RunControls["answer"]>>[1], answer: Parameters<NonNullable<RunControls["answer"]>>[2]) => {
+      answer: async (callId: string, request: Parameters<RunControls["answer"]>[1], answer: Parameters<RunControls["answer"]>[2]) => {
         const card = pendingCard(turn, callId);
         if (!card) throw new ApiError("card_not_found", 404);
         const allows = "choice" in answer ? request.choices?.find((choice) => choice.id === answer.choice)?.allows

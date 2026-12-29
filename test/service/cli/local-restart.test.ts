@@ -17,7 +17,7 @@ async function setup(handoff = false) {
   const turn = await f.turnOf(agentId);
   const store = new DurableStore(":memory:", "test"), stop = vi.fn();
   const ledgers = () => [f.service.hubs.hub(owner).resolve(`dm:${agentId}`)];
-  const service = { handoff, pid: 101, expected: () => "new-build", stop, probe: async () => ({ healthy: true, buildId: "new-build" }) };
+  const service = { handoff: () => handoff, pid: 101, expected: () => "new-build", stop, probe: async () => ({ healthy: true, buildId: "new-build" }) };
   const first = new LocalRestart(store, service, ledgers);
   cleanup.push(() => { first.close(); store.close(); });
   const notices = async () => (await f.thread(agentId, id)).filter(item => item.kind === "notice");
@@ -110,4 +110,14 @@ it("does not stop for a superseded source build", () => {
   vi.advanceTimersByTime(1600);
   expect(service.stop).not.toHaveBeenCalled();
   expect(restart.receipt("alice")?.status).toBe("failed");
+});
+
+it.each([false, true])("only skips the operator drain when the provider supports handoff (%s)", async capable => {
+  const { owner, first, finish, stop } = await setup(capable);
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  expect(first.request(owner, 101, false).status).toBe(capable ? "restarting" : "scheduled");
+  vi.advanceTimersByTime(1_700);
+  expect(stop).toHaveBeenCalledTimes(capable ? 1 : 0);
+  vi.useRealTimers();
+  finish();
 });

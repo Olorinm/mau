@@ -11,7 +11,7 @@ const maxWait = 5 * 60_000;
 /** Managed services opt in to deferred restarts through their supervisor. */
 export interface RestartService {
   /** Native Host workloads can outlive this coordinator. */
-  handoff?: boolean;
+  handoff?(): boolean;
   pid: number;
   expected(): string | null;
   sourceTarget?(): { buildId: string; builtAt: string } | undefined;
@@ -54,7 +54,7 @@ export class LocalRestart {
     if (previous) throw new RouterError("restart_check_pending", 409);
     const { busy, running } = this.activity(owner);
     // Keep a request made inside an Agent behind its own reply. An operator may hand off live native runs.
-    const drain = fromHost || !this.service.handoff;
+    const drain = fromHost || !this.service.handoff?.();
     const source = this.service.sourceTarget?.();
     if (expectedServer && expectedServer !== source?.buildId) throw new RouterError("source_build_changed", 409);
     const intent: Intent = { id: randomUUID(), owner, startedAt: Date.now(), pid, expected: expected ?? this.service.expected(),
