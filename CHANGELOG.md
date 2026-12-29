@@ -4,13 +4,15 @@ Notable changes to Mau, newest first. Each version has a GitHub Release with the
 archives. When releasing, add the new section here in the version-bump commit; the Release notes are
 copied from it.
 
-## [Unreleased]
+## [0.1.0-alpha.95] - 2026-12-29
 
+- **Breaking change.** The first start removes legacy structured agent rules and their history. Conversational tasks and direct reminders survive. If you still use legacy rules, save a database snapshot before upgrading. See the [migration decision](https://github.com/Olorinm/mau/blob/v0.1.0-alpha.95/docs/decisions/0001-plain-reports.md).
 - Queue follow-ups that race with cancellation and show delivery changes in every tab. Quoted messages keep their original reply target.
-- Group IMAP accounts in one settings page. Connect Gmail, NetEase, QQ or custom servers alongside OAuth and remote MCP. Native partners keep the owner's installed commands.
+- Manage multiple IMAP mailboxes and remote MCP servers alongside OAuth connections. Turn access on or off for each partner in connection settings. Native partners keep the owner's installed commands.
 - Save mail attachments to the partner workspace. Isolate unavailable connections and unreadable memory from chat.
-- Add private app deletion and a lightweight app directory. Keep a paused one-time report until resume.
-- **Breaking change.** The first start retires legacy structured agent rules and their history. See the [migration decision](docs/decisions/0001-plain-reports.md) before upgrading.
+- Schedule a one-time task in its own time zone, choose direct reminders under Advanced and review completed tasks separately. Paused one-time reports wait until the task resumes.
+- Browse and delete private apps. Apps follow Mau's theme.
+- Use Agent Kit 0.11.0-alpha.44 for steering receipts, managed connections and file transfers.
 
 ## [0.1.0-alpha.94] - 2026-12-29
 

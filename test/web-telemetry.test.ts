@@ -159,7 +159,7 @@ it.skipIf(!existsSync(webRoot+"index.html") || !existsSync(webkit.executablePath
     await f.turnOf(id);
     const browser = await webkit.launch();
     cleanup.push(() => browser.close());
-    const p = await browser.newPage({ extraHTTPHeaders:f.edgeHeaders(), viewport:{width:1280,height:840} });
+    const p = await browser.newPage({ extraHTTPHeaders:f.edgeHeaders(), reducedMotion:"reduce", viewport:{width:1280,height:840} });
     await p.addInitScript(() => {
       const w = window as any;
       w.__mauRecording = {boot:crypto.randomUUID(), enabled:true};
@@ -170,13 +170,27 @@ it.skipIf(!existsSync(webRoot+"index.html") || !existsSync(webkit.executablePath
     });
     await p.goto(f.base+"?agent="+id);
     const stream = p.locator(".room-message-stream");
+    await see(stream.getByText("private-reply", { exact: true })).toBeInViewport();
+    await p.evaluate(() => document.fonts.ready.then(() => undefined));
     await expect.poll(() => stream.evaluate(s => s.scrollTop)).toBeGreaterThan(100);
     const samples = await stream.evaluate(async s => {
       const w = window as any;
+      // Start after the initial layout. Only a correction caused by this growth counts.
+      const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      await frame();
+      await frame();
+      dispatchEvent(new Event("pagehide"));
+      const start = w.samples.length;
       const grow = async (height:number) => {
+        const before = s.scrollTop;
         s.dispatchEvent(new WheelEvent("wheel", {deltaY:1, bubbles:true}));
         s.querySelector<HTMLElement>(".from-user")!.style.paddingBottom = height + "px";
-        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        // WebKit can deliver the ResizeObserver callback after the next paint.
+        const deadline = performance.now() + 3000;
+        while (s.scrollTop <= before || s.scrollTop < s.scrollHeight - s.clientHeight - 1) {
+          if (performance.now() > deadline) throw Error("Chat did not follow the growing message");
+          await frame();
+        }
         dispatchEvent(new Event("pagehide"));
       };
       await grow(80);
@@ -184,12 +198,13 @@ it.skipIf(!existsSync(webRoot+"index.html") || !existsSync(webkit.executablePath
       const count = w.samples.length;
       dispatchEvent(new CustomEvent("mau:recording", {detail:{boot:w.__mauRecording.boot, enabled:false}}));
       await grow(160);
-      return { history, count, rows:w.samples };
+      return { history, start, count, rows:w.samples };
     });
     expect(samples.rows.length).toBe(samples.count);
     expect(samples.history.some((r:any) => r.ev.startsWith("scroll_"))).toBe(false);
-    const writes = samples.rows.filter((r:any) => r.ev === "scroll_write");
+    const corrections = samples.rows.slice(samples.start);
+    const writes = corrections.filter((r:any) => r.ev === "scroll_write");
     expect(writes.some((r:any) => r.source === "resize" && r.to === r.end && r.client_height > 0 && r.at_end && r.to > r.from)).toBe(true);
-    expect(samples.rows.some((r:any) => r.ev === "scroll_anomaly" && r.kind === "wheel_write")).toBe(true);
+    expect(corrections.some((r:any) => r.ev === "scroll_anomaly" && r.kind === "wheel_write")).toBe(true);
     expect(JSON.stringify(samples.rows)).not.toContain("private-");
   }, 30_000);
