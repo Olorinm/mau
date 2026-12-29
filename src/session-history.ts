@@ -137,6 +137,11 @@ export class SessionHistory {
       }
       if (this.erased(owner, agent, session)) sessions.add(session);
       for (const id of sessions) this.removeHistory(owner, agent, id);
+      const relay = this.store.db.prepare(`SELECT collection,id,coalesce(json_extract(value,'$.sessionId'),json_extract(value,'$.hostSession')) sid
+        FROM documents WHERE collection IN ('native_relay_pending','native_relay_turns')
+          AND json_extract(value,'$.owner')=? AND json_extract(value,'$.agentId')=?`).all(owner,agent);
+      for (const row of relay) if (row.sid && this.erased(owner, agent, String(row.sid)))
+        this.store.delete(String(row.collection), String(row.id));
       const queued = this.store.db.prepare(`SELECT id,json_extract(value,'$.sessionId') sid FROM documents
         WHERE collection='employee_completed_turns' AND ((id>=? AND id<?) OR substr(id,1,1)<>'[')
           AND json_extract(value,'$.admission.owner')=? AND json_extract(value,'$.admission.agentId')=?`)

@@ -1,0 +1,71 @@
+name: Nightly
+on:
+  schedule:
+    - cron: '23 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  changes:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      needed: ${{ steps.compare.outputs.needed }}
+    steps:
+      - id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&event=schedule&status=completed&per_page=1" --jq '.workflow_runs[0].head_sha // ""')
+          if [[ "$GITHUB_EVENT_NAME" == schedule && "$previous" == "$GITHUB_SHA" ]]; then
+            echo 'needed=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'needed=true' >> "$GITHUB_OUTPUT"
+          fi
+  full:
+    needs: changes
+    if: needs.changes.outputs.needed == 'true'
+    uses: ./.github/workflows/ci.yml
+    with:
+      full: true
+  green:
+    needs: full
+    runs-on: ubuntu-latest
+    steps:
+      # A no-change night produces no marker. Release reporting only reads actual green runs.
+      - run: echo "$GITHUB_SHA" > full-green.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mau-full-green
+          path: full-green.txt
+          if-no-files-found: error
+  report:
+    needs: [changes, full]
+    if: always() && !cancelled() && (needs.changes.result == 'failure' || needs.changes.outputs.needed == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Maintain one nightly issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.full.result }}
+          TITLE: '[CI] Mau nightly failures'
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/issues"
+          issue=$(gh api --paginate "$api?state=all&creator=github-actions%5Bbot%5D&per_page=100" --jq '.[] | select(.title == "[CI] Mau nightly failures" and .pull_request == null) | .number' | head -1)
+          if [[ "$RESULT" == success ]]; then
+            if [[ -n "$issue" ]]; then gh api -X PATCH "$api/$issue" -f state=closed --silent; fi
+          else
+            body="Latest failure at $GITHUB_SHA. [View the run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+            if [[ -z "$issue" ]]; then
+              gh api -X POST "$api" -f title="$TITLE" -f body="$body" --silent
+            else
+              gh api -X PATCH "$api/$issue" -f state=open -f body="$body" --silent
+            fi
+          fi

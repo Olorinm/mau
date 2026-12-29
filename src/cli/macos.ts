@@ -1,6 +1,6 @@
 // `mau macos`: build, install, launch and manage the native macOS Swift desktop app (`Mau.app`) and its LaunchAgent.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, globSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -172,8 +172,15 @@ export function isNativeLaunchAgent() {
   return process.platform === "darwin" && process.ppid === 1 && readAgentState(launchAgentLabel("native")).pid === process.pid;
 }
 
-/** Only a CLI running inside this LaunchAgent can ask for a receipt in its own active conversation. */
-export function insideAgent(pid: number) {
+/** Adopted Hosts are no longer descendants of this supervisor. Their own CLI requests must still drain. */
+export function insideAgent(pid: number, directory?: string) {
+  const roots = new Set([pid]);
+  if (directory) {
+    for (const path of globSync("config/native-environments/*/workload.json", { cwd: directory })) {
+      try { roots.add(JSON.parse(readFileSync(join(directory, path), "utf8")).pid); }
+      catch { /* A workload was removed during inspection. */ }
+    }
+  }
   const parents = new Map<number, number>();
   const output = spawnSync("/bin/ps", ["-axo", "pid=,ppid="], { encoding: "utf8" }).stdout;
   for (const line of (output ?? "").split("\n")) {
@@ -181,7 +188,7 @@ export function insideAgent(pid: number) {
     if (child && parent) parents.set(child, parent);
   }
   for (let p = process.ppid, count = 0; p > 1 && count < 100; count++, p = parents.get(p) ?? 0)
-    if (p === pid) return true;
+    if (roots.has(p)) return true;
   return false;
 }
 
@@ -335,7 +342,7 @@ async function restartMacAgent({ options, signal, client }: Invocation) {
     return fail("local_session_mismatch");
   if (mode === "native" && before.pid && await serviceReachable(url)) {
     if (!session || !("login" in session) || session.url !== url || session.mode !== "native") return fail("local_session_mismatch");
-    const fromHost = insideAgent(before.pid);
+    const fromHost = insideAgent(before.pid, dirname(session.tokenFile));
     const reply = await client().call("POST", "/_mau/v1/local/restart", { pid: before.pid, fromHost });
     if (reply.status === 404) {
       // One-time upgrade from a service without the idle guard. Never interrupt a running Host.
@@ -356,7 +363,7 @@ async function restartMacAgent({ options, signal, client }: Invocation) {
   }
   if (!requested) {
     // Let the supervisor release its store leases before KeepAlive starts the next instance.
-    if (before.pid && mode === "native" && insideAgent(before.pid)) return fail("restart_requires_idle_service");
+    if (before.pid && mode === "native" && insideAgent(before.pid, session && "login" in session ? dirname(session.tokenFile) : undefined)) return fail("restart_requires_idle_service");
     let result = before.pid && mode === "native" ? launchctl("kill", "SIGTERM", target) : launchctl("kickstart", "-k", target);
     if (result.status !== 0 && existsSync(plistPath)) result = launchctl("bootstrap", `gui/${uid()}`, plistPath);
     if (result.status !== 0) fail("launch_agent_restart_failed", { label, detail: (result.stderr || result.stdout || "").trim(), fix: "mau macos install" });
@@ -386,6 +393,12 @@ async function uninstallMacApp({ options }: Invocation) {
 
   let plistRemoved = false;
   if (existsSync(plistPath)) {
+    if (mode === "native") {
+      const args: string[] = JSON.parse(execFileSync("/usr/bin/plutil", ["-extract", "ProgramArguments", "json", "-o", "-", plistPath], { encoding: "utf8" }));
+      const index = args.indexOf("--dir"), dir = args[index + 1];
+      if (readAgentState(label).pid) return fail("launch_agent_stop_failed");
+      if (index >= 0 && dir) await (await import("./native-config.js")).stopRemainingHosts(dir);
+    }
     rmSync(plistPath, { force: true });
     plistRemoved = true;
   }
@@ -433,7 +446,7 @@ export const macosCommands: Command[] = [
   },
   {
     path: ["macos", "restart"],
-    summary: "Restart the macOS LaunchAgent and verify readiness. Native mode schedules the restart if turns are active.",
+    summary: "Restart the macOS LaunchAgent and verify readiness. Native mode retains active Hosts. Requests from an agent wait for its reply.",
     options: {
       mode: { type: "string", value: "native|docker", help: "LaunchAgent mode to restart (default: native)." },
       port: { type: "string", value: "PORT", help: "Local port to wait for (default: 8790)." },

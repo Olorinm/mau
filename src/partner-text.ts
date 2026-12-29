@@ -4,7 +4,7 @@ import type { PartnerMessage } from "./partners.js";
 /**
  * Every sentence a model reads about partners: the tool's description, the guide a roster returns, what a recipient
  * and a sender are told, and what a turn is shown beside its input. They live with the tool, in one place, and name
- * no kernel. `test/model-visible-text.test.ts` pins them.
+ * no kernel. `test/unit/model-visible-text.test.ts` checks the tool schemas and identity boundaries.
  */
 
 export const DISCUSSION_PARTICIPANTS = 4;

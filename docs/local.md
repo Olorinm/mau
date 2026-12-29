@@ -56,7 +56,11 @@ For example, a file with `{"runtimes":[{"id":"writer","kernel":"pi","cwd":"."}]}
 `writer`. A partner can share another environment and select one of its configured kernels in the same workspace.
 Each kernel keeps its native login and approval behavior. Container SSH, sandbox-installed CLI wrappers and Linux
 image provisioning apply to container environments. The native Host listens on a private loopback endpoint.
-Restart with the same state directory to recover the same partners; Docker and native modes use separate directories.
+Restart with the same state directory to recover the same partners. Docker and native modes use separate directories.
+A managed native restart on macOS or Linux preserves healthy Host processes. A changed Host executable or
+configuration takes effect after all partners sharing that Host are idle. Keep its previous release directory
+until then. `mau stop` still checks that the service is idle and stops native Hosts. Interrupting a foreground
+`mau local` also stops its Hosts. See [native restart and workload recovery](decisions/0002-native-host-handoff.md).
 
 ## Docker mode prerequisites
 

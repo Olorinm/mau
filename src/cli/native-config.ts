@@ -1,5 +1,5 @@
 // Only the full runtime and source distributions include Host. Load Host only when the user selects this mode.
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, globSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isLocalKernel, localKernels } from "./codex.js";
@@ -64,9 +64,10 @@ export async function nativeConfig(existing: Map<string, Buffer>, owner: string,
       otherKernels: [...offered.values()].slice(1).map(other => ({ kernel: other.kernel, runtimeId: other.id })) };
   });
   // One environment is one Host process on this machine, started by Agent Environment's native provider with the
-  // configuration Mau writes when the Host is ready for it. Each start gets a free loopback port.
+  // configuration Mau writes when the Host is ready for it. A verified survivor keeps its loopback port.
   const hostCli = join(dirname(fileURLToPath(import.meta.resolve("@olorinm/agent-host/server"))), "cli.js");
-  const providers = { providers: [{ id: "native", kind: "native", root: "native-environments",
+  const hostVersion = JSON.parse(readFileSync(new URL("../../components.json", import.meta.url), "utf8")).version;
+  const providers = { providers: [{ id: "native", kind: "native", hostVersion, root: "native-environments",
     command: [process.execPath, hostCli, "serve", "--config", "host.json", "--host", "127.0.0.1", "--port", "{port}",
       "--token-file", "token", "--ready-file", "ready.json"] }] };
   const mau = previous ? JSON.parse(previous.toString()) : { nativeWork: { partnerTools: true } };
@@ -76,4 +77,23 @@ export async function nativeConfig(existing: Map<string, Buffer>, owner: string,
     ({ ...profile, ...kept.get(profile.id), kernel: profile.kernel, runtimeId: profile.runtimeId, otherKernels: profile.otherKernels })) };
   return { mau, files: [["native-host.json", Buffer.from(JSON.stringify(config, null, 2) + "\n")],
     ["providers.json", Buffer.from(JSON.stringify(providers, null, 2) + "\n")]] as Array<[string, Buffer]> };
+}
+
+/** Explicit stops also cover a coordinator that died during a handoff. Never race the next coordinator. */
+export async function stopRemainingHosts(dir: string) {
+  const file = join(dir, "config/providers.json"), state = join(dir, "state/mau/environments.sqlite");
+  if (!existsSync(file) || !existsSync(state) || !globSync("config/native-environments/*/workload.json", { cwd: dir }).length) return;
+  const { DurableStore } = await import("@agent-router/server");
+  const { loadConfiguration } = await import("@olorinm/agent-environment");
+  const provider = (await loadConfiguration(file)).provider("native");
+  const store = new DurableStore(state, "localhost", "environment_coordinator_already_running");
+  const lease = crypto.randomUUID();
+  try {
+    const until = Date.now() + 32_000;
+    while ((store.lease.current()?.expires ?? 0) > Date.now() && Date.now() < until)
+      await new Promise(resolve => setTimeout(resolve, 250));
+    store.acquireLease(lease);
+    try { await provider.closeWorkloads?.("stop"); }
+    finally { store.releaseLease(lease); }
+  } finally { store.close(); }
 }

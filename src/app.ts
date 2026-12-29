@@ -105,6 +105,7 @@ export function startFailure(error: unknown) {
   return `mau_start_failed: ${error.message} (${error.name}${frame ? ", " + frame : ""})`;
 }
 export function createMau(config: ServiceConfig, optionsFile: string, dependencies: {
+  backgroundIntervals?: { partnersMs?: number; completedMs?: number; nativeMs?: number };
   router?: Omit<ServiceDependencies, "configure" | "authorizeOperator">;
   environments?: () => Promise<Environments>;
   /** The owner's apps, from the deployment's app service. Without it the console is told there is none. */
@@ -148,6 +149,14 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   const router = createRouter(routerConfig, {
     dependencies: {
       ...dependencies.router,
+      onRuntimeChange(event) {
+        if (event.reason === "binding") completedTurns.binding(event.agentId);
+        else if (event.reason === "terminal") completedTurns.wake();
+        if (event.reason === "binding" || event.reason === "terminal" || event.reason === "native") nativeRelay.wake();
+        if (event.reason === "terminal") environments.checkNativeUpdate(event.agentId);
+        if (event.reason !== "native") partners.wake();
+        dependencies.router?.onRuntimeChange?.(event);
+      },
       ...(guards.enabled ? { outboundGuard: guards.factory } : {}),
       linkFilePolicy: guards.linkFilePolicy,
       // A service token without owner access does more than its default only with an access token of its owner
@@ -366,6 +375,8 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
       return display?.threadOpening?.asked;
     });
   const nativeRelay = new NativeRelay(businessStore, {
+    beforePoll: () => completedTurns.idle(),
+    erased: (owner, agent, session) => history.erased(owner, agent, session),
     partners: () => options.nativeWork.partnerTools ? environments.readyBindings().filter(b => kernelProfile(b.kernel).backgroundEvents).flatMap(b => {
       try { return [{ agentId: b.agentId, owner: router.service.agent(b.agentId).owner, operationId: b.operationId, runtimeId: b.runtimeId }]; }
       catch { return []; }
@@ -376,6 +387,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     touch: agentId => environments.touch(agentId),
     record: (owner, agentId, sessionId, source, text) => history.append(owner, agentId, sessionId, source, text),
   });
+  completedTurns.onAlias = agentId => nativeRelay.aliasChanged(agentId);
   const routerOf = (agentId: string) => router.service.runtime(agentId).then(r => r.extension, () => undefined);
   /** A partner's duty and kernel: recorded with its environment, or with it and its computer. */
   const duty = (agentId: string) => {
@@ -1059,7 +1071,8 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
         ...(error instanceof MemoryError ? { details: error.details } : {}) });
   });
   const sshServers = new Set<() => void>();
-  return { app, router, environments, proactive, miniApps, facts, partners, completedTurns, restart, start: async () => { await connectorRuntime?.start(); await router.start();
+  return { app, router, environments, proactive, miniApps, facts, partners, completedTurns, restart, start: async () => { await connectorRuntime?.start(); await environments.adoptNative(); await router.start();
+    environments.checkNativeUpdate();
     for (const {id, value} of businessStore.entries<KernelCleanup>(kernelChanges)) await finishSwitch(id, value);
     stopMonitoring = guards.monitor();
     const known = new Set(router.service.agents().map(agent => agent.id));
@@ -1067,15 +1080,15 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
       if (!known.has(agent)) return [];
       return (await router.service.runtime(agent)).store.runs.open().map(({ value }) => value);
     }, cleanup.signal).catch(() => console.warn("business_request_cleanup_failed"));
-    proactive.start(); completedTurns.start();
+    proactive.start(); completedTurns.start(dependencies.backgroundIntervals?.completedMs);
     stopUpdates = serving.updates?.start(() => preferences(businessStore, localOwner(config.serverName))["updates.auto"], signal=>usage.prices.refresh(signal));
-    nativeRelay.start(); if (options.nativeWork.partnerTools) partners.start(); },
+    nativeRelay.start(dependencies.backgroundIntervals?.nativeMs); if (options.nativeWork.partnerTools) partners.start(dependencies.backgroundIntervals?.partnersMs); },
     // One upgrade listener: Router's ledger event socket (`/_agent-router/v1/web/socket`) first, then SSH, which
     // answers 404 for every other path.
     attach: (server: Server) => { sshServers.add(attachSsh(server, async req => (await authenticateRequest(req)).ownerId,
       (owner, agentId, keyId) => environments.connectSsh(owner, agentId, keyId),
       (req, socket, head) => router.upgrade(req, socket, head))); },
-    close: async () => { stopMonitoring?.(); cleanup.abort(); await cleaning; stopUpdates?.(); restart?.close(); for (const close of sshServers) close(); await proactive.close(); await partners.close(); await completedTurns.close(); await usage.close(); await nativeRelay.close(); await environments.close(); externals.close(); await router.close(); await connectorRuntime?.close(); await embedded?.close(); proactiveStore.close(); appsStore.close(); businessStore.close(); } };
+    close: async (mode: "stop" | "restart" = "stop") => { stopMonitoring?.(); cleanup.abort(); await cleaning; stopUpdates?.(); restart?.close(); for (const close of sshServers) close(); await proactive.close(); await partners.close(); await completedTurns.close(); await usage.close(); await nativeRelay.close(); await environments.close(mode); externals.close(); await router.close(); await connectorRuntime?.close(); await embedded?.close(); proactiveStore.close(); appsStore.close(); businessStore.close(); } };
 }
 
 function assertThreadText(text: string) {

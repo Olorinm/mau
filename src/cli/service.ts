@@ -78,7 +78,10 @@ async function service(action: string, { options, signal, note }: Invocation) {
       ...(running ? { pid: before.pid, ...(await probeService(urlOf(before.port))) } : { healthy: false }),
     };
   if (action === "stop") {
-    if (!before || !running) return { running: false };
+    if (!before || !running) {
+      if (before && await portFree(before.port)) await (await import("./native-config.js")).stopRemainingHosts(dir);
+      return { running: false };
+    }
     const state = await local(dir, before, "/_mau/v1/local/idle");
     if (!state?.idle) return fail("stop_requires_idle_service");
     if (!alive(before, dir)) return fail("service_changed");
@@ -87,7 +90,10 @@ async function service(action: string, { options, signal, note }: Invocation) {
       rmSync(plist, { force: true });
     } else process.kill(before.pid, "SIGTERM");
     for (let i = 0; i < 120; i++) {
-      if (!alive(before, dir) && (await portFree(before.port))) return { running: false };
+      if (!alive(before, dir) && (await portFree(before.port))) {
+        await (await import("./native-config.js")).stopRemainingHosts(dir);
+        return { running: false };
+      }
       await delay(250);
     }
     return fail("local_stop_timeout");
@@ -100,7 +106,7 @@ async function service(action: string, { options, signal, note }: Invocation) {
   if (running && (before.root !== runtime.root || options.restart)) {
     const prefix = installPrefix(runtime.root);
     if (before.managedBy !== "launchd" && (!prefix || installPrefix(before.root) !== prefix)) return fail("stop_before_restart");
-    const fromHost = insideAgent(before.pid);
+    const fromHost = insideAgent(before.pid, dir);
     const expected = webBuild(join(runtime.root, "web/dist"));
     const plan = await local(dir, before, "/_mau/v1/local/restart", { pid: before.pid, fromHost, ...(expected ? {expected} : {}) });
     if (!plan) return fail("restart_requires_idle_service");
@@ -199,7 +205,7 @@ export const serviceCommands: Command[] = (["up", "status", "stop"] as const).ma
             port: { type: "string", value: "PORT", help: "Loopback port." },
             wait: { type: "boolean", help: "Wait up to two minutes for readiness." },
             temporary: { type: "boolean", help: "Run without installing a LaunchAgent." },
-            restart: { type: "boolean", help: "Drain and restart the managed native service." },
+            restart: { type: "boolean", help: "Restart the managed service while retaining live native Hosts." },
             browser: { type: "boolean", help: "Open the default browser instead of Mau.app." },
             "no-open": { type: "boolean", help: "Do not open Mau.app or a browser." },
           }
@@ -213,7 +219,7 @@ serviceCommands.push({
   summary: "Check or prepare a newer installed runtime. Source checkouts are skipped.",
   options: {
     check: { type: "boolean", help: "Check releases without writing files." },
-    restart: { type: "boolean", help: "Restart the managed service once idle." },
+    restart: { type: "boolean", help: "Restart the managed service and upgrade each native Host after its runs finish." },
   },
   run: async ({ options, signal }) => {
     const updater = new SelfUpdate();
@@ -227,7 +233,7 @@ serviceCommands.push({
     const state = prepared.status === "ready" ? prepared : await serviceUpdate.update(false, signal);
     if (state.status !== "ready") return state;
     const restart = await local(dir, running, "/_mau/v1/local/restart", {
-      pid: running.pid, fromHost: insideAgent(running.pid), expected: updater.expected() ?? undefined,
+      pid: running.pid, fromHost: insideAgent(running.pid, dir), expected: updater.expected() ?? undefined,
     });
     if (!restart) return fail("restart_unavailable");
     return { ...state, restart };

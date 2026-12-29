@@ -11,7 +11,10 @@
 - Preserve native execution, sessions, tools and approvals in Host and its kernels.
 - Keep credentials, production addresses, environment IDs and operational state outside this repository.
 - There are no Router provisioning aliases or compatibility routes.
-- Test and review Mau chat components and cards on the real chat route in both light and dark themes. Verify the actual chat workspace (`.room-workspace`, currently `.room-chat-workspace-shell`) and `.room-message-stream` containers, including the `.mau-question-dock` and inline fallback when the dock is absent. Never substitute an isolated page with `body` set to `var(--c-bg)` for the chat stream's `var(--c-surface)` background.
+- For Mau UI visual or interaction changes use `mau-ui-preview` with the real console route and local fixture data. Show the owner the comparison in light and dark themes. Check the actual chat workspace, message stream and question dock or inline fallback as applicable. Add browser coverage for meaningful interaction regressions.
+- `npm run test:unit` discovers fast tests in `test/unit/`. Run the UI library's unit tests with `npm --prefix web --workspace ui test` after the web build.
+- `npm run test:service` discovers integration tests under `test/service/<module>/`. The service project builds the CLI once. Keep reusable setup in `test/fixtures/`.
+- `npm run test:web` builds the console and runs the WebKit project in `test/browser/`. With a fresh build use `npm run test:browser`. `npm test` runs unit and service. Use a fresh browser context for each test.
 - Verify separate distributable packages; distinguish fixtures from live cloud/model acceptance.
 
 CI browser checks use the official Playwright image pinned by version and digest. Update its pin

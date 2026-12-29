@@ -1,3 +1,4 @@
+import { WakeLoop } from "./wake.js";
 import type { WorkSessions } from "@agent-router/server";
 import { z } from "zod";
 import { DurableStore } from "./store.js";
@@ -10,6 +11,8 @@ export interface NativeRelayHost {
   events(runId: string, after: number, limit?: number): Promise<{ events: Array<{ event: Record<string, unknown> }>; cursor: number; hasMore: boolean }>;
 }
 interface NativeRelayPort {
+  beforePoll?(): Promise<void> | undefined;
+  erased?(owner: string, agent: string, session: string): boolean;
   partners(): NativeRelayPartner[];
   host(partner: NativeRelayPartner): NativeRelayHost;
   sessions(owner: string, agentId: string): Promise<WorkSessions>;
@@ -26,50 +29,55 @@ const page = z.object({
 }).passthrough();
 const turnSchema = z.object({ id: z.string().min(1), status: z.string().optional(),
   items: z.array(z.record(z.string(), z.unknown())).default([]) }).passthrough();
-interface Turn { agentId: string; owner: string; sessionId: string; threadId: string; turnId: string; text: string;
+interface Pending extends NativeRelayPartner { epoch: string; sequence: number; hostSession?: string; threadId?: string }
+interface Turn { operationId?: string; agentId: string; owner: string; sessionId: string; threadId: string; turnId: string; text: string;
   status: "queued" | "delivered" | "managed" | "empty" | "failed"; attempts: number }
-interface Live { threads: Map<string, { sessionId: string | null; checkedAt: number }>; active: Set<string>; }
+interface Live { threads: Map<string, { sessionId: string | null; unresolved?: string; unbound?: boolean; checkedAt: number }>; active: Set<string>; }
 
 /**
  * Delivers Codex turns that Router did not start (a root woken by its subagent's result) to the
  * owner's private conversation, and keeps the environment awake while native threads still run.
  */
 export class NativeRelay {
-  private timer?: ReturnType<typeof setInterval>;
-  private pending: Promise<void> | undefined;
+  private readonly loop = new WakeLoop(sweep => this.run(sweep));
   private closed = false;
   private readonly live = new Map<string, Live>();
   private readonly clock: () => number;
   constructor(private readonly store: DurableStore, private readonly port: NativeRelayPort, private readonly options: NativeRelayOptions = {}) {
     this.clock = options.clock ?? Date.now;
   }
-  start() { this.timer = setInterval(() => { void this.tick(); }, this.options.intervalMs ?? 2000); this.timer.unref(); void this.tick(); }
-  async tick() {
-    if (this.closed) return;
-    if (this.pending) return this.pending;
-    this.pending = this.run().finally(() => { this.pending = undefined; }); return this.pending;
+  start(intervalMs = this.options.intervalMs ?? 2000) { this.loop.start(intervalMs); }
+  wake() { this.loop.wake(); }
+  tick() { return this.loop.tick(); }
+  async close() { this.closed = true; await this.loop.close(); }
+  private readonly aliases = new Set<string>();
+  aliasChanged(agentId: string) {
+    this.aliases.add(agentId);
+    this.wake();
   }
-  async close() { this.closed = true; if (this.timer) clearInterval(this.timer); await this.pending; }
-  private async run() {
+  private async run(sweep: boolean) {
+    await this.port.beforePoll?.();
     const partners = this.port.partners();
     for (const partner of partners) {
       if (this.closed) return;
       // Sleeping or unreachable environments are retried next tick; stale activity never keeps them awake.
-      try { await this.poll(partner); } catch { this.live.delete(partner.agentId); }
+      const changed = this.aliases.delete(partner.agentId);
+      if (changed) this.live.get(partner.agentId)?.threads.clear();
+      try { await this.poll(partner, sweep || changed); } catch { this.live.delete(partner.agentId); }
       this.keepAlive(partner.agentId);
     }
     for (const id of this.live.keys()) if (!partners.some(e => e.agentId === id)) this.live.delete(id);
-    await this.drain();
+    await this.drain(sweep);
   }
   private state(agentId: string) {
     let live = this.live.get(agentId);
     if (!live) { live = { threads: new Map(), active: new Set() }; this.live.set(agentId, live); }
     return live;
   }
-  private async poll(partner: NativeRelayPartner) {
+  private async poll(partner: NativeRelayPartner, retry: boolean) {
     const host = this.port.host(partner), key = partner.agentId;
     const saved = this.store.get<{ epoch: string; cursor: number }>("native_relay_cursors", key);
-    let current;
+    let current: z.infer<typeof page>;
     try { current = page.parse(await host.nativeEvents(partner.runtimeId, saved?.cursor ?? 0, 200, saved?.epoch)); }
     catch (error) {
       // A restarted Host has a new log; never replay it. Begin again from its current end.
@@ -80,12 +88,53 @@ export class NativeRelay {
     }
     const replaying = !saved || saved.epoch !== current.epoch || Boolean(current.historyTruncated);
     if (replaying) this.live.delete(key);
+    if (retry) await this.retryPending(partner, current.epoch);
     for (let pages = 0; ; pages++) {
-      for (const { event } of current.events) await this.observe(partner, event, replaying);
-      this.store.set("native_relay_cursors", key, { epoch: current.epoch, cursor: current.cursor });
+      const pending: Pending[] = [];
+      for (const { event, sequence } of current.events) {
+        const unresolved = await this.observe(partner, event, replaying);
+        if (unresolved) pending.push({ ...partner, epoch: current.epoch, sequence, ...unresolved });
+      }
+      this.store.transaction(() => {
+        for (const entry of pending) this.store.insert("native_relay_pending", JSON.stringify([key, entry.operationId, entry.epoch, entry.sequence]), entry);
+        this.store.set("native_relay_cursors", key, { epoch: current.epoch, cursor: current.cursor });
+      });
       if (!current.hasMore || pages >= 20 || this.closed) break;
       current = page.parse(await host.nativeEvents(partner.runtimeId, current.cursor, 200, current.epoch));
     }
+  }
+  /** Before ownership is known keep only the log position. Never persist another partner's text. */
+  private async retryPending(partner: NativeRelayPartner, epoch: string) {
+    const { owner, agentId, operationId, runtimeId } = partner;
+    for (const { id, value } of this.store.entries<Pending>("native_relay_pending")) {
+      if (value.agentId !== agentId) continue;
+      const { hostSession, threadId } = value;
+      if (value.owner !== owner || value.operationId !== operationId || value.runtimeId !== runtimeId || value.epoch !== epoch
+          || hostSession && !this.unclaimed(partner, hostSession)) {
+        this.store.delete("native_relay_pending", id);
+        continue;
+      }
+      if (hostSession && !this.port.publicSession(owner, agentId, hostSession)) continue;
+      // A stale or unavailable position must not hold up newer events in this log.
+      try {
+        if (threadId) this.state(agentId).threads.delete(threadId);
+        const one = page.parse(await this.port.host(partner).nativeEvents(runtimeId, value.sequence - 1, 1, epoch));
+        const entry = one.events[0];
+        if (one.epoch === epoch && entry?.sequence === value.sequence) {
+          const unresolved = await this.observe(partner, entry.event, false);
+          if (unresolved) {
+            this.store.set("native_relay_pending", id, { ...value, ...unresolved });
+            continue;
+          }
+        }
+        this.store.delete("native_relay_pending", id);
+      } catch { /* Retry this position independently on the next sweep. */ }
+    }
+  }
+  private unclaimed(partner: NativeRelayPartner, session: string) {
+    return !this.port.erased?.(partner.owner, partner.agentId, session) && !this.port.partners().some(other =>
+      other.agentId !== partner.agentId && other.operationId === partner.operationId && other.runtimeId === partner.runtimeId &&
+      this.port.publicSession(other.owner, other.agentId, session));
   }
   private async observe(partner: NativeRelayPartner, event: Record<string, unknown>, replaying: boolean) {
     if (event.type === "session.notification") {
@@ -94,14 +143,14 @@ export class NativeRelay {
         message: z.object({ text: z.string().optional(), content: z.union([z.string(), z.array(z.object({ type: z.string(), text: z.string().optional() }).passthrough())]).optional() }) }).safeParse(event.params);
       if (!final.success) return;
       const sessionId = this.port.publicSession(partner.owner, partner.agentId, event.sessionId);
-      if (!sessionId) return;
+      if (!sessionId) return this.unclaimed(partner, event.sessionId) ? { hostSession: event.sessionId } : undefined;
       const work = await this.port.sessions(partner.owner, partner.agentId);
       try { work.validateTarget(sessionId); } catch { return; }
       const { content, text } = final.data.message;
       const answer = text ?? (typeof content === "string" ? content : content?.filter(item => item.type === "text").map(item => item.text ?? "").join(""));
       if (!answer?.trim()) return;
       const id = JSON.stringify([partner.agentId, partner.operationId, event.threadId, final.data.runId]);
-      this.store.insert("native_relay_turns", id, { agentId: partner.agentId, owner: partner.owner, sessionId, threadId: event.threadId,
+      this.store.insert("native_relay_turns", id, { operationId: partner.operationId, agentId: partner.agentId, owner: partner.owner, sessionId, threadId: event.threadId,
         turnId: final.data.runId, text: answer, status: "queued", attempts: 0 } satisfies Turn);
       return;
     }
@@ -118,17 +167,23 @@ export class NativeRelay {
     if (event.method !== "turn/completed" || replaying) return;
     const turn = turnSchema.safeParse(params.turn);
     if (!turn.success || this.store.get("native_relay_turns", turn.data.id)) return;
-    const sessionId = await this.ownerSession(partner, threadId);
-    if (!sessionId) return;
+    const binding = await this.ownerSession(partner, threadId);
+    if (!binding?.sessionId) {
+      if (binding?.unresolved) return { hostSession: binding.unresolved, threadId };
+      // During submission the Host may not yet have published even the native binding.
+      if (binding?.unbound && (await this.port.sessions(partner.owner, partner.agentId)).hasActiveRuns?.()) return { threadId };
+      return;
+    }
+    const { sessionId } = binding;
     const answer = [...turn.data.items].reverse().find(item => item.type === "agentMessage" && (item.phase === "final_answer" || item.phase === undefined));
     const text = typeof answer?.text === "string" ? answer.text.trim() : "";
-    this.store.set("native_relay_turns", turn.data.id, { agentId: partner.agentId, owner: partner.owner, sessionId, threadId,
+    this.store.set("native_relay_turns", turn.data.id, { operationId: partner.operationId, agentId: partner.agentId, owner: partner.owner, sessionId, threadId,
       turnId: turn.data.id, text, status: turn.data.status && turn.data.status !== "completed" ? "empty" : "queued", attempts: 0 } satisfies Turn);
   }
   /** Only the native thread of an owner private conversation qualifies; child and delegated threads do not. */
   private async ownerSession(partner: NativeRelayPartner, threadId: string) {
     const live = this.state(partner.agentId), known = live.threads.get(threadId);
-    if (known && (known.sessionId || this.clock() - known.checkedAt < 60_000)) return known.sessionId;
+    if (known && (known.sessionId || this.clock() - known.checkedAt < 60_000)) return known;
     const response = z.object({ bindings: z.array(z.object({ sessionId: z.string(), nativeSessionId: z.string() }).passthrough()).default([]) })
       .passthrough().parse(await this.port.host(partner).nativeSessions({ runtimeId: partner.runtimeId, action: "bindings" }));
     const work = await this.port.sessions(partner.owner, partner.agentId), checkedAt = this.clock();
@@ -136,28 +191,45 @@ export class NativeRelay {
       const sessionId = this.port.publicSession(partner.owner, partner.agentId, binding.sessionId);
       let owner = false;
       if (sessionId) try { work.validateTarget(sessionId); owner = true; } catch { /* Not an owner conversation. */ }
-      live.threads.set(binding.nativeSessionId, { sessionId: owner ? sessionId! : null, checkedAt });
+      live.threads.set(binding.nativeSessionId, { sessionId: owner ? sessionId! : null, checkedAt,
+        ...(!sessionId && this.unclaimed(partner, binding.sessionId) && { unresolved: binding.sessionId }) });
     }
-    if (!live.threads.has(threadId)) live.threads.set(threadId, { sessionId: null, checkedAt });
-    return live.threads.get(threadId)!.sessionId;
+    if (!live.threads.has(threadId)) live.threads.set(threadId, { sessionId: null, unbound: true, checkedAt });
+    return live.threads.get(threadId);
   }
-  private async drain() {
+  private valid(turn: Turn) {
+    return !this.closed && !this.port.erased?.(turn.owner, turn.agentId, turn.sessionId) &&
+      this.port.partners().some(e => e.agentId === turn.agentId && e.owner === turn.owner && (!turn.operationId || e.operationId === turn.operationId));
+  }
+  private async drain(sweep: boolean) {
     for (const { id, value: turn } of this.store.entriesByStatus<Turn>("native_relay_turns", ["queued"])) {
       if (this.closed) return;
       try {
         if (!turn.text) { this.store.set("native_relay_turns", id, { ...turn, status: "empty" }); continue; }
         const partner = this.port.partners().find(e => e.agentId === turn.agentId);
-        if (!partner) continue;
+        if (!partner || (!sweep && turn.attempts)) continue;
+        if (partner.owner !== turn.owner || (turn.operationId && turn.operationId !== partner.operationId)
+            || this.port.erased?.(turn.owner, turn.agentId, turn.sessionId)) {
+          this.store.delete("native_relay_turns", id);
+          continue;
+        }
         const work = await this.port.sessions(turn.owner, turn.agentId);
-        if (await this.managed(partner, work, turn)) { this.store.set("native_relay_turns", id, { ...turn, status: "managed" }); continue; }
+        const managed = await this.managed(partner, work, turn);
+        if (managed === undefined) continue;
+        if (!this.valid(turn)) continue;
+        work.validateTarget(turn.sessionId);
+        if (managed) { this.store.set("native_relay_turns", id, { ...turn, status: "managed" }); continue; }
         work.deliver({ eventId: `wake-${turn.turnId}`, targetSessionId: turn.sessionId, text: turn.text });
         this.port.record?.(turn.owner, turn.agentId, turn.sessionId, `${turn.turnId}:assistant`, turn.text);
         this.store.set("native_relay_turns", id, { ...turn, status: "delivered" });
       } catch {
+        if (!this.valid(turn)) continue;
         const attempts = turn.attempts + 1;
         if (attempts >= 20) {
           try {
             const work = await this.port.sessions(turn.owner, turn.agentId);
+            if (!this.valid(turn)) continue;
+            work.validateTarget(turn.sessionId);
             work.deliver({ eventId: `wake-failed-${turn.turnId}`, targetSessionId: turn.sessionId, text: "原生会话的回复未能同步，请在原会话中查看。" });
             this.store.set("native_relay_turns", id, { ...turn, attempts, status: "failed" });
             continue;
@@ -181,6 +253,11 @@ export class NativeRelay {
         return true;
       }
     }
+    // The native log can precede the POST acknowledgement or the run event journal.
+    // Do not classify a turn as external until its session is settled.
+    if (work.getSession(turn.sessionId).runs.some(run => run.phase !== "finished")) return undefined;
+    const ledger = work.communication?.ledger;
+    if (ledger?.busy(ledger.sessionForContext(turn.sessionId) ?? turn.sessionId).activeTurns.length) return undefined;
     return false;
   }
   private async runTurns(host: NativeRelayHost, runId: string, threadId: string) {

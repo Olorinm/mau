@@ -1,3 +1,4 @@
+import type { MemoryRefusal, PartnerRefusal } from "../../src/refusal-codes";
 import { createContext, useContext } from "react";
 import { ApiError } from "./api/http";
 
@@ -420,6 +421,23 @@ const zh = {
   "memory.undone": "已撤销",
   "duty.expand": "展开",
   "duty.collapse": "收起",
+  "error.attachment_export_denied": "这个附件不能转发。",
+  "error.discussion_conflict": "讨论状态已改变，请刷新后再试。",
+  "error.file_send_disabled": "当前未启用文件发送。",
+  "error.guard_requires_linked_host": "此项检查需要已连接的外部伙伴。",
+  "error.guard_unavailable": "暂时无法检查外发内容，未发送。",
+  "error.policy_block": "外发规则阻止了本次发送。",
+  "error.outbound_limit": "外发内容超出允许的范围。",
+  "error.thread_handoff_reserved": "该话题正在交接，请稍后再试。",
+  "error.memory_approval_already_applied": "这次记忆变更已经生效。",
+  "error.memory_approval_discarded": "这次记忆变更已放弃。",
+  "error.memory_approval_not_found": "找不到这次记忆变更请求。",
+  "error.memory_approval_stale": "记忆内容已更新，请重新检查变更。",
+  "error.memory_external_drift": "记忆文件已被其他程序修改，请重新读取。",
+  "error.memory_file_invalid_utf8": "记忆文件需要使用 UTF-8 编码。",
+  "error.memory_mutation_not_found": "找不到这次记忆变更。",
+  "error.memory_session_required": "请在会话中操作记忆。",
+  "error.memory_snapshot_conflict": "记忆内容已改变，请重新载入后再试。",
   "error.operation_failed": "操作没有完成，请稍后再试。",
   "error.partner_direct_recruit_required": "只能调整自己直接招募的托管伙伴。",
   "error.partner_owner_conversation_required": "只能在你和这个伙伴的私聊里招募、调整审批模式、发消息或解散伙伴。",
@@ -492,7 +510,7 @@ const zh = {
   "error.memory_write_failed": "记忆没有保存成功，请稍后再试。",
   "error.connected_app_owner_private_only": "这个连接用的是你的个人身份，只能在你自己发起的私聊那一轮里使用。",
   "error.owner_approval_unavailable": "没有可以向你请求批准的对话，这个操作没有执行。",
-} as const;
+} as const satisfies Record<`error.${PartnerRefusal | MemoryRefusal}`, string> & Record<string, string>;
 
 export type MessageKey = keyof typeof zh;
 const en: Record<MessageKey, string> = {
@@ -914,6 +932,23 @@ const en: Record<MessageKey, string> = {
   "memory.undone": "Undone",
   "duty.expand": "Show more",
   "duty.collapse": "Show less",
+  "error.attachment_export_denied": "This attachment cannot be forwarded.",
+  "error.discussion_conflict": "The discussion changed. Refresh and try again.",
+  "error.file_send_disabled": "File sending is disabled.",
+  "error.guard_requires_linked_host": "This check requires a linked Host.",
+  "error.guard_unavailable": "The outbound check is unavailable. Nothing was sent.",
+  "error.policy_block": "The outbound policy blocked this message.",
+  "error.outbound_limit": "The content exceeds the outbound limit.",
+  "error.thread_handoff_reserved": "This thread is being handed over. Try again shortly.",
+  "error.memory_approval_already_applied": "This memory change was already applied.",
+  "error.memory_approval_discarded": "This memory change was discarded.",
+  "error.memory_approval_not_found": "This memory change request could not be found.",
+  "error.memory_approval_stale": "The memory changed. Review the changes again.",
+  "error.memory_external_drift": "The memory file changed outside Mau. Reload it.",
+  "error.memory_file_invalid_utf8": "The memory file must use UTF-8.",
+  "error.memory_mutation_not_found": "This memory change could not be found.",
+  "error.memory_session_required": "Open a conversation to manage memory.",
+  "error.memory_snapshot_conflict": "Memory changed. Reload it and try again.",
   "error.operation_failed": "The operation did not complete. Try again shortly.",
   "error.partner_direct_recruit_required": "Only a directly recruited managed partner can be configured.",
   "error.partner_owner_conversation_required": "Partners can be recruited, configured, messaged and dismissed only from your private conversation with this partner.",

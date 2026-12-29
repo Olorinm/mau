@@ -56,5 +56,6 @@ try {
   }
   for (const script of ["typecheck", "build", "build:web"]) run(checkout, "npm", ["run", script]);
   run(checkout, process.execPath, ["scripts/verify-packages.mjs"]);
-  run(checkout, "npm", ["test", "--", "--maxWorkers=3", "--testTimeout=30000"]);
+  run(checkout, "npm", ["test"]);
+  run(checkout, "npm", ["run", "test:browser"]);
 } finally { await rm(temp, { recursive: true, force: true }); }

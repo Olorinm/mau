@@ -1,3 +1,4 @@
+import type { MemoryRefusal } from "./refusal-codes.js";
 import { lstat, open } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, openSync, closeSync, readFileSync, writeFileSync, fsyncSync, fstatSync, lstatSync, mkdirSync, chmodSync, renameSync, unlinkSync, rmSync } from "node:fs";
@@ -50,7 +51,7 @@ export interface MemoryMutation { id: string; seq: number; owner: string; agentI
   changes: MemoryChange[]; undoOf?: string; undoneAt?: string }
 const MUTATIONS = "memory_mutations", MUTATIONS_SEEN = "memory_mutations_seen", MUTATIONS_KEPT = 100;
 export class MemoryError extends RouterError {
-  constructor(code: string, readonly details: Record<string, unknown> = {}, status = 409) { super(code, status); }
+  constructor(code: MemoryRefusal, readonly details: Record<string, unknown> = {}, status = 409) { super(code, status); }
 }
 const digest = (text: string | Buffer) => createHash("sha256").update(text).digest("hex");
 const characters = (text: string) => Array.from(text).length;

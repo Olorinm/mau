@@ -1,3 +1,4 @@
+import { WakeLoop } from "./wake.js";
 import { setImmediate as yieldLoop } from "node:timers/promises";
 import type { WorkSessions } from "@agent-router/server";
 import type { CompletedPartnerTurn } from "./business-tools.js";
@@ -15,11 +16,10 @@ interface Job {
   next: number;
   status: "queued";
 }
-type Record = CompletedPartnerTurn & { attempts?: number; next?: number; status: "queued" | "completed" };
+type Record = CompletedPartnerTurn & { waitingBinding?: boolean; attempts?: number; next?: number; status: "queued" | "completed" };
 /** Durable bookkeeping queue: resolving public session identity never delays a foreground turn. */
 export class CompletedTurns {
-  private timer?: ReturnType<typeof setInterval>;
-  private pending: Promise<void> | undefined;
+  private readonly loop = new WakeLoop(() => this.drain());
   private closed = false;
   constructor(
     private store: DurableStore,
@@ -35,30 +35,19 @@ export class CompletedTurns {
     // Scheduled work contributes usage, never the owner's searchable conversation.
     if (turn.admission.kind === "schedule" || (turn.outcome && turn.outcome !== "completed"))
       turn = { ...turn, input: "", answer: "" };
-    this.store.insert(
+    if (this.store.insert(
       "employee_completed_turns",
       JSON.stringify([turn.admission.owner, turn.admission.agentId, turn.runId]),
       { ...turn, status: "queued" },
-    );
+    )) this.wake();
   }
   publicSession(owner: string, agentId: string, hostSessionId: string) {
     return this.store.get<string>("employee_session_aliases", JSON.stringify([owner, agentId, hostSessionId]));
   }
-  start() {
-    this.timer = setInterval(() => {
-      void this.tick();
-    }, 1000);
-    this.timer.unref();
-    void this.tick();
-  }
-  async tick() {
-    if (this.closed) return;
-    if (this.pending) return this.pending;
-    this.pending = this.drain().finally(() => {
-      this.pending = undefined;
-    });
-    return this.pending;
-  }
+  start(intervalMs = 1000) { this.loop.start(intervalMs); }
+  wake() { this.loop.wake(); }
+  tick() { return this.loop.tick(); }
+  async close() { this.closed = true; await this.loop.close(); }
   private async *due<T>(collection: string) {
     // Bound a drain to work present when it started. New arrivals wait for the next tick.
     const until = Number(this.store.db.prepare("SELECT max(rowid) last FROM documents").get()?.last ?? 0);
@@ -77,7 +66,19 @@ export class CompletedTurns {
       await yieldLoop();
     }
   }
+  private readonly bindings = new Set<string>();
+  binding(agentId: string) {
+    this.bindings.add(agentId);
+    this.wake();
+  }
+  onAlias?: (agentId: string) => void;
   private async drain() {
+    for (const agent of this.bindings) {
+      this.store.db.prepare(`UPDATE documents SET value=json_remove(value,'$.next','$.waitingBinding')
+        WHERE collection='employee_completed_turns' AND json_extract(value,'$.status')='queued'
+        AND json_extract(value,'$.waitingBinding')=1 AND json_extract(value,'$.admission.agentId')=?`).run(agent);
+    }
+    this.bindings.clear();
     for await (const { id, value: turn } of this.due<Record>("employee_completed_turns")) {
       if (this.closed) return;
       try {
@@ -100,7 +101,10 @@ export class CompletedTurns {
           continue;
         }
         if (turn.admission.kind !== "schedule" && timing.status === "completed") {
-          this.store.set("employee_session_aliases", JSON.stringify([owner, agentId, turn.sessionId]), sessionId);
+          if (this.publicSession(owner, agentId, turn.sessionId) !== sessionId) {
+            this.store.set("employee_session_aliases", JSON.stringify([owner, agentId, turn.sessionId]), sessionId);
+            this.onAlias?.(agentId);
+          }
           const asked =
             turn.admission.kind === "owner" && turn.admission.reference.startsWith("po-")
               ? await this.opening?.(agentId, sessionId, turn.admission.reference)
@@ -125,12 +129,14 @@ export class CompletedTurns {
             } satisfies Job);
           this.store.set("employee_completed_turns", id, { ...turn, input: "", answer: "", status: "completed" });
         });
-      } catch {
+      } catch (error) {
         // A concurrent purge may have removed this turn while resolving its session.
         const current = this.store.get<Record>("employee_completed_turns", id);
         if (current?.status === "queued") {
           const attempts = (current.attempts ?? 0) + 1;
-          this.store.set("employee_completed_turns", id, { ...current, attempts, next: Date.now() + Math.min(60_000, 500 * 2 ** attempts) });
+          const { waitingBinding: _, ...prior } = current;
+          this.store.set("employee_completed_turns", id, { ...prior, attempts,
+            ...(error instanceof Error && error.message === "turn_session_pending" && { waitingBinding: true }), next: Date.now() + Math.min(60_000, 500 * 2 ** attempts) });
         }
       }
     }
@@ -147,9 +153,5 @@ export class CompletedTurns {
         }
       }
   }
-  async close() {
-    this.closed = true;
-    if (this.timer) clearInterval(this.timer);
-    await this.pending;
-  }
+  idle() { return this.loop.idle(); }
 }

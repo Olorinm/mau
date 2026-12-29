@@ -21,15 +21,14 @@ const updates = nativeRoot ? new SelfUpdate() : undefined;
 const detached = !!process.env.MAU_PROCESS_SUPERVISOR_PID && !!updates?.prefix;
 const supervisor = Number(detached ? process.env.MAU_PROCESS_SUPERVISOR_PID : process.env.MAU_MACOS_SUPERVISOR_PID);
 const restart = nativeRoot && (detached || process.platform === "darwin") && supervisor > 1 && supervisor === process.ppid ? {
+  handoff: process.platform === "darwin" || process.platform === "linux",
   pid: supervisor, expected: () => updates?.expected() ?? webBuild(process.env.MAU_WEB_ROOT),
   sourceTarget: () => updates?.sourceTarget(),
   probe: () => probeService(`http://${host}:${port}`, updates?.runningBuild?.buildId),
-  // The supervisor forwards TERM, waits for Mau to release its stores and exits. LaunchAgent KeepAlive starts it again.
+  // Only an authenticated restart opts into handoff. An ordinary TERM/INT remains an explicit stop.
   stop: () => {
     if (process.ppid !== supervisor) throw new Error("launch_agent_changed");
-    if (detached) {
-      void stop().then(() => { process.exitCode = 75; });
-    } else process.kill(supervisor, "SIGTERM");
+    void stop("restart").then(() => { process.exitCode = 75; });
   },
 } : undefined;
 const stateDir = process.env.MAU_STATE ?? "state/mau";
@@ -42,12 +41,12 @@ mau.attach(server);
 const control = process.env.MAU_DEMAND_TOKEN && !authenticate
   ? demandServer(mau, process.env.MAU_DEMAND_TOKEN, process.env.MAU_FEISHU_WEBHOOK_APP ?? "") : undefined;
 let stopping = false;
-const stop = async () => {
+const stop = async (mode: "restart" | "stop" = "stop") => {
   if (stopping) return;
   stopping = true;
   control?.close(); control?.closeAllConnections();
   server.close(); server.closeAllConnections();
-  await mau.close();
+  await mau.close(mode);
 };
 // A terminal signal can arrive directly and through the supervisor while stores close.
 process.on("SIGTERM", () => { void stop(); });

@@ -10,6 +10,8 @@ const maxWait = 5 * 60_000;
 
 /** Managed services opt in to deferred restarts through their supervisor. */
 export interface RestartService {
+  /** Native Host workloads can outlive this coordinator. */
+  handoff?: boolean;
   pid: number;
   expected(): string | null;
   sourceTarget?(): { buildId: string; builtAt: string } | undefined;
@@ -51,6 +53,8 @@ export class LocalRestart {
     if (previous && previous.owner === owner && previous.pid === pid && this.timer) return { status: "scheduled", id: previous.id, expected: previous.expected };
     if (previous) throw new RouterError("restart_check_pending", 409);
     const { busy, running } = this.activity(owner);
+    // Keep a request made inside an Agent behind its own reply. An operator may hand off live native runs.
+    const drain = fromHost || !this.service.handoff;
     const source = this.service.sourceTarget?.();
     if (expectedServer && expectedServer !== source?.buildId) throw new RouterError("source_build_changed", 409);
     const intent: Intent = { id: randomUUID(), owner, startedAt: Date.now(), pid, expected: expected ?? this.service.expected(),
@@ -65,7 +69,7 @@ export class LocalRestart {
         if (Date.now() - intent.startedAt >= maxWait) {
           this.report(intent, "timeout", "Mau 等待任务结束超时，本次没有重启。"); this.close(); return;
         }
-        if (this.activity(owner).busy) { quiet = false; return; }
+        if (drain && this.activity(owner).busy) { quiet = false; return; }
         if (!quiet) { quiet = true; return; }
         if (intent.serverBuildId && this.service.sourceTarget?.()?.buildId !== intent.serverBuildId)
           throw new Error("source_build_changed");
@@ -79,7 +83,7 @@ export class LocalRestart {
       }
     }, 750);
     this.timer.unref();
-    return { status: busy ? "scheduled" : "restarting", id: intent.id, expected: intent.expected };
+    return { status: busy && drain ? "scheduled" : "restarting", id: intent.id, expected: intent.expected };
   }
 
   get pending() { return !!this.timer; }

@@ -18,7 +18,8 @@ export const alice = "@alice:example.test",
 export async function mauFixture(cleanup: Array<() => unknown>, serving: { webRoot?: string; host?: (url: URL, init?: RequestInit) => Response | Promise<Response>;
   guardConfig?: unknown;
   embedded?: import("../../src/local-connectors.js").EmbeddedConnectors;
-  hostCapabilities?: { runIdempotency?: boolean; streamFiles?: boolean; inputItems?: boolean };
+  start?: boolean; backgroundMs?: number;
+  hostCapabilities?: { changeWait?: number; runIdempotency?: boolean; streamFiles?: boolean; inputItems?: boolean };
   /** Members added to the runtime description Host returns, for example `capabilities`. */
   runtime?: Record<string, unknown>;
   /** Other runtimes of the fixture's Host by id, each with its `kernel` and what else its description has. */
@@ -172,7 +173,8 @@ export async function mauFixture(cleanup: Array<() => unknown>, serving: { webRo
         ...routerConfig,
       },
       optionsFile,
-      { environments: async () => ({ provider: (id: string) => {
+      { ...(serving.backgroundMs && { backgroundIntervals: { partnersMs: serving.backgroundMs, completedMs: serving.backgroundMs, nativeMs: serving.backgroundMs } }),
+        environments: async () => ({ provider: (id: string) => {
         if (id !== "cloud") throw Object.assign(new Error("Provider is not configured."), { code: "unknown_provider" });
         return provider;
       } }),
@@ -196,6 +198,7 @@ export async function mauFixture(cleanup: Array<() => unknown>, serving: { webRo
       await new Promise<void>((r) => server.close(() => r()));
       await mau.close();
     })();
+    if (serving.start) await mau.start();
     return { mau, close, base: `http://127.0.0.1:${(server.address() as any).port}` };
   };
   let current = await open(extraOptions);
@@ -234,7 +237,7 @@ export async function mauFixture(cleanup: Array<() => unknown>, serving: { webRo
     restart: async (options: Record<string, unknown> = extraOptions) => {
       await current.close();
       current = await open(options);
-      await current.mau.router.service.start();
+      if (!serving.start) await current.mau.router.service.start();
     },
     api,
     agent,

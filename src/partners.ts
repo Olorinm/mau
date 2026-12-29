@@ -1,3 +1,5 @@
+import type { PartnerRefusal } from "./refusal-codes.js";
+import { WakeLoop } from "./wake.js";
 import { fileCapabilities, fileType } from "./partner-files.js";
 import { confirmation, ownerDesk, Settlements, transition } from "./owner-questions.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -299,7 +301,9 @@ export interface PartnersPort {
 
 /** A refusal the model is told as it is: a code and what to do about it. */
 export class PartnerError extends Error {
-  constructor(code: string, readonly details: Record<string, unknown> = {}) { super(code); }
+  constructor(code: PartnerRefusal | { upstream: string }, readonly details: Record<string, unknown> = {}) {
+    super(typeof code === "string" ? code : code.upstream);
+  }
 }
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 /**
@@ -327,8 +331,7 @@ const report = (event: string, error: unknown) => console.warn(JSON.stringify({ 
  * feed by a cursor per agent, so nothing is lost when either side restarts.
  */
 export class Partners {
-  private timer?: ReturnType<typeof setInterval>;
-  private pending: Promise<void> | undefined;
+  private readonly loop = new WakeLoop(() => this.cycle());
   private closed = false;
   /** Runs seen running at each partner's Host, to say who is working without reading Router's records every turn. */
   private readonly active = new Map<string, Set<string>>();
@@ -343,13 +346,10 @@ export class Partners {
     this.sessions = new PartnerSessions(store);
     store.db.exec("CREATE INDEX IF NOT EXISTS schedule_messages ON documents(collection,json_extract(value,'$.origin.scheduleId'))");
   }
-  start() { this.timer = setInterval(() => { void this.tick(); }, 1000); this.timer.unref(); void this.tick(); }
-  async tick() {
-    if (this.closed) return;
-    if (this.pending) return this.pending;
-    this.pending = this.cycle().finally(() => { this.pending = undefined; }); return this.pending;
-  }
-  async close() { this.closed = true; if (this.timer) clearInterval(this.timer); await this.pending; }
+  start(intervalMs = 1000) { this.loop.start(intervalMs); }
+  wake() { this.loop.wake(); }
+  tick() { return this.loop.tick(); }
+  async close() { this.closed = true; await this.loop.close(); }
 
   // ---- What a turn is, and what it may do ----
 
@@ -1282,7 +1282,7 @@ export class Partners {
         if (!prepared.message.text.trim() && !ownerAsked) prepared.message.text = "附件：" + metadata.map(f => f.name).join("、");
       } catch (error) {
         const reason = error instanceof OutboundBlockedError ? error.rule ?? error.code : code(error, "attachment_export_denied");
-        throw new PartnerError(reason, { status: "blocked", code: reason });
+        throw new PartnerError({ upstream: reason }, { status: "blocked", code: reason });
       }
     }
     if (this.port.guards && !this.store.get(MESSAGES, prepared.message.id)) await this.preflight(prepared.message, admission);
@@ -1811,14 +1811,23 @@ export class Partners {
     return this.store.transaction(() => {
       const current = this.store.get<PartnerMessage>(MESSAGES, id);
       if (!current || !from.includes(current.status)) return undefined;
-      const next = change(current); this.store.set(MESSAGES, id, next); return next;
+      const next = change(current); this.store.set(MESSAGES, id, next);
+      if (next.status !== current.status && (next.status === "running" || next.status === "settled")) this.wake();
+      return next;
     });
   }
   /**
    * Put a message in its recipient's work queue as a turn of the session it was sent into, or of the recipient's
    * conversation with the owner when it has none. The same record always submits the same event.
    */
+  private readonly submitting = new Set<string>();
   private async submit(message: PartnerMessage) {
+    if (this.submitting.has(message.id)) return;
+    this.submitting.add(message.id);
+    try { await this.submitOnce(message); }
+    finally { this.submitting.delete(message.id); }
+  }
+  private async submitOnce(message: PartnerMessage) {
     const work = await this.port.sessions(message.owner, message.to.agentId);
     if (Date.now() - Date.parse(message.createdAt) > UNDELIVERED_MS) {
       // An earlier submission can have committed despite the missing acknowledgement.
@@ -1844,7 +1853,11 @@ export class Partners {
       admission: { kind: "delegation", owner: message.owner, agentId: message.to.agentId, reference: message.id,
         toolGrants: { feishu: grants.feishu },
         ...(grants.expiresAt ? { expiresAt: grants.expiresAt } : {}), ...(grants.maxToolCalls ? { maxToolCalls: grants.maxToolCalls } : {}) } });
-    this.transition(message.id, ["sending"], current => ({ ...current, status: "running", sentTo }));
+    if (this.transition(message.id, ["sending"], current => ({ ...current, status: "running", sentTo }))) {
+      // A parallel feed reader may already have advanced past this submission.
+      const event = work.lookup(message.id);
+      if (event && !event.outcomeUnknown && event.status !== "unknown" && turnEnded(event.status)) await this.ended(event, Date.now());
+    }
   }
   private settle(message: PartnerMessage, result: Omit<NonNullable<PartnerMessage["result"]>, "settledAt" | "durationMs">, at = Date.now()) {
     return this.transition(message.id, ["sending", "running"], current => ({ ...current, status: "settled", delivery: { attempts: 0, nextAttemptAt: iso(at) },
@@ -2111,6 +2124,7 @@ export class Partners {
         });
         if (!batch) continue;
         await this.submitBatch(batch);
+        this.wake();
         this.store.set(WAKES, from.agentId, failures ? wakes + 1 : 0);
       } catch (error) {
         report("partner_return_not_submitted", error);

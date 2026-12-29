@@ -23,7 +23,7 @@ Spaces, underscores and hyphens are allowed after the first character.
 ## Runtime and setup
 
 The full [runtime installer](https://github.com/Olorinm/mau/blob/main/docs/INSTALL_FOR_AGENT.md) includes Node and the Web console.
-Use `mau doctor` to check your machine, then `mau up --wait` to start native Mau. macOS opens the installed Mau.app by default. Choose `--browser` for the browser, or `--no-open` for neither. For an installed runtime, `mau update --check` checks releases, `mau update` stages a verified upgrade and `mau update --restart` restarts when idle. Source checkouts and standalone CLI installs skip runtime updates. Native partners can access your files and network without container isolation.
+Use `mau doctor` to check your machine, then `mau up --wait` to start native Mau. macOS opens the installed Mau.app by default. Choose `--browser` for the browser, or `--no-open` for neither. For an installed runtime, `mau update --check` checks releases, `mau update` stages a verified upgrade and `mau update --restart` restarts the coordinator and updates each native Host when idle. Source checkouts and standalone CLI installs skip runtime updates. Native partners can access your files and network without container isolation.
 Use `mau status` to check the service and `mau stop` when it is idle. A saved remote login stays in place. Set `MAU_TARGET=native` to use the local service in that case.
 
 ```sh
@@ -54,8 +54,9 @@ web console is built, `next`); the server's log goes to stderr. The installed cl
 answers `local_requires_source_checkout`. See [local mode](local.md) for what it needs, keeps and does not protect.
 
 On a Mac running the native LaunchAgent, `mau macos restart` waits for a new process and checks service health
-and the web build. If a turn is still active, the command returns `status: scheduled`. Finish the turn so Mau can
-restart once the queue drains. The request expires after five minutes. When the command runs inside Mau and a
+and the web build. A managed native restart can keep running Hosts on macOS and Linux. When the command
+runs inside an agent, it waits for active work to finish. If the response is `scheduled`, finish the turn.
+That request expires after five minutes. When the command runs inside Mau and a
 single active conversation can be identified, that conversation receives the restart check result.
 
 For automatic version selection, the installer and `mau update` check the [release manifest](https://github.com/Olorinm/mau/releases/download/manifest/manifest.json).

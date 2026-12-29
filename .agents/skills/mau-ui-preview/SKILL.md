@@ -1,7 +1,7 @@
 ---
 name: mau-ui-preview
 description: >-
-  Use only when the user explicitly asks for a Mau UI comparison or preview.
+  Use for visual and interaction changes in Mau, real before-and-after acceptance checks, and previews for the owner.
   Renders the real Mau web console (`web/src`) side-by-side against isolated
   mock API fixture JSON (offline HTML or local server), without touching real data.
 ---

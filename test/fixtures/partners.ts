@@ -27,6 +27,15 @@ interface Run { record: Record<string, unknown>; calls: Array<Record<string, unk
   events: Array<Record<string, unknown>> }
 
 export function scriptedHost() {
+  let version = 0;
+  const background: Array<{ sequence: number; event: Record<string, unknown> }> = [];
+  const waiting = new Set<() => void>();
+  const changes = { drop: false, requests: 0, get pending() { return waiting.size; } };
+  const notify = () => {
+    if (changes.drop) return;
+    version++;
+    for (const finish of waiting) finish();
+  };
   const runs = new Map<string, Run>(), turns: Turn[] = [], discoveries: Record<string, unknown> = {};
   let script: Script = turn => `answer to ${turn.text}`, deadlineMs = 90_000, expired: (call: { name: string; input: any }) => boolean = () => false;
   // A Host is not told which agent a run belongs to: that is Router's and Mau's record, not model input.
@@ -36,6 +45,27 @@ export function scriptedHost() {
   const native: { forkError?: string; steerError?: string; rejectSession?: string; onFork?: (request: any) => Promise<Response> } = {};
   const host = (url: URL, init?: RequestInit): Response | Promise<Response> => {
     const method = init?.method ?? "GET", path = url.pathname.replace(/^\/[^/]+/, "");
+    if (path === "/v1/changes") {
+      changes.requests++;
+      return new Promise(resolve => {
+        const finish = () => {
+          waiting.delete(finish);
+          init?.signal?.removeEventListener("abort", finish);
+          clearTimeout(timer);
+          resolve(json({ epoch: "script", version, nativeVersion: background.length }));
+        };
+        const timer = setTimeout(finish, Number(url.searchParams.get("waitMs"))).unref();
+        if (init?.signal?.aborted || url.searchParams.get("epoch") !== "script" || Number(url.searchParams.get("after")) !== version) return finish();
+        waiting.add(finish);
+        init?.signal?.addEventListener("abort", finish, { once: true });
+      });
+    }
+    if (path.endsWith("/native-events")) {
+      const after = Number(url.searchParams.get("after") ?? 0);
+      const events = background.slice(after, after + Number(url.searchParams.get("limit") ?? 200));
+      const cursor = events.at(-1)?.sequence ?? after;
+      return json({ epoch: "native", events, cursor, hasMore: cursor < background.length });
+    }
     if (path === "/v1/native-sessions" && method === "POST") {
       const req = JSON.parse(String(init?.body));
       if (req.action === "fork") {
@@ -65,13 +95,14 @@ export function scriptedHost() {
           run.events.push({ type: "tool.started", runId: id, callId, tool: name, input });
           run.answers.set(callId, value => { run.events.push({ type: "tool.finished", runId: id, callId, tool: name, result: value }); resolve(JSON.parse((value as any).contentItems[0].text)); });
           run.calls.push({ id: callId, runId: id, kind: "tool", name, input, status: "pending", deadlineAt: new Date(Date.now() + deadlineMs).toISOString() });
+          notify();
         }) };
       turns.push(turn);
       void Promise.resolve().then(() => script(turn)).then(
         answer => { if (run.record.status === "running") Object.assign(run.record, { status: "completed", answer }); },
         // A script that throws fails its run; an error marked `outcomeUnknown` leaves the run's outcome unknown.
         (error: unknown) => { if (run.record.status === "running") Object.assign(run.record, { status: "failed", outcome: { status: "failed", error: error instanceof Error ? error.message : "failed",
-          ...((error as { outcomeUnknown?: boolean }).outcomeUnknown ? { outcomeUnknown: true } : {}) } }); });
+          ...((error as { outcomeUnknown?: boolean }).outcomeUnknown ? { outcomeUnknown: true } : {}) } }); }).then(notify);
       return json(run.record);
     }
     if (path === "/v1/runs/by-request") return json({ run: [...runs.values()].find(run => run.requestKey === url.searchParams.get("requestKey"))?.record ?? null });
@@ -93,17 +124,21 @@ export function scriptedHost() {
       return json({ ok: true });
     }
     if (match[2] === "calls") return json({ calls: run.calls });
-    if (match[2] === "cancel") { if (run.record.status === "running") Object.assign(run.record, { status: "cancelled" }); return json({}); }
+    if (match[2] === "cancel") { if (run.record.status === "running") Object.assign(run.record, { status: "cancelled" }); notify(); return json({}); }
     if (match[3]) {
       const call = run.calls.find(item => item.id === decodeURIComponent(match[3]!));
       if (!call || call.status !== "pending") return json({ error: "call_not_pending" }, 409);
       // The call's deadline passed at the Host while its tool ran: the run got a timeout, and the answer is refused.
       if (expired(call as { name: string; input: any })) { call.status = "expired"; run.answers.get(String(call.id))!({ contentItems: [{ text: JSON.stringify({ isError: true, error: "tool_call_timed_out" }) }] }); return json({ error: "call_not_pending" }, 409); }
-      call.status = "completed"; run.answers.get(String(call.id))!(JSON.parse(String(init?.body)).result); return json({});
+      call.status = "completed"; notify(); run.answers.get(String(call.id))!(JSON.parse(String(init?.body)).result); return json({});
     }
     return json(run.record);
   };
-  return { host, turns, runs, native, forks, steers,
+  return { host, turns, runs, changes, native, forks, steers,
+    background(event: Record<string, unknown>) {
+      background.push({ sequence: background.length + 1, event });
+      notify();
+    },
     /** What the Host's discovery of another runtime than the fixture's own returns. */
     discovery(runtimeId: string, value: unknown) { discoveries[runtimeId] = value; },
     /** How the fixture learns whose run a request is, from the product's own records. */
@@ -117,17 +152,17 @@ export function scriptedHost() {
 }
 
 /** Mau with the partner tools on and the fixture's partner ("helper") in a ready environment of its own. */
-export async function partnersFixture(cleanup: Array<() => unknown>, options: { guardConfig?: unknown; runtime?: Record<string, unknown>; mau?: Record<string, unknown>;
+export async function partnersFixture(cleanup: Array<() => unknown>, options: { fallbackMs?: number; oldHost?: boolean; guardConfig?: unknown; runtime?: Record<string, unknown>; mau?: Record<string, unknown>;
   /** Other runtimes of the Host and what the environment profile says about them (`mauFixture`). */
   runtimes?: Record<string, Record<string, unknown>>; profile?: Record<string, unknown>; hostConfigRuntimes?: unknown[];
   /** The built console, served by the fixture's Mau for browser tests. */
   webRoot?: string } = {}) {
   const scripted = scriptedHost();
-  const f = await mauFixture(cleanup, { guardConfig: options.guardConfig, host: scripted.host, hostCapabilities: { runIdempotency: true }, ...(options.runtime ? { runtime: options.runtime } : {}),
+  const f = await mauFixture(cleanup, { guardConfig: options.guardConfig, host: scripted.host, start: true, backgroundMs: options.fallbackMs, hostCapabilities: { runIdempotency: true, ...(!options.oldHost && { changeWait: 1 }) }, ...(options.runtime ? { runtime: options.runtime } : {}),
     ...(options.runtimes ? { runtimes: options.runtimes } : {}), ...(options.profile ? { profile: options.profile } : {}),
     ...(options.hostConfigRuntimes ? { hostConfigRuntimes: options.hostConfigRuntimes } : {}),
     ...(options.webRoot ? { webRoot: options.webRoot } : {}) },
-    { nativeWork: { partnerTools: true }, ...options.mau });
+    { nativeWork: { partnerTools: true }, ...options.mau }, {}, options.fallbackMs ? { channelIntervals: { dispatchMs: options.fallbackMs, workerMs: options.fallbackMs } } : {});
   // Mau records each run request under its agent before it reaches the Host.
   scripted.identify(body => {
     const store = new DurableStore(join(f.directory, "business-tools.sqlite"), "example.test");
@@ -138,10 +173,9 @@ export async function partnersFixture(cleanup: Array<() => unknown>, options: { 
   expect((await f.settled()).state).toBe("ready");
   const web = () => ledgerApi("alice", f.base + "/_agent-router/v1/web");
   const chat = (agentId: string) => `dm:${agentId}`;
-  /** Wait for something while partner deliveries are driven; the delivery timer of a started Mau is not running here. */
+  /** Observe only. The real background consumers must make progress without a test driver. */
   const until = async <T>(read: () => T | undefined | false | null | Promise<T | undefined | false | null>, label: string, attempts = 800): Promise<T> => {
     for (let n = 0; n < attempts; n++) {
-      await f.mau.partners.tick();
       const value = await read();
       if (value) return value;
       await new Promise(r => setTimeout(r, 15));
@@ -178,8 +212,6 @@ export async function partnersFixture(cleanup: Array<() => unknown>, options: { 
       const run = await until(() => sessions.list().flatMap(session => session.runs).find(item => item.runId === turn.runId), "Router run claim");
       return { kind: "owner" as const, owner: "@alice:example.test", agentId: turn.agentId, reference: run.taskId };
     },
-    /** Let partner deliveries run for a while, for asserting that something did not happen. */
-    settle: async (ms = 1500) => { for (const end = Date.now() + ms; Date.now() < end;) { await f.mau.partners.tick(); await new Promise(r => setTimeout(r, 25)); } },
     /** Following runs stay open until the test ends them. */
     hold: () => {
       const open = new Map<string, (answer: string) => void>();

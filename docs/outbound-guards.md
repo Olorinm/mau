@@ -109,5 +109,5 @@ A message to a linked partner needs explicit text, an attachment or forwarded ow
 Build the matching Agent Kit packages, install them into Mau and the Claude Channel adapter, build the terminal bundles and run `npm run build:web`. Install ssh2 1.17 in the adapter's test environment and Playwright Chromium in Mau. The opt-in test starts temporary local Hosts, a loopback SSH server and a browser. A scripted local runtime calls the real partners tool and a scripted MCP client answers the installed terminal. No model credentials or deployment are needed.
 
 ```sh
-CLAUDE_CHANNEL_ROOT=../claude-channel TEST_MIB=256 npm test -- test/partner-files.test.ts
+CLAUDE_CHANNEL_ROOT=../claude-channel TEST_MIB=256 MAU_BROWSER_ENGINE=chromium npm run test:browser -- test/browser/partner-files.test.ts
 ```

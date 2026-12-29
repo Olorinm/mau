@@ -105,7 +105,7 @@ export const environmentOptionsSchema = z
     "A sandbox profile can offer up to four additional kernels.");
 type Profile = z.infer<typeof environmentOptionsSchema>["profiles"][number];
 export type EnvironmentProvider = Pick<ComponentProvider,
-  "create" | "list" | "info" | "resume" | "pause" | "destroy" | "setTimeout" | "httpEndpoint" | "exec" | "readFile" | "writeFile" |
+  "closeWorkloads" | "create" | "list" | "info" | "resume" | "pause" | "destroy" | "setTimeout" | "httpEndpoint" | "exec" | "readFile" | "writeFile" |
   "putModelCredential" | "getModelCredential" | "prepareCodexAuth">;
 export interface Environments {
   provider(id: string): EnvironmentProvider;
@@ -1333,7 +1333,7 @@ export class EnvironmentManager {
             (!allowStarting && current.phase !== "ready"))
           throw new WorkError("environment_not_ready", 409);
         // Reconnecting Router workers probe the Host after a refused pause. Only real work extends the idle window.
-        if (marksActivity && path !== "/v1/health" && path !== "/v1/runtimes/inspect") coordinator.activity.set(record.agentId, Date.now());
+        if (marksActivity && !path.startsWith("/v1/changes?") && path !== "/v1/health" && path !== "/v1/runtimes/inspect") coordinator.activity.set(record.agentId, Date.now());
         const headers = new Headers(endpoint.headers);
         new Headers(request.headers).forEach((v, k) => headers.set(k, v));
         const host = new ServiceHttp(endpoint.url, token);
@@ -1685,8 +1685,60 @@ export class EnvironmentManager {
     if (b?.phase !== "ready")
       throw new WorkError("environment_not_ready", 409);
   }
+  private readonly updates = new Set<string>();
+  /** Recover each ready physical Host once, before Router takes its first snapshot. */
+  async adoptNative() {
+    if (this.options.execution !== "native") return;
+    await Promise.all(this.store.entries<Binding>(collection).map(async ({ value: record }) => {
+      if (!record.ref || record.phase !== "ready") return;
+      try {
+        const provider = await this.provider(record);
+        await provider.httpEndpoint(record.ref.id, this.profile(record).port);
+        if ((await provider.info(record.ref.id)).hostUpdatePending) {
+          this.updates.add(record.agentId);
+          this.save({ ...record, hostRestartPending: true });
+        }
+      } catch {
+        // An unavailable Host must not take down unrelated partners. Normal worker retries remain enabled.
+        process.stderr.write(JSON.stringify({ event: "mau.native_host_unavailable", agentId: record.agentId }) + "\n");
+      }
+    }));
+  }
+  checkNativeUpdate(agentId?: string) {
+    if (this.closed || !this.updates.size) return;
+    const holder = agentId && (this.sharedBinding(agentId)?.sharedFrom ?? agentId);
+    for (const id of this.updates) {
+      if ((holder && holder !== id) || this.jobs.has(id)) continue;
+      const record = this.binding(id);
+      if (record?.phase !== "ready" || !record.ref) continue;
+      const ref = record.ref;
+      this.launch(record, async () => {
+        const provider = await this.provider(record);
+        if (!(await provider.info(ref.id)).hostUpdatePending) { this.updates.delete(id); return; }
+        const agents = [id, ...this.sharedBy(id)];
+        const runtimes = await Promise.all(agents.map(agent => this.service.runtime(agent)));
+        const busy = () => runtimes.some(runtime => runtime.work.list().length || runtime.store.runs.active() ||
+          runtime.extension?.communication?.ledger.dueInputs(1).length);
+        const idle = async () => (await this.http(id, record.operationId, false, { activity: false })
+          .request("/v1/health").catch(() => null))?.activeRuns === 0;
+        if (busy() || !await idle()) return;
+        // Freeze every sharer and recheck both sides. A claim can arrive during the health probe.
+        await this.withStoppedRuntimes(this.service.agent(id).owner, id, async () => {
+          if (!await idle() || busy()) return;
+          const profile = this.profile(record);
+          await provider.pause(ref.id);
+          await provider.resume(ref.id, profile.lifetimeSeconds);
+          await this.ready(record, profile, provider);
+          delete record.hostRestartPending;
+          this.save(record);
+          this.updates.delete(id);
+        }, async () => {});
+      }, "upkeep");
+    }
+  }
   private async maintain() {
     if (this.closed || this.controller.signal.aborted) return;
+    this.checkNativeUpdate();
     for (const { value: record } of this.store.entries<Binding>(collection)) {
       if (
         record.phase !== "ready" ||
@@ -1835,12 +1887,20 @@ export class EnvironmentManager {
     rmSync(join(this.directory, "agents", agentId), { recursive: true, force: true });
     for (const map of [this.activity, this.renewalFailures]) map.delete(agentId);
   }
-  async close() {
+  async close(mode: "restart" | "stop" = "stop") {
     this.closed = true;
     this.abortCoordinator();
     await Promise.allSettled(this.sshPreparing.values());
     await Promise.allSettled([...this.jobs.values()].map(job => job.promise));
-    this.store.releaseLease(this.lease);
-    this.store.close();
+    try {
+      if (this.options.execution === "native" && this.store.lease.current()?.owner === this.lease &&
+          (this.manager || lstatSync(this.options.configFile, { throwIfNoEntry: false })?.isFile())) {
+        const manager = await (this.manager ?? this.importManager());
+        await manager.provider("native").closeWorkloads?.(mode);
+      }
+    } finally {
+      this.store.releaseLease(this.lease);
+      this.store.close();
+    }
   }
 }

@@ -175,7 +175,9 @@ async function local({ options, note, signal }: Invocation, runtime: Runtime = s
     next: [...(prepared.profile ? [`mau partner create helper --profile ${prepared.profile}`] : []), 'mau chat send helper "hello"', "mau --help", "mau deploy --hostname HOSTNAME --owner-email EMAIL"],
     stop: prepared.native ? "Interrupt this command (Ctrl-C). Native Host processes stop; sessions and workspaces are kept." : "Interrupt this command (Ctrl-C). Partner environments stay as they are: containers keep their files." }, null, 2) + "\n");
   const code = await exited;
-  // An idle, explicitly requested restart returns this code only after the server closes its stores.
+  // An authenticated restart returns this code only after the server releases its stores.
+  // launchd KeepAlive starts the new supervisor. A detached installation re-execs current below.
+  if (!signal.aborted && code === 75 && launchAgent) return;
   if (!signal.aborted && code === 75 && prefix && !launchAgent) {
     const next = spawn(join(prefix, "current/bin/mau"), ["local", "--mode", "native", "--port", String(prepared.port), "--dir", prepared.path],
       { cwd: join(prefix, "current"), env: runtime.env, detached: true, stdio: ["ignore", "ignore", "inherit"] });
