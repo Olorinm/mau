@@ -894,11 +894,13 @@ export class EnvironmentManager {
     if (!current || current.operationId !== record.operationId) throw new WorkError("environment_binding_changed", 409);
     return current;
   }
-  private async resumeHost(record: Binding, profile: Profile, provider: EnvironmentProvider, managed: GatewayCredentials, id: string) {
+  private async resumeHost(record: Binding, profile: Profile, provider: EnvironmentProvider, managed: GatewayCredentials, id: string, explicit = false) {
     const selection = admitted(profile, managed);
     const options = record.managedProfileKeys && !selection.modelCredentials ? { ...selection, modelCredentials: {} } : selection;
-    if ((await provider.resume(id, profile.lifetimeSeconds, options)).state !== "running")
-      throw new WorkError("environment_resume_pending", 409);
+    const info = await provider.resume(id, profile.lifetimeSeconds,
+      this.options.execution === "native" ? { ...options, repairUnhealthyHost: explicit } : options);
+    if (info.state !== "running") throw new WorkError("environment_resume_pending", 409);
+    if (info.hostUpdatePending) this.registerNativeUpdate(record);
   }
   private async ensureHostConfiguration(owner: string, record: Binding, profile: Profile, provider: EnvironmentProvider,
     managed: GatewayCredentials, id: string, stopWorkers: boolean) {
@@ -1317,10 +1319,7 @@ export class EnvironmentManager {
           throw new WorkError("environment_not_ready", 409);
         const profile = coordinator.profile(record),
           provider = await coordinator.provider(record);
-        const endpoint = await provider.httpEndpoint(
-          record.ref.id,
-          profile.port,
-        );
+        const endpoint = await coordinator.endpoint(record, provider, profile.port);
         const file = await open(coordinator.token(record), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
         let token: string;
         try {
@@ -1380,10 +1379,10 @@ export class EnvironmentManager {
    * must not wake it. Partners in one environment are listed separately and name the same operation; each names the
    * runtime it runs on.
    */
-  readyBindings() {
-    return this.store.entries<Binding>(collection).map(({ value }) => value)
-      .filter((record) => record.phase === "ready" && record.ref)
-      .flatMap((record) => [record.agentId, ...this.sharedBy(record.agentId)].flatMap((agentId) => {
+  readyBindings(only?: string) {
+    const records = only ? [this.binding(this.sharedFrom(only) ?? only)] : this.store.entries<Binding>(collection).map(({ value }) => value);
+    return records.filter((record): record is Binding => record?.phase === "ready" && !!record.ref)
+      .flatMap((record) => (only ? [only] : [record.agentId, ...this.sharedBy(record.agentId)]).flatMap((agentId) => {
         const runtime = this.runtime(agentId);
         return runtime ? [{ agentId, operationId: record.operationId, kernel: runtime.kernel, runtimeId: runtime.runtimeId }] : [];
       }));
@@ -1510,7 +1509,7 @@ export class EnvironmentManager {
     const lease = await this.acquireSsh(owner, agentId);
     try {
       const provider = await this.provider(lease.record);
-      const endpoint = await provider.httpEndpoint(lease.record.ref!.id, lease.port);
+      const endpoint = await this.endpoint(lease.record, provider, lease.port);
       const token = readFileSync(join(this.directory, "agents", agentId, "ssh-token"), "utf8");
       return { url: new URL("/ssh", endpoint.url), headers: { ...endpoint.headers,
         Authorization: "Bearer " + token, "X-Mau-Ssh-Key": keyId }, release: lease.release };
@@ -1537,7 +1536,7 @@ export class EnvironmentManager {
     if (record.phase === "deleted")
       throw new WorkError("environment_deleted_create_new_agent", 409);
     if (action === "destroy") this.assertUnshared(agentId);
-    this.launch(record, () => this.lifecycle(owner, record, action), action === "destroy" ? "retirement" : "operation");
+    this.launch(record, () => this.lifecycle(owner, record, action, action === "resume"), action === "destroy" ? "retirement" : "operation");
     return this.view(record);
   }
   /**
@@ -1558,6 +1557,7 @@ export class EnvironmentManager {
     owner: string,
     record: Binding,
     action: "resume" | "pause" | "destroy" | "reconcile" | "sleep",
+    explicitResume = false,
   ) {
     const agentId = record.agentId;
     if (action === "pause" && record.phase === "sleeping") {
@@ -1649,7 +1649,7 @@ export class EnvironmentManager {
     delete record.error;
     this.save(record);
     const managed = await syncGatewayCredentials(provider, profile);
-    await this.resumeHost(record, profile, provider, managed, id);
+    await this.resumeHost(record, profile, provider, managed, id, explicitResume);
     const config = this.configuration.configuration(
       this.service.agent(agentId),
     );
@@ -1686,6 +1686,24 @@ export class EnvironmentManager {
       throw new WorkError("environment_not_ready", 409);
   }
   private readonly updates = new Set<string>();
+  private registerNativeUpdate(record: Binding) {
+    if (this.options.execution !== "native" || this.closed || this.updates.has(record.agentId)) return;
+    const current = this.binding(record.agentId);
+    if (!current?.ref || current.operationId !== record.operationId || current.ref.id !== record.ref?.id) return;
+    if (!current.hostRestartPending) this.save({ ...current, hostRestartPending: true });
+    this.updates.add(record.agentId);
+  }
+  /** A worker or an observer may be the first successful adopter after startup failed. */
+  private async endpoint(record: Binding, provider: EnvironmentProvider, port: number) {
+    const id = record.ref!.id;
+    const endpoint = await provider.httpEndpoint(id, port);
+    if (this.options.execution === "native" && !this.updates.has(record.agentId)) {
+      // New native providers include the flag on the endpoint, avoiding another info read on the hot path.
+      const pending = "hostUpdatePending" in endpoint ? endpoint.hostUpdatePending : (await provider.info(id)).hostUpdatePending;
+      if (pending) this.registerNativeUpdate(record);
+    }
+    return endpoint;
+  }
   /** Recover each ready physical Host once, before Router takes its first snapshot. */
   async adoptNative() {
     if (this.options.execution !== "native") return;
@@ -1693,11 +1711,7 @@ export class EnvironmentManager {
       if (!record.ref || record.phase !== "ready") return;
       try {
         const provider = await this.provider(record);
-        await provider.httpEndpoint(record.ref.id, this.profile(record).port);
-        if ((await provider.info(record.ref.id)).hostUpdatePending) {
-          this.updates.add(record.agentId);
-          this.save({ ...record, hostRestartPending: true });
-        }
+        await this.endpoint(record, provider, this.profile(record).port);
       } catch {
         // An unavailable Host must not take down unrelated partners. Normal worker retries remain enabled.
         process.stderr.write(JSON.stringify({ event: "mau.native_host_unavailable", agentId: record.agentId }) + "\n");
@@ -1727,7 +1741,7 @@ export class EnvironmentManager {
           if (!await idle() || busy()) return;
           const profile = this.profile(record);
           await provider.pause(ref.id);
-          await provider.resume(ref.id, profile.lifetimeSeconds);
+          await provider.resume(ref.id, profile.lifetimeSeconds, { repairUnhealthyHost: false });
           await this.ready(record, profile, provider);
           delete record.hostRestartPending;
           this.save(record);

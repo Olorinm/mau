@@ -248,3 +248,25 @@ it("limits metadata, authenticates only the API fallback and forbids insecure re
   await expect(getRelease(redirect,manifestURL,AbortSignal.timeout(500))).rejects.toThrow("insecure_release_url");
   expect(redirect).toHaveBeenCalledOnce();
 });
+
+it("publishes either verified track independently and preserves the previous track on failure", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "mau-manifest-tracks-"));
+  cleanup.push(() => rmSync(cwd, { recursive: true, force: true }));
+  const script = join(process.cwd(), "scripts/release-manifest.mjs");
+  const track = (version: string) => ({ version, platforms: Object.fromEntries(platforms.map(platform =>
+    [platform, { file: filename(platform), sha256: "a".repeat(64) }])) });
+  const old = { v: 1, generatedAt: new Date().toISOString(), stable: track("1.0.0"), preview: track("1.1.0-beta.1") };
+  writeFileSync(join(cwd, "previous.json"), JSON.stringify(old));
+  const publish = (stable: string, preview: string, first = false) => {
+    execFileSync(process.execPath, [script, "merge", ...(first ? [] : ["previous.json"])],
+      { cwd, env: { STABLE: stable, PREVIEW: preview }, stdio: "pipe" });
+    return parseManifest(JSON.parse(readFileSync(join(cwd, "manifest.json"), "utf8")));
+  };
+  const stable = track("2.0.0"), preview = track("2.1.0-beta.2");
+  expect(publish(JSON.stringify(stable), "")).toMatchObject({ stable, preview: old.preview });
+  expect(publish("", JSON.stringify(preview))).toMatchObject({ stable: old.stable, preview });
+  expect(publish("", JSON.stringify(preview), true)).toMatchObject({ stable: null, preview });
+  expect(publish("null", JSON.stringify(preview))).toMatchObject({ stable: null, preview });
+  expect(() => publish("", "")).toThrow();
+  expect(() => publish(JSON.stringify(preview), "")).toThrow();
+});

@@ -13,7 +13,7 @@ export interface NativeRelayHost {
 interface NativeRelayPort {
   beforePoll?(): Promise<void> | undefined;
   erased?(owner: string, agent: string, session: string): boolean;
-  partners(): NativeRelayPartner[];
+  partners(agentId?: string): NativeRelayPartner[];
   host(partner: NativeRelayPartner): NativeRelayHost;
   sessions(owner: string, agentId: string): Promise<WorkSessions>;
   /** Public Router session for a Host session, known after its first completed owner turn. */
@@ -47,17 +47,23 @@ export class NativeRelay {
     this.clock = options.clock ?? Date.now;
   }
   start(intervalMs = this.options.intervalMs ?? 2000) { this.loop.start(intervalMs); }
-  wake() { this.loop.wake(); }
+  private readonly changed = new Set<string>();
+  wake(agentId: string) { this.changed.add(agentId); this.loop.wake(); }
   tick() { return this.loop.tick(); }
   async close() { this.closed = true; await this.loop.close(); }
   private readonly aliases = new Set<string>();
   aliasChanged(agentId: string) {
     this.aliases.add(agentId);
-    this.wake();
+    this.wake(agentId);
   }
   private async run(sweep: boolean) {
+    // Take hints before any await. Changes arriving while polling belong to the next pass.
+    const targets = sweep ? undefined : new Set(this.changed);
+    this.changed.clear();
     await this.port.beforePoll?.();
-    const partners = this.port.partners();
+    const partners = targets
+      ? [...targets].flatMap(id => this.port.partners(id).filter(p => p.agentId === id))
+      : this.port.partners();
     for (const partner of partners) {
       if (this.closed) return;
       // Sleeping or unreachable environments are retried next tick; stale activity never keeps them awake.
@@ -66,8 +72,8 @@ export class NativeRelay {
       try { await this.poll(partner, sweep || changed); } catch { this.live.delete(partner.agentId); }
       this.keepAlive(partner.agentId);
     }
-    for (const id of this.live.keys()) if (!partners.some(e => e.agentId === id)) this.live.delete(id);
-    await this.drain(sweep);
+    for (const id of targets ?? this.live.keys()) if (!partners.some(e => e.agentId === id)) this.live.delete(id);
+    await this.drain(targets);
   }
   private state(agentId: string) {
     let live = this.live.get(agentId);
@@ -76,7 +82,7 @@ export class NativeRelay {
   }
   private async poll(partner: NativeRelayPartner, retry: boolean) {
     const host = this.port.host(partner), key = partner.agentId;
-    const saved = this.store.get<{ epoch: string; cursor: number }>("native_relay_cursors", key);
+    let saved = this.store.get<{ epoch: string; cursor: number }>("native_relay_cursors", key);
     let current: z.infer<typeof page>;
     try { current = page.parse(await host.nativeEvents(partner.runtimeId, saved?.cursor ?? 0, 200, saved?.epoch)); }
     catch (error) {
@@ -95,10 +101,12 @@ export class NativeRelay {
         const unresolved = await this.observe(partner, event, replaying);
         if (unresolved) pending.push({ ...partner, epoch: current.epoch, sequence, ...unresolved });
       }
-      this.store.transaction(() => {
+      const advanced = current.cursor !== saved?.cursor || current.epoch !== saved?.epoch;
+      if (advanced || pending.length) this.store.transaction(() => {
         for (const entry of pending) this.store.insert("native_relay_pending", JSON.stringify([key, entry.operationId, entry.epoch, entry.sequence]), entry);
-        this.store.set("native_relay_cursors", key, { epoch: current.epoch, cursor: current.cursor });
+        if (advanced) this.store.set("native_relay_cursors", key, { epoch: current.epoch, cursor: current.cursor });
       });
+      saved = { epoch: current.epoch, cursor: current.cursor };
       if (!current.hasMore || pages >= 20 || this.closed) break;
       current = page.parse(await host.nativeEvents(partner.runtimeId, current.cursor, 200, current.epoch));
     }
@@ -199,15 +207,16 @@ export class NativeRelay {
   }
   private valid(turn: Turn) {
     return !this.closed && !this.port.erased?.(turn.owner, turn.agentId, turn.sessionId) &&
-      this.port.partners().some(e => e.agentId === turn.agentId && e.owner === turn.owner && (!turn.operationId || e.operationId === turn.operationId));
+      this.port.partners(turn.agentId).some(e => e.agentId === turn.agentId && e.owner === turn.owner && (!turn.operationId || e.operationId === turn.operationId));
   }
-  private async drain(sweep: boolean) {
+  private async drain(targets?: Set<string>) {
     for (const { id, value: turn } of this.store.entriesByStatus<Turn>("native_relay_turns", ["queued"])) {
       if (this.closed) return;
+      if (targets && (!targets.has(turn.agentId) || turn.attempts)) continue;
       try {
         if (!turn.text) { this.store.set("native_relay_turns", id, { ...turn, status: "empty" }); continue; }
-        const partner = this.port.partners().find(e => e.agentId === turn.agentId);
-        if (!partner || (!sweep && turn.attempts)) continue;
+        const partner = this.port.partners(turn.agentId).find(e => e.agentId === turn.agentId);
+        if (!partner) continue;
         if (partner.owner !== turn.owner || (turn.operationId && turn.operationId !== partner.operationId)
             || this.port.erased?.(turn.owner, turn.agentId, turn.sessionId)) {
           this.store.delete("native_relay_turns", id);

@@ -242,3 +242,31 @@ it("rechecks a missing native binding when the first owner turn settles, without
   expect(f.deliver).toHaveBeenCalledExactlyOnceWith({ eventId: "wake-external", targetSessionId: "c-main", text: "Late alias" });
   expect(f.store.entries("native_relay_pending")).toHaveLength(0);
 });
+
+it("coalesces runtime hints for one partner, never rewrites an unchanged cursor and still sweeps", async () => {
+  const store = new DurableStore(":memory:", "targeted");
+  cleanup.push(() => store.close());
+  const partners = Array.from({ length: 6 }, (_, i) => ({ ...partner, agentId: "agent-" + i, runtimeId: "r-" + i }));
+  const list = vi.fn((id?: string) => partners.filter(p => !id || p.agentId === id));
+  const events = vi.fn(async (_runtime: string) => ({ epoch: "same", cursor: 10, events: [], hasMore: false }));
+  const relay = new NativeRelay(store, {
+    partners: list, host: () => ({ nativeEvents: events } as unknown as NativeRelayHost),
+    sessions: async () => { throw Error("no active work"); }, publicSession: () => undefined, touch: vi.fn(),
+  });
+  cleanup.push(() => relay.close());
+  relay.start(60_000);
+  await relay.tick();
+  expect(events).toHaveBeenCalledTimes(6);
+  events.mockClear();
+  list.mockClear();
+  const write = vi.spyOn(store, "set"), transaction = vi.spyOn(store, "transaction");
+  for (let i = 0; i < 300; i++) relay.wake("agent-3");
+  await relay.tick();
+  expect(list.mock.calls).toEqual([["agent-3"]]);
+  expect(events.mock.calls).toEqual([["r-3", 10, 200, "same"]]);
+  expect(write).not.toHaveBeenCalled();
+  expect(transaction).not.toHaveBeenCalled();
+  await relay.tick();
+  expect(events).toHaveBeenCalledTimes(7);
+  expect(write).not.toHaveBeenCalled();
+});

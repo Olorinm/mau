@@ -10,18 +10,23 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  propose:
+  # Resolve checksums independently too. A broken download on one track cannot block the other.
+  stable:
     if: github.event.release.tag_name != 'manifest'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TRACK: stable
     outputs:
-      manifest: ${{ steps.resolve.outputs.manifest }}
-      tags: ${{ steps.resolve.outputs.tags }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      candidate: ${{ steps.resolve.outputs.candidate }}
+    steps: &verify-track
+      - &checkout-main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      - &setup-node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: 24.22.2
       - id: resolve
@@ -29,50 +34,56 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api --paginate --slurp 'repos/{owner}/{repo}/releases?per_page=100' | node scripts/release-manifest.mjs
-          echo "manifest=$(jq -c . manifest.json)" >> "$GITHUB_OUTPUT"
-          echo "tags=$(jq -c '[.stable,.preview] | map(select(. != null) | "v" + .version)' manifest.json)" >> "$GITHUB_OUTPUT"
+          gh api --paginate --slurp 'repos/{owner}/{repo}/releases?per_page=100' | node scripts/release-manifest.mjs "$TRACK"
+          echo "candidate=$(jq -c --arg key "$TRACK" '.[$key]' manifest.json)" >> "$GITHUB_OUTPUT"
+          echo "tag=$(jq -r --arg key "$TRACK" '.[$key] | select(. != null) | "v" + .version' manifest.json)" >> "$GITHUB_OUTPUT"
+      - if: steps.resolve.outputs.tag != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: refs/tags/${{ steps.resolve.outputs.tag }}
+          persist-credentials: false
+      - if: steps.resolve.outputs.tag != ''
+        run: |
+          set -euo pipefail
+          npm install --global npm@11.16.0
+          node scripts/bootstrap.mjs
+          npm exec -- vitest run self-update.test.ts bootstrap.test.ts
+          npm run verify:cli
 
-  # Validate the exact tracks about to be offered. This workflow runs after publication.
-  verify:
-    needs: propose
-    if: needs.propose.outputs.tags != '[]'
+  preview:
+    if: github.event.release.tag_name != 'manifest'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        tag: ${{ fromJSON(needs.propose.outputs.tags) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: refs/tags/${{ matrix.tag }}
-          persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: 24.22.2
-      - run: npm install --global npm@11.16.0
-      - run: node scripts/bootstrap.mjs
-      - run: npm exec -- vitest run self-update.test.ts bootstrap.test.ts
-      - run: npm run verify:cli
+    env:
+      TRACK: preview
+    outputs:
+      candidate: ${{ steps.resolve.outputs.candidate }}
+    steps: *verify-track
 
   manifest:
-    needs: [propose, verify]
-    if: always() && !cancelled() && needs.propose.result == 'success' && (needs.verify.result == 'success' || needs.propose.outputs.tags == '[]')
+    needs: [stable, preview]
+    if: always() && !cancelled() && (needs.stable.result == 'success' || needs.preview.result == 'success')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - name: Replace the verified static asset
+      - *checkout-main
+      - *setup-node
+      - name: Publish verified tracks and retain the last version of any failed track
         env:
-          MANIFEST: ${{ needs.propose.outputs.manifest }}
+          STABLE: ${{ needs.stable.result == 'success' && needs.stable.outputs.candidate || '' }}
+          PREVIEW: ${{ needs.preview.result == 'success' && needs.preview.outputs.candidate || '' }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          printf '%s\n' "$MANIFEST" > manifest.json
-          if gh release view manifest >/dev/null 2>&1; then
+          # Do not treat an API or download error as a first publication.
+          existing=$(gh api --paginate 'repos/{owner}/{repo}/releases?per_page=100' --jq '.[] | select(.tag_name == "manifest") | .id')
+          if [[ -n "$existing" ]]; then
+            gh release download manifest --pattern manifest.json --output "$RUNNER_TEMP/previous.json"
+            node scripts/release-manifest.mjs merge "$RUNNER_TEMP/previous.json"
             gh release upload manifest manifest.json --clobber
           else
+            node scripts/release-manifest.mjs merge
             gh release create manifest --prerelease --latest=false --title 'Mau update manifest' --notes 'Rolling metadata for Mau updates.' manifest.json
           fi

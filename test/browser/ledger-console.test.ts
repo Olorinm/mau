@@ -383,3 +383,39 @@ it("a running reply keeps one working line below its content and never blanks wh
   await see(reply.locator("pre.thread-activity-row-full-detail")).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+it("with an edge login uploads without a bearer and shows inline images from their same-origin URL", async () => {
+  const f = await partnersFixture(cleanup, { webRoot });
+  f.respond(async () => "收到");
+  const jwt = f.access.jwt();
+  const me = await (await fetch(f.base + "/_agent-router/v1/web/me", { headers: { "cf-access-jwt-assertion": jwt } })).json() as { auth?: { via?: string } };
+  expect(me.auth?.via).toBe("edge");
+  const instance = session(cleanup);
+  // Cloudflare adds the JWT to every request behind Access; the console itself sends no token.
+  const browser = await instance.newContext({ locale: "zh-CN", reducedMotion: "reduce", viewport: { width: 1200, height: 900 },
+    extraHTTPHeaders: { "cf-access-jwt-assertion": jwt } });
+  const page = await browser.newPage();
+  const errors: string[] = [], authorization: string[] = [], uploads: number[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("request", (request) => { const value = request.headers()["authorization"]; if (value) authorization.push(value); });
+  page.on("response", (response) => { if (response.request().method() === "POST" && new URL(response.url()).pathname === "/_agent-router/v1/web/attachments") uploads.push(response.status()); });
+  await page.goto(f.base);
+  await page.getByRole("button", { name: "对话", exact: true }).click();
+  // The partner is in the header row before any chat exists; a click opens the DM.
+  await page.locator(`.mau-roster-row[data-chat-key="agent:${f.agent.id}"]`).click();
+  const composer = page.getByPlaceholder("发送消息…");
+  await see(composer).toBeEnabled();
+  // A text/plain upload passes Router's edge CSRF guard because it carries X-File-Name (ADR 0005 attachments note 13).
+  await page.locator("input[type=file]").setInputFiles([{ name: "图.png", mimeType: "image/png", buffer: png },
+    { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("备忘") }]);
+  await see(page.locator(".room-composer").getByText(/notes\.txt\s*6 B/)).toBeVisible();
+  expect(uploads).toEqual([201, 201]);
+  await composer.fill("边缘登录的附件");
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  const image = page.locator(".mau-attachment-image img[alt='图.png']").first();
+  await see(image).toBeVisible();
+  await see.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(2);
+  expect(await image.getAttribute("src")).toMatch(/^\/_agent-router\/v1\/web\/attachments\/at_/);
+  expect(authorization).toEqual([]);
+  expect(errors).toEqual([]);
+});

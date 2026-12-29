@@ -283,3 +283,106 @@ it("opens settings as a deep-linkable modal with messaging channels and connecto
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(errors).toEqual([]);
 }, 90_000);
+
+it("connects Gmail after consent, returns to its page, edits permissions and gates uncertain disconnects", async () => {
+  const f = await mauFixture(cleanup, { webRoot });
+  const { page, errors } = await browser(f);
+  let state = "authorization_required", failed = false, legacy = true;
+  const mutations: Array<[string, unknown]> = [];
+  const operation = (id: string, labelZh: string, risk: string, setting: string, extra = {}) =>
+    ({ id, label: id, labelZh, risk, setting, default: setting, available: true, ...extra });
+  let send = "ask";
+  const policy = () => ({ groups: [
+    { id: "read", label: "Read", labelZh: "读取权限", operations: [operation("gmail.read", "阅读邮件", "read", "allow")] },
+    { id: "write", label: "Write", labelZh: "写入和删除权限", operations: [operation("gmail.send", "发邮件", "write", send),
+      operation("gmail.labels.write", "管理标签", "write", "ask", { available: false, unavailableReason: "scope_required", grantable: true })] },
+  ], background: [operation("gmail.sync", "后台同步", "read", "deny", { available: false, unavailableReason: "not_supported", grantable: false })] });
+  // The provider callback completes the authorization before it lands back on the console.
+  await page.route("https://accounts.google.com/**", route => {
+    state = "connected";
+    // WebKit cannot fulfill synthetic 302 responses. Navigate from the stub consent page.
+    return route.fulfill({ contentType: "text/html",
+      body: `<script>location.replace(${JSON.stringify(f.base + "/?view=connectors&oauth=connected")})</script>` });
+  });
+  await page.route("**/_mau/v1/connector-accounts**", async route => {
+    const request = route.request(), path = new URL(request.url()).pathname;
+    if (path.endsWith("/connector-accounts")) return route.fulfill({ json: { configured: true, data: [
+      { id: "work-gmail", kind: "google", label: "Gmail", state, verification: "none", scopes: [], assignedAgents: [f.agent.id], permission: "read-only",
+        ...(state === "connected" ? { account: { email: "alice@example.test" } } : {}) },
+      { id: "work-calendar", kind: "google", label: "Google 日历", state: "needs_setup", verification: "none", scopes: [] }] } });
+    if (path.endsWith("/policy") && request.method() === "GET") return legacy ? route.fulfill({ status: 404, json: { error: "not_found" } }) : route.fulfill({ json: policy() });
+    const action = path.endsWith("/policy") ? "policy" : path.endsWith("/policy/reset") ? "reset" : path.split("/").at(-1)!;
+    mutations.push([action, request.postDataJSON()]);
+    if (action === "policy") { send = request.postDataJSON().settings["gmail.send"]; return route.fulfill({ json: policy() }); }
+    if (action === "reset") { send = "ask"; return route.fulfill({ json: policy() }); }
+    if (action === "connect" && request.postDataJSON().operations) return route.fulfill({ status: 400, json: { error: "invalid_request" } });
+    if (action === "connect") return route.fulfill({ json: { state, verification: "none", scopes: [], authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=fixture" } });
+    if (action === "disconnect" && !failed) { failed = true; return route.fulfill({ status: 409, json: { error: "connector_action_unknown" } }); }
+    state = action === "disconnect" ? "disconnected" : "connected";
+    return route.fulfill({ json: { state, verification: state === "connected" ? "oauth" : "none", scopes: state === "connected" ? ["gmail.readonly"] : [] } });
+  });
+  await page.reload();
+  await page.getByRole("button", { name: "我", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "设置" });
+  await settings.getByRole("button", { name: "连接器", exact: true }).click();
+  // Coming-soon apps are hidden; there are no featured cards, and each row shows its status.
+  await see(settings.getByRole("button", { name: "Google 日历", exact: true })).toHaveCount(0);
+  await see(settings.getByRole("heading", { name: "精选" })).toHaveCount(0);
+  await see(settings.locator(".agent-status-line").first()).toBeVisible();
+  // Unsupported policies expose no controls or manual retry prompt.
+  await settings.getByRole("button", { name: "Gmail", exact: true }).click();
+  await see(settings.getByRole("heading", { name: "Gmail" })).toBeVisible();
+  await see(page).toHaveURL(/#\/settings\/connectors\/gmail$/);
+  await see(settings.getByText(/无法读取权限设置|重试/)).toHaveCount(0);
+  await see(settings.getByRole("combobox")).toHaveCount(0);
+  await see(settings.getByRole("button", { name: "重置为默认" })).toHaveCount(0);
+  await settings.getByRole("button", { name: "所有连接器" }).click();
+  legacy = false;
+  await settings.getByRole("button", { name: "连接", exact: true }).click();
+  const consent = page.getByRole("dialog", { name: "Gmail" });
+  await see(consent).not.toContainText("不会进入伙伴的沙箱");
+  await see(consent).toContainText("尚未收到权限清单");
+  await see(consent).toContainText("写入操作按你的设置请求批准");
+  await see(consent.getByRole("link", { name: "隐私政策" })).toHaveAttribute("href", "https://www.openmau.com/privacy.html");
+  await consent.getByRole("button", { name: "取消", exact: true }).click();
+  expect(mutations).toEqual([]);
+  await settings.getByRole("button", { name: "连接", exact: true }).click();
+  await page.getByRole("dialog", { name: "Gmail" }).getByRole("button", { name: "继续", exact: true }).click();
+  // The OAuth callback lands on /?view=connectors&oauth=connected and reopens the page the owner started from.
+  await see(page.getByText("授权完成，连接器已连接", { exact: true })).toBeVisible();
+  await see(page).toHaveURL(f.base + "/#/settings/connectors/gmail");
+  const detail = page.getByRole("dialog", { name: "设置" });
+  // Checked automatically on open; no "check connection" button.
+  await see(detail.getByText("alice@example.test")).toBeVisible();
+  await see(detail.getByRole("button", { name: "检查连接" })).toHaveCount(0);
+  expect(mutations.map(([action]) => action)).toEqual(["connect", "check"]);
+  await see(detail.getByRole("combobox", { name: "发邮件" })).toHaveText(/请求/);
+  await see(detail.getByText("在定时任务和委派工作中，设为「请求」的操作会被拒绝。")).toBeVisible();
+  await see(detail.getByText("后台同步")).toBeVisible();
+  await detail.getByRole("combobox", { name: "发邮件" }).click();
+  await page.getByRole("option", { name: "允许", exact: true }).click();
+  const allow = page.getByRole("dialog", { name: "允许「发邮件」？" });
+  await see(allow).toContainText("以后伙伴执行此操作不会再询问你。");
+  await allow.getByRole("button", { name: "允许", exact: true }).click();
+  await see(detail.getByRole("combobox", { name: "发邮件" })).toHaveText(/允许/);
+  expect(mutations.at(-1)).toEqual(["policy", { settings: { "gmail.send": "allow" } }]);
+  await detail.getByRole("button", { name: "添加", exact: true }).click();
+  await see(page.getByText("暂时无法添加这项权限。")).toBeVisible();
+  expect(mutations.at(-1)).toEqual(["connect", { operations: ["gmail.labels.write"] }]);
+  await detail.getByRole("button", { name: "重置为默认" }).click();
+  await page.getByRole("dialog", { name: "重置为默认权限？" }).getByRole("button", { name: "重置", exact: true }).click();
+  await see(detail.getByRole("combobox", { name: "发邮件" })).toHaveText(/请求/);
+  // An unconfirmed disconnect must be checked before anything else; nothing is retried automatically.
+  await detail.getByRole("button", { name: "断开", exact: true }).click();
+  await page.getByRole("dialog", { name: "断开Gmail？" }).getByRole("button", { name: "断开", exact: true }).click();
+  await see(detail.getByText("无法确认连接状态")).toBeVisible();
+  await see(detail.getByRole("button", { name: "断开", exact: true })).toHaveCount(0);
+  await detail.getByRole("button", { name: "重新检查" }).click();
+  await detail.getByRole("button", { name: "断开", exact: true }).click();
+  await page.getByRole("dialog", { name: "断开Gmail？" }).getByRole("button", { name: "断开", exact: true }).click();
+  await see(detail.getByRole("button", { name: "连接Gmail" })).toBeVisible();
+  expect(mutations.map(([action]) => action)).toEqual(["connect", "check", "policy", "connect", "reset", "disconnect", "check", "disconnect"]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  expect(errors).toEqual([]);
+});

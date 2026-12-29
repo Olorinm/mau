@@ -78,29 +78,48 @@ it("keeps editing focus inside the control on " + engine.name(), async () => {
   expect(errors).toEqual([]);
 });
 
+// Mount the tall owner message before emitting a delta. Otherwise the first scroll gesture
+// can coincide with the initial transcript, fonts and disclosure taking their final heights.
+async function streamingChat(f: PartnersFixture, id: string) {
+  const { page, errors } = await browser(f);
+  await openChat(page, f, id);
+  const stream = page.locator(".room-message-stream");
+  const previous = stream.locator(".from-user .room-chat-bubble");
+  const reply = stream.locator(".from-agent .room-chat-bubble");
+  const gap = () => stream.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+  const atEnd = async () => {
+    await stream.evaluate(async el => {
+      await document.fonts.ready;
+      await Promise.all([...el.querySelectorAll(".room-chat-message")].flatMap(row =>
+        row.getAnimations().map(animation => animation.finished.catch(() => undefined))));
+      await new Promise(requestAnimationFrame);
+    });
+    await expect.poll(gap).toBe(0);
+  };
+  await see(previous).toBeVisible();
+  await expect.poll(() => stream.evaluate(el => el.scrollTop)).toBeGreaterThan(100);
+  await atEnd();
+  return { page, errors, stream, previous, reply, gap, atEnd };
+}
+
 for (const text of ["开始核对。", "多行正文，核对字幕和画面中的品名与价格。".repeat(10)]) {
   it("keeps streamed text visible through a tool step (" + text.length + ") on " + engine.name(), async () => {
     const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id, end = f.hold();
     await f.say(id, "核对字幕和画面。\n".repeat(40));
     const turn = await f.turnOf(id), runId = turn.runId, { events } = f.runs.get(runId)!;
     const tool = (callId: string) => ({ runId, type: "tool.started", callId, tool: "search", input: {} });
-    events.push(tool("first"), { runId, type: "assistant.delta", itemId: "report", text });
-    const { page, errors } = await browser(f);
-    await openChat(page, f, id);
-    const stream = page.locator(".room-message-stream");
-    const reply = stream.locator(".from-agent .room-chat-bubble");
+    const { errors, stream, previous, reply, atEnd } = await streamingChat(f, id);
     const toggle = stream.locator(".og-disclosure--room-run > .og-disclosure-row > .og-disclosure-toggle");
-    await see(reply).toHaveText(text);
-    const previous = stream.locator(".from-user .room-chat-bubble");
     const top = () => previous.evaluate(el => el.getBoundingClientRect().top);
-    await expect.poll(() => stream.evaluate(el => el.scrollTop)).toBeGreaterThan(100);
-    await stream.evaluate(() => document.fonts.ready.then(() => undefined));
-    await expect.poll(() => stream.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBe(0);
+    events.push(tool("first"), { runId, type: "assistant.delta", itemId: "report", text });
+    await see(reply).toHaveText(text);
+    await see(toggle).toBeVisible();
+    await atEnd();
     const before = await top();
     events.push(tool("second"));
     await see(toggle).toContainText("+1");
     await see(reply).toHaveText(text);
-    expect(await top()).toBeCloseTo(before, 0);
+    await expect.poll(top).toBeCloseTo(before, 0);
     await toggle.evaluate(el => (el as HTMLElement).click());
     await see(stream.getByText(text, { exact: true })).toHaveCount(1);
     await toggle.evaluate(el => (el as HTMLElement).click());
@@ -122,13 +141,10 @@ it("respects small scrolls and follows composer and dock resizes at the end on "
   const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id, end = f.hold();
   await f.say(id, "核对字幕和画面。\n".repeat(40));
   const turn = await f.turnOf(id);
+  const { page, errors, stream, reply, gap, atEnd } = await streamingChat(f, id);
   f.runs.get(turn.runId)!.events.push({ runId: turn.runId, type: "assistant.delta", text: "开始核对。" });
-  const { page, errors } = await browser(f);
-  await openChat(page, f, id);
-  const stream = page.locator(".room-message-stream");
-  await see(stream.locator(".from-agent .room-chat-bubble")).toHaveText("开始核对。");
-  await stream.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-  const gap = () => stream.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+  await see(reply).toHaveText("开始核对。");
+  await atEnd();
   const top = () => stream.evaluate(el => el.scrollTop);
   const dock = page.locator(".mau-question-dock");
   const grow = (size: number) => dock.evaluate((el, n) => {
@@ -170,15 +186,14 @@ it("leaves rubber banding alone and resumes following after growth on " + engine
   const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id, end = f.hold();
   await f.say(id, "查看画面。\n".repeat(40));
   const turn = await f.turnOf(id);
+  const { errors, stream, reply, atEnd } = await streamingChat(f, id);
   f.runs.get(turn.runId)!.events.push({ runId: turn.runId, type: "assistant.delta", text: "开始核对。" });
-  const { page, errors } = await browser(f);
-  await openChat(page, f, id);
-  const stream = page.locator(".room-message-stream");
-  await see(stream.locator(".from-agent .room-chat-bubble")).toHaveText("开始核对。");
-  await stream.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-  await expect.poll(() => stream.evaluate(el => el.scrollTop)).toBeGreaterThan(100);
+  await see(reply).toHaveText("开始核对。");
+  await atEnd();
   const result = await stream.evaluate(async el => {
     const settle = () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    // The real opening scroll must finish before we drive a synthetic overscroll and scrollend.
+    await settle();
     const start = el.scrollHeight - el.clientHeight, writes: number[] = [];
     let top = start;
     const scroll = (value: number) => { top = value; el.dispatchEvent(new Event("scroll")); };

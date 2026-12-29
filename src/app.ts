@@ -152,7 +152,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
       onRuntimeChange(event) {
         if (event.reason === "binding") completedTurns.binding(event.agentId);
         else if (event.reason === "terminal") completedTurns.wake();
-        if (event.reason === "binding" || event.reason === "terminal" || event.reason === "native") nativeRelay.wake();
+        if (event.reason === "binding" || event.reason === "terminal" || event.reason === "native") nativeRelay.wake(event.agentId);
         if (event.reason === "terminal") environments.checkNativeUpdate(event.agentId);
         if (event.reason !== "native") partners.wake();
         dependencies.router?.onRuntimeChange?.(event);
@@ -377,7 +377,7 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
   const nativeRelay = new NativeRelay(businessStore, {
     beforePoll: () => completedTurns.idle(),
     erased: (owner, agent, session) => history.erased(owner, agent, session),
-    partners: () => options.nativeWork.partnerTools ? environments.readyBindings().filter(b => kernelProfile(b.kernel).backgroundEvents).flatMap(b => {
+    partners: agentId => options.nativeWork.partnerTools ? environments.readyBindings(agentId).filter(b => kernelProfile(b.kernel).backgroundEvents).flatMap(b => {
       try { return [{ agentId: b.agentId, owner: router.service.agent(b.agentId).owner, operationId: b.operationId, runtimeId: b.runtimeId }]; }
       catch { return []; }
     }) : [],

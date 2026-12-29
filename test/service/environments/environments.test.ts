@@ -907,3 +907,21 @@ it("loads current per-kernel credentials into the restored Host before admitting
   expect(env("claude")).toBeUndefined(); expect(env("dsh")).toBeUndefined();
   expect(content("host.json")).not.toContain("private-"); expect(content("token")).toBe(token);
 }, 60_000);
+
+it("registers a pending Host upgrade when a later observer adopts after startup failed", async () => {
+  const f = await fixture();
+  await f.api(f.path, { profileId: "cloud" });
+  const { operationId } = await f.settled();
+  const env = f.mau.environments, previous = env.options.execution;
+  cleanup.push(() => { env.options.execution = previous; vi.restoreAllMocks(); });
+  env.options.execution = "native";
+  const endpoint = f.provider.httpEndpoint.bind(f.provider);
+  vi.spyOn(f.provider, "httpEndpoint").mockRejectedValueOnce(new Error("not accepting yet"))
+    .mockImplementation(async (id, port) => ({ ...await endpoint(id, port), hostUpdatePending: true }));
+  await env.adoptNative();
+  const internal = env as any;
+  expect(internal.updates.has(f.agent.id)).toBe(false);
+  await env.http(f.agent.id, operationId, false, { activity: false }).request("/v1/health");
+  expect(internal.updates.has(f.agent.id)).toBe(true);
+  expect(internal.binding(f.agent.id).hostRestartPending).toBe(true);
+});
