@@ -85,6 +85,8 @@ it.each([theme])(
       expect(Math.abs(widths[0]! - widths[1]!)).toBeLessThan(2);
       expect(errors).toEqual([]);
       if (process.env.MAU_SHOTS) await page.screenshot({ path: process.env.MAU_SHOTS + "/" + theme + ".png" });
+      const input = page.locator(".opengrove-question");
+      const example = await input.inputValue();
       if (mixed) {
         const leaderId = (await f.api("/onboarding")).data.leaderId;
         f.respond(async (turn) => {
@@ -92,20 +94,35 @@ it.each([theme])(
             await turn.call("partners", { message: { to: "工程师" } });
           return "ok";
         });
-        await page.locator(".opengrove-question").press("Enter");
+        const edited = example.replace("三个", "两个");
+        expect(edited).not.toEqual(example);
+        await input.fill(edited);
+        await input.press("Enter");
         await f.until(async () => (await f.api("/onboarding")).data.stage === "discuss", "guide");
         await page.getByText("预填 /discuss", { exact: true }).click();
         await see(page.locator(".rooms-command-prefix")).toHaveText("discuss");
         await see(page.locator(".opengrove-question")).toHaveValue(/^@顾问 @工程师 .*周末/s);
         expect(f.turns[0]!.text).toContain("partners.message");
+        expect(f.turns[0]!.text).toContain(edited);
       } else {
         await see(page.locator(".mau-guide-skip")).toHaveCount(0);
-        await page.locator(".opengrove-question").fill("你好");
-        await page.locator(".opengrove-question").press("Enter");
-        await see(page.locator(".mau-onb-qdock")).toHaveCount(0);
+        const sendOrdinary = async (text: string) => {
+          const index = f.turns.length;
+          await input.fill(text);
+          await input.press("Enter");
+          await expect.poll(() => f.turns[index]?.text).toBe(text);
+          await expect.poll(async () => (await f.api("/onboarding")).data.stage).toBe("done");
+          await see(page.locator(".mau-onb-qdock")).toHaveCount(0);
+        };
+        await sendOrdinary("你好");
         await page.goto(f.base + "/#/settings/general");
         await page.getByText("重新体验", {exact:true}).click();
         await see(page.getByText("先试哪一招？")).toBeVisible({timeout:15000});
+        await page.locator(".mau-onb-qdock").getByText("派活", { exact: true }).click();
+        await see(input).toHaveValue(example);
+        await input.clear();
+        // Even pasting back the same text must not restore a cleared delegation.
+        await sendOrdinary(example);
       }
       expect(errors).toEqual([]);
     } catch (e) {

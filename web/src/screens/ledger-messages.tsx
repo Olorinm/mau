@@ -65,6 +65,17 @@ type ThreadQuote = { who: string; text: string; eventId?: string; files?: Attach
 type ThreadBody = { text: string; key: string; attachments?: string[]; quote?: { by: string; text: string; eventId?: string } };
 const threadChat = (chatId: string) => !!partnerThreadChat(chatId);
 
+// A paste can be a small edit or a new request. Keep the handoff only while most
+// adjacent character pairs from the short example survive, including in unspaced text.
+function keepsGuideDraft(example: string, value: string) {
+  if (value.includes(example)) return true;
+  let kept = 0;
+  for (let i = 1; i < example.length; i++) {
+    if (value.includes(example.slice(i - 1, i + 1))) kept++;
+  }
+  return kept * 2 > example.length - 1;
+}
+
 type TimelineRow = ReturnType<typeof composeTimeline<React.ReactNode>>["rows"][number];
 type TranscriptProps = Omit<ComponentProps<typeof Conversation>, "messages"> & {
   rows: TimelineRow[];
@@ -794,7 +805,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
   const allEntries = [...agentEntries, ...groupEntries, ...otherEntries];
   const {guide,plan,refreshPlan,checking,apply,action,permission,single,openTerminal} = useTeam(session, agents.isSuccess && agents.data.length===0);
   const [kernelLogin,setKernelLogin] = useState<{kernel:KernelInfo;seat:string}>();
-  const delegateDraft = useRef<string | undefined>(undefined);
+  const delegateDraft = useRef<{ chatId: string; text: string } | undefined>(undefined);
   const announcedKernels = useRef(new Set<string>());
   useEffect(() => {
     for (const seat of plan?.seats ?? []) {
@@ -1621,7 +1632,12 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     enabled: Boolean((isThread || (current?.kind === "dm" && !current.readOnly)) && activeAgentId && drafts[activeChat?.chatId ?? ""]?.startsWith("/")),
     queryFn: () => mauApi(session.token).nativeCommands(activeAgentId!), retry: false, staleTime: 15_000,
   });
-  const clearDraft = (chatId: string) => { pastes.clear(chatId); setDrafts(values => ({ ...values, [chatId]: "" })); };
+  const editDraft = (chatId: string, value: string) => {
+    const example = delegateDraft.current;
+    if (example?.chatId === chatId && !keepsGuideDraft(example.text, value)) delegateDraft.current = undefined;
+    setDrafts(values => ({ ...values, [chatId]: value }));
+  };
+  const clearDraft = (chatId: string) => { pastes.clear(chatId); editDraft(chatId, ""); };
   // Picking an option edits the draft. Only an explicit submission invokes local controls.
   const localCommand = (name: string, description: string, action: (args: string) => void) => ({
     id: name, name, description,
@@ -1703,7 +1719,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
     const quote = quoted?.chatId === chatId ? quoted : undefined;
     const steerTurnId = newTurn || quote ? undefined : steerableTurn?.turnId;
     if (!steerTurnId && !isThread && guide?.stage === "welcome" && currentAgent === guide.leaderId) {
-      if (delegateDraft.current === chatId && text.trim() && !text.startsWith("/")) {
+      if (delegateDraft.current?.chatId === chatId && text.trim() && !text.startsWith("/")) {
         try { await action("delegate", text); }
         catch (error) { guideFailed(error); return; }
       } else finishGuide();
@@ -1914,7 +1930,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
               rows={rows} panel={isThread ? panelMessages : undefined} guide={guideMessage}
               loadedId={loadedId} locating={locating} timings={{ renderStart, rootsStart, timelineStart, timelineEnd }}
               dock={<>{!pendingApprovalCards.length && !isThread && welcome ? <LeaderGuideQuestion onSkip={finishGuide} skipping={skipping} permission={guide.permissionVersion === undefined ? undefined : permission} teammates={peers} thread={canOpenThread} discuss={!!guide?.canDiscuss && canDiscuss}
-                onTry={(text, delegate) => { delegateDraft.current = delegate ? activeChat.chatId : undefined; insertPrompt(text); }} />
+                onTry={(text, delegate) => { delegateDraft.current = delegate ? { chatId: activeChat.chatId, text } : undefined; insertPrompt(text); }} />
                 : !pendingApprovalCards.length && !isThread && discuss && leader ? <DiscussNextStep leader={leader} reviewers={peers.slice(0, 2)}
                   onPrefill={text => { insertPrompt(text.replace("上面的方案", "以下问题").replace("the plan above", "this question") + "\n" + (guide?.question ?? "")); finishGuide(); }}
                   onLogin={kernel => setKernelLogin({ kernel, seat: "" })} onDismiss={finishGuide} /> : null}
@@ -1928,7 +1944,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
                 sendDisabled,
                 ...(quoted?.chatId === activeChat.chatId ? { reply: { title: quoted.name, text: quoted.text, onCancel: () => setQuoted(undefined) } } : {}),
                 value: drafts[activeChat.chatId] ?? "",
-                onChange: (value) => setDrafts((values) => ({ ...values, [activeChat.chatId]: value })),
+                onChange: (value) => editDraft(activeChat.chatId, value),
                 disabled: !activeCanSend || (!isThread && openNewThread.isPending && openNewThread.variables.draftKey === activeChat.chatId),
                 placeholder: !activeCanSend && !isThread ? (zh ? "此对话只读" : "This conversation is read-only")
                   : !isThread && activeChat.kind === "group" ? (zh ? "@伙伴 让他回答，@所有人 让大家都回答…" : "@a partner to ask them, @all to ask everyone…")
