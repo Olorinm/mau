@@ -187,7 +187,12 @@ it("manages schedules across the task page, partner profile, conversation and th
   await editor.locator(".mau-task-target").click();
   await see(page.locator("[data-thread-page]")).toHaveAttribute("data-thread-page", thread.id);
   await page.setViewportSize({ width: 1280, height: 860 });
+  // The mobile target can land over the restored thread row. Hover swaps its alarm for the archive button.
+  await page.mouse.move(0, 0);
+  const threadRow = page.locator('[data-thread-row="' + thread.id + '"]');
+  await see(threadRow).toBeVisible();
   await see(partner.locator(".mau-alarm")).toHaveCount(0);
-  await see(page.locator('[data-thread-row="' + thread.id + '"] .mau-alarm')).toBeVisible();
+  await see(threadRow.locator(".mau-alarm")).toBeVisible();
+  await see(threadRow.locator(".mau-alarm")).toHaveAttribute("data-state", "active");
   expect(errors).toEqual([]);
 }, 90000);
