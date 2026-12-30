@@ -265,6 +265,26 @@ it("keeps message actions anchored while visible on " + engine.name(), async () 
   expect(errors).toEqual([]);
 });
 
+it("labels a forwarded correction once in the thread and leaves the main message intact", async () => {
+  const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id, end = f.hold();
+  await f.say(id, "比较两个方案");
+  const main = await f.turnOf(id);
+  const { session } = await main.call("threads", { open: { title: "方案成本" } });
+  end(main, "已开始");
+  const job = await f.turnOf(id, 1);
+  await f.say(id, "把维护成本也算进去");
+  const correction = await f.turnOf(id, 2);
+  expect(await correction.call("threads", { steer: session })).toMatchObject({ status: "steered" });
+  end(correction); end(job);
+  const { page, errors } = await browser(f);
+  await openChat(page, f, id);
+  await see(page.getByText("把维护成本也算进去", { exact: true })).toBeVisible();
+  await page.locator(`[data-thread-row="${session}"]`).click();
+  const panel = page.locator(`[data-thread-page="${session}"]`);
+  await see(panel.getByText("来自主对话，用户说：“把维护成本也算进去”", { exact: true })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 it("opens the pressed thread once even when a new thread shifts the roster or conversation", async () => {
   const f = await partnersFixture(cleanup, { webRoot }), id = f.agent.id;
   f.respond(async () => "已完成");

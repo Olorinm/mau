@@ -81,14 +81,14 @@ it("recruits a partner for the owner's topic, hands it the request and brings it
   expect(f.creates).toBe(1);
   // The message is a turn of a session of its own at the partner, delivered as a tool output that names its sender.
   const record = f.record(seen.sent.messageId);
-  expect(seen.sent).toMatchObject({ session: record.sessionId, title: "The owner wants a five-day Korea trip in spring. Draft an i…" });
+  expect(seen.sent).toMatchObject({ session: record.sessionId, title: "Plan a Korea trip for me" });
   expect(record.sessionId).toMatch(/^ps-[0-9a-f]{32}$/);
   expect(work.body.input).toBe("");
   expect(work.body.toolOutput).toMatchObject({ namespace: "mau", name: "partners", retain: false });
   // The whole of what the partner reads: who sent it, when, and the message. What such a turn is, the tool's description says.
   expect(work.body.tools.find((tool: { name: string }) => tool.name === "partners").description).toBe(PARTNERS_DESCRIPTION);
-  expect(work.delivered).toEqual({ from: { partner: "helper" }, sent: record.createdAt, sourceSession: record.sourceSession, ownerAsked: "Plan a Korea trip for me",
-    message: "The owner wants a five-day Korea trip in spring. Draft an itinerary and say what you still need." });
+  expect(work.delivered).toEqual({ from: { partner: "helper" }, sent: record.createdAt, ownerAsked: "Plan a Korea trip for me",
+    note: "The owner wants a five-day Korea trip in spring. Draft an itinerary and say what you still need." });
   // Opened by a partner's message, the session has the product's tools and the memory snapshot an owner's message would
   // give it. It has no channel to write on: its answer goes back to the sender.
   expect(work.body.tools.map((tool: { name: string }) => tool.name)).toEqual(["partners", "threads", "memory", "session_search", "proactive_work", "apps"]);

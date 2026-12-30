@@ -1181,7 +1181,9 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       }
     }
     const renderBubble = (item: LedgerBubble): MessageView => {
-      const text = item.kind === "window" ? (zh ? "新对话" : "New chat")
+      const update = !item.redacted && item.display?.forwarded;
+      const text = update ? [item.text, ...update.supplements].filter(Boolean).join("\n")
+        : item.kind === "window" ? (zh ? "新对话" : "New chat")
         : item.kind === "member" ? room.memberText(item.eventId) ?? item.text
         : item.card?.source === "product" ? requestText(t, item.card, zh).join("\n\n") : item.text;
       const details = describe(item), channel = badge(item), addressed = item.redacted ? "" : room.addressedLine(item.eventId);
@@ -1197,6 +1199,7 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
         ...(!deliveryStatus && (channel || details) ? { subtitle: <>{channel}{channel && details ? " " : null}{details}</> } : {}),
         content: item.kind === "card" && item.card ? <LedgerCardView client={client} api={api} chatId={current.chatId} card={item.card} answer={answers.get(item.card.cardId)} />
           : item.redacted ? <p className="mau-muted mau-redacted">{item.sender.type === "person" ? (zh ? "消息已撤回" : "Message withdrawn") : (zh ? "消息已删除" : "Message deleted")}</p>
+          : update ? <ChatMarkdown markdown={zh ? `来自主对话，用户说：“${text}”` : `From the main conversation, the owner said: “${text}”`} />
           : text ? <ChatMarkdown markdown={text} /> : undefined,
         ...(() => {
           const actions = [
@@ -1278,10 +1281,11 @@ export function LedgerMessagesScreen({ session, initialAgentId, onStartHandled, 
       if (opening) {
         const who = (by: string) => by === "owner" ? t("threads.you") : by === "you" ? opening.by?.name ?? names.get(current.agentIds[0] ?? "") ?? current.title : by;
         const sourceId = opening.sourceEventId ?? (opening.by && thread?.panel ? hostThread?.sourceEventId : undefined);
-        const original = sourceId && mainFold?.items.find(message => message.eventId === sourceId);
-        const files = original ? original.attachments : item.quotedAttachments ?? [];
-        const quotes = opening.by ? [...opening.quotes, { by: "owner", text: opening.asked }] : opening.quotes;
-        messages.push({ ...(!opening.by ? renderBubble(item) : {}), id: item.eventId, role: opening.by ? "assistant" : "user", copyText: opening.asked,
+        const original = sourceId ? mainFold?.items.find(message => message.eventId === sourceId) : undefined;
+        const files = item.quotedAttachments ?? original?.attachments ?? [];
+        const asked = [opening.asked, ...opening.supplements ?? []].filter(Boolean).join("\n");
+        const quotes = opening.by ? [...opening.quotes, { by: "owner", text: asked }] : opening.quotes;
+        messages.push({ ...(!opening.by ? renderBubble(item) : {}), id: item.eventId, role: opening.by ? "assistant" : "user", copyText: asked,
           content: quotes.length || opening.asked ? <>
             {quotes.map((quote, index) => <blockquote key={index} className="mau-thread-quote">
               <strong>{who(quote.by)}：</strong>

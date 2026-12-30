@@ -31,7 +31,7 @@ export const sessionQuery = z.object({
   end: z.string().max(40).optional().describe("search: latest timestamp (ISO 8601)."),
   fromTurn: z.number().int().min(1).optional().describe("read: first turn number to return (omit for the latest turns)."),
   toTurn: z.number().int().min(1).optional().describe("read: last turn number to return."),
-  part: z.enum(["asked", "answered"]).optional().describe("read: which text to continue, with fromTurn=toTurn and textOffset from nextOffset."),
+  part: z.enum(["asked", "note", "answered"]).optional().describe("read: which text to continue, with fromTurn=toTurn and textOffset from nextOffset."),
   textOffset: z.number().int().min(0).optional().describe("read: offset for part within a single turn. Follow nextOffset until absent."),
   concise: z.boolean().optional().describe("read: true returns compact one-line previews (up to 50 turns); false/omitted returns full turns (last 3 by default, up to 10)."),
   limit: z.number().int().min(1).max(50).optional().describe("list, search: max items to return (default: 20 for list, 10 for search)."),
@@ -57,7 +57,7 @@ export function parseSessionQuery(raw: unknown): SessionQuery & { legacy?: true;
 /** Turns one read returns, and how much of each text. */
 const READ_TURNS = 3, FULL_TURNS = 10, LINE_TURNS = 50, TEXT_CHARACTERS = 4000, LINE_CHARACTERS = 100, EXCERPT_CHARACTERS = 600;
 /** Who the input of a turn is from, and what it says: the owner's words, or what a delivery carried. */
-function said(role: string, text: string): { by: string; text: string } {
+function said(role: string, text: string): { by: string; text: string; note?: string; noteBy?: string } {
   if (role !== "tool") return { by: "owner", text };
   let value: unknown = text;
   // A delivery is one JSON object; a kernel that takes it as a tool output has it inside that output.
@@ -68,9 +68,13 @@ function said(role: string, text: string): { by: string; text: string } {
   if (!value || typeof value !== "object" || Array.isArray(value)) return { by: "delivered", text };
   const { from, message, ownerAsked, results, ...rest } = value as { from?: unknown; message?: unknown; ownerAsked?: unknown; results?: unknown } & Record<string, unknown>;
   const partner = from && typeof from === "object" && typeof (from as { partner?: unknown }).partner === "string" ? (from as { partner: string }).partner : undefined;
-  if (typeof message === "string" && message) return { by: partner ?? (typeof from === "string" ? from : "delivered"), text: message };
-  if (typeof ownerAsked === "string" && ownerAsked) return { by: partner ?? (typeof from === "string" ? from : "delivered"), text: ownerAsked };
-  if (Array.isArray(results)) return { by: "partners' results", text: JSON.stringify({ results, ...rest }) };
+  if (Array.isArray(results)) return { by: "partners' results", text: JSON.stringify({ results, ownerAsked, ...rest }) };
+  const by = partner ?? (typeof from === "string" ? from : "delivered");
+  const note = typeof rest.note === "string" ? rest.note : typeof message === "string" ? message : "";
+  const updates = Array.isArray(rest.supplements) ? rest.supplements.filter(s => typeof s === "string") : [];
+  const words = [typeof ownerAsked === "string" ? ownerAsked : "", ...updates].filter(Boolean).join("\n");
+  if (words) return { by: "owner", text: words, ...(note && { note, noteBy: by }) };
+  if (note) return { by, text: note };
   return { by: partner ?? "delivered", text };
 }
 /** A piece of a text from `start`, never cut inside a character, and how many characters follow it. */
@@ -236,11 +240,11 @@ export class SessionHistory {
     return { by: asked.by, first: firstLine(asked.text).text, at: first.at, turns: turns.length };
   }
   /** The last turns of a session that Mau saw complete, the earliest first, whole: what was asked, by whom, and the answer. */
-  last(owner: string, agent: string, session: string, count: number): Array<{ by: string; asked: string; answered: string }> {
+  last(owner: string, agent: string, session: string, count: number) {
     this.assertOwned(owner, agent);
     return this.turns(owner, agent, session).turns.slice(-count).map(turn => {
       const asked = said(turn.role, this.text(turn.asked) ?? "");
-      return { by: asked.by, asked: asked.text, answered: this.text(turn.answered) ?? "" };
+      return { by: asked.by, asked: asked.text, ...(asked.note && { note: asked.note, noteBy: asked.noteBy! }), answered: this.text(turn.answered) ?? "" };
     });
   }
   /**
@@ -256,17 +260,18 @@ export class SessionHistory {
     const first = Math.max(1, Math.min(last, input.fromTurn ?? last - (concise ? LINE_TURNS : READ_TURNS) + 1), last - most + 1);
     const shown = turns.slice(first - 1, last).map(turn => {
       const asked = said(turn.role, this.text(turn.asked) ?? ""), answered = this.text(turn.answered) ?? "";
-      if (concise) return { turn: turn.turn, at: turn.at, by: asked.by, asked: firstLine(asked.text).text, answered: firstLine(answered).text };
-      const texts: { asked?: string; answered?: string } = {}, nextOffset: { asked?: number; answered?: number } = {};
-      for (const part of ["asked", "answered"] as const) {
+      if (concise) return { turn: turn.turn, at: turn.at, by: asked.by, asked: firstLine(asked.text).text, ...(asked.note && { note: firstLine(asked.note).text, noteBy: asked.noteBy }), answered: firstLine(answered).text };
+      const texts: { asked?: string; note?: string; answered?: string } = {}, nextOffset: { asked?: number; note?: number; answered?: number } = {};
+      for (const part of ["asked", "note", "answered"] as const) {
         if (input.part && input.part !== part) continue;
-        const text = part === "asked" ? asked.text : answered;
+        const text = part === "asked" ? asked.text : part === "note" ? asked.note : answered;
+        if (text === undefined) continue;
         const offset = part === (input.part ?? "answered") ? input.textOffset ?? 0 : 0;
         const chunk = piece(text, offset, TEXT_CHARACTERS);
         texts[part] = chunk.text;
         if (chunk.more) nextOffset[part] = text.length - chunk.more;
       }
-      return { turn: turn.turn, at: turn.at, by: asked.by, ...texts, ...(Object.keys(nextOffset).length ? { nextOffset } : {}) };
+      return { turn: turn.turn, at: turn.at, by: asked.by, ...texts, ...(texts.note !== undefined && { noteBy: asked.noteBy }), ...(Object.keys(nextOffset).length ? { nextOffset } : {}) };
     });
     return { showing: { fromTurn: first, toTurn: last, of: total }, turns: shown };
   }
@@ -297,9 +302,11 @@ export class SessionHistory {
       const index = indexes.get(row.sessionId) ?? indexes.set(row.sessionId, this.turns(owner, agent, row.sessionId)).get(row.sessionId)!, turn = index.byRow.get(row.rowid);
       // What a delivery carried is shown as it is read, when the text is found there; otherwise the stored text.
       const answer = row.source.endsWith(":assistant"), spoken = turn && !answer ? said(turn.role, row.text) : undefined;
-      const text = spoken && spoken.text.toLowerCase().includes(needle) ? spoken.text : row.text, at = text.toLowerCase().indexOf(needle);
+      const note = spoken?.note?.toLowerCase().includes(needle) && !spoken.text.toLowerCase().includes(needle);
+      const text = note ? spoken!.note! : spoken?.text.toLowerCase().includes(needle) ? spoken.text : row.text;
+      const at = text.toLowerCase().indexOf(needle);
       const taken = piece(text, Math.max(0, at - EXCERPT_CHARACTERS / 3), EXCERPT_CHARACTERS);
-      return { session: row.sessionId, ...(turn ? { turn: turn.turn, part: answer ? "answered" : "asked", by: answer ? "you" : spoken?.by ?? "owner" } : { part: "imported native history" }), at: row.createdAt,
+      return { session: row.sessionId, ...(turn ? { turn: turn.turn, part: answer ? "answered" : note ? "note" : "asked", by: answer ? "you" : note ? spoken?.noteBy : spoken?.by ?? "owner" } : { part: "imported native history" }), at: row.createdAt,
         text: taken.text };
     });
     return { places, ...(found.nextOffset !== null ? { nextOffset: found.nextOffset } : {}) };

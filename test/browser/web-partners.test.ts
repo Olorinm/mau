@@ -251,7 +251,7 @@ it("dismissed partners leave the roster and can be restored from Settings or the
   await see(chip(page, scene.visa.id)).toHaveCount(0);
   // A direct link still opens its conversation even though the roster has no row for it.
   await page.goto(f.base + "?agent=" + scene.visa.id);
-  await see(page.locator(".room-chat-stream .mau-thread-entry")).toContainText("韩国旅游签证现在要多久能办下来？");
+  await see(page.locator(".room-chat-stream .mau-thread-entry")).toContainText("帮我安排十月去首尔的行程，签证也确认一下");
   // Restoring from the profile; a refusal of the server is said in words.
   await page.locator(`button.mau-chat-title[data-chat-key="agent:${scene.visa.id}"]`).click();
   await see(card.locator(".mau-profile-state")).toHaveText("已解散");

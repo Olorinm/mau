@@ -244,7 +244,7 @@ it("lets a turn that handles a partner's message read the roster but not recruit
 }, 60_000);
 
 it("uses the owner's queued web correction for partner tools, thread handoff and forwarding", async () => {
-  const f = await partnersFixture(cleanup), end = f.hold(), id = f.agent.id;
+  const f = await partnersFixture(cleanup, { streamFiles: true }), end = f.hold(), id = f.agent.id;
   const { turn, call, admission } = await ownerTurn(f, id);
   await call({ recruit: { name: "trip", duty } });
   f.native.steerError = "turn_not_running";
@@ -266,7 +266,7 @@ it("uses the owner's queued web correction for partner tools, thread handoff and
   end(queued);
   const job = await f.turnOf(id, 2);
   expect(job.text).toContain(text);
-  expect(job.body.attachments).toMatchObject([{ name: "dates.txt" }]);
+  expect(job.body.workspaceAttachments).toMatchObject([{ name: "dates.txt" }]);
   expect(f.mau.partners.sessions.get(opened.session)?.sourceEventId).toBe(response.status === "accepted" && response.event.eventId);
   expect(job.text).not.toContain("Work with my partners");
   const next = "Include the flight times.";
@@ -276,7 +276,7 @@ it("uses the owner's queued web correction for partner tools, thread handoff and
   expect(await update.call("threads", { status: opened.session })).toMatchObject({ status: "running" });
   delete f.native.steerError;
   expect(await update.call("threads", { steer: opened.session })).toMatchObject({ status: "steered" });
-  expect(f.steers).toEqual([{ runId: job.runId, input: "/discuss " + next }]);
+  expect(f.steers).toEqual([{ runId: job.runId, input: `Start a discussion using the discuss operation of partners.\n\nFrom the main conversation, the owner said: "${next}"` }]);
   end(update); end(job); end(await f.turnOf(f.partner("trip").id));
 }, 60_000);
 
@@ -424,7 +424,7 @@ it("gives a partner's turn its own assigned connections, never the owner's perso
         turn.call("partners", { message: { to: "plain", text: "Check the mail" } })]);
       return "Asked both.";
     }
-    const owners = !turn.delivered?.message;
+    const owners = !turn.delivered;
     keep(`${name} ${owners ? "owner" : "message"}`, [await turn.call("connected_apps", { action: "tools" }), await turn.call("connected_apps", personal),
       await turn.call("connected_apps", { action: "call", name: "trip_browser__open", arguments: {} })]);
     return "Checked.";

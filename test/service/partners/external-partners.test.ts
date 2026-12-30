@@ -434,7 +434,7 @@ it("pins what a model is told about a partner on the owner's computer, and where
   expect(HOST_LINK_PATHS).toEqual({ enroll: HOST_LINK_ENROLL_PATH, socket: HOST_LINK_SOCKET_PATH });
 });
 
-it("forwards only the user turn that opened a fork to a linked partner, then asks for text on a return turn", async () => {
+it("forwards only the user turn that opened a fork to a linked partner, then asks for a note on a return turn", async () => {
   const f = await fixture(), end = f.hold(), id = f.agent.id;
   const created = await f.api("/agents", { name: "reviewer", kind: "external" });
   const remote = created.data.agent.id;
@@ -460,7 +460,7 @@ it("forwards only the user turn that opened a fork to a linked partner, then ask
   expect((await f.thread(id, session)).find(e => e.kind === "message")?.display?.threadOpening?.asked).toBe(original);
   end(job, "Waiting for review.");
   const back = await f.turnOf(id, 2);
-  expect(await back.call("partners", send)).toMatchObject({ error: "partner_message_empty", instruction: expect.stringContaining("text") });
+  expect(await back.call("partners", send)).toMatchObject({ error: "partner_message_empty", instruction: expect.stringContaining("note") });
   expect(computer.turns).toHaveLength(1);
   await back.call("partners", { message: { ...send.message, session: sent.session, text: "Review the final draft." } });
   const follow = await f.until(() => computer.turns[1], "follow-up");

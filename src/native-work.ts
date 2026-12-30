@@ -137,7 +137,7 @@ export class NativePartnerTools implements PartnerTools {
         const known = await this.partners.contexts(this.owner, agentId, [sessionId]);
         const session = { id: sessionId, ...known.get(sessionId) };
         const read = history.read(this.owner, agentId, { ...input, sessionId });
-        return read.showing.of ? { ...of, session, ...read } : { isError: true, error: "session_not_found", instruction: "Nothing was said in a session with that id. Call session_search with action=list to see available sessions." };
+        return read.showing.of || "parent" in session ? { ...of, session, ...read } : { isError: true, error: "session_not_found", instruction: "Nothing was said in a session with that id. Call session_search with action=list to see available sessions." };
       }
       if (!query) return { isError: true, error: "session_search_invalid_input", instruction: "action=search requires query." };
       const start = input.start !== undefined ? parseTimeBound(input.start, false) : undefined;

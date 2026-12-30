@@ -69,9 +69,10 @@ is replaced by the next one. One partner has one computer. Dismissing or deletin
   same request also appears in the conversation that message was sent from, naming the partner; your choice there
   answers it, and that copy is withdrawn when the request is answered elsewhere, expires or its turn ends. Only you
   can answer either card. The partner that sent the message is told that it waits for your approval.
-- **What reaches it.** Direct messages arrive as written. For a delegated task, Mau puts the current
-  user request in `message`. When the sender adds context, `用户：` and `Leader：` distinguish the two
-  parts. A request or a sender's task on its own has no prefix. This also works with adapters that read
+- **What reaches it.** Direct messages arrive as written. For a delegated task, Mau puts the sender's sanitized
+  `note` in `message`. Original words require explicit forwarding, and files require explicit selection.
+  When both texts are present, the owner and sender are identified separately. Discussions retain the
+  original question and outbound checks. A request or a sender's task on its own has no prefix. This also works with adapters that read
   only `message`. The envelope includes the sender, time and reply instructions. Mau keeps the source
   session, conversation history, tools and memory local.
 - **Not for it.** Mau's memory document and its change record, conversation search, background memory review,

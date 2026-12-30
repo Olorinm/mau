@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { guardConfig, readGuards, OutboundGuards } from "../../../src/outbound-guards.js";
+import { newIdempotencyKey } from "../../../web/src/api/ledger.js";
 import { partnersFixture } from "../../fixtures/partners.js";
 import { linkComputer } from "../../fixtures/host-links.js";
 
@@ -109,6 +110,34 @@ it("preflights before reservation, limits retries, and rechecks at the linked Ho
   expect(JSON.parse(received.body.input).message).toBe("sanitized");
   expect(received.body.input).not.toContain("PRIVATE");
   end(turn, "done");
+}, 60000);
+
+it("keeps uploads out of linked messages and every copy of a mixed discussion", async () => {
+  const f = await partnersFixture(cleanup, { streamFiles: true, guardConfig: { outboundGuards: [entry("allow")] } });
+  const created = await f.api("/agents", { name: "Remote", kind: "external" });
+  const remote = await linkComputer(f.base, created.data.pairing.code, cleanup, { partnerSessions: true });
+  await f.until(async () => (await f.api("/agents/" + created.data.agent.id)).data.partnerSessions, "paired");
+  remote.respond(() => "OK");
+  const end = f.hold(), id = f.agent.id;
+  await f.web().openDm(id);
+  const file = await f.web().uploadAttachment(new Blob(["PRIVATE"], { type: "text/plain" }), "local.txt");
+  await f.web().send(f.chat(id), { text: "Review plan A.", attachments: [file.attachmentId], idempotencyKey: newIdempotencyKey() });
+  const main = await f.turnOf(id);
+  await main.call("partners", { recruit: { name: "Local", duty: "Review proposals" } });
+  expect(await main.call("partners", { message: { to: "Remote", note: "Review plan B." } })).toMatchObject({ status: "sent" });
+  expect(await main.call("partners", { discuss: { participants: ["Local", "Remote"] } })).toMatchObject({ status: "reserved" });
+  end(main);
+  const local = await f.turnOf(f.partner("Local").id);
+  const sent = await f.until(() => remote.turns.length === 2 && remote.turns, "both requests");
+  expect(JSON.parse(sent[0]!.body.input).message).toBe("Review plan B.");
+  expect(JSON.parse(sent[1]!.body.input).message).toContain("Review plan A.");
+  expect(local.delivered?.message).toContain("Review plan A.");
+  for (const request of [local, ...sent]) {
+    expect(request.body.workspaceAttachments).toBeUndefined();
+    expect(JSON.stringify(request.body)).not.toMatch(/local\.txt|PRIVATE/);
+  }
+  expect(f.messages().every(m => !f.record(m.id).delegatedAttachments)).toBe(true);
+  end(local);
 }, 60000);
 
 it("rechecks external policy before fork after the original discussion intent was allowed", async () => {

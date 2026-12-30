@@ -102,7 +102,7 @@ A valid refusal gives `policy_block`. A nonzero exit, timeout, invalid response,
 
 ## Delivery
 
-A message to a linked partner needs explicit text, an attachment or forwarded owner words. Set `forwardOwner:true` only to include the original words. Managed partners still forward them by default. Discussion keeps verbatim content and preflights all participants before recording the round. An initial `sent` receipt means queued. A dispatch refusal arrives through the normal settlement feed. V1 checks neither inbound replies nor replies to human channels. It provides no control over other SSH clients, network tools, policy code or the operating system.
+A message to a linked partner needs a `note`, an explicit attachment or forwarded owner words. A round with any linked participant shares only explicitly selected files. Set `forwardOwner:true` only to include the original words. Managed partners still forward them by default. Discussion keeps verbatim content and preflights all participants before recording the round. An initial `sent` receipt means queued. A dispatch refusal arrives through the normal settlement feed. V1 checks neither inbound replies nor replies to human channels. It provides no control over other SSH clients, network tools, policy code or the operating system.
 
 ## Isolated round-trip check
 

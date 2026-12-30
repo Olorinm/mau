@@ -67,7 +67,7 @@ it("forks once after the tool result, keeps main free, and routes only explicit 
   expect(await correction.call("threads", { steer: "not-mine" })).toMatchObject({ isError: true });
   expect(await steer()).toMatchObject({ status: "steered" });
   expect(await steer()).toMatchObject({ status: "steered" });
-  expect(f.steers).toEqual([{ runId: job.runId, input: extra }]);
+  expect(f.steers).toEqual([{ runId: job.runId, input: `From the main conversation, the owner said: "${extra}"` }]);
   expect((await f.thread(id, opened.session)).filter(e => e.kind === "message" && e.text === extra)).toHaveLength(1);
   end(correction, "Added");
   await f.until(async () => (await f.answers(id)).includes("Added"), "main free");
@@ -108,7 +108,7 @@ it("queues once in the same session on unsupported steering and when idle", asyn
   end(job); end(main);
   const next = await f.turnOf(id, 3);
   expect(next.body.sessionId).toBe(job.body.sessionId);
-  expect(next.text).toBe(extra);
+  expect(next.text).toBe(`From the main conversation, the owner said: "${extra}"`);
   end(next, "Controls ready.");
   await f.until(async () => (await f.thread(id, session)).some(e => e.kind === "message" && e.text === "Controls ready."), "idle");
   await f.say(id, "Compare them");
@@ -116,7 +116,7 @@ it("queues once in the same session on unsupported steering and when idle", asyn
   expect(await follow.call("threads", { steer: session })).toMatchObject({ status: "queued" });
   const idle = await f.turnOf(id, 5);
   expect(idle.body.sessionId).toBe(job.body.sessionId);
-  expect(idle.text).toBe("Compare them");
+  expect(idle.text).toBe('From the main conversation, the owner said: "Compare them"');
   expect(f.forks).toHaveLength(0);
   end(idle); end(follow);
 }, 60_000);
@@ -235,7 +235,7 @@ it("keeps an active Agy prompt running and schedules its correction exactly once
   end(job); end(correction);
   const next = await f.turnOf(id, 3);
   expect(next.body.sessionId).toBe(job.body.sessionId);
-  expect(next.text).toBe(extra);
+  expect(next.text).toBe(`From the main conversation, the owner said: "${extra}"`);
   end(next);
 }, 45_000);
 

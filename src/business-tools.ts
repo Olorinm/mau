@@ -267,12 +267,12 @@ export class BusinessHost extends SandboxHost {
         toolOutput = { ...toolOutput, output: JSON.stringify({ ...body, scheduledMemory }) };
       }
       // Keep the original task details (e.g. time zone and cursor) when adding per-turn data.
-      const { continues, discussion, delegation, ...data } = told;
+      const { continues, discussion, delegation, forwarded: update, ...data } = told;
       const extra = scheduledMemory && !toolOutput ? { ...data, scheduledMemory } : data;
       const directive = typeof continues === "string" ? continues : undefined;
       const supports = (this as { supportsTurnInstructions?: boolean }).supportsTurnInstructions;
       const prefix = discussion || delegation;
-      const input = prefix ? [prefix, discussion ? discussionQuestion(request.input) ?? request.input : request.input].join("\n\n") : request.input;
+      const input = typeof update === "string" ? update : prefix ? [prefix, discussion ? discussionQuestion(request.input) ?? request.input : request.input].join("\n\n") : request.input;
       // Native slash commands can skip context.
       const skipsContext = /^\/[\w-]+(?:\s|$)/.test(input);
       const rosterDigest = !skipsContext && admission?.kind !== "schedule" && typeof data.partners === "string"
@@ -286,7 +286,7 @@ export class BusinessHost extends SandboxHost {
         ...(directive && supports && { turnInstructions: directive }), ...(added.length ? { tools: [...(request.tools ?? []), ...added] } : {}),
         ...(toolOutput ? { toolOutput } : {}),
         ...(Object.keys(extra).length ? { context: { ...base, ...extra } } : {}) };
-      return { hash, request: forwarded, sessionKey, rosterDigest, memoryRevision: skipsContext ? undefined : memory?.revision ?? scheduledMemory?.revision,
+      return { hash, request: forwarded, ...(typeof update === "string" && { rawInput: request.input }), sessionKey, rosterDigest, memoryRevision: skipsContext ? undefined : memory?.revision ?? scheduledMemory?.revision,
         ...(admission ? { admission } : {}) };
     };
     let selected = requestId ? this.store.get<Awaited<ReturnType<typeof prepare>>>("business_run_requests", requestId) : undefined;
@@ -323,12 +323,12 @@ export class BusinessHost extends SandboxHost {
     const run = await super.findRun(runtimeId, requestKey);
     if (run) {
       const requestId = `${this.scope}:${runtimeId}:${requestKey}`;
-      const pending = this.store.get<{ rosterDigest?: string; memoryRevision?: string; request: { mode?: string; sessionId: string; input: string; instructions: string; toolOutput?: unknown }; sessionKey: string; admission?: RunAdmission }>(
+      const pending = this.store.get<{ rawInput?: string; rosterDigest?: string; memoryRevision?: string; request: { mode?: string; sessionId: string; input: string; instructions: string; toolOutput?: unknown }; sessionKey: string; admission?: RunAdmission }>(
         "business_run_requests", requestId);
       if (pending) {
         if (run.runtimeId !== runtimeId || run.sessionId !== pending.request.sessionId) throw new RouterError("business_run_scope_mismatch", 409);
         this.store.set("business_turn_inputs", `${this.scope}:${run.id}`, { rosterDigest: pending.rosterDigest, memoryRevision: pending.memoryRevision, mode: pending.request.mode, sessionKey: pending.sessionKey, requestId, sessionId: pending.request.sessionId,
-          input: pending.request.toolOutput ? JSON.stringify(pending.request.toolOutput) : pending.request.input, inputRole: delivered(pending.admission, pending.request.toolOutput) ? "tool" : "user" });
+          input: pending.request.toolOutput ? JSON.stringify(pending.request.toolOutput) : pending.rawInput ?? pending.request.input, inputRole: delivered(pending.admission, pending.request.toolOutput) ? "tool" : "user" });
         this.saveGrant(run.id, pending.admission);
         await this.observed(run);
       }

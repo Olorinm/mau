@@ -51,7 +51,8 @@ export interface MessageDisplay {
    * The first input of a thread the owner or the partner itself opened: the owner's words, and what the thread took
    * along as it was said (`by`: `owner`, `you` for the partner, or a name). `by` of the opening: the partner, when it opened the thread.
    */
-  threadOpening?: { by?: PartnerRef; source: string; sourceEventId?: string | null; quotes: Array<{ by: string; text: string }>; asked: string };
+  forwarded?: { source: string; supplements: string[] };
+  threadOpening?: { by?: PartnerRef; supplements?: string[]; source: string; sourceEventId?: string | null; quotes: Array<{ by: string; text: string }>; asked: string };
 }
 /** A rule the Agent asked to create, change or enable, as it will run once the owner confirms. `notify`: a connection id, `web`, or null for none. */
 export interface ScheduleConfirmation {

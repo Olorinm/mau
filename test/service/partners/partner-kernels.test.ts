@@ -109,7 +109,7 @@ it("a Codex partner recruits a Claude partner into its environment; the message 
   // The message stands in the session it opened at the writer, which the console reads as a chat of its own.
   expect(await shown(writer.id)).toEqual([]);
   expect(displays((await f.web().events(`obs:${writer.id}:${record.sessionId}`, { limit: 50 })).events)).toEqual([{ partnerMessage: { id: record.id, intent: "relay",
-    from: { id: f.agent.id, name: "helper" }, text: "用户：Have this week's letter drafted\n\nLeader：Draft this week's letter in notes/letter.md.", session: { id: record.sessionId, title: "Draft this week's letter in notes/letter.md." } } }]);
+    from: { id: f.agent.id, name: "helper" }, text: "用户：Have this week's letter drafted\n\nhelper：Draft this week's letter in notes/letter.md.", session: { id: record.sessionId, title: "Have this week's letter drafted" } } }]);
   expect(await shown(f.agent.id)).toEqual([{ partnerResults: [{ messageId: record.id, partner: { id: writer.id, name: "writer" }, intent: "relay", status: "completed",
     cover: { sessionId: record.sessionId, finalEventId: expect.any(String) },
     answer: "The draft is in notes/letter.md.", durationMs: expect.any(Number) }] }]);

@@ -81,9 +81,9 @@ it("keeps tool schemas portable and private context out of stable definitions", 
   expect(Object.keys(fields.configure.properties)).toEqual(["name", "permissionMode"]);
   expect(Object.keys(fields.dismiss.properties)).toEqual(["name"]);
   expect(fields.message).toMatchObject({ required: ["to"], additionalProperties: false });
-  expect(Object.keys(fields.message.properties)).toEqual(["attachments", "to", "text", "forwardOwner", "session", "title"]);
+  expect(Object.keys(fields.message.properties)).toEqual(["attachments", "to", "note", "forwardOwner", "session", "title"]);
   const [firstRound, nextRound] = fields.discuss.anyOf;
-  expect(Object.keys(firstRound.properties)).toEqual(["participants", "title", "materials"]);
+  expect(Object.keys(firstRound.properties)).toEqual(["participants", "title", "attachments", "materials"]);
   expect(firstRound).toMatchObject({ required: ["participants"], additionalProperties: false });
   expect(Object.keys(nextRound.properties)).toEqual(["discussionId"]);
   expect(nextRound).toMatchObject({ required: ["discussionId"], additionalProperties: false });

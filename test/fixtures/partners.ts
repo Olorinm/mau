@@ -1,5 +1,6 @@
 // Fixture for partners working together: Mau with the partner tools on, Router's ledger web channel for the owner's
 // messages, and a Host whose runs follow a script, so a turn can call tools and end when the test says so.
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { expect } from "vitest";
 import { ledgerApi, newIdempotencyKey, type ChatEvent } from "../../web/src/api/ledger";
@@ -77,6 +78,10 @@ export function scriptedHost() {
         return json({ sessionId: req.targetSessionId, nativeSessionId: "child-" + forks.length });
       }
     }
+    if (path === "/v1/attachments" && method === "PUT") {
+      return new Response(init!.body).arrayBuffer().then(bytes =>
+        json({ ok: true, sha256: createHash("sha256").update(new Uint8Array(bytes)).digest("hex") }));
+    }
     if (path === "/v1/runs" && method === "POST") {
       const body = JSON.parse(String(init?.body));
       const prior = [...runs.values()].find(run => body.requestKey && run.requestKey === body.requestKey);
@@ -152,13 +157,13 @@ export function scriptedHost() {
 }
 
 /** Mau with the partner tools on and the fixture's partner ("helper") in a ready environment of its own. */
-export async function partnersFixture(cleanup: Array<() => unknown>, options: { fallbackMs?: number; oldHost?: boolean; guardConfig?: unknown; runtime?: Record<string, unknown>; mau?: Record<string, unknown>;
+export async function partnersFixture(cleanup: Array<() => unknown>, options: { streamFiles?: boolean; fallbackMs?: number; oldHost?: boolean; guardConfig?: unknown; runtime?: Record<string, unknown>; mau?: Record<string, unknown>;
   /** Other runtimes of the Host and what the environment profile says about them (`mauFixture`). */
   runtimes?: Record<string, Record<string, unknown>>; profile?: Record<string, unknown>; hostConfigRuntimes?: unknown[];
   /** The built console, served by the fixture's Mau for browser tests. */
   webRoot?: string } = {}) {
   const scripted = scriptedHost();
-  const f = await mauFixture(cleanup, { guardConfig: options.guardConfig, host: scripted.host, start: true, backgroundMs: options.fallbackMs, hostCapabilities: { runIdempotency: true, ...(!options.oldHost && { changeWait: 1 }) }, ...(options.runtime ? { runtime: options.runtime } : {}),
+  const f = await mauFixture(cleanup, { guardConfig: options.guardConfig, host: scripted.host, start: true, backgroundMs: options.fallbackMs, hostCapabilities: { runIdempotency: true, ...(options.streamFiles && { streamFiles: true, steerReceipts: true }), ...(!options.oldHost && { changeWait: 1 }) }, ...(options.runtime ? { runtime: options.runtime } : {}),
     ...(options.runtimes ? { runtimes: options.runtimes } : {}), ...(options.profile ? { profile: options.profile } : {}),
     ...(options.hostConfigRuntimes ? { hostConfigRuntimes: options.hostConfigRuntimes } : {}),
     ...(options.webRoot ? { webRoot: options.webRoot } : {}) },

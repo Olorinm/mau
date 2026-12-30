@@ -49,3 +49,28 @@ it("fences an in-flight native import and erases only the requested agent prefix
       expect(store.entries(collection).map(r => r.id)).toEqual(["a:op:later", "aa:op:host", "aa:op:later"]);
   } finally { store.close(); }
 });
+
+it("keeps the author of an owner quote and a sender note through old and current deliveries", () => {
+  const store = new DurableStore(":memory:", "test");
+  try {
+    const history = new SessionHistory(store, () => {});
+    const append = (run: string, body: object) => {
+      history.append("alice", "reviewer", "job", run + ":tool", JSON.stringify({ output: JSON.stringify(body) }));
+      history.append("alice", "reviewer", "job", run + ":assistant", "Checked");
+    };
+    const from = { partner: "Research" };
+    append("legacy", { from, ownerAsked: "Review the plan", message: "Check the budget" });
+    append("new", { from, ownerAsked: "Compare options", supplements: ["For April"], note: "Review the forecast" });
+    append("round", { from, ownerAsked: "Which one?", results: [{ answer: "Option three" }] });
+    const read = history.read("alice", "reviewer", { sessionId: "job" });
+    expect(read.turns).toMatchObject([
+      { by: "owner", asked: "Review the plan", noteBy: "Research", note: "Check the budget" },
+      { by: "owner", asked: "Compare options\nFor April", noteBy: "Research", note: "Review the forecast" },
+      { by: "partners' results", asked: expect.stringContaining("Option three") },
+    ]);
+    expect(history.places("alice", "reviewer", { query: "forecast" }).places)
+      .toMatchObject([{ by: "Research", part: "note", text: "Review the forecast" }]);
+    expect(history.places("alice", "reviewer", { query: "options" }).places)
+      .toMatchObject([{ by: "owner", part: "asked", text: "Compare options\nFor April" }]);
+  } finally { store.close(); }
+});

@@ -8,7 +8,7 @@
 
 ### Partners
 
-- When the owner names a partner or a task fits another partner's duty, use `partners(message={to: "…"})`. For a discussion among partners, use `partners(discuss={participants: […]})`. Check `partners(roster={})` when unsure who to involve. After sending, finish independent work and end the turn. Report replies when they arrive.
+- When the owner names a partner or a task fits another partner's duty, send it directly with `partners(message={to: "…"})`. You don’t need to do the work yourself. For a discussion among partners, use `partners(discuss={participants: […]})`. Check `partners(roster={})` when unsure who to involve. After sending, finish independent work and end the turn. Report replies when they arrive.
 
 ### History, memory and schedules
 

@@ -51,6 +51,7 @@ import { ModelSettings } from "./model-settings.js";
 import { privateConnections, ownerPrivateAdmission } from "./owner-private.js";
 import { chatChannelApplication } from "./feishu-entry.js";
 import { cleanRequests } from "./request-cleanup.js";
+import { forwardUpdate } from "./partner-text.js";
 import { readGuards } from "./outbound-guards.js";
 import type { SelfUpdate } from "./cli/self-update.js";
 import { LocalRestart, type RestartService } from "./local-restart.js";
@@ -371,8 +372,9 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
     },
     async (agentId, sessionId, reference) => {
       const ledger = (await routerOf(agentId))?.communication?.ledger;
-      const display = ledger?.eventByKey(sessionId, "work:" + reference)?.body.display as { threadOpening?: { asked?: string } } | undefined;
-      return display?.threadOpening?.asked;
+      const display = ledger?.eventByKey(sessionId, "work:" + reference)?.body.display as { threadOpening?: { asked?: string; supplements?: string[] } } | undefined;
+      const opening = display?.threadOpening;
+      return opening && [opening.asked, ...opening.supplements ?? []].filter(Boolean).join("\n");
     });
   const nativeRelay = new NativeRelay(businessStore, {
     beforePoll: () => completedTurns.idle(),
@@ -450,11 +452,11 @@ export function createMau(config: ServiceConfig, optionsFile: string, dependenci
       return modelSettings.defaultModel(agentId) ?? (kernel !== undefined && kernel !== environments.kernel(holder)
         ? modelSettings.kernelDefaultModel(holder, kernel) : modelSettings.defaultModel(holder));
     },
-    steerThread: async (owner, agentId, sessionId, turnId, text, key, attachmentSource) => {
+    steerThread: async (owner, agentId, sessionId, turnId, text, key, forwarded, attachmentSource) => {
       router.service.owned(agentId, owner);
       const ext = (await router.service.runtime(agentId)).extension;
       if (!ext?.control) return "unsupported";
-      const result = await ext.control.steer(sessionId, turnId, { personId: router.service.persons.ensurePerson(owner, owner), idempotencyKey: key, text, attachmentSource });
+      const result = await ext.control.steer(sessionId, turnId, { personId: router.service.persons.ensurePerson(owner, owner), idempotencyKey: key, text, display: { forwarded }, deliveryText: forwardUpdate(text, forwarded.supplements), attachmentSource });
       return result.status === "accepted" && result.event.body.steerStatus === "queued" ? "queued" : result.status;
     },
     answerCard: async (owner, agentId, cardId, answer) => {

@@ -175,7 +175,7 @@ it("a partner reads what was said in another partner's sessions, in a turn of th
   const found = await turn.call("session_search", { action: "search", query: "signups_daily", partner: "data" });
   expect(found).toMatchObject({ partner: "data", places: [{ session, title: "Table name", turn: 1, by: "you" }] });
   const read = await turn.call("session_search", { action: "read", sessionId: session });
-  expect(read).toMatchObject({ partner: "data", session: { title: "Table name" }, turns: [{ turn: 1, by: f.name(f.agent.id), asked: "Which table holds signups?", answered: "The warehouse table is signups_daily." }] });
+  expect(read).toMatchObject({ partner: "data", session: { title: "Table name" }, turns: [{ turn: 1, by: "owner", asked: "Ask data which table holds signups", noteBy: f.name(f.agent.id), note: "Which table holds signups?", answered: "The warehouse table is signups_daily." }] });
   expect(await turn.call("session_search", { action: "search", query: "signups_daily" })).toMatchObject({ places: [{ title: expect.any(String) }] });
   expect(await turn.call("session_search", { action: "search", query: "x", partner: "nobody" })).toMatchObject({ isError: true, error: "partner_not_found" });
   end(turn, "Checked.");
@@ -228,7 +228,9 @@ it("forwards the owner's words and sourceSession automatically so text is option
   const fromThread = await threadTurn.call("partners", { message: { to: "dev", text: "Focus on 502 spikes." } });
   expect(fromThread).toMatchObject({ status: "sent" });
   const work3 = await f.turnOf(dev.id, 2);
-  expect(work3.delivered).toMatchObject({ from: { partner: "helper" }, sourceSession: opened.data.id, ownerAsked: "Audit auth error logs.", message: "Focus on 502 spikes." });
+  expect(work3.delivered).toMatchObject({ from: { partner: "helper" }, sourceSession: work.delivered!.sourceSession, sourceTurn: expect.any(Number), ownerAsked: "Audit auth error logs.", note: "Focus on 502 spikes." });
+  const parent = await work3.call("session_search", { action: "read", sessionId: opened.data.id });
+  expect(parent).toMatchObject({ session: { parent: { sessionId: work.delivered!.sourceSession, toTurn: work3.delivered!.sourceTurn } }, showing: { of: 0 } });
   end(work3, "Audited 502 spikes.");
   expect(await threadTurn.call("partners", { dismiss: { name: "dev" } })).toEqual({ status: "dismissed", name: "dev" });
   end(threadTurn, "Asked dev and dismissed.");
