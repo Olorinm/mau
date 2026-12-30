@@ -4,6 +4,12 @@ Notable changes to Mau, newest first. Each version has a GitHub Release with the
 archives. When releasing, add the new section here in the version-bump commit; the Release notes are
 copied from it.
 
+## [0.1.0-alpha.99] - 2026-12-30
+
+- Use Agent Kit 0.11.0-alpha.48 to separate turn instructions from data and restore partner context after session changes. Large model tool results over 100 KB use a temporary workspace file when supported. Shell exports keep their full output.
+- Restore confirmation prompts for connector writes from the shell. Respect native approval settings for schedules and retain unchanged fields and pause state when editing a rule.
+- Shorten tool descriptions, partner lists, connector catalogs and CLI help. Look up detailed entries on demand and distinguish rejected calls from uncertain outcomes.
+
 ## [0.1.0-alpha.98] - 2026-12-29
 
 - Use Agent Kit 0.11.0-alpha.47 so Linux containers without a zombie reaper treat `<defunct>` native workloads as exited during cleanup and shutdown.

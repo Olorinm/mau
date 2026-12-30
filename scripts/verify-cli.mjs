@@ -76,8 +76,13 @@ try {
   const cli = async (env, ...args) => JSON.parse((await run(env, ...args)).stdout);
   assert.deepEqual(await cli({}, "--version"), { product: "mau", version });
   assert.deepEqual(await cli({}, "update", "--check"), { status: "source_install", currentVersion: version });
-  const help = (await run({}, "--help")).stdout;
-  for (const line of ["mau local [--dir DIR]", "mau login URL", "mau partner create NAME", "mau chat send NAME TEXT", "mau connector assign ID NAME", "mau api [METHOD] [PATH]"]) assert.ok(help.includes(line), line);
+  const { help } = await cli({}, "--help");
+  assert.match(help, /mau COMMAND --help/);
+  for (const line of ["mau local [--dir DIR]", "mau login URL", "mau partner create NAME", "mau chat send NAME TEXT", "mau connector assign ID NAME", "mau api [METHOD] [PATH]"]) {
+    const command = line.split(" ")[1];
+    assert.ok(help.includes(command) && !help.includes(line), command);
+    assert.ok((await cli({}, command, "--help")).help.includes(line), line);
+  }
   assert.match((await run({}, "channel", "--help")).stdout, /--app-id: feishu: authorize an app that already exists/);
   assert.deepEqual(await failure(run({}, "agents")), { error: "unknown_command", commands: ["local", "macos", "login", "logout", "whoami", "profiles", "token", "usage", "partner", "env", "ssh", "device", "chat", "card", "memory", "channel", "connector", "api", "deploy", "doctor", "team", "config", "up", "status", "stop", "update"] });
   // The installed client has no server: running Mau on this machine needs the source checkout, and says so.
