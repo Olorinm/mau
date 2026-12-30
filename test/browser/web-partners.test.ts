@@ -18,7 +18,7 @@ async function browser(f: PartnersFixture, locale = "zh-CN") {
   const context = await instance.newContext({ locale, reducedMotion: "reduce", viewport: { width: 1200, height: 900 }, extraHTTPHeaders: f.edgeHeaders() });
   const page = await context.newPage();
   const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
+  context.on("weberror", (event) => errors.push(event.error().message));
   return { page, errors };
 }
 const chip = (page: Page, agentId: string) => page.locator(`.mau-roster-row[data-chat-key="agent:${agentId}"]`);
@@ -38,15 +38,10 @@ it("a partner's request for approval is a card in the sender's conversation that
   const scene = await partnerConversations(f);
   const open = await openPartnerTurn(f, scene);
   const { page, errors } = await browser(f);
-  // A WebKit reload can abort a run read halfway through its response. Let those reads
-  // finish before reloading the card history, keeping all page errors observable.
-  const reads = new Set<import("@playwright/test").Request>();
-  page.on("request", request => {
-    const path = new URL(request.url()).pathname;
-    if (path.includes("/communication/runs/") || path.endsWith("/read")) reads.add(request);
+  page.context().on("response", response => {
+    const path = new URL(response.url()).pathname;
+    if (response.status() >= 400 && path.includes("/communication/runs/")) errors.push(`${response.status()} ${path}`);
   });
-  page.on("requestfinished", request => reads.delete(request));
-  page.on("requestfailed", request => reads.delete(request));
   // The page can be kept from hearing that a card closed, as a tab that is behind would be.
   let behind = false;
   await page.routeWebSocket(/\/_agent-router\/v1\/web\/socket/, (socket) => {
@@ -57,7 +52,8 @@ it("a partner's request for approval is a card in the sender's conversation that
   await openChat(page, f, f.agent.id);
   const request = (id: string, summary: string, deadlineAt?: string, input: unknown = { site: "https://booking.example", guests: 2 }) =>
     f.approval(open.message, { id: id.repeat(40), summary, connection: "trip-browser", arguments: input, ...(deadlineAt ? { deadlineAt } : {}) });
-  const dock = page.locator('.mau-question-dock .thread-question-card[data-kind="approval"]');
+  const approval = '.mau-question-dock .thread-question-card[data-kind="approval"]';
+  const dock = page.locator(approval);
   const log = page.locator(".mau-approval-log");
   const logItems = log.locator(".thread-activity-row");
 
@@ -119,22 +115,27 @@ it("a partner's request for approval is a card in the sender's conversation that
   await fifth.withdraw();
   fifth.settle();
   await see(dock).toHaveCount(0);
-  await expect.poll(() => reads.size).toBe(0);
-  await page.reload();
-  await see(dock).toHaveCount(0);
-  await see(log).toHaveCount(1);
-  await log.locator(".og-disclosure-toggle").first().click();
-  await see(logItems).toHaveCount(5);
+  // Load persisted history in a fresh tab. Reloading the live tab can interrupt the next
+  // polling response even when no request was in flight at the last check.
+  const history = await page.context().newPage();
+  await openChat(history, f, f.agent.id);
+  const restored = history.locator(".mau-approval-log");
+  const items = restored.locator(".thread-activity-row");
+  await see(history.locator(approval)).toHaveCount(0);
+  await see(restored).toHaveCount(1);
+  await restored.locator(".og-disclosure-toggle").first().click();
+  await see(items).toHaveCount(5);
   // What ran opens from its row, whole.
-  const detail = logItems.nth(0).locator(".thread-activity-row-toggle");
+  const detail = items.nth(0).locator(".thread-activity-row-toggle");
   await detail.click();
-  await see(log.locator(".thread-activity-row-full-detail").first()).toContainText("全".repeat(5000) + "末尾");
+  await see(restored.locator(".thread-activity-row-full-detail").first()).toContainText("全".repeat(5000) + "末尾");
   await detail.click();
-  await see(logItems.nth(0)).toContainText("已允许");
-  await see(logItems.nth(1)).toContainText("已拒绝");
-  await see(logItems.nth(2)).toContainText("已允许");
-  await see(logItems.nth(3)).toContainText("超时未确认");
-  await see(logItems.nth(4)).toContainText("已停止");
+  await see(items.nth(0)).toContainText("已允许");
+  await see(items.nth(1)).toContainText("已拒绝");
+  await see(items.nth(2)).toContainText("已允许");
+  await see(items.nth(3)).toContainText("超时未确认");
+  await see(items.nth(4)).toContainText("已停止");
+  await page.bringToFront();
   // A card that closes while it is in the dock disappears from the dock once expired.
   const sixth = await request("f", "预订机场大巴", new Date(Date.now() + 1500).toISOString());
   await see(dock).toHaveCount(1);
