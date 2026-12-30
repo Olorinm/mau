@@ -230,12 +230,17 @@ try {
   assert.deepEqual(await messagesOf((await web("/chats/dm", { agentId: scout.id })).chatId), []);
   // A second message also returns asynchronously as a turn of the sender, whose answer goes to the owner's conversation.
   await web(`/chats/${encodeURIComponent(chat.chatId)}/messages`, { idempotencyKey: "fixture-owner-message-2", text: "partner-orchestrate-later" });
-  // The answer of the turn that sent the message names the work too (the new session's title); the result is the one from the partner.
-  const receipt = JSON.parse((await answered(text => text.startsWith('{"sent":') && text.includes("later fixture work"))).text);
+  // The title is the owner's request. The partner's reply carries the separately attributed note.
+  const receipt = JSON.parse((await answered(text => text.startsWith('{"sent":'))).text);
+  assert.equal(receipt.sent.title, "partner-orchestrate-later");
   const returned = await partnerReply(receipt.sent.messageId);
   assert.ok(returned, "the partner's reply did not come back to the owner's conversation");
   assert.match(returned.text, /^Delegated fixture: \{"from":\{"partner":"scout"\},"results":\[\{/);
-  assert.match(returned.text, /"to":"scout"/); assert.match(returned.text, /"answer":"Delegated fixture: [^"]*later fixture work"/);
+  const [scoutReply] = JSON.parse(returned.text.slice("Delegated fixture: ".length)).results;
+  assert.equal(scoutReply.to, "scout");
+  const forwarded = JSON.parse(scoutReply.answer.slice("Delegated fixture: ".length));
+  assert.equal(forwarded.ownerAsked, "partner-orchestrate-later");
+  assert.equal(forwarded.note, "later fixture work");
   // The hand-over is recorded as done when the ending of its turn has been read from Router's settlement feed.
   for (let n = 0; n < 200 && mau.partners.messages(owner)[0].status !== "returned"; n++) await new Promise(resolve => setTimeout(resolve, 50));
   assert.deepEqual(mau.partners.messages(owner).map(message => [message.intent, message.status, message.deliveredBy]), [["relay", "returned", "turn"], ["relay", "returned", "turn"]]);

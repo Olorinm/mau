@@ -45,7 +45,7 @@ createInterface({ input: process.stdin }).on("line", async line => {
     const call = async (args) => JSON.parse((await ask(threadId, turnId, "partners", args)).contentItems[0].text);
     if (text.includes("partner-orchestrate-later")) {
       // The turn ends at once; the reply comes back as a turn of its own.
-      const sent = await call({ message: { to: "scout", text: "later fixture work" } });
+      const sent = await call({ message: { to: "scout", note: "later fixture work" } });
       return complete(threadId, turnId, JSON.stringify({ sent }));
     }
     const roster = await call({ roster: { options: true } });
