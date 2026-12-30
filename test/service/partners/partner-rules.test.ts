@@ -243,11 +243,71 @@ it("lets a turn that handles a partner's message read the roster but not recruit
   await f.turnOf(f.agent.id, 1);
 }, 60_000);
 
+it("uses the owner's queued web correction for partner tools, thread handoff and forwarding", async () => {
+  const f = await partnersFixture(cleanup), end = f.hold(), id = f.agent.id;
+  const { turn, call, admission } = await ownerTurn(f, id);
+  await call({ recruit: { name: "trip", duty } });
+  f.native.steerError = "turn_not_running";
+  const text = "Check the hotel dates.";
+  const file = await f.web().uploadAttachment(new Blob(["Dates"], { type: "text/plain" }), "dates.txt");
+  const response = await f.web().steer(f.chat(id), admission.reference, text, newIdempotencyKey(), [file.attachmentId]);
+  expect(response).toMatchObject({ status: "accepted", event: { steerStatus: "queued" } });
+  end(turn);
+  const queued = await f.turnOf(id, 1);
+  const sent = await queued.call("partners", { message: { to: "trip" } });
+  expect(sent).toMatchObject({ status: "sent" });
+  expect(f.messages()[0]?.ownerAsked).toBe(text);
+  expect(await queued.call("session_search", { action: "list", partner: "trip" })).toMatchObject({ partner: "trip" });
+  expect(await queued.call("threads", { show: sent.session })).toMatchObject({ status: "shown" });
+  expect(await queued.call("proactive_work", { action: "create", rule: { name: "Dates", goal: text,
+    schedule: { type: "daily", at: "09:00" }, timeZone: "Asia/Shanghai" } })).toMatchObject({ status: "awaiting_owner_confirmation" });
+  const opened = await queued.call("threads", { open: { title: "Dates" } });
+  expect(opened).toMatchObject({ status: "opened" });
+  end(queued);
+  const job = await f.turnOf(id, 2);
+  expect(job.text).toContain(text);
+  expect(job.body.attachments).toMatchObject([{ name: "dates.txt" }]);
+  expect(f.mau.partners.sessions.get(opened.session)?.sourceEventId).toBe(response.status === "accepted" && response.event.eventId);
+  expect(job.text).not.toContain("Work with my partners");
+  const next = "Include the flight times.";
+  await f.web().steer(f.chat(id), admission.reference, "/discuss " + next);
+  const update = await f.turnOf(id, 3);
+  expect(update.text).toContain("discuss operation of partners");
+  expect(await update.call("threads", { status: opened.session })).toMatchObject({ status: "running" });
+  delete f.native.steerError;
+  expect(await update.call("threads", { steer: opened.session })).toMatchObject({ status: "steered" });
+  expect(f.steers).toEqual([{ runId: job.runId, input: "/discuss " + next }]);
+  end(update); end(job); end(await f.turnOf(f.partner("trip").id));
+}, 60_000);
+
+it("does not trust a work event's steer prefix or an owner session alone", async () => {
+  const f = await partnersFixture(cleanup), end = f.hold(), id = f.agent.id;
+  const { turn, admission } = await ownerTurn(f, id);
+  const { sessions, control } = (await f.service.runtime(id)).extension!;
+  const { sessionId } = sessions!.openOwnerConversation();
+  const reference = "steer-ev_unrelated";
+  await sessions!.submit({ eventId: reference, sessionId, input: "Work", admission: { ...admission, reference } });
+  await expect(f.mau.partners.ownerTarget({ ...admission, reference })).rejects.toThrow("partner_owner_conversation_required");
+  const other = await control!.steer(sessionId, admission.reference, {
+    personId: "another-person", idempotencyKey: newIdempotencyKey(), text: "Outside request",
+  });
+  expect(other).toMatchObject({ status: "accepted", event: { body: { steerStatus: "queued" } } });
+  if (other.status === "accepted") {
+    const foreign = { ...admission, reference: "steer-" + other.event.eventId };
+    await expect(f.mau.partners.ownerTarget(foreign)).rejects.toThrow("partner_owner_conversation_required");
+  }
+  end(turn);
+});
+
 it("works only from the owner's private conversation: other owner turns read the roster and nothing more", async () => {
   const f = await partnersFixture(cleanup);
   let results: any[] = [];
+  let history: unknown;
   f.respond(async (turn: Turn) => {
+    if (f.partner("other")) history = await turn.call("session_search", { action: "list", partner: "other" });
     results = await Promise.all([turn.call("partners", { roster: {} }),
+      turn.call("threads", { show: "ps-test" }),
+      turn.call("threads", { status: "ps-test" }),
       turn.call("partners", { recruit: { name: "trip", duty } }),
       turn.call("partners", { configure: { name: "trip", permissionMode: "bypass" } }),
       turn.call("partners", { message: { to: "trip", text: "Hello" } }),
@@ -265,6 +325,7 @@ it("works only from the owner's private conversation: other owner turns read the
   expect(f.service.agents(alice)).toHaveLength(1);
   // The owner's turn in a group of the owner and the owner's partners is the owner's too, and still not a private
   // conversation: Router has no way back into a group, so nothing that expects a reply starts there.
+  await f.service.create(alice, "other");
   const group = await groupsApi("alice", f.base + "/_agent-router/v1/web").create({ title: "Trip planning", agentIds: [f.agent.id] });
   results = [];
   await f.web().send(group.chatId, { idempotencyKey: newIdempotencyKey(), text: "Recruit a partner for the trip", mentions: { agentIds: [f.agent.id] } });
@@ -272,9 +333,10 @@ it("works only from the owner's private conversation: other owner turns read the
   await f.until(() => results.length, "tool results in the group");
   expect(inGroup.body.sessionId).not.toBe(turn.body.sessionId);
   expect(inGroup.told.partners).toBeUndefined();
-  expect(results[0]).toMatchObject({ partners: [] });
+  expect(results[0]).toMatchObject({ partners: [{ name: "other" }] });
+  expect(history).toMatchObject({ isError: true, error: "partner_owner_conversation_required" });
   for (const result of results.slice(1)) expect(result).toMatchObject({ isError: true, error: "partner_owner_conversation_required" });
-  expect(f.service.agents(alice)).toHaveLength(1); expect(f.messages()).toEqual([]);
+  expect(f.service.agents(alice).map(agent => agent.name)).toEqual(["helper", "other"]); expect(f.messages()).toEqual([]);
 }, 60_000);
 
 it("queues additional messages while four replies are outstanding", async () => {

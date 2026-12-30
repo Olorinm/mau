@@ -20,6 +20,7 @@ import {Diagram} from "./diagram";
 import remarkGfm from "remark-gfm";
 import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
 import remarkCjkFriendlyGfmStrikethrough from "remark-cjk-friendly-gfm-strikethrough/parseOnly";
+import { downloadImage, ImagePreview } from "./image-preview.js";
 import { CodeBlock } from "./code-block.js";
 import { useChatLabels } from "./provider.js";
 export interface ChatImagePayload {
@@ -276,12 +277,14 @@ function ChatRenderedImage(props: {
   downloadErrorMessage?(error: unknown): string;
 }) {
   const { t } = useChatLabels();
+  const [expanded, setExpanded] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState("");
   const fileName = fileNameFromImageSrc(props.image.src);
   const openPreview = (event: MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
-    props.onPreview?.(props.image);
+    if (props.onPreview) props.onPreview(props.image);
+    else setExpanded(true);
   };
   const download = (event: MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
@@ -289,7 +292,7 @@ function ChatRenderedImage(props: {
     setDownloading(true);
     setDownloadError("");
     void Promise.resolve()
-      .then(() => props.onDownload?.(props.image, fileName))
+      .then(() => (props.onDownload ?? downloadImage)(props.image, fileName))
       .catch((error) =>
         setDownloadError(
           props.downloadErrorMessage?.(error) ??
@@ -331,7 +334,7 @@ function ChatRenderedImage(props: {
             type="button"
             className="thread-image-action"
             onClick={download}
-            disabled={downloading || !props.onDownload}
+            disabled={downloading}
             aria-label={t("chat.downloadAria", {
               name: props.image.alt || fileName,
             })}
@@ -357,6 +360,8 @@ function ChatRenderedImage(props: {
       <figcaption className="thread-image-caption">
         {props.image.alt || fileName}
       </figcaption>
+      {expanded && <ImagePreview image={props.image} fileName={fileName}
+        onDownload={props.onDownload} onClose={() => setExpanded(false)} />}
       {downloadError ? (
         <span className="thread-image-download-error" role="alert">
           {downloadError}
@@ -376,6 +381,9 @@ function nodeToText(node: ReactNode): string {
 }
 
 function fileNameFromImageSrc(src: string): string {
+  const data = /^data:image\/(\w+);/i.exec(src);
+  if (data) return "image." + data[1];
+  if (src.startsWith("blob:")) return "image";
   try {
     const url = new URL(src, "http://localhost");
     const name = url.pathname.split("/").filter(Boolean).at(-1);

@@ -74,6 +74,7 @@ const PARTNER_ACTION_LABELS: Record<string, readonly [string, string, string]> =
   discuss: ["activity.partnerStartingRound", "activity.partnerStartedRound", "activity.partnerRoundFailed"],
   thread: ["activity.partnerOpeningThread", "activity.partnerOpenedThread", "activity.partnerOpenThreadFailed"],
   steer: ["activity.threadSteering", "activity.threadSteered", "activity.threadSteerFailed"],
+  show: ["activity.threadShowing", "activity.threadShown", "activity.threadShowFailed"],
   status: ["activity.threadChecking", "activity.threadChecked", "activity.threadCheckFailed"],
   rename: ["activity.partnerRenamingThread", "activity.partnerRenamedThread", "activity.partnerRenameThreadFailed"],
   roster: ["activity.partnerRosterReading", "activity.partnerRoster", "activity.partnerRosterFailed"],
@@ -1107,7 +1108,7 @@ function partnerCall(
     };
   }
   if (action === "discuss") return { action, name: "", text: stringValue(input.title), replies: [] };
-  if (action === "thread" || action === "rename" || action === "steer" || action === "status") {
+  if (action === "thread" || action === "rename" || action === "steer" || action === "status" || action === "show") {
     const title = recordValue(input.open).title ?? input.rename ?? input.title ?? result.title;
     return { action, name: "", text: stringValue(title), replies: [] };
   }

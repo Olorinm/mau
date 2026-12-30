@@ -64,6 +64,17 @@ test("each action of the partners tool is one readable line that names its partn
     const item = call(model, { steer: "thread" }, { status: "unconfirmed" }, { tool: "threads" }).item;
     assert.equal(model.activityItemTitle(item), title);
   }
+  for (const [result, chinese, english] of [
+    [undefined, "正在显示话题", "Showing the thread"],
+    [{ status: "shown", title: "Dates" }, "显示了话题", "Showed the thread"],
+    [{ isError: true, error: "partner_owner_conversation_required" }, "没能显示话题", "Could not show the thread"],
+  ]) {
+    for (const [model, expected] of [[zh, chinese], [en, english]]) {
+      const { item } = call(model, { show: "ps-test" }, result, { tool: "threads" });
+      assert.equal(model.activityItemTitle(item), expected);
+      assert.equal(model.activityItemDetail(item), result?.title ?? "");
+    }
+  }
   // A tool of another name is not a partner action, whatever its arguments.
   const other = call(zh, { action: "recruit", name: "korea-trip" }, { status: "recruited" }, { tool: "work_sessions" }).item;
   assert.equal(zh.activityItemKind(other), "tool");

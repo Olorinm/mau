@@ -1,5 +1,6 @@
 import { see, session } from "./session.js";
 import { afterEach, expect, it } from "vitest";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
 import { type Locator } from "@playwright/test";
@@ -98,6 +99,79 @@ const header = Buffer.alloc(13); header.writeUInt32BE(2, 0); header.writeUInt32B
 const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", header),
   chunk("IDAT", deflateSync(Buffer.from([0, 255, 0, 0, 0, 255, 0, 0, 0, 0, 255, 255, 255, 255]))), chunk("IEND", Buffer.alloc(0))]);
 
+it("fits Markdown images above the whole console and zooms, copies and downloads the original", async () => {
+  const f = await partnersFixture(cleanup, { webRoot });
+  const page = await session(cleanup).newPage({ locale: "zh-CN", reducedMotion: "reduce",
+    viewport: { width: 1200, height: 800 }, extraHTTPHeaders: f.edgeHeaders() });
+  const pictures = await page.evaluate(() => [[1600, 400], [300, 1500]].map(([width, height]) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = width!; canvas.height = height!;
+    return canvas.toDataURL("image/jpeg");
+  }));
+  f.respond(() => pictures.map((src, i) => `![样图${i}](${src})`).join("\n\n"));
+  await f.say(f.agent.id, "发两张样图");
+  await page.goto(f.base + "?agent=" + f.agent.id);
+  await see(page.locator(".mau-roster").first()).toBeVisible();
+  const dialog = page.getByRole("dialog"), img = dialog.locator("img");
+  const button = (name: string) => dialog.getByRole("button", { name, exact: true });
+  const bounds = () => img.evaluate(el => el.getBoundingClientRect().toJSON());
+  const checkFit = async (ratio: number) => {
+    await see(img).toBeInViewport({ ratio: 1 });
+    const box = await bounds();
+    expect(box.width / box.height).toBeCloseTo(ratio, 2);
+    expect(box.x + box.width / 2).toBeCloseTo(600, 0);
+    expect(box.y + box.height / 2).toBeCloseTo(400, 0);
+    expect(await dialog.evaluate(el => [[10, 10], [110, 450], [1190, 790]].every(([x, y]) =>
+      el.contains(document.elementFromPoint(x!, y!))))).toBe(true);
+    return box;
+  };
+  await page.getByRole("button", { name: "预览图片 样图0" }).click();
+  const fit = await checkFit(4);
+  await button("放大").click();
+  await see(button("重置缩放")).toHaveText("125%");
+  await page.keyboard.press("+");
+  await see(button("重置缩放")).toHaveText("150%");
+  await see.poll(async () => (await bounds()).width).toBeCloseTo(fit.width * 1.5, 0);
+  const left = (await bounds()).x;
+  await page.mouse.move(600, 400);
+  await page.mouse.down(); await page.mouse.move(700, 400, { steps: 4 }); await page.mouse.up();
+  await see.poll(async () => (await bounds()).x).toBeCloseTo(left + 100, 0);
+  await page.keyboard.press("-");
+  await see(button("重置缩放")).toHaveText("125%");
+  await button("重置缩放").click();
+  await checkFit(4);
+  await page.mouse.wheel(0, -100);
+  await see(button("重置缩放")).toHaveText("125%");
+  await page.keyboard.press("0");
+  await checkFit(4);
+
+  // Exercise the actual ClipboardItem encoder without replacing the developer's system clipboard.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { value: { async write([item]: ClipboardItem[]) {
+      const blob = await item!.getType("image/png");
+      const bitmap = await createImageBitmap(blob);
+      document.body.dataset.copied = [blob.type, bitmap.width, bitmap.height].join(",");
+      bitmap.close();
+    } } });
+  });
+  await button("复制图片").click();
+  await see(dialog.getByRole("status")).toHaveText("已复制");
+  await see(page.locator("body")).toHaveAttribute("data-copied", "image/png,1600,400");
+  const download = page.waitForEvent("download");
+  await button("下载图片").click();
+  const saved = await download;
+  expect(saved.suggestedFilename()).toMatch(/^image\.jpe?g$/);
+  expect((await readFile(await saved.path())).toString("base64")).toBe(pictures[0]!.split(",")[1]);
+  await page.mouse.click(10, 10);
+  await see(dialog).toHaveCount(0);
+  await page.getByRole("button", { name: "预览图片 样图1" }).click();
+  await checkFit(0.2);
+  await button("缩小").click();
+  await see(button("重置缩放")).toHaveText("75%");
+  await button("关闭预览").click();
+  await see(dialog).toHaveCount(0);
+});
+
 it("with a local login uploads attachments and opens saved images and files using the session", async () => {
   const runs = new Map<string, Record<string, unknown>>(), media: unknown[][] = [];
   const host = (url: URL, init?: RequestInit) => {
@@ -182,6 +256,9 @@ it("with a local login uploads attachments and opens saved images and files usin
   await image.click();
   const preview = page.getByRole("dialog", { name: "图.png" });
   await see(preview.locator("img")).toHaveAttribute("src", thumbnail!);
+  expect(await preview.evaluate(el => el.parentElement === document.body && el.contains(document.elementFromPoint(10, 10)))).toBe(true);
+  await see(preview.getByRole("button", { name: "复制图片" })).toBeVisible();
+  expect(await preview.locator("img").boundingBox()).toMatchObject({ width: 2, height: 2 });
   await see(preview.locator("img")).toHaveCSS("object-fit", "contain");
   await see.poll(() => preview.locator("img").evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(2);
   await page.keyboard.press("Escape");

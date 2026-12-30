@@ -1,8 +1,6 @@
-import { Fragment, useEffect, useRef, type ReactNode } from "react";
-import { Bot, UserRound, X } from "lucide-react";
+import { Fragment, type ReactNode } from "react";
+import { Bot, UserRound } from "lucide-react";
 import clsx from "clsx";
-import { useChatLabels } from "./provider.js";
-import type { ChatImagePayload } from "./markdown.js";
 export interface ChatMessageProps {
   role: string;
   title?: ReactNode;
@@ -68,61 +66,6 @@ export function ChatTranscript<T>({
             </Fragment>
           ))
         : empty}
-    </div>
-  );
-}
-export function ImagePreview({
-  image,
-  onClose,
-}: {
-  image: ChatImagePayload;
-  onClose(): void;
-}) {
-  const { t } = useChatLabels();
-  const closeRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const previous = document.activeElement;
-    closeRef.current?.focus();
-    return () => {
-      if (previous instanceof HTMLElement) previous.focus();
-    };
-  }, []);
-  return (
-    <div
-      className="thread-image-lightbox"
-      role="dialog"
-      aria-modal="true"
-      aria-label={image.alt || t("chat.imagePreview")}
-      onClick={onClose}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          onClose();
-        }
-        if (event.key === "Tab") {
-          event.preventDefault();
-          closeRef.current?.focus();
-        }
-      }}
-    >
-      <div
-        className="thread-image-lightbox-panel"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <div className="thread-image-lightbox-header">
-          <div>{image.alt || t("chat.imagePreview")}</div>
-          <button
-            ref={closeRef}
-            type="button"
-            className="thread-image-icon-button"
-            onClick={onClose}
-            aria-label={t("chat.closePreview")}
-          >
-            <X size={16} />
-          </button>
-        </div>
-        <img src={image.src} alt={image.alt || t("chat.imagePreview")} />
-      </div>
     </div>
   );
 }

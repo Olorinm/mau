@@ -670,8 +670,7 @@
   line-height: 0;
 }
 
-.thread-image-action-buttons .thread-image-action svg,
-.thread-image-icon-button svg {
+.thread-image-action-buttons .thread-image-action svg {
   display: block;
   flex: 0 0 auto;
   width: 14px;
@@ -696,72 +695,126 @@
   color: var(--button-primary-text-color);
 }
 
-.thread-image-lightbox {
+.af-scope.thread-image-lightbox {
   position: fixed;
   inset: 0;
-  z-index: calc(var(--z-modal) + 700);
-  display: grid;
-  place-items: center;
-  background: var(--thread-lightbox-bg);
-  padding: var(--sp-8);
-  animation: fade-in var(--dur-fast) var(--ease-out);
-}
-
-.thread-image-lightbox-panel {
-  display: grid;
-  gap: var(--sp-3);
-  width: min(1020px, 100%);
-  max-height: min(860px, calc(100vh - 56px));
+  z-index: 10000;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: min(76px, 20vh) min(24px, 4vw);
   border: 0;
-  border-radius: var(--r-xl);
-  background: var(--c-bg);
-  padding: var(--sp-4);
-  box-shadow: var(--thread-lightbox-shadow);
-  animation: slide-up var(--dur-normal) var(--ease-out);
-}
-
-.thread-image-lightbox-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-3);
-  color: var(--c-text-2);
-  font-size: var(--fs-base);
-  font-weight: var(--fw-bold);
+  justify-content: center;
+  overflow: hidden;
+  overscroll-behavior: contain;
+  touch-action: none;
+  user-select: none;
+  color: #fafafa;
+  background: rgb(0 0 0 / 68%);
 }
 
-.thread-image-lightbox-panel img {
-  width: 100%;
-  max-height: min(760px, calc(100vh - 150px));
-  border-radius: var(--r-lg);
-  background: var(--c-surface);
-  object-fit: contain;
-}
-
-.thread-image-icon-button {
-  box-sizing: border-box;
-  display: inline-grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  min-width: 30px;
-  min-height: 30px;
-  border: 0;
-  border-radius: var(--r-pill);
+.af-scope.thread-image-lightbox::backdrop {
   background: transparent;
-  appearance: none;
-  padding: 0;
-  color: var(--c-muted);
-  cursor: pointer;
-  line-height: 0;
-  transition:
-    background var(--dur-fast) var(--ease),
-    color var(--dur-fast) var(--ease);
 }
 
-.thread-image-icon-button:hover {
-  background: var(--c-surface-hover);
-  color: var(--c-text);
+.af-scope.thread-image-lightbox img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  flex: none;
+}
+
+.af-scope.thread-image-lightbox img[data-zoomed="true"] {
+  cursor: grab;
+}
+
+.af-scope.thread-image-lightbox img[data-zoomed="true"]:active {
+  cursor: grabbing;
+}
+
+.thread-image-lightbox-actions,
+.thread-image-lightbox-zoom {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.thread-image-lightbox-actions {
+  top: max(16px, env(safe-area-inset-top));
+  right: 16px;
+}
+
+.thread-image-lightbox-actions button,
+.af-scope.thread-image-lightbox [role="status"],
+.thread-image-lightbox-zoom {
+  background: rgb(29 29 32 / 92%);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 11%), 0 2px 12px rgb(0 0 0 / 12%);
+  border-radius: 999px;
+}
+
+.thread-image-lightbox-zoom {
+  bottom: max(16px, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 3px;
+  gap: 2px;
+}
+
+.af-scope.thread-image-lightbox button {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  color: inherit;
+  cursor: pointer;
+}
+
+.af-scope.thread-image-lightbox button svg {
+  width: 18px;
+  height: 18px;
+  stroke-width: 1.75;
+}
+
+.thread-image-lightbox-zoom button {
+  background: transparent;
+}
+
+.af-scope .thread-image-lightbox-zoom button:nth-child(2),
+.af-scope.thread-image-lightbox [role="status"] {
+  width: 60px;
+  border-radius: 999px;
+  font: 500 13px/1.4 var(--font-sans, system-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+.af-scope.thread-image-lightbox [role="status"] {
+  width: auto;
+  padding: 8px 14px;
+}
+
+.af-scope.thread-image-lightbox button:hover:not(:disabled) {
+  background: #454549;
+}
+
+.af-scope.thread-image-lightbox button:focus-visible {
+  outline: 2px solid white;
+  outline-offset: -3px;
+}
+
+.af-scope.thread-image-lightbox button:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 @media (max-width: 980px) {

@@ -224,7 +224,7 @@ interface ReturnBatch {
  */
 interface PartnerCard { status: "open" | "closed"; owner: string; agentId: string; messageId: string; cardId: string; desk?: string; choices: string[]; createdAt: string }
 type Turn = { kind: "owner" } | { kind: "schedule" } | { kind: "message"; message: PartnerMessage } | { kind: "return"; batch: ReturnBatch };
-type Conversations = Pick<NonNullable<ServiceExtension["communication"]>, "input" | "isOwnerInput" | "ledger">;
+type Conversations = Pick<NonNullable<ServiceExtension["communication"]>, "input" | "isOwnerInput" | "ownerPersonId" | "ledger">;
 
 /** A Router without support for work attachments would silently discard the files. */
 function threadFiles(work: WorkSessions, attachments?: string[], attachmentSource?: string) {
@@ -422,31 +422,7 @@ export class Partners {
     }
     return undefined;
   }
-  /**
-   * The thread of the partner a turn of the owner's runs in: what the owner wrote there (`open`, `reply`), or what the
-   * partner took there from its conversation (`openOwn`). Only Mau submits such a turn, for an authenticated owner.
-   */
-  private async threadOf(admission: RunAdmission): Promise<PartnerSession | undefined> {
-    if (admission.kind !== "owner") return undefined;
-    const event = (await this.port.sessions(admission.owner, admission.agentId)).lookup(admission.reference);
-    const session = event ? this.sessions.get(sessionOf(event.sessionId)) : undefined;
-    return session?.owner === admission.owner && session.agentId === admission.agentId ? session : undefined;
-  }
-  /**
-   * Where a turn of the owner's runs, or a refusal: partners are worked with only from the owner's private
-   * conversation with the partner, and with `threads` from a thread of it the owner wrote in, because a reply returns
-   * where its message was sent from. A thread is on the web only.
-   */
-  private async conversation(admission: RunAdmission, turn: Turn, threads = false): Promise<Omit<Origin, "taskId">> {
-    if (turn.kind === "return") return { ...turn.batch.origin, chain: turn.batch.origin.chain + 1 };
-    if (turn.kind === "schedule") {
-      const schedule = this.port.schedule?.(admission.reference);
-      if (!schedule) throw new PartnerError("partner_tool_not_authorized");
-      return { sessionId: schedule.sessionId, connectionId: "web", chain: 0, scheduleId: admission.reference };
-    }
-    return (await this.ownerConversation(admission, threads)).origin;
-  }
-  /** Only the owner’s main web conversation supplies text that can open a thread. */
+  /** Schedules target the same private conversation or owner thread as the requesting turn. */
   async ownerTarget(admission: RunAdmission) {
     return (await this.ownerConversation(admission, true)).origin.sessionId;
   }
@@ -456,28 +432,57 @@ export class Partners {
     if (admission.kind !== "owner") throw refused;
     const core = await this.port.conversations(admission.agentId), input = core?.input(admission.reference);
     if (!core) throw refused;
-    if (!input) {
-      const thread = threads ? await this.threadOf(admission) : undefined;
-      if (!thread) throw refused;
-      return { origin: { sessionId: thread.id, connectionId: "web", chain: 0 }, core,
-        asked: threadWords(core.ledger, thread.id, admission.reference).reply };
-    }
-    if (input.routed || !core.isOwnerInput(input)) throw refused;
-    const { sessionId } = (await this.port.sessions(admission.owner, admission.agentId)).openOwnerConversation();
-    if (input.conversationId !== sessionId) throw refused;
-    return { origin: { sessionId, connectionId: input.connectionId, chain: 0 }, core,
-      asked: input.connectionId === "web" ? input.source.text.trim() : undefined };
-  }
-  /** Router's task of the running turn. An owner's channel turn is admitted under its task id, a turn in a thread under its event. */
-  private async task(admission: RunAdmission, turn: Turn): Promise<string | undefined> {
+    if (input && (input.routed || !core.isOwnerInput(input))) throw refused;
     const work = await this.port.sessions(admission.owner, admission.agentId);
-    if (turn.kind === "owner" || turn.kind === "schedule") return work.lookup(admission.reference)?.taskId ?? admission.reference;
-    return work.lookup(turn.kind === "return" ? turn.batch.id : turn.message.id)?.taskId;
+    const { ledger } = core;
+    if (input) {
+      const { sessionId } = work.openOwnerConversation();
+      if (input.conversationId !== sessionId) throw refused;
+      const web = input.connectionId === "web", text = input.source.text;
+      return { origin: { sessionId, connectionId: input.connectionId, chain: 0, taskId: admission.reference }, core,
+        asked: web ? text.trim() : undefined, words: web ? discussionQuestion(text) ?? text : text };
+    }
+
+    const event = work.lookup(admission.reference);
+    if (!event) throw refused;
+    const { sessionId, taskId } = event;
+    const thread = threads ? this.sessions.get(sessionOf(sessionId)) : undefined;
+    const inThread = thread?.owner === admission.owner && thread.agentId === admission.agentId;
+    const origin = { sessionId, taskId, connectionId: "web", chain: 0 };
+    // Router rebinds the original web message to a new work task when live steering fails.
+    // There is no channel input or work:<reference> message for this turn.
+    if (admission.reference.startsWith("steer-")) {
+      const turn = ledger.turn(taskId), session = ledger.session(sessionId);
+      const message = turn?.originEventId ? ledger.event(turn.originEventId) : undefined;
+      if (!inThread && (session?.kind !== "owner_main" || sessionId !== work.openOwnerConversation().sessionId)) throw refused;
+      if (!message || turn?.sessionKey !== sessionId || turn.admission !== "work" ||
+          message.sessionKey !== sessionId || message.window !== session?.window || message.turnId !== taskId ||
+          admission.reference !== "steer-" + message.eventId || message.kind !== "message" || message.role !== "user" ||
+          message.senderType !== "person" || !core.ownerPersonId || message.senderId !== core.ownerPersonId ||
+          message.body.channel !== "web" || message.body.steerStatus !== "queued" || message.body.redacted ||
+          typeof message.body.text !== "string") throw refused;
+      const text = message.body.text;
+      return { origin, core, asked: text.trim(), words: discussionQuestion(text) ?? text };
+    }
+    if (!inThread) throw refused;
+    const { opening, reply } = threadWords(ledger, thread.id, admission.reference);
+    return { origin: { ...origin, sessionId: thread.id }, core, asked: reply,
+      words: opening ?? (reply && (discussionQuestion(reply) ?? reply)) };
   }
-  private async origin(admission: RunAdmission, turn: Turn): Promise<Origin> {
-    const conversation = await this.conversation(admission, turn, true), taskId = await this.task(admission, turn);
+  private async origin(admission: RunAdmission, turn: Turn): Promise<{ origin: Origin; words: string | undefined }> {
+    if (turn.kind === "owner") return this.ownerConversation(admission, true);
+    const work = await this.port.sessions(admission.owner, admission.agentId);
+    if (turn.kind === "schedule") {
+      const schedule = this.port.schedule?.(admission.reference);
+      if (!schedule) throw new PartnerError("partner_tool_not_authorized");
+      const taskId = work.lookup(admission.reference)?.taskId ?? admission.reference;
+      return { origin: { sessionId: schedule.sessionId, connectionId: "web", chain: 0, scheduleId: admission.reference, taskId },
+        words: schedule.goal };
+    }
+    if (turn.kind !== "return") throw new PartnerError("partner_owner_conversation_required");
+    const taskId = work.lookup(turn.batch.id)?.taskId;
     if (!taskId) throw new PartnerError("partner_tool_unavailable");
-    return { ...conversation, taskId };
+    return { origin: { ...turn.batch.origin, chain: turn.batch.origin.chain + 1, taskId }, words: undefined };
   }
   /** What the running turn may use: an owner's turn everything assigned to its partner, a result turn what its messages' turns could. */
   private authorization(admission: RunAdmission, turn: Turn): Authorization {
@@ -534,7 +539,7 @@ export class Partners {
       if ((configure || recruit?.permissionMode !== undefined) && turn.kind !== "owner")
         throw new PartnerError("partner_owner_conversation_required");
       if (configure) {
-        await this.conversation(admission, turn, true);
+        await this.ownerConversation(admission, true);
         const target = this.recipient(admission, configure.name);
         return await this.configure(admission, target, configure.permissionMode);
       }
@@ -843,7 +848,7 @@ export class Partners {
   }
   private async dismiss(admission: RunAdmission, turn: Turn, name: string) {
     if (turn.kind !== "owner") throw new PartnerError("partner_owner_turn_required", { instruction: "A partner is dismissed only in a turn the owner started. Ask the owner first." });
-    await this.conversation(admission, turn, true);
+    await this.ownerConversation(admission, true);
     const partners = this.partners(admission.owner), found = partners.find(agent => agent.name.normalize() === name);
     if (!name || !found) throw new PartnerError("partner_not_found", { instruction: missingPartner, partners: partners.filter(agent => agent.id !== admission.agentId).map(agent => agent.name) });
     if (!this.permitted(admission, found.id, found.name)) throw new PartnerError("partner_tool_not_authorized");
@@ -864,24 +869,12 @@ export class Partners {
   private checkText(text: string) {
     if (!text.trim()) throw new PartnerError("partner_message_empty", { instruction: "Write text when no owner message started this turn." });
   }
-  /** The owner's verbatim words of the turn that started this call, when an owner turn started it. */
-  private async ownerWords(admission: RunAdmission, turn: Turn, origin: Origin): Promise<string | undefined> {
-    if (turn.kind === "schedule") return this.port.schedule?.(admission.reference)?.goal;
-    if (turn.kind !== "owner") return undefined;
-    const core = await this.port.conversations(admission.agentId);
-    if (!core) return undefined;
-    const direct = core.input(admission.reference)?.source.text;
-    const { opening, reply } = direct ? {} : threadWords(core.ledger, origin.sessionId, admission.reference);
-    if (opening) return opening;
-    const text = direct || reply;
-    return text && origin.connectionId === "web" ? discussionQuestion(text) ?? text : text;
-  }
   private async message(admission: RunAdmission, turn: Turn, input: z.infer<typeof messageInput>, callId: string, runId?: string) {
-    const origin = await this.origin(admission, turn);
+    const { origin, words } = await this.origin(admission, turn);
     const to = this.recipient(admission, input.to);
     const external = this.external(admission.owner, to.agentId);
     const forwardOwner = input.forwardOwner ?? !external;
-    const ownerAsked = forwardOwner ? await this.ownerWords(admission, turn, origin) : undefined;
+    const ownerAsked = forwardOwner ? words : undefined;
     if (external && !ownerAsked && !input.text?.trim() && !input.attachments?.length) throw new PartnerError("partner_message_empty", {
       instruction: "Write a self-contained, sanitized text for this external partner. No original request is attached by default." });
     const intent: Intent = ownerAsked ? "relay" : "ask";
@@ -906,7 +899,7 @@ export class Partners {
     if (!title) throw new PartnerError("threads_invalid_input", { instruction: THREAD_REFUSED.title });
     if (turn.kind !== "owner") throw place;
     const { origin, core, asked } = await this.ownerConversation(admission).catch(() => { throw place; });
-    if (asked === undefined || (!asked && !sourceWithFiles(core.ledger, admission.reference))) throw place;
+    if (asked === undefined || (!asked && !sourceWithFiles(core.ledger, origin.taskId))) throw place;
     const { owner, agentId } = admission, self = this.self(admission);
     const id = this.threadId(admission), source = core.ledger.contextFor(origin.sessionId);
     const context = input.context ?? (input.quote ? "quote" : "fresh");
@@ -945,12 +938,12 @@ export class Partners {
     const work = await this.port.sessions(owner, agentId);
     const eventId = "po-" + digest([owner, agentId, id, "open"]).slice(0, 32);
     const ledger = (await this.port.conversations(agentId))!.ledger;
-    const main = sessionOf(source);
+    const main = sessionOf(source), taskId = work.lookup(admission.reference)?.taskId ?? admission.reference;
     const supplements = ledger.events(main, { latest: true, limit: 200 }).flatMap(e =>
-      e.turnId === admission.reference && e.role === "user" && e.body.steer === true && typeof e.body.text === "string" ? [e.body.text] : []);
+      e.turnId === taskId && e.role === "user" && e.body.steer === true && typeof e.body.text === "string" ? [e.body.text] : []);
     const request = [asked, ...supplements].join("\n");
     const round = plan.intent?.kind === "discussion" ? plan.intent.plan : undefined;
-    const sourceEventId = ledger.turn(admission.reference)?.originEventId ?? null;
+    const sourceEventId = ledger.turn(taskId)?.originEventId ?? null;
     let roundOpening: Parameters<WorkSessions["openTranscript"]>[0] | undefined;
     try {
       // The tool reserved an intent only. Check policy again after the source turn ends,
@@ -984,8 +977,8 @@ export class Partners {
         let input = plan.status === "forked"
           ? "You are now in the task thread " + JSON.stringify(title) + ". Continue the owner's task from the inherited conversation, including corrections and tool results. The handoff is complete. Do not reopen it or resubmit completed work. Report here." + note
           : threadOpening({ title, source, by: "you", quotes, asked: request }) + note;
-        const attachmentSource = sourceWithFiles(ledger, admission.reference);
-        const opening = { by, source, quotes, asked: request, sourceEventId: ledger.turn(admission.reference)?.originEventId ?? null };
+        const attachmentSource = sourceWithFiles(ledger, taskId);
+        const opening = { by, source, quotes, asked: request, sourceEventId };
         if (round) {
           // The leader's first turn is the complete round. Never forward its
           // inherited context, opening quotes or in-flight updates to peers.
@@ -1018,13 +1011,13 @@ export class Partners {
   /** Forward only the owner's current web message to their own thread. Never steer another partner's run. */
   private async threadUpdate(admission: RunAdmission, turn: Turn, action: "status" | "steer", id: string) {
     if (turn.kind !== "owner") throw new PartnerError("partner_thread_not_available");
-    const origin = await this.conversation(admission, turn);
-    if (origin.connectionId !== "web") throw new PartnerError("partner_thread_not_available");
+    const { origin, core, asked: text } = await this.ownerConversation(admission);
+    if (text === undefined) throw new PartnerError("partner_thread_not_available");
     const { owner, agentId } = admission, session = sessionOf(id);
     const target = this.sessions.get(session);
     if (!target || target.owner !== owner || target.agentId !== agentId || (target.startedBy.agentId && target.startedBy.agentId !== agentId))
       throw new PartnerError("partner_session_not_found");
-    const core = (await this.port.conversations(agentId))!, { ledger } = core;
+    const { ledger } = core;
     const context = ledger.contextFor(session);
     if (id !== session && id !== context) throw new PartnerError("partner_session_closed", { continuedIn: context });
     const turns = ledger.busy(session).activeTurns.map(id => ledger.turn(id)!);
@@ -1036,8 +1029,7 @@ export class Partners {
       return { session, title: target.title, status: running?.state ?? (turns.length ? "queued" : waiting ? "waiting" : "idle"),
         ...(latest ? { latest: shortened(String(latest.body.text), 1200).text } : {}) };
     }
-    const text = core.input(admission.reference)?.source.text.trim() ?? "";
-    const attachmentSource = sourceWithFiles(ledger, admission.reference);
+    const attachmentSource = sourceWithFiles(ledger, origin.taskId);
     if (!text && !attachmentSource) throw new PartnerError("partner_message_empty");
     const key = "forward-" + digest([agentId, admission.reference, session]).slice(0, 32);
     const prior = this.store.get<{ session: string; status: string }>(FORWARDS, key);
@@ -1075,7 +1067,8 @@ export class Partners {
     const title = titleOf(name);
     if (!title) throw new PartnerError("threads_invalid_input", { instruction: THREAD_REFUSED.title });
     const session = turn.kind === "message" ? (turn.message.sessionId ? this.sessions.get(turn.message.sessionId) : undefined)
-      : turn.kind === "return" ? this.sessions.get(sessionOf(turn.batch.origin.sessionId)) : await this.threadOf(admission);
+      : turn.kind === "return" ? this.sessions.get(sessionOf(turn.batch.origin.sessionId))
+      : turn.kind === "owner" ? this.sessions.get((await this.ownerConversation(admission, true)).origin.sessionId) : undefined;
     if (!session || session.owner !== admission.owner || session.agentId !== admission.agentId) throw new PartnerError("partner_session_not_available", { instruction: THREAD_REFUSED.rename });
     return { status: "renamed", session: session.id, title: this.sessions.rename(session.id, title)!.title };
   }
@@ -1100,8 +1093,7 @@ export class Partners {
     if (start && turn.kind !== "owner" && turn.kind !== "schedule") throw new PartnerError("partners_invalid_input");
     if (start?.materials?.some(ref => !/^(?:https?:\/\/[^\s/]+|(?:~|\.{0,2})\/\S)[^\p{Cc}\p{Zl}\p{Zp}]*$/u.test(ref)))
       throw new PartnerError("partners_invalid_input", { instruction: "Each material must be a file path starting with /, ./, ../, ~/ or an HTTP(S) URL." });
-    const { owner, agentId, reference } = admission, origin = await this.origin(admission, turn);
-    const words = await this.ownerWords(admission, turn, origin);
+    const { owner, agentId, reference } = admission, { origin, words } = await this.origin(admission, turn);
     const background = start?.materials?.join("\n") || undefined;
     if (background && Buffer.byteLength(JSON.stringify(background)) > 4000) throw new PartnerError("partner_background_too_large");
     const id = discussionId ?? `pd-${digest([owner, agentId, reference]).slice(0, 32)}`;
@@ -1368,7 +1360,7 @@ export class Partners {
       if (!chat) return instructions;
       if (chat.asked && discussionQuestion(chat.asked)) instructions.discussion = DISCUSS_COMMAND;
       else if (chat.asked && !this.sessions.get(chat.origin.sessionId)) {
-        const instruction = guideTurn(this.store, owner, self, admission.reference, chat.asked);
+        const instruction = guideTurn(this.store, owner, self, chat.origin.taskId, chat.asked);
         if (instruction) instructions.delegation = instruction;
       }
     }
@@ -1538,7 +1530,7 @@ export class Partners {
     if (!found || found.id === admission.agentId) return undefined;
     const turn = this.turn(admission);
     if (!turn) throw new PartnerError("partner_tool_not_authorized");
-    if (turn.kind === "owner") await this.conversation(admission, turn, true).catch(() => { throw new PartnerError("partner_owner_conversation_required", { instruction:
+    if (turn.kind === "owner") await this.ownerConversation(admission, true).catch(() => { throw new PartnerError("partner_owner_conversation_required", { instruction:
       "Another partner's sessions are read only in the owner's private conversation with you or in a thread, not where other people take part." }); });
     return { agentId: found.id, name: found.name };
   }

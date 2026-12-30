@@ -32,9 +32,9 @@ export { ActivityRow, EditDiff } from "./activity.js";
 export {
   ChatMessage,
   ChatTranscript,
-  ImagePreview,
   type ChatMessageProps,
 } from "./message.js";
+export { ImagePreview } from "./image-preview.js";
 export { ChatComposer, type ChatComposerProps } from "./composer.js";
 export {
   ResourceCard,
