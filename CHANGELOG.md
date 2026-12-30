@@ -4,6 +4,12 @@ Notable changes to Mau, newest first. Each version has a GitHub Release with the
 archives. When releasing, add the new section here in the version-bump commit; the Release notes are
 copied from it.
 
+## [0.1.0-alpha.100] - 2026-12-30
+
+- Keep partner tools, thread actions, schedules and partner history available when a private web follow-up is queued. Thread handoffs retain the follow-up text and attachments.
+- Show the correct activity while revealing a thread in the sidebar, including success and failure states.
+- Open image attachments and Markdown images above the entire window. Zoom, pan, copy a full-resolution PNG or download the original file.
+
 ## [0.1.0-alpha.99] - 2026-12-30
 
 - Use Agent Kit 0.11.0-alpha.48 to separate turn instructions from data and restore partner context after session changes. Large model tool results over 100 KB use a temporary workspace file when supported. Shell exports keep their full output.
