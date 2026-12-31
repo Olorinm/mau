@@ -48,6 +48,23 @@ All routes below are under `/_mau/v1`, require the signed-in owner, and recheck 
 
 The `proactive_work` tool supports rule creation/update and inspection/pause/resume/manual run. Changes require an owner-admitted turn; a partner turn may only inspect rules and run history, so that a message between partners cannot create persistent background permission. Pausing takes effect at once. Creating a rule, changing what a rule does and enabling one wait for the owner: nothing is saved, the tool answers `awaiting_owner_confirmation`, and the owner gets a card in their conversation with the Agent (Router's owner request, which belongs to no run and only the owner answers) showing the schedule, the whole instruction, the connections it may read and where results go. Confirmed, the rule is saved enabled; a rule that exists keeps its saved version and state until then. Rejected, or unanswered for three days, nothing changes. A newer proposal for the same rule, the owner's own save or a state change withdraws the card, and at most five cards of one Agent wait at a time. Rules saved through the owner API above take effect directly.
 
+## Native progress and history
+
+Kimi can take a text update during a turn when the installed ACP runtime advertises steering. A receipt of `injected` confirms delivery. If the turn no longer accepts input, the normal Router queue handles the message.
+
+For Codex MCP Tasks, the running step shows the latest progress message from the tool. Both Codex and the MCP server must negotiate Tasks. A progress message keeps the original tool call and disappears when the call ends.
+
+Ordinary chat reads use the Mau ledger. The explicit memory import above still reads full turns. To inspect a large Codex session without importing it, use the bound work session with the owner's manage access. Send these requests to `POST /_agent-router/v1/agents/:agentId/communication/sessions/:sessionId/native`.
+
+| Operation | Request body |
+| --- | --- |
+| Page through turn summaries | `{ "action": "history", "deferImages": true }` |
+| List items in one turn | `{ "action": "items", "turnId": "…", "deferImages": true, "deferOutput": { "commandExecution": true, "mcpToolCall": true } }` |
+| Fetch stored output for selected items | `{ "action": "items", "turnId": "…", "itemIds": ["…"] }` |
+| Fetch an image | `{ "action": "readImage", "imageRef": … }` with the reference returned by Codex |
+
+Pass the returned cursor when paging. An older runtime may still send inline images. Fetch an item again when its entry has `outputDeferred` and its output is needed.
+
 ## Partners
 
 A partner is an Agent of the owner: its own Router identity, its own conversation with the owner, its own memory and model settings, and one line saying what it is responsible for (its duty). The `partners` tool lets a partner work with the owner's other partners. It is not a sub-agent mechanism: a kernel's own sub-agents stay helpers inside one turn and are not managed here.

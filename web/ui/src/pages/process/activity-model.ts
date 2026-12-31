@@ -408,6 +408,7 @@ function activityItemTitle(item: ActivityItem): string {
   if (item.type !== "tool") return title;
   // A step the owner was asked about and did not allow never ran: its row says how the asking ended.
   const tool = item.call || item.result;
+  if (tool?.progress && activityItemStatus(item) === "running") return oneLine(`${title} · ${tool.progress}`, 96);
   const ending = tool?.approvalStatus === "rejected" ? "activity.rejectedLabel" : tool?.approvalStatus === "canceled" ? "activity.canceledLabel" : "";
   if (!ending) return title;
   return translate(ending, { label: (activityItemKind(item) === "command" && commandDescription(tool)) || activityTargetLabel(item) || title });

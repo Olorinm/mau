@@ -142,6 +142,13 @@ export function projectHostMessage(events: readonly HostEvent[], options: { acti
     const key = callId || `anonymous:${anonymous++}`;
     if (plans.has(key)) continue;
     const previous = calls.get(key);
+    // Codex reports MCP progress on the existing call. A late or orphaned
+    // notification must never create a tool or reopen a completed one.
+    if (event.type === "native.tool" && row.phase === "updated" && native.itemId === key && typeof native.message === "string") {
+      if (options.active && previous?.nativeType === "mcpToolCall" && previous.status === "running")
+        previous.progress = text(row.summary).trim();
+      continue;
+    }
     const finished = row.phase === "finished" || event.type === "tool.finished";
     const result = record(row.result);
     const sources = [row, native, record(native.rawOutput), record(native.result), result, record(row.rawOutput)];
@@ -195,7 +202,10 @@ export function projectHostMessage(events: readonly HostEvent[], options: { acti
       calls.set(key, call); parts.set(call.id, call);
     } else {
       const status = declined ? "rejected" : interrupted ? "interrupted" : failed ? "error" : uncertain ? "incomplete" : "complete";
-      if (previous) previous.status = status;
+      if (previous) {
+        previous.status = status;
+        delete previous.progress;
+      }
       parts.set(`${key}:result`, { ...base, id: `${key}:result`, phase: "result", input: previous?.input ?? json(input),
         result: json(output), status, error });
     }

@@ -488,7 +488,7 @@ function RoomRunDetailsBlock(props: {
   const comment=props.groups.findLast(g=>g.type==="note" && isNativeAgentCommentaryNote(g.part));
   const listening=props.agentPresentation?.state==="listening";
   const label=listening ? props.agentPresentation?.label??t("rooms.statusRunning") :
-    props.plan?.find(x=>x.status==="in_progress")?.activeForm || tool?.summary ||
+    tool?.progress || props.plan?.find(x=>x.status==="in_progress")?.activeForm || tool?.summary ||
     (comment?.type==="note"?comment.part.text:"") || (focus?model.activityItemTitle(focus):props.agentPresentation?.label) || t("rooms.thinking");
   const liveSummary=label.replace(/\s+/g," ").trim().slice(0,80)+(runningItems.length>1?" +"+(runningItems.length-1)+(zh?" 并行":" parallel"):"");
   // Keep the ledger summary stable while the detailed process loads.

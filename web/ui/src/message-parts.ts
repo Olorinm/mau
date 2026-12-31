@@ -50,6 +50,8 @@ export type ToolPart = {
   paths?: string[] | undefined;
   server?: string;
   summary?: string;
+  /** Latest live progress, distinct from the description kept in history. */
+  progress?: string;
   stageSummary?: string;
   effect?: string;
   exitCode?: number;

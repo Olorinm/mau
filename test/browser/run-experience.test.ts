@@ -212,6 +212,21 @@ it("shows tool events and streamed text, restores approvals on refresh, submits 
   await expanded.click(); await see(expanded).toHaveAttribute("aria-expanded","true");
   await second.evaluate(element => { (window as unknown as {auditRun:Element}).auditRun = element; });
   emit({type:"native.tool",callId:"cmd-1",phase:"finished",native:{type:"commandExecution",command:"pwd",aggregatedOutput:"/workspace/completed",exitCode:0}});
+  const mcp = { type: "native.tool", callId: "task", tool: "render", server: "media" };
+  const item = { type: "mcpToolCall", id: mcp.callId, tool: mcp.tool, server: mcp.server, arguments: { description: "生成预览" } };
+  const progress = (message: string) => emit({ type: "native.tool", callId: mcp.callId, phase: "updated",
+    summary: message, native: { itemId: mcp.callId, message } });
+  emit({ ...mcp, phase: "started", native: { ...item, status: "inProgress" } });
+  progress("渲染 25%");
+  await see(expanded).toContainText("渲染 25%");
+  progress("渲染 80%");
+  const taskRow = second.locator(".thread-activity-row-title").filter({ hasText: "render" });
+  await see(taskRow).toHaveText([/渲染 80%/]);
+  await see(second).not.toContainText("渲染 25%");
+  emit({ ...mcp, phase: "finished", native: { ...item, status: "completed" } });
+  progress("迟到的进度");
+  await see(taskRow).not.toContainText("渲染 80%");
+  await see(second).not.toContainText("迟到的进度");
   run!.status = "completed"; run!.answer = "自然完成回复";
   await see(second).toHaveAttribute("aria-label","已完成");
   await see(second.locator("xpath=ancestor::article")).toHaveAttribute("tabindex","0",{timeout:12000});

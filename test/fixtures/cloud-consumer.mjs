@@ -173,6 +173,22 @@ try {
   await api(`/agents/${agent.id}/memory`, { action: "add", content: "Use concise fixture reports" });
   assert.equal((await api(`/agents/${agent.id}/native/skills`)).data[0].skills[0].name, "fixture-skill");
   assert.equal((await api(`/agents/${agent.id}/native/memory`)).state, "disabled");
+  // Read saved Codex items through the owner's work-session binding, including after a restart.
+  const nativePage = async body => {
+    const path = `/_agent-router/v1/agents/${agent.id}/communication/sessions/${encodeURIComponent(first.contextId)}/native`;
+    const response = await fetch(base + path, { method: "POST", headers: { authorization: "Bearer fixture-owner",
+      "content-type": "application/json" }, body: JSON.stringify(body) });
+    const value = await response.json(); assert.ok(response.ok, JSON.stringify(value)); return value;
+  };
+  const turnId = (await nativePage({ action: "history", deferImages: true })).items[0].id;
+  const [entry] = (await nativePage({ action: "items", turnId, deferImages: true,
+    deferOutput: { commandExecution: true, mcpToolCall: true } })).items;
+  assert.equal(entry.outputDeferred, true);
+  const [saved] = (await nativePage({ action: "items", turnId, itemIds: [entry.item.id] })).items;
+  assert.equal(saved.item.aggregatedOutput, "saved");
+  const image = await nativePage({ action: "readImage", imageRef: { turnId, itemId: "image", index: 0, sourceKey: "source" } });
+  assert.equal(image.url, "data:image/png;base64,AA==");
+  assert.equal((await api(`/agents/${agent.id}/memory/history/import`, { sessionId: first.contextId })).imported, 1);
   const runtime = await service.runtime(agent.id), sessions = runtime.extension.sessions;
   // The owner's message arrives as the console sends it: through Router's ledger web channel.
   const web = async (path, body) => {
