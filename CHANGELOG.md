@@ -4,6 +4,15 @@ Notable changes to Mau, newest first. Each version has a GitHub Release with the
 archives. When releasing, add the new section here in the version-bump commit; the Release notes are
 copied from it.
 
+## [0.1.0-alpha.101] - 2026-12-31
+
+- Forward the owner's request, accepted follow-ups and deduplicated files together when opening or updating a thread, messaging an internal partner or starting an internal discussion. External partners still receive only explicitly selected files, subject to outbound checks.
+- Label updates from the main chat in the thread. Keep the original words for retries and history, separate the sender's note and link back to the parent conversation across automatic session changes. Prefer the owner's request for default task titles.
+- Shorten handoff instructions and use `note` for extra context. Existing tools can keep using `text`.
+- Allow up to 16 partner messages per task turn and 16 ordinary runs by default. Each session still runs one turn at a time.
+- Show the latest Codex MCP task progress on the running tool and clear it on completion. Bound Codex sessions can fetch images and saved tool output on demand. Chat history and memory imports keep their existing behavior.
+- Use Agent Kit 0.11.0-alpha.49 with updated Claude and Pi SDKs, live Kimi text updates where supported and isolated Kimi history reads.
+
 ## [0.1.0-alpha.100] - 2026-12-30
 
 - Keep partner tools, thread actions, schedules and partner history available when a private web follow-up is queued. Thread handoffs retain the follow-up text and attachments.
